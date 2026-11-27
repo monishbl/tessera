@@ -270,7 +270,7 @@ export component AsstCard inherits VerticalLayout {
         }
         for s[i] in steps: HorizontalLayout {
             visible: i >= steps.length - 4;
-            height: self.visible ? 22px : 0;
+            height: self.visible ? 22px : 0px;
             AsstChip {
                 s: s;
                 ink: root.ink;
@@ -401,29 +401,31 @@ export component AsstCard inherits VerticalLayout {
     }
 
     // its links: open in the quick-look browser
-    for l in links: HorizontalLayout {
-        spacing: 6px;
+    for l in links: Rectangle {
         height: 20px;
-        SymIcon {
-            text: a.icon-link;
-            font-size: 11px;
-            color: accent;
-        }
-        Text {
-            text: l.title;
-            color: lt.has-hover ? accent.brighter(0.15) : accent;
-            font-size: Theme.caption;
-            font-weight: 600;
-            overflow: elide;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            accessible-role: button;
-            accessible-label: "Open " + l.title;
-            accessible-action-default => { root.act("openLink", l.url); }
-            lt := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.act("openLink", l.url); }
+        accessible-role: button;
+        accessible-label: "Open " + l.title;
+        accessible-action-default => { root.act("openLink", l.url); }
+        HorizontalLayout {
+            spacing: 6px;
+            SymIcon {
+                text: a.icon-link;
+                font-size: 11px;
+                color: accent;
             }
+            Text {
+                text: l.title;
+                color: lt.has-hover ? accent.brighter(0.15) : accent;
+                font-size: Theme.caption;
+                font-weight: 600;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+        lt := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.act("openLink", l.url); }
         }
     }
 
