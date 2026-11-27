@@ -105,6 +105,13 @@ enum W {
 /// How long Super+Space is held for the assistant (the indicator fills over it)
 pub const HOLD_MS: u64 = 450;
 
+/// The hold's length: HOLD_MS, or TESSERA_ASSIST_HOLD_MS (100-20000; a
+/// slower hold, for the sandbox's pictures of it filling)
+pub fn hold_ms() -> u64 {
+    static H: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *H.get_or_init(|| std::env::var("TESSERA_ASSIST_HOLD_MS").ok().and_then(|v| v.parse().ok()).filter(|v| (100..=20_000).contains(v)).unwrap_or(HOLD_MS))
+}
+
 /// A key press counts for a hold only if Search opens this soon after it
 const HOLD_OPEN_MS: u128 = 400;
 
@@ -145,7 +152,7 @@ impl Hold {
     }
     /// What's left of the fill (ms) from `now`
     pub fn left(&self, now: u128) -> u64 {
-        self.down.map_or(HOLD_MS, |d| HOLD_MS.saturating_sub(now.saturating_sub(d) as u64))
+        self.down.map_or(hold_ms(), |d| hold_ms().saturating_sub(now.saturating_sub(d) as u64))
     }
     /// The key let go: true when it stopped a fill (Search stays)
     pub fn release(&mut self) -> bool {
@@ -319,6 +326,7 @@ impl Spotlight {
     /// bottom edge); its end, still held, is the assistant
     fn start_fill(&mut self, st: &State) {
         let Some(w) = &self.win else { return };
+        w.ui.global::<ui::SearchState>().set_hold_time(self.hold.left(now_ms()) as i64);
         w.ui.global::<ui::SearchState>().set_holding(true);
         let to = Self::send(st);
         self.hold_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(self.hold.left(now_ms()).max(1)), move || to(Box::new(W::HoldDone)));

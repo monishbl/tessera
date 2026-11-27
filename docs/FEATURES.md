@@ -151,7 +151,7 @@ Super is the key with the logo. Press **Super+/** for the full list, which is re
 | Keys | Action |
 |---|---|
 | Super (tap) | Overview of spaces, with search (Super tapped alone; Settings can change it) |
-| Super+Space | Search |
+| Super+Space | Search (held down: the assistant) |
 | Super+Ctrl+Space | App Drawer |
 | Super+V | Clipboard history |
 | Super+Tab / Super+Shift+Tab | Overview / All Windows |

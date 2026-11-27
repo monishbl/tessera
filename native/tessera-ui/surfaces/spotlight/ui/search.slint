@@ -1156,6 +1156,7 @@ export global SearchState {
     in property <int> button-focus;
     // Super+Space held down: the hold indicator fills (450 ms), then the assistant (spotlight lib.rs)
     in property <bool> holding;
+    in property <duration> hold-time: 450ms;
     // The inline AI answer
     in property <bool> answering;
     in property <bool> quick-busy;
@@ -1415,7 +1416,7 @@ export component SearchView inherits Rectangle {
     property <bool> has-text: field.text != "";
     // Super+Space held (SearchState.holding): 0..1 over 450 ms, gone at once when let go
     property <float> hold-p: SearchState.holding ? 1 : 0;
-    animate hold-p { duration: SearchState.holding ? 450ms : 100ms; easing: linear; }
+    animate hold-p { duration: SearchState.holding ? SearchState.hold-time : 100ms; easing: linear; }
 
     public function open() {
         field.text = "";
