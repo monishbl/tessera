@@ -342,6 +342,51 @@ class Sending(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Couldn't reach phone over this Wi-Fi", ev["message"])
         self.assertIn("devices reach each other", ev["message"])  # (no Bluetooth here: the way that's left)
 
+    async def test_a_link_goes_as_a_url_the_phone_opens(self):
+        async def handle(r, w):
+            p = qp.Peer(r, w, "Galaxy S24")
+            try:
+                await p.accept_as_receiver()
+                await p.paired_keys()
+                intro = await p.recv_sharing()
+                assert intro.type == SF.INTRODUCTION
+                await p.send_sharing(SF.RESPONSE, connection_response=sharing_pb.ConnectionResponseFrame(
+                    status=sharing_pb.ConnectionResponseFrame.ACCEPT))
+                want = {t.payload_id: t for t in intro.introduction.text_metadata}
+                got, whole = {}, set()
+                while len(whole) < len(want):
+                    f = await p.recv()
+                    if f.v1.type != qp.V1.PAYLOAD_TRANSFER:
+                        continue
+                    pt = f.v1.payload_transfer
+                    if pt.payload_header.id in want:
+                        got[pt.payload_header.id] = got.get(pt.payload_header.id, b"") + pt.payload_chunk.body
+                        if pt.payload_chunk.flags & 1:
+                            whole.add(pt.payload_header.id)
+                await p.disconnect()
+                self.received.set_result((intro.introduction, {want[k].type: v for k, v in got.items()}))
+            except Exception as e:  # noqa: BLE001
+                if not self.received.done():
+                    self.received.set_exception(e)
+
+        self.server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = self.server.sockets[0].getsockname()[1]
+        url = "https://example.com/a/story?x=1"
+        await self.svc.send("phone", [], host="127.0.0.1", port=port, texts=[{"kind": "url", "text": url}])
+        intro, got = await asyncio.wait_for(self.received, 20)
+        self.assertEqual(len(intro.file_metadata), 0)
+        self.assertEqual(intro.text_metadata[0].type, sharing_pb.TextMetadata.URL)
+        self.assertEqual(intro.text_metadata[0].text_title, "example.com")
+        self.assertEqual(got[sharing_pb.TextMetadata.URL], url.encode())
+        done = await self.events.wait("finished", dir="out", timeout=20)
+        self.assertEqual(done["texts"], [{"kind": "url", "text": url}])
+
+    async def test_nothing_to_send_is_said(self):
+        self.server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+        await self.svc.send("phone", [], host="127.0.0.1", port=1, texts=[{"kind": "url", "text": "  "}])
+        ev = await self.events.wait("failed", dir="out")
+        self.assertIn("sends files", ev["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

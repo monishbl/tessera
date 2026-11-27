@@ -7,7 +7,7 @@
 //!   send(paths)   receive()   close()      (ipc: linkshare receive | close)
 
 use crate::proc::{json_line, spawn, Kept};
-use crate::{act, base, Sharing, GREEN};
+use crate::{base, Sharing};
 use serde_json::{json, Value};
 use tessera_core::host::Host;
 
@@ -42,16 +42,18 @@ impl LinkShare {
 
 impl Sharing {
     fn link_folder(&self) -> String {
-        let q = self.quick_folder();
-        if !q.is_empty() {
-            return q;
-        }
-        // (your Downloads folder, in your language: user-dirs.dirs)
-        tessera_core::util::user_dir("DOWNLOAD", "Downloads").to_string_lossy().into_owned()
+        // (Quick Share's: Settings' folder, else Downloads/Quick Share, in your language)
+        self.quick_dest()
     }
     pub fn link_send(&mut self, h: &mut Host, paths: &[String]) {
         self.link.names = paths.iter().map(|p| base(p)).collect();
         self.link_start(h, "send", paths.to_vec());
+    }
+    /// A web link as the code itself (an iPhone's camera opens it; nothing
+    /// is served, so no port opens: ports.rs leaves "url" out)
+    pub fn link_url(&mut self, h: &mut Host, url: &str) {
+        self.link.names = vec![tessera_core::readlist::host(url)];
+        self.link_start(h, "url", vec![url.to_string()]);
     }
     pub fn link_receive(&mut self, h: &mut Host) {
         self.link.names.clear();
@@ -92,17 +94,13 @@ impl Sharing {
     fn link_flush(&mut self, h: &mut Host) {
         let paths = std::mem::take(&mut self.link.arrived);
         self.sched.cancel("link_gather");
-        let Some(first) = paths.first().cloned() else { return };
+        if paths.is_empty() {
+            return;
+        }
         self.play(h, "received");
-        let one = paths.len() == 1;
-        self.island(
-            h,
-            json!({"kind": "custom", "icon": "check-circle", "title": if one { format!("Received \u{201c}{}\u{201d}", base(&first)) } else { format!("Received {} files", paths.len()) },
-                "subtitle": "From a phone's browser", "color": GREEN,
-                "action": if one { "Open" } else { "Show in folder" }, "onAction": if one { act("share.fileOpen", json!([first])) } else { act("share.fileReveal", json!([first])) },
-                "action2": if one { "Show in folder" } else { "" }, "onAction2": act("share.fileReveal", json!([first]))}),
-            8000,
-        );
+        // (the same alert as Quick Share's: a picture with its thumbnail, Copy, Edit…)
+        let wher = base(&self.link_folder());
+        self.received_files_alert(h, "Received from a phone's browser", &paths, &wher);
     }
     pub fn link_gathered(&mut self, h: &mut Host) {
         self.link_flush(h);

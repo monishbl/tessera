@@ -42,6 +42,18 @@ class Pure(unittest.TestCase):
         long = ls.clean_name("x" * 400 + ".jpeg")
         self.assertTrue(long.endswith(".jpeg") and len(long.encode()) <= 200)
 
+    def test_only_web_links_become_a_code_of_their_own(self):
+        self.assertEqual(ls.web_link("  https://example.com/a?b=1 "), "https://example.com/a?b=1")
+        self.assertEqual(ls.web_link("HTTP://example.com"), "HTTP://example.com")
+        for bad in ("", "https://", "file:///etc/passwd", "javascript:alert(1)", "https://a b", "https://a\nb", "x" * 10):
+            self.assertIsNone(ls.web_link(bad), bad)
+
+    def test_a_link_that_isnt_web_says_so(self):
+        out = subprocess.run([sys.executable, "-I", str(SCRIPT), "url", "ftp://example.com"], capture_output=True,
+                             text=True, timeout=20, stdin=subprocess.DEVNULL)
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(json.loads(out.stdout.splitlines()[0])["ev"], "error")
+
     def test_only_the_firewalls_ports_never_a_random_one(self):
         self.assertEqual(ls.ports_to_try(False), ls.PORTS)
         self.assertNotIn(0, ls.ports_to_try(False))

@@ -334,12 +334,28 @@ class Receive(Session):
         await self.conn.send_bytes(sharing_frame(F.RESPONSE, connection_response=RESP(status=status)))
 
 
-class Send(Session):
-    """An outgoing share of files. Raises Declined if the receiver says no."""
+TEXT_TYPES = {"url": sharing_pb.TextMetadata.URL, "address": sharing_pb.TextMetadata.ADDRESS,
+              "phone": sharing_pb.TextMetadata.PHONE_NUMBER}
+MAX_SEND_TEXT = 64 * 1024  # (a link or a note; well under a BYTES payload's limit)
 
-    def __init__(self, conn, paths, progress=None):
+
+def text_title(kind, text):
+    """What the phone's card shows for a text: a link's site, else its start."""
+    t = " ".join(text.split())
+    if kind == "url":
+        rest = t.split("://", 1)[-1]
+        return rest.split("/", 1)[0][:80] or "Link"
+    return (t[:60] + "…") if len(t) > 60 else (t or "Text")
+
+
+class Send(Session):
+    """An outgoing share of files and texts (a link is kind "url"). Raises
+    Declined if the receiver says no. texts: [{"kind": "url"|"text", "text"}]."""
+
+    def __init__(self, conn, paths, progress=None, texts=()):
         super().__init__(conn)
         self.paths = paths
+        self.texts = [t for t in texts if t.get("text")]
         self.progress = progress or (lambda done, total: None)
         self.before_files = None  # awaited after the receiver accepts (a Bluetooth link waits to move)
 
@@ -350,13 +366,23 @@ class Send(Session):
             mime, kind = file_type(name)
             items.append({"path": p, "name": name, "size": os.stat(p).st_size, "mime": mime, "type": kind,
                           "pid": new_payload_id()})
-        total = sum(it["size"] for it in items)
+        texts = []
+        for t in self.texts:
+            body = t["text"].encode("utf-8")[:MAX_SEND_TEXT]
+            kind = t.get("kind") or "text"
+            texts.append({"body": body, "type": TEXT_TYPES.get(kind, sharing_pb.TextMetadata.TEXT),
+                          "title": text_title(kind, t["text"]), "pid": new_payload_id()})
+        total = sum(it["size"] for it in items) + sum(len(t["body"]) for t in texts)
         self.start()
         await self.paired_keys()
         intro = sharing_pb.IntroductionFrame()
         for it in items:
             m = intro.file_metadata.add()
             m.name, m.size, m.mime_type, m.type, m.payload_id = it["name"], it["size"], it["mime"], it["type"], it["pid"]
+            m.id = new_payload_id()
+        for t in texts:
+            m = intro.text_metadata.add()
+            m.text_title, m.type, m.payload_id, m.size = t["title"], t["type"], t["pid"], len(t["body"])
             m.id = new_payload_id()
         await self.conn.send_bytes(sharing_frame(F.INTRODUCTION, introduction=intro))
         self.timeline.mark("offered")
@@ -384,6 +410,13 @@ class Send(Session):
             if not ok:
                 raise Cancelled("cancelled")
             sent += it["size"]
+        # (texts as BYTES payloads with their announced ids, after the files)
+        for t in texts:
+            if self.cancelled:
+                raise Cancelled("cancelled")
+            await self.conn.send_bytes(t["body"], payload_id=t["pid"])
+            sent += len(t["body"])
+            self.progress(sent, total)
         self.timeline.mark("last")
         # The receiver hangs up once it has everything
         try:
@@ -392,4 +425,5 @@ class Send(Session):
         except (TransportClosed, asyncio.TimeoutError):
             pass
         self.timeline.mark("done")
-        return {"paths": self.paths, "total": total}
+        return {"paths": self.paths, "texts": [{"kind": t.get("kind") or "text", "text": t["text"]} for t in self.texts],
+                "total": total}

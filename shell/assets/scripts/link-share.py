@@ -6,6 +6,8 @@ browser: a QR code its camera opens (services/LinkShare.qml).
                                              downloads them
   link-share.py [--name NAME] receive DIR    a page where the phone picks
                                              files; they're saved in DIR
+  link-share.py url URL                      the code is the web link itself
+                                             (nothing served, no port opens)
 (NAME: this computer's name on the pages; its host name otherwise)
 
 Prints JSON lines: {"ev": "ready", "url", "qr" (an SVG file), "address"},
@@ -428,14 +430,61 @@ def make_qr(url):
         return None, f"Couldn't make the code ({e})."
 
 
+def web_link(url):
+    """A web link a phone's camera can open (http or https, one line, no
+    spaces), else None"""
+    u = (url or "").strip()
+    low = u.lower()
+    if not (low.startswith("https://") or low.startswith("http://")) or len(u) > 2000:
+        return None
+    if any(c.isspace() or ord(c) < 32 for c in u) or len(u.split("://", 1)[1]) == 0:
+        return None
+    return u
+
+
+def show_url(url):
+    """url mode: the code is the link itself, for a phone without Quick
+    Share (an iPhone's camera opens it). Nothing is served, so no port opens;
+    up until stdin closes or LIFETIME."""
+    link = web_link(url)
+    if link is None:
+        emit({"ev": "error", "message": "Only web links can be shown as a code."})
+        return 1
+    qr, why = make_qr(link)
+    if qr is None:
+        emit({"ev": "error", "message": why})
+        return 1
+    emit({"ev": "ready", "url": link, "qr": qr, "address": "", "link": "url"})
+    stop = threading.Event()
+
+    def watch_stdin():
+        try:
+            while sys.stdin.readline():
+                pass
+        except (OSError, ValueError):
+            pass
+        stop.set()
+    threading.Thread(target=watch_stdin, daemon=True).start()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    why = "closed" if stop.wait(LIFETIME) else "expired"
+    try:
+        os.unlink(qr)
+    except OSError:
+        pass
+    emit({"ev": "closed", "why": why})
+    return 0
+
+
 def main(argv):
     name = None
     if len(argv) > 2 and argv[1] == "--name":
         name, argv = argv[2].strip() or None, argv[:1] + argv[3:]
-    if len(argv) < 3 or argv[1] not in ("send", "receive"):
+    if len(argv) < 3 or argv[1] not in ("send", "receive", "url"):
         print(__doc__, file=sys.stderr)
         return 2
     mode = argv[1]
+    if mode == "url":
+        return show_url(argv[2])
     if mode == "send":
         files = [p for p in argv[2:] if os.path.isfile(p)]
         if not files:

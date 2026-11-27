@@ -30,9 +30,11 @@ pub struct QuickShare {
     pub devices: Vec<(String, String, String)>,
     pub active: Active,
     pub send_pending: bool,
-    /// sends asked for before the helper ran or found the device: (device
-    /// id, paths), told to it once its device list has the id
-    pub queued: Vec<(String, Vec<String>)>,
+    /// sends asked for before the helper ran or found the device, told to it
+    /// once its device list has the id (or, "Send to phone", the name)
+    pub queued: Vec<Queued>,
+    /// what "Send to phone" last tried (its alert's "Choose a device")
+    pub phone_what: Option<crate::continuity::Outgoing>,
     pub error: String,
     /// the helper could reach BlueZ (python-gobject, bluetoothd)
     pub bluetooth_engine: bool,
@@ -54,6 +56,20 @@ pub struct QuickShare {
     pub last_mode: String,
     pub last_hotspot: bool,
 }
+
+/// A send waiting for its device
+#[derive(Clone, Debug, PartialEq)]
+pub struct Queued {
+    /// the device's id, or (`by_name`) the last-used phone's name
+    pub to: String,
+    pub by_name: bool,
+    pub paths: Vec<String>,
+    /// [{kind: url | text, text}]: a link the phone opens
+    pub texts: Vec<Value>,
+}
+
+/// How long "Send to phone" waits for the last-used phone to show up
+pub const PHONE_WAIT_MS: u64 = 45_000;
 
 /// Whether this computer is announced to devices nearby: visible as set,
 /// and the screen not locked (#1009)
@@ -80,6 +96,10 @@ impl Sharing {
     }
     pub fn quick_folder(&self) -> String {
         self.cfg_str("sharing.quickShareFolder", "")
+    }
+    /// Where received files land: Settings' folder, else Downloads/Quick Share
+    pub fn quick_dest(&self) -> String {
+        crate::continuity::dest_folder(&self.quick_folder(), &tessera_core::util::user_dir("DOWNLOAD", "Downloads").to_string_lossy())
     }
     pub fn quick_needed(&self) -> bool {
         self.quick_available() && (self.quick_visible() || self.quick.looking || self.quick.send_pending || !self.quick.queued.is_empty() || !self.quick.active.is_empty())
@@ -117,8 +137,7 @@ impl Sharing {
         }
     }
     pub fn quick_configure(&mut self) {
-        let folder = self.quick_folder();
-        let m = json!({"cmd": "config", "visible": self.quick_visible(), "name": self.my_name(), "folder": if folder.is_empty() { tessera_core::util::user_dir("DOWNLOAD", "Downloads").to_string_lossy().into_owned() } else { folder }, "pause_wifi": self.cfg_bool("sharing.quickShareHotspot", true) && !tessera_core::env::sandboxed()});
+        let m = json!({"cmd": "config", "visible": self.quick_visible(), "name": self.my_name(), "folder": self.quick_dest(), "pause_wifi": self.cfg_bool("sharing.quickShareHotspot", true) && !tessera_core::env::sandboxed()});
         self.quick_tell(m);
     }
 
@@ -163,15 +182,24 @@ impl Sharing {
     }
 
     pub fn quick_send(&mut self, device_id: &str, paths: &[String]) {
-        let first = paths.first().map(|p| base(p)).unwrap_or_default();
-        self.quick.sending_name = if paths.len() > 1 { format!("{first} and {} more", paths.len() - 1) } else { first };
+        let what = crate::continuity::Outgoing::Files(paths.to_vec());
+        self.quick_send_what(device_id, false, &what);
+    }
+    /// A send of files or texts (a link the phone opens) to a device's id,
+    /// or (`by_name`) to the last-used phone once it shows up
+    pub fn quick_send_what(&mut self, to: &str, by_name: bool, what: &crate::continuity::Outgoing) {
+        let (paths, texts) = what.parts();
+        self.quick.sending_name = what.name();
         self.quick.send_pending = true;
         // (the helper may not be running, or be new and not know the device
         // yet: a send from the Control Center after the sheet closed. It was
         // written to nobody and lost; now it waits for the device)
-        self.quick.queued.retain(|(id, _)| id != device_id);
-        self.quick.queued.push((device_id.to_string(), paths.to_vec()));
-        eprintln!("tessera-ui: quickshare: send of {} file(s) asked (helper {})", paths.len(), if self.quick.helper.running { "running" } else { "starting" });
+        self.quick.queued.retain(|q| !(q.to == to && q.by_name == by_name));
+        self.quick.queued.push(Queued { to: to.to_string(), by_name, paths: paths.clone(), texts: texts.clone() });
+        eprintln!("tessera-ui: quickshare: send of {} file(s), {} text(s) asked{} (helper {})", paths.len(), texts.len(), if by_name { " for the last phone" } else { "" }, if self.quick.helper.running { "running" } else { "starting" });
+        if by_name {
+            self.sched.set("qs_phone", PHONE_WAIT_MS);
+        }
         self.quick_flush();
     }
     /// The queued sends whose device the helper knows now
@@ -179,12 +207,35 @@ impl Sharing {
         if !self.quick.helper.running {
             return;
         }
-        let known: Vec<String> = self.quick.devices.iter().map(|d| d.2.clone()).collect();
-        let (ready, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.quick.queued).into_iter().partition(|(id, _)| known.contains(id));
-        self.quick.queued = wait;
-        for (id, paths) in ready {
-            self.quick_tell(json!({"cmd": "send", "to": id, "files": paths}));
+        let devices = self.quick.devices.clone();
+        let find = |q: &Queued| devices.iter().find(|d| if q.by_name { d.0 == q.to } else { d.2 == q.to }).map(|d| d.2.clone());
+        let mut wait = Vec::new();
+        for q in std::mem::take(&mut self.quick.queued) {
+            match find(&q) {
+                Some(id) => self.quick_tell(json!({"cmd": "send", "to": id, "files": q.paths, "texts": q.texts})),
+                None => wait.push(q),
+            }
         }
+        if !wait.iter().any(|q| q.by_name) {
+            self.sched.cancel("qs_phone");
+        }
+        self.quick.queued = wait;
+    }
+    /// "Send to phone" waited and the phone never showed: said, dropped
+    pub fn quick_phone_gave_up(&mut self, h: &mut Host) {
+        let names: Vec<String> = self.quick.queued.iter().filter(|q| q.by_name).map(|q| q.to.clone()).collect();
+        if names.is_empty() {
+            return;
+        }
+        self.quick.queued.retain(|q| !q.by_name);
+        if self.quick.queued.is_empty() {
+            self.quick.send_pending = false;
+        }
+        eprintln!("tessera-ui: quickshare: the last phone never showed up: send dropped");
+        let name = names[0].clone();
+        self.island(h, json!({"kind": "custom", "key": format!("send:{name}"), "failure": true, "icon": "device-mobile", "title": format!("{name} wasn't found"),
+            "subtitle": "Open Quick Share on it, visible to Everyone, then try again", "color": ORANGE,
+            "action": "Choose a device", "onAction": act("share.toPhoneAsk", json!([]))}), 8000);
     }
     pub fn quick_cancel(&mut self, session: &str) {
         self.quick_tell(json!({"cmd": "cancel", "session": session}));
@@ -361,6 +412,12 @@ impl Sharing {
                 if ev["dir"] == "in" {
                     // (the card says what came, when it's showing)
                     let id = format!("qs:{session}");
+                    // (the phone it came from is "your phone" for Send to phone now)
+                    let kind = self.find_request(&id).map(|r| js(&r["type"])).unwrap_or_default();
+                    let from = js(&ev["from"]);
+                    if crate::continuity::remember(&kind, &from) {
+                        crate::continuity::write_last_phone(&from);
+                    }
                     let shown = self.shown_request(&id) && !paths.is_empty();
                     if shown {
                         self.update_request(&id, json!({"state": "done", "paths": paths}));
@@ -371,7 +428,17 @@ impl Sharing {
                 } else {
                     let to = js(&ev["to"]);
                     self.outcome(&to, "sent");
-                    let sub = if paths.len() == 1 { base(&paths[0]) } else { format!("{} files", paths.len()) };
+                    let kind = self.quick.devices.iter().find(|d| d.0 == to).map(|d| d.1.clone()).unwrap_or_default();
+                    if crate::continuity::remember(&kind, &to) {
+                        crate::continuity::write_last_phone(&to);
+                    }
+                    let texts = ev["texts"].as_array().cloned().unwrap_or_default();
+                    let sub = match (paths.len(), texts.first()) {
+                        (0, Some(t)) if t["kind"] == "url" => tessera_core::readlist::host(&js(&t["text"])),
+                        (0, Some(_)) => "Text".to_string(),
+                        (1, _) => base(&paths[0]),
+                        (n, _) => format!("{n} files"),
+                    };
                     self.island(h, json!({"kind": "custom", "key": format!("send:{to}"), "icon": "paper-plane-tilt", "title": format!("Sent to {to}"), "subtitle": sub, "color": GREEN}), 3000);
                 }
             }
@@ -440,36 +507,55 @@ impl Sharing {
         }
     }
 
-    /// What arrived: files (Show), a link (Open), text (Copy), a Wi-Fi network
-    /// (Copy password; joining is up to you)
+    /// What arrived: files (Open, Show in folder; a picture with its
+    /// thumbnail, Copy, Edit, Quick Look, Copy text), a link (opened at once
+    /// in the quick-look browser where "Open links from Tessera in" says;
+    /// Open in browser), text (Copy), a Wi-Fi network (Copy password;
+    /// joining is up to you). continuity.rs decides.
     fn quick_received(&mut self, h: &mut Host, ev: &Value, files_shown: bool) {
+        use crate::continuity::{self as c, Text};
         self.play(h, "received");
         let from = js(&ev["from"]);
-        let paths: Vec<String> = if files_shown { vec![] } else { ev["paths"].as_array().map(|a| a.iter().map(js).collect()).unwrap_or_default() };
-        if let Some(first) = paths.first().cloned() {
-            let folder = self.quick_folder();
-            let wher = if folder.is_empty() { base(&tessera_core::util::user_dir("DOWNLOAD", "Downloads").to_string_lossy()) } else { base(&folder) };
-            let one = paths.len() == 1;
-            self.island(
-                h,
-                json!({"kind": "custom", "icon": "check-circle", "title": format!("Received from {from}"),
-                    "subtitle": if one { base(&first) } else { format!("{} files in {wher}", paths.len()) }, "color": GREEN,
-                    "action": if one { "Open" } else { "Show in folder" }, "onAction": if one { act("share.fileOpen", json!([first])) } else { act("share.fileReveal", json!([first])) },
-                    "action2": if one { "Show in folder" } else { "" }, "onAction2": act("share.fileReveal", json!([first]))}),
-                8000,
-            );
+        let all: Vec<String> = ev["paths"].as_array().map(|a| a.iter().map(js).collect()).unwrap_or_default();
+        // (a photo opens by itself where Settings → Phone says)
+        let photo = c::photo_to_open(&all, c::PhotoOpen::from_setting(self.cfg["sharing"]["quickSharePhotos"].as_str().unwrap_or("none")), self.screen_locked);
+        if let Some((how, p)) = photo {
+            self.photo_open(h, how, &p);
+        }
+        // (the card says what came, when it's showing; a picture still gets
+        // its alert, for what the card hasn't: Copy, Edit, Copy text)
+        let paths = if files_shown && !(all.len() == 1 && c::is_image(&all[0])) { vec![] } else { all };
+        if !paths.is_empty() {
+            let wher = base(&self.quick_dest());
+            self.received_files_alert(h, &format!("Received from {from}"), &paths, &wher);
         }
         for t in ev["texts"].as_array().cloned().unwrap_or_default() {
             let text = js(&t["text"]);
-            let link = t["kind"] == "url" && (text.to_lowercase().starts_with("http://") || text.to_lowercase().starts_with("https://"));
-            let sub = if text.chars().count() > 80 { format!("{}\u{2026}", text.chars().take(79).collect::<String>()) } else { text.clone() };
-            self.island(
-                h,
-                json!({"kind": "custom", "icon": if link {"link"} else {"text-aa"}, "title": format!("{} {from}", if link {"Link from"} else {"Text from"}), "subtitle": sub, "color": GREEN,
-                    "action": if link {"Open"} else {"Copy"}, "onAction": if link { act("share.openLink", json!([text])) } else { act("share.copyText", json!([text])) },
-                    "action2": if link {"Copy"} else {""}, "onAction2": act("share.copyText", json!([text]))}),
-                10000,
-            );
+            let short = |s: &str| if s.chars().count() > 80 { format!("{}\u{2026}", s.chars().take(79).collect::<String>()) } else { s.to_string() };
+            match c::route_text(t["kind"].as_str().unwrap_or(""), &text) {
+                Text::Link(url) => {
+                    let opened = c::opens_at_once(self.screen_locked);
+                    if opened {
+                        // (tessera-web, or your browser, as Settings → Default apps says)
+                        self.open_link(h, &url);
+                    }
+                    let copy = json!({"text": "Copy", "act": act("share.copyText", json!([url]))});
+                    let ev = if opened {
+                        json!({"kind": "custom", "icon": "link", "title": format!("Link from {from}"), "subtitle": short(&url), "color": GREEN,
+                            "action": "Open in browser", "onAction": act("share.openBrowser", json!([url])), "action2": "Copy", "onAction2": act("share.copyText", json!([url]))})
+                    } else {
+                        json!({"kind": "custom", "icon": "link", "title": format!("Link from {from}"), "subtitle": short(&url), "color": GREEN,
+                            "action": "Open", "onAction": act("share.openLink", json!([url])), "action2": "Open in browser", "onAction2": act("share.openBrowser", json!([url])), "more": [copy]})
+                    };
+                    self.island(h, ev, 10000);
+                }
+                Text::Plain(text) => self.island(
+                    h,
+                    json!({"kind": "custom", "icon": "text-aa", "title": format!("Text from {from}"), "subtitle": short(&text), "color": GREEN,
+                        "action": "Copy", "onAction": act("share.copyText", json!([text]))}),
+                    10000,
+                ),
+            }
         }
         for w in ev["wifi"].as_array().cloned().unwrap_or_default() {
             self.island(
@@ -578,5 +664,39 @@ mod tests {
         assert_eq!(Sharing::describe(&json!({})), "something");
         assert_eq!(Sharing::describe(&json!({"files": [{"name": "x.pdf", "mime": "application/pdf"}]})), "x.pdf");
         assert_eq!(Sharing::describe(&json!({"files": [{"name": "x", "mime": ""}, {"name": "y", "mime": ""}], "texts": [{"kind": "url"}, {"kind": "text"}]})), "2 files, a link and some text");
+    }
+
+    #[test]
+    fn send_to_phone_waits_for_the_phone_by_name() {
+        use crate::continuity::Outgoing;
+        let mut s = Sharing::default();
+        let link = Outgoing::Link("https://example.com/story".into());
+        s.quick_send_what("Pixel 8", true, &link);
+        assert_eq!(s.quick.queued.len(), 1);
+        assert!(s.quick.send_pending && s.sched.has("qs_phone"));
+        assert_eq!(s.quick.sending_name, "example.com");
+        // (the helper up, the phone not in sight yet: still waiting)
+        s.quick.helper.running = true;
+        s.quick.devices = vec![("Galaxy".into(), "phone".into(), "Q7".into())];
+        s.quick_flush();
+        assert_eq!(s.quick.queued.len(), 1);
+        // it shows up (a new id each time): sent, the wait over
+        s.quick.devices.push(("Pixel 8".into(), "phone".into(), "Q9".into()));
+        s.quick_flush();
+        assert!(s.quick.queued.is_empty() && !s.sched.has("qs_phone"));
+        // a send by id never goes to a device that only shares the name
+        s.quick_send("Pixel 8", &["/tmp/a.jpg".into()]);
+        s.quick_flush();
+        assert_eq!(s.quick.queued.len(), 1);
+        assert!(!s.quick.queued[0].by_name && s.quick.queued[0].texts.is_empty());
+    }
+
+    #[test]
+    fn received_files_go_to_quick_share_in_downloads() {
+        let mut s = Sharing::default();
+        s.cfg = json!({"sharing": {"quickShareFolder": ""}});
+        assert!(s.quick_dest().ends_with("/Quick Share"));
+        s.cfg = json!({"sharing": {"quickShareFolder": "/home/a/Phone"}});
+        assert_eq!(s.quick_dest(), "/home/a/Phone");
     }
 }

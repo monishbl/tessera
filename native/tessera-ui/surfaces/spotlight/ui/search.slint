@@ -661,6 +661,7 @@ component WebResults inherits Rectangle {
     callback click(float, float); // where, as fractions of the picture
     callback expand();
     callback browser();
+    callback phone(); // Send to phone: the page (or the result picked) to your phone, over Quick Share
     callback notice-off();
     property <color> ink: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
     property <color> mark: Theme.material ? Theme.m3-primary : Theme.accent;
@@ -697,6 +698,10 @@ component WebResults inherits Rectangle {
             text: "Open in browser";
             clicked => { browser(); }
         }
+        if !Theme.material && mode != 2: GButton {
+            text: "Send to phone";
+            clicked => { phone(); }
+        }
         if Theme.material: MButton {
             height: 32px;
             text: mode == 2 ? "Check in browser" : "Expand";
@@ -706,6 +711,11 @@ component WebResults inherits Rectangle {
             height: 32px;
             text: "Open in browser";
             clicked => { browser(); }
+        }
+        if Theme.material && mode != 2: MButton {
+            height: 32px;
+            text: "Send to phone";
+            clicked => { phone(); }
         }
     }
     pic := Rectangle {
@@ -866,6 +876,7 @@ export global SearchState {
     callback web-click(float, float); // a click on the web results' picture (fractions of it)
     callback web-expand();
     callback web-browser();
+    callback web-phone();
     callback web-notice-off();
 }
 
@@ -964,6 +975,8 @@ export component SearchView inherits Rectangle {
     web-expand => { SearchState.web-expand(); }
     callback web-browser();
     web-browser => { SearchState.web-browser(); }
+    callback web-phone();
+    web-phone => { SearchState.web-phone(); }
     callback web-notice-off();
     web-notice-off => { SearchState.web-notice-off(); }
 
@@ -1236,6 +1249,7 @@ export component SearchView inherits Rectangle {
                 click(x, y) => { root.web-click(x, y); }
                 expand => { root.web-expand(); }
                 browser => { root.web-browser(); }
+                phone => { root.web-phone(); }
                 notice-off => { root.web-notice-off(); }
             }
         }
@@ -1344,6 +1358,7 @@ export component SearchView inherits Rectangle {
                     click(x, y) => { root.web-click(x, y); }
                     expand => { root.web-expand(); }
                     browser => { root.web-browser(); }
+                phone => { root.web-phone(); }
                     notice-off => { root.web-notice-off(); }
                 }
                 // Inline AI answer

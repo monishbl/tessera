@@ -104,7 +104,7 @@ impl Sharing {
         if local_in {
             add(&["localsend"], "receiving");
         }
-        if self.link.stage == "loading" || self.link.stage == "ready" {
+        if (self.link.stage == "loading" || self.link.stage == "ready") && self.link.mode != "url" {
             add(&["links"], "sharing with a QR code");
         }
         if self.cast.serves_file {
@@ -287,5 +287,16 @@ mod tests {
         s.local.active.set("in-2", serde_json::json!({"id": "in-2", "kind": "receive"}));
         assert_eq!(s.ports_need().0, "localsend");
         assert_eq!(s.receiving_now(), (false, true));
+    }
+
+    #[test]
+    fn a_link_shown_as_a_code_opens_no_port() {
+        let mut s = Sharing::default();
+        s.cfg = serde_json::json!({"sharing": {"quickShare": "off"}});
+        s.link.mode = "url".into();
+        s.link.stage = "ready".into();
+        assert_eq!(s.ports_need().0, "");
+        s.link.mode = "send".into();
+        assert_eq!(s.ports_need().0, "links");
     }
 }

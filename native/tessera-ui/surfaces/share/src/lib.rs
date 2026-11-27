@@ -108,6 +108,15 @@ pub struct Sheet {
     #[serde(rename = "portsError")]
     pub ports_error: String,
     pub errors: String,
+    /// the last-used Quick Share phone ("" none yet)
+    pub phone: String,
+}
+
+impl Sheet {
+    /// The other ways, as shown (ways + phone_way)
+    pub fn ways(&self) -> Vec<(String, &'static str, &'static str)> {
+        ways(&self.note, phone_way(&self.phone, &self.devices))
+    }
 }
 
 #[derive(Deserialize, Default, Clone, Debug, PartialEq)]
@@ -271,15 +280,34 @@ pub fn sheet_kind(paths: &[String], note: &str) -> &'static str {
 
 /// The other ways: (label, Phosphor name, what the shell does; "readLater"
 /// is done here: a link onto the reading list, tessera_core::readlist)
-pub fn ways(note: &str) -> Vec<(&'static str, &'static str, &'static str)> {
+/// `phone`: the last-used Quick Share phone ("Send to <it>" first, while it
+/// isn't in the row of devices already; host-sharing's continuity.rs sends
+/// to it, waiting for it to show up). A web link gets its own QR code: the
+/// code is the link, for an iPhone's camera.
+pub fn ways(note: &str, phone: &str) -> Vec<(String, &'static str, &'static str)> {
+    let mut v: Vec<(String, &'static str, &'static str)> = Vec::new();
+    if !phone.trim().is_empty() {
+        v.push((format!("Send to {}", phone.trim()), "device-mobile", "phone"));
+    }
     if !note.is_empty() {
-        let mut v = vec![("Copy", "copy", "copy")];
+        v.push(("Copy".into(), "copy", "copy"));
         if read_later_link(note).is_some() {
-            v.push(("Read later", "book-open", "readLater"));
+            v.push(("Share with a QR code".into(), "qr-code", "qr"));
+            v.push(("Read later".into(), "book-open", "readLater"));
         }
-        v
     } else {
-        vec![("Copy", "copy", "copy"), ("Show in Files", "folder-open", "reveal"), ("Share with a QR code", "qr-code", "qr")]
+        v.extend([("Copy".into(), "copy", "copy"), ("Show in Files".into(), "folder-open", "reveal"), ("Share with a QR code".into(), "qr-code", "qr")]);
+    }
+    v
+}
+
+/// The sheet's "Send to <phone>": the last-used phone, unless it's in the
+/// row already (pressed there instead)
+pub fn phone_way<'a>(phone: &'a str, devices: &[Device]) -> &'a str {
+    if devices.iter().any(|d| !d.cast && d.name == phone) {
+        ""
+    } else {
+        phone
     }
 }
 
@@ -482,6 +510,9 @@ pub fn act_call(act: Act, id: &str) -> Value {
 }
 
 pub fn link_title(l: &Link) -> String {
+    if l.mode == "url" {
+        return format!("Open {} on a phone", l.names.first().filter(|n| !n.is_empty()).map_or("the link", |n| n.as_str()));
+    }
     if l.mode == "send" {
         if l.names.len() == 1 {
             format!("Share “{}”", l.names[0])
@@ -494,6 +525,9 @@ pub fn link_title(l: &Link) -> String {
 }
 
 pub fn link_help(l: &Link) -> &'static str {
+    if l.mode == "url" {
+        return "Point the phone's camera at the code, then tap the link.";
+    }
     if l.mode == "send" {
         "Open the Camera on the iPhone and point it at the code, then tap Save for each file."
     } else {
@@ -502,6 +536,9 @@ pub fn link_help(l: &Link) -> &'static str {
 }
 
 pub fn link_status(l: &Link) -> String {
+    if l.mode == "url" {
+        return "The code is the link itself: no shared Wi-Fi needed.".into();
+    }
     let send = l.mode == "send";
     if l.busy {
         let pct = if l.total > 0.0 { (100.0 * l.done / l.total).round() as i64 } else { 0 };
@@ -847,7 +884,7 @@ impl Share {
                 shape: outline(device_shape(d)).into(),
             })
             .collect();
-        let ways: Vec<ui::ShareWay> = ways(&s.note).into_iter().map(|(l, g, _)| ui::ShareWay { label: l.into(), glyph: glyph(g) }).collect();
+        let ways: Vec<ui::ShareWay> = s.ways().into_iter().map(|(l, g, _)| ui::ShareWay { label: l.into(), glyph: glyph(g) }).collect();
         let help = format!(
             "Phones show up with Quick Share open and visible to everyone; computers with LocalSend open.{}",
             if s.ports_error.is_empty() { String::new() } else { format!(" {}", s.ports_error) }
@@ -881,7 +918,7 @@ impl Share {
     fn sheet_key(&mut self, st: &State, text: &str) {
         let is = |key: Key| text == SharedString::from(key).as_str();
         let ndev = self.feed.sheet.devices.len();
-        let nways = ways(&self.feed.sheet.note).len();
+        let nways = self.feed.sheet.ways().len();
         let total = 1 + ndev + nways;
         if is(Key::Escape) {
             self.close_sheet(true);
@@ -919,7 +956,7 @@ impl Share {
     }
 
     fn way(&mut self, _st: &State, i: i32) {
-        let list = ways(&self.feed.sheet.note);
+        let list = self.feed.sheet.ways();
         let Some((_, _, what)) = usize::try_from(i).ok().and_then(|i| list.get(i)) else { return };
         if *what == "readLater" {
             if let Some(url) = read_later_link(&self.feed.sheet.note) {
@@ -1524,12 +1561,22 @@ mod tests {
         assert_eq!(sheet_kind(&p(&["/a/notes.txt"]), ""), "Document");
         assert_eq!(sheet_title(&p(&["/run/t.txt"]), "a  long\n\tline"), "“a long line”");
         assert_eq!(sheet_kind(&p(&["/run/t.txt"]), "hello"), "Text · sent as a text file");
-        assert_eq!(ways("").len(), 3);
-        assert_eq!(ways("hello"), vec![("Copy", "copy", "copy")]);
-        // (a link alone: Read later too)
-        assert_eq!(ways(" https://example.com/story ").last(), Some(&("Read later", "book-open", "readLater")));
+        let what = |note: &str, phone: &str| ways(note, phone).into_iter().map(|w| w.2).collect::<Vec<_>>();
+        assert_eq!(what("", ""), ["copy", "reveal", "qr"]);
+        assert_eq!(ways("hello", ""), vec![("Copy".to_string(), "copy", "copy")]);
+        // (a link alone: its own QR code and Read later too)
+        assert_eq!(what(" https://example.com/story ", ""), ["copy", "qr", "readLater"]);
+        // the last-used phone first, by name
+        assert_eq!(ways("", "Pixel 8")[0], ("Send to Pixel 8".to_string(), "device-mobile", "phone"));
+        assert_eq!(what("hello", "Pixel 8"), ["phone", "copy"]);
         assert_eq!(read_later_link("see https://example.com"), None);
         assert_eq!(read_later_link("mailto:a@b.c"), None);
+        // (the phone in the row already: pressed there, not offered twice)
+        let pixel = Device { name: "Pixel 8".into(), ..Default::default() };
+        assert_eq!(phone_way("Pixel 8", &[pixel.clone()]), "");
+        assert_eq!(phone_way("Pixel 8", &[]), "Pixel 8");
+        let sheet = Sheet { phone: "Pixel 8".into(), devices: vec![pixel], ..Default::default() };
+        assert_eq!(sheet.ways().len(), 3);
     }
 
     #[test]
@@ -1644,6 +1691,9 @@ mod tests {
         let r = Link { mode: "receive".into(), count: 2.0, ..Default::default() };
         assert_eq!((link_title(&r), link_status(&r)), ("Receive from a phone".to_string(), "Received 2 files".to_string()));
         assert!(link_help(&r).ends_with("choose what to send."));
+        let u = Link { mode: "url".into(), names: vec!["example.com".into()], ..Default::default() };
+        assert_eq!(link_title(&u), "Open example.com on a phone");
+        assert!(link_status(&u).contains("no shared Wi-Fi"));
     }
 
     #[test]

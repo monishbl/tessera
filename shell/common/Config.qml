@@ -282,7 +282,10 @@ Singleton {
                 // Android Quick Share (QuickShare.qml): visible to phones nearby,
                 // off | 10min | everyone, as on Android; files go to quickShareFolder
                 property string quickShare: "off"
-                property string quickShareFolder: "" // empty = ~/Downloads
+                property string quickShareFolder: "" // empty = ~/Downloads (the Rust shell: ~/Downloads/Quick Share)
+                // A photo from a phone opens by itself in (the Rust shell only):
+                // none | editor | quicklook | livetext
+                property string quickSharePhotos: "none"
                 // With no shared network, this computer's Wi-Fi pauses for a fast
                 // link (a hotspot of its own, or the phone's group); off: Bluetooth
                 property bool quickShareHotspot: true

@@ -782,6 +782,7 @@ fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
     let browser = icon_button(BROWSER, "Open in your browser");
     let menu = gio::Menu::new();
     menu.append(Some("Copy link"), Some("web.copy"));
+    menu.append(Some("Send to phone"), Some("web.phone"));
     menu.append(Some("Open in your browser"), Some("web.browser"));
     menu.append(Some("Clear history and website data"), Some("web.clear"));
     let more = gtk::MenuButton::new();
@@ -1123,10 +1124,23 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
                 a.close();
             }
         });
+        // Send to phone: the page's link to the phone last used with Quick
+        // Share (the shell's host-sharing, continuity.rs; with none yet, its
+        // share sheet opens with the link: the phones nearby, a QR code)
+        let phone = gio::SimpleAction::new("phone", None);
+        let a = app.clone();
+        phone.connect_activate(move |_, _| {
+            let uri = a.uri();
+            if tessera_core::weblink::is_web(&uri) {
+                tessera_core::services::bridge::call(&["sharing", "toPhone", &uri]);
+                a.say("Sending to your phone");
+            }
+        });
         let clear = gio::SimpleAction::new("clear", None);
         let a = app.clone();
         clear.connect_activate(move |_, _| a.clear_data());
         group.add_action(&copy);
+        group.add_action(&phone);
         group.add_action(&open);
         group.add_action(&clear);
         app.window.insert_action_group("web", Some(&group));

@@ -724,8 +724,10 @@ class QuickShareService:
                 pass
 
     # ── Sending ──────────────────────────────────────────────────────────
-    async def send(self, device_id, paths, host=None, port=None):
-        """Sends files to a found device (or host:port); returns the session id."""
+    async def send(self, device_id, paths, host=None, port=None, texts=None):
+        """Sends files, and texts ([{"kind": "url"|"text", "text"}]: a link
+        the phone opens), to a found device (or host:port); returns the
+        session id."""
         dev = self.devices.get(device_id) or ({"name": device_id, "host": host, "port": port} if host else None)
         sid = self._new_session("out")
         if dev is None:
@@ -733,13 +735,15 @@ class QuickShareService:
                        "message": "That device is gone. Ask them to open Quick Share again, then try once more."})
             return sid
         files = [p for p in paths if os.path.isfile(p)]
-        if not files:
+        texts = [{"kind": "url" if t.get("kind") == "url" else "text", "text": str(t.get("text", ""))}
+                 for t in (texts or []) if isinstance(t, dict) and str(t.get("text", "")).strip()]
+        if not files and not texts:
             self.emit({"ev": "failed", "session": sid, "dir": "out",
                        "message": "Quick Share sends files; folders aren't supported yet. Choose the files inside."})
             return sid
         entry = {"dir": "out", "answer": None, "session": None}
         self.sessions[sid] = entry
-        entry["task"] = asyncio.ensure_future(self._send(sid, entry, dev, files))
+        entry["task"] = asyncio.ensure_future(self._send(sid, entry, dev, files, texts))
         return sid
 
     def _ble_twin(self, dev):
@@ -816,13 +820,14 @@ class QuickShareService:
                     pass
         return None
 
-    async def _send(self, sid, entry, dev, files):
+    async def _send(self, sid, entry, dev, files, texts=()):
         conn = None
         name = dev["name"]
         timeline = Timeline()
         try:
             self.emit({"ev": "progress", "session": sid, "dir": "out", "done": 0,
-                       "total": sum(os.path.getsize(p) for p in files), "name": name, "waiting": True})
+                       "total": sum(os.path.getsize(p) for p in files) + sum(len(t["text"].encode()) for t in texts),
+                       "name": name, "waiting": True})
             transport = await self._connect(dev)
             conn = Connection(transport, is_client=True, endpoint_id=self.endpoint_id,
                               endpoint_info=self._endpoint_info(), device_name=self.name)
@@ -860,7 +865,7 @@ class QuickShareService:
                 if pace.due(done, total):
                     self.emit({"ev": "progress", "session": sid, "dir": "out", "done": done, "total": total, "name": name})
 
-            send = Send(conn, files, progress)
+            send = Send(conn, files, progress, texts=texts)
             send.timeline = timeline
             if wifi.CR.WIFI_DIRECT in (conn.mediums or []) and conn.medium == "wifi_lan":
                 async def direct_first():

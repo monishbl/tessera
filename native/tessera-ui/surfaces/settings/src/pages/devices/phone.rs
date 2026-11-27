@@ -266,6 +266,7 @@ pub fn sharing(cx: &mut Ctx, p: &mut Page) {
     let folder = cx.s("sharing.quickShareFolder");
     let fp = cx.path_setting("sharing.quickShareFolder", true, "");
     let link = cx.on(|cx, _| ask(cx, "receiveLink", Value::Null));
+    let photos = photos_row(cx);
     let ask_note = if b("passwordless") { "" } else { " asks for your password and" };
     let fix_error = s(&sh["fixError"]);
     p.group("Android phones (Quick Share)")
@@ -303,7 +304,8 @@ pub fn sharing(cx: &mut Ctx, p: &mut Page) {
                 "Off: they go over Bluetooth, which is slower; the Wi-Fi isn't touched"
             })
             .switch(hotspot, ht))
-        .row(Row::new("Save files to").path(folder, "~/Downloads", fp).busy(b("pickerBusy")))
+        .row(Row::new("Save files to").path(folder, "~/Downloads/Quick Share", fp).busy(b("pickerBusy")))
+        .row(photos)
         .row(Row::new("iPhone and other phones")
             .detail("Show a QR code their camera opens: they send photos and files from the browser, on the same Wi-Fi. To send to them, use Share on a file → Share with a QR code.")
             .buttons(icon_button("Receive from iPhone", "qr-code", false, false, true), link));
@@ -355,9 +357,35 @@ fn visibility_of(sharing: &Value) -> &'static str {
     }
 }
 
+/// What a photo from a phone opens in by itself (`sharing.quickSharePhotos`,
+/// host-sharing's continuity.rs): nothing (its alert offers them all), the
+/// screenshot editor, Quick Look, or Copy text (Live Text)
+const PHOTOS: &[&str] = &["none", "editor", "quicklook", "livetext"];
+
+fn photos_index(v: &Value) -> i32 {
+    PHOTOS.iter().position(|p| Some(*p) == v.as_str()).unwrap_or(0) as i32
+}
+
+fn photos_row(cx: &mut Ctx) -> Row {
+    let cur = photos_index(&cx.get("sharing.quickSharePhotos"));
+    let pick = cx.pick("sharing.quickSharePhotos", PHOTOS);
+    let labels: Vec<String> = ["Nothing", "Screenshot editor", "Quick Look", "Copy its text"].iter().map(|s| s.to_string()).collect();
+    Row::new("Open photos from phones in")
+        .detail("A photo sent to this computer opens there straight away; its alert also offers Copy, Edit, Quick Look and Copy text")
+        .choice(&labels, cur, pick)
+        .width(220.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photos_from_phones_open_where_chosen() {
+        assert_eq!(photos_index(&json!("quicklook")), 2);
+        assert_eq!(photos_index(&json!("bogus")), 0);
+        assert_eq!(photos_index(&Value::Null), 0);
+    }
 
     #[test]
     fn one_visibility_from_the_tiles_key() {

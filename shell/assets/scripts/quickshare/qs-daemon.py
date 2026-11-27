@@ -4,7 +4,8 @@
 Commands, one JSON object per line on stdin:
   {"cmd": "config", "visible": bool, "name": str, "folder": str, "pause_wifi": bool}
   {"cmd": "discover", "on": bool}
-  {"cmd": "send", "to": device id, "files": [paths]}
+  {"cmd": "send", "to": device id, "files": [paths], "texts": [{"kind": "url"|"text", "text"}]}
+                            (texts: a link the phone opens, or a note; either may be empty)
   {"cmd": "answer", "session": id, "accept": bool}
   {"cmd": "cancel", "session": id}
   {"cmd": "bluetooth_on"}   the user's "Turn on Bluetooth" (nothing else powers it)
@@ -117,7 +118,8 @@ async def main():
                 elif kind == "discover":
                     await service.discover(bool(c.get("on")))
                 elif kind == "send":
-                    await service.send(c.get("to", ""), [str(p) for p in c.get("files", [])])
+                    await service.send(c.get("to", ""), [str(p) for p in c.get("files", [])],
+                                       texts=[t for t in c.get("texts", []) if isinstance(t, dict)])
                 elif kind == "answer":
                     service.answer(c.get("session"), bool(c.get("accept")))
                 elif kind == "cancel":

@@ -24,6 +24,7 @@ use std::any::Any;
 pub mod airplay;
 pub mod appstore;
 pub mod cast;
+pub mod continuity;
 pub mod devices;
 pub mod download_tracker;
 pub mod fastpair;
@@ -372,15 +373,17 @@ impl Sharing {
         }
         let errors: Vec<&str> = [self.local.error.as_str(), self.quick.error.as_str()].into_iter().filter(|e| !e.is_empty()).collect();
         json!({"paths": self.sheet_paths, "note": self.sheet_note, "icon": self.sheet_icon(), "devices": devs, "available": self.local_available(),
+            // (the last-used phone: the sheet's "Send to …", continuity.rs)
+            "phone": self.last_phone(),
             "portsError": self.ports.error, "errors": errors.join(" ")})
     }
     fn request_feed(&self) -> Value {
         let Some(r) = self.request() else { return Value::Null };
         let it = self.progress_of(r);
         let total = r["total"].as_f64().unwrap_or(0.0);
-        // (Quick Share saves to Settings' folder, sharing.quickShareFolder;
-        // LocalSend to Downloads)
-        let folder = if r["via"] == "quickshare" { self.quick_folder() } else { String::new() };
+        // (Quick Share saves to Settings' folder, sharing.quickShareFolder,
+        // else Downloads/Quick Share; LocalSend to Downloads)
+        let folder = if r["via"] == "quickshare" { self.quick_dest() } else { String::new() };
         json!({"id": localsend::js(&r["id"]), "from": localsend::js(&r["from"]), "type": localsend::js(&r["type"]),
             "what": if r["what"].is_null() { "something".to_string() } else { localsend::js(&r["what"]) },
             "files": r["files"].as_array().map(|a| a.iter().map(|f| json!({"name": localsend::js(&f["name"]), "mime": localsend::js(&f["mime"])})).collect::<Vec<_>>()).unwrap_or_default(),
@@ -410,7 +413,15 @@ impl Sharing {
                     h.ask("panels.close", json!([]));
                 } else if let Some(d) = self.devices().into_iter().find(|d| d.key == key) {
                     let paths = self.sheet_paths.clone();
-                    self.send_to(&d, &paths);
+                    // (a shared link or note goes to a phone as itself, a link
+                    // it opens, not as a text file: continuity.rs)
+                    match (d.prefer == "quickshare", d.quickshare.clone(), continuity::outgoing(&paths, &self.sheet_note)) {
+                        (true, Some(id), what @ (continuity::Outgoing::Link(_) | continuity::Outgoing::Text(_))) => {
+                            self.share.targets.insert(devices::base_key(&d.name, &d.key), d.key.clone());
+                            self.quick_send_what(&id, false, &what);
+                        }
+                        _ => self.send_to(&d, &paths),
+                    }
                 }
             }
             "copy" => {
@@ -426,7 +437,10 @@ impl Sharing {
                 }
             }
             "qr" => {
-                if !self.sheet_paths.is_empty() {
+                // (a shared web link: the code is the link itself)
+                if let continuity::Outgoing::Link(u) = continuity::outgoing(&[], &self.sheet_note) {
+                    self.link_url_code(h, &u);
+                } else if !self.sheet_paths.is_empty() {
                     let paths = self.sheet_paths.clone();
                     self.link_send(h, &paths);
                 }
@@ -450,6 +464,11 @@ impl Sharing {
                 }
             }
             "linkClose" => self.link_close(h),
+            // the sheet's "Send to <your phone>"
+            "phone" => {
+                let (paths, note) = (self.sheet_paths.clone(), self.sheet_note.clone());
+                self.send_to_phone(h, &paths, &note);
+            }
             "installQr" => {
                 if !self.upd.running() {
                     self.update_run("qr", &["--install", "qrencode"]);
@@ -478,6 +497,14 @@ impl Sharing {
             "openFolder" => self.open_folder(&s(0)),
             "openDownloads" => self.open_downloads(),
             "openLink" => self.open_link(h, &s(0)),
+            // phone continuity (continuity.rs): [paths, text] to the last-used phone
+            "toPhone" => {
+                let paths: Vec<String> = a.first().and_then(Value::as_array).map(|p| p.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                self.send_to_phone(h, &paths, &s(1));
+            }
+            "toPhoneAsk" => self.to_phone_ask(h),
+            "openBrowser" => self.open_browser(&s(0)),
+            "copyImage" => self.copy_image(&s(0)),
             "copyText" => tessera_core::util::pipe_to(&["wl-copy"], s(0).into_bytes()),
             "portsRetry" => self.ports_retry(h),
             "trustSet" => self.quick_set_trusted(h, a.first().and_then(Value::as_bool) == Some(true)),
@@ -703,6 +730,7 @@ impl Sharing {
                 }
             }
             "qs_retry" => self.quick_retry(h),
+            "qs_phone" => self.quick_phone_gave_up(h),
             "link_gather" => self.link_gathered(h),
             "upd_poll" => self.update_poll(h),
             "store_idle" => self.store_idle(),
@@ -891,6 +919,13 @@ impl Service for Sharing {
             // and tests: level <off|10min|everyone>, devices, request,
             // accept / decline (the request on show), send <device name or key>
             // (what the open send window holds)
+            // `sharing toPhone <a web link | a file…>` (tessera-web's menu,
+            // scripts): Quick Share's send to the last-used phone
+            "sharing" if func == "toPhone" => {
+                let (paths, note) = continuity::ipc_args(args);
+                self.send_to_phone(h, &paths, &note);
+                Some(if paths.is_empty() && note.is_empty() { "nothing to send: a web link or files".into() } else { "sending to your phone".into() })
+            }
             "sharing" => Some(self.sharing_ipc(func, args)),
             _ => None,
         };
