@@ -981,7 +981,9 @@ impl Menubar {
         let playing = players.chosen().is_some_and(|p| self.shown_playing(p));
         // dictation (dictation.rs): its card follows the host's stage, opens
         // by itself as it starts (and again to write), shrinks after 3 s of speech
-        let dc = shell.get("dictation").clone();
+        // (a voice command uses the same card: host/desktop voice.rs's state)
+        let vc = shell.get("voice");
+        let dc = if vc["stage"].as_str().is_some_and(|s| !s.is_empty()) { vc.clone() } else { shell.get("dictation").clone() };
         let dict_stage = dc["stage"].as_str().unwrap_or("").to_string();
         self.dict.follow(&dict_stage, dc["session"].as_i64().unwrap_or(0));
         if dict_stage != "listening" && !self.dict_wave.is_empty() {
@@ -2194,7 +2196,9 @@ impl Menubar {
         let elapsed = if started > 0.0 { ((now_ms - started) / 1000.0).max(0.0) } else { 0.0 };
         // (no words while you speak: only the typed ones, once it's done,
         // revealed one after another, the top line first)
-        let said = if stage == "done" { s("typed") } else { String::new() };
+        // (a voice command: the words as recognised, as soon as they are)
+        let voice = dc["voice"].as_bool() == Some(true);
+        let said = if stage == "done" || voice { s("typed") } else { String::new() };
         if said.is_empty() {
             self.dict_words.clear();
         } else {
@@ -2223,6 +2227,22 @@ impl Menubar {
         }
         let secs = self.dict_secs;
         let time = format!("{}:{:02}", secs / 60, secs % 60);
+        if voice {
+            // the big line: the time while it listens, then what it'll do
+            // ("I'll open Firefox", "Close Firefox?"); under it, what's happening
+            let title = s("title");
+            let big = if title.is_empty() { time } else { title };
+            let status = s("status");
+            return ui::DictView {
+                stage: stage.as_str().into(),
+                elapsed_shape: zeros(&big).into(),
+                elapsed: big.into(),
+                status: if status.is_empty() { dictation::status(&stage, left.as_deref()) } else { status }.into(),
+                warn: left.is_some(),
+                said: said.into(),
+                hint: s("hint").into(),
+            };
+        }
         ui::DictView {
             stage: stage.as_str().into(),
             elapsed_shape: zeros(&time).into(),

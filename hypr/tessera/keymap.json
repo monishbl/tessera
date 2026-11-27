@@ -304,6 +304,16 @@
   }
  },
  {
+  "id": "voice",
+  "keys": "$MOD + J",
+  "group": "Shell",
+  "label": "Voice commands (hold while you speak, or tap to start and stop)",
+  "action": {
+   "shell": "voice",
+   "release": "voiceRelease"
+  }
+ },
+ {
   "id": "captions",
   "keys": "$MOD + CTRL + L",
   "group": "Shell",

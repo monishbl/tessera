@@ -251,7 +251,9 @@ impl DictationSvc {
     pub fn start(&mut self, h: &mut Host) {
         // (not while the screen is locked: nothing to type into, and the
         // microphone would listen in an empty room)
-        if !matches!(self.stage, Stage::Idle | Stage::Done) || self.rec_pid.is_some() || self.tr_pid.is_some() || h.state("locked").as_bool().unwrap_or(false) {
+        // (nor while a voice command has the microphone: voice.rs)
+        let voice_busy = !h.state("voice")["stage"].as_str().unwrap_or("").is_empty();
+        if !matches!(self.stage, Stage::Idle | Stage::Done) || self.rec_pid.is_some() || self.tr_pid.is_some() || h.state("locked").as_bool().unwrap_or(false) || voice_busy {
             return;
         }
         // (the island's language pick is in the settings file by now)
@@ -277,16 +279,7 @@ impl DictationSvc {
         }
         self.error.clear();
         self.wav = format!("{}/tessera/dictation-{}.wav", util::runtime(), tessera_core::util::now_ms());
-        // (PipeWire's recorder, else PulseAudio's, else ALSA's: each stops
-        // cleanly on SIGINT; setpriv: the microphone is let go if the shell dies)
-        let script = "umask 077; mkdir -p \"$(dirname \"$1\")\" || exit 1; \
-            if command -v pw-record >/dev/null; then exec pw-record --rate 16000 --channels 1 --format s16 \"$1\"; \
-            elif command -v parecord >/dev/null; then exec parecord --rate=16000 --channels=1 --format=s16le --file-format=wav \"$1\"; \
-            else exec arecord -q -f S16_LE -r 16000 -c 1 -t wav \"$1\"; fi";
-        let mut command = Command::new("setpriv");
-        command.args(["--pdeathsig", "INT", "--", "sh", "-c", script, "sh", &self.wav]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        util::default_signals(&mut command); // (so the mic hears the stop)
-        let child = command.spawn();
+        let child = record(&self.wav);
         let Ok(mut child) = child else {
             return self.fail(h, "The microphone couldn't be recorded. Check the input in Settings → Sound, then try again.");
         };
@@ -493,9 +486,24 @@ impl Default for DictationSvc {
     }
 }
 
+/// Record the microphone into `wav` (16 kHz mono, 16-bit) until SIGINT:
+/// PipeWire's recorder, else PulseAudio's, else ALSA's: each stops cleanly
+/// on SIGINT; setpriv: the microphone is let go if the shell dies. (Voice
+/// commands record the same way: voice.rs)
+pub fn record(wav: &str) -> std::io::Result<std::process::Child> {
+    let script = "umask 077; mkdir -p \"$(dirname \"$1\")\" || exit 1; \
+        if command -v pw-record >/dev/null; then exec pw-record --rate 16000 --channels 1 --format s16 \"$1\"; \
+        elif command -v parecord >/dev/null; then exec parecord --rate=16000 --channels=1 --format=s16le --file-format=wav \"$1\"; \
+        else exec arecord -q -f S16_LE -r 16000 -c 1 -t wav \"$1\"; fi";
+    let mut command = Command::new("setpriv");
+    command.args(["--pdeathsig", "INT", "--", "sh", "-c", script, "sh", wav]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    util::default_signals(&mut command); // (so the mic hears the stop)
+    command.spawn()
+}
+
 /// Is the default microphone muted? (Audio.micMuted): core's sound reading
 /// (any PulseAudio-speaking server), wpctl only before it has one
-fn mic_muted(h: &Host) -> bool {
+pub fn mic_muted(h: &Host) -> bool {
     if let Some(s) = h.st.shell.get::<tessera_core::services::audio::Sound>().filter(|s| s.up) {
         return s.mic_muted();
     }

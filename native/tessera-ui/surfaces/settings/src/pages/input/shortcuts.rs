@@ -325,6 +325,7 @@ pub fn shortcuts(cx: &mut Ctx, p: &mut Page) {
     p.end_more();
 
     p.part(cx, "Dictation", super::dictation::dictation);
+    p.part(cx, "Voice commands", super::voice::voice);
     place_all(p);
 }
 

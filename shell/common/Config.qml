@@ -619,6 +619,13 @@ Singleton {
                 property string language: "" // a code ("en"), "auto", or "" for the system's language
                 property bool sounds: true // a tick as it starts and stops listening
             }
+            property JsonObject voice: JsonObject {
+                // Voice commands (the Rust shell only: host/desktop voice.rs; Super+J)
+                property bool wakeWord: false // listen for "Hey Tessera" (on this computer)
+                property bool ai: true // what the built-in commands don't know goes to an AI (local first)
+                property bool dontAskCloud: false // don't ask before sending the words to a cloud model
+                property string localModel: "" // the Ollama model ("" the first one pulled)
+            }
             property JsonObject captions: JsonObject {
                 // Live captions (Settings → Accessibility, services/Captions):
                 // subtitles for the sound this computer plays

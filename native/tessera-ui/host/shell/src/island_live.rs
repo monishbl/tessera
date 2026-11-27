@@ -51,6 +51,32 @@ fn since(start_ms: i64, now: i64) -> String {
     fmt(if start_ms > 0 { (now - start_ms) / 1000 } else { 0 })
 }
 
+/// A voice command (host/desktop voice.rs's state `voice`) as dictation's
+/// live activity: the menu bar draws the card (the wave, the words heard,
+/// the title); these are the pill's words and the buttons, by phase:
+/// listening (Cancel, Stop), hearing or thinking (Cancel), ask (Not now,
+/// Send), pending (Undo, Do it now), confirm (Cancel, Yes), said (none)
+pub fn voice_live(vc: &Value, phase: &str, now: i64) -> Value {
+    let v = |c: &str| call(&format!("voice.{c}"), json!([]));
+    let controls = match phase {
+        "listening" => vec![ctl("cancel", "x", false, true, false, "Cancel", v("cancel")), ctl("stop", "check", true, true, false, "Stop listening", v("stop"))],
+        "hearing" | "thinking" => vec![ctl("cancel", "x", false, true, false, "Cancel", v("cancel"))],
+        "ask" => vec![ctl("cancel", "x", false, true, false, "Not now", call("voice.cloud", json!([false]))), ctl("stop", "paper-plane-tilt", true, true, false, "Send", call("voice.cloud", json!([true])))],
+        "pending" => vec![ctl("cancel", "arrow-counter-clockwise", false, true, false, "Undo", v("undo")), ctl("stop", "check", true, true, false, "Do it now", v("now"))],
+        "confirm" => vec![ctl("cancel", "x", false, true, false, "Cancel", call("voice.confirm", json!([false]))), ctl("stop", "check", true, true, false, "Yes", call("voice.confirm", json!([true])))],
+        _ => vec![],
+    };
+    let title = str_of(vc, "title");
+    json!({
+        "icon": vc["icon"].as_str().filter(|s| !s.is_empty()).unwrap_or("microphone"), "color": "",
+        "title": if !title.is_empty() { title } else if phase == "listening" { "Listening".to_string() } else { "Thinking…".to_string() },
+        "time": if phase == "listening" { since(vc["startedAt"].as_f64().unwrap_or(0.0) as i64, now) } else { String::new() },
+        "detail": if str_of(vc, "typed").is_empty() { str_of(vc, "hint") } else { str_of(vc, "typed") },
+        "progress": -1.0,
+        "controls": controls,
+    })
+}
+
 /// Every other kind, in Island.activities' order (None: not happening)
 pub fn derive(h: &Host, now: i64) -> Vec<(&'static str, Option<Value>)> {
     let dark = h.st.shell.look.dark;
@@ -103,12 +129,21 @@ pub fn derive(h: &Host, now: i64) -> Vec<(&'static str, Option<Value>)> {
         }),
     ));
 
-    // ── Dictation (Dictation.active: listening or writing)
+    // ── Dictation (Dictation.active: listening or writing), and voice
+    // commands in the same live activity (host/desktop voice.rs: the two
+    // never have the microphone at once)
+    let vc = h.state("voice");
+    let voice_phase = str_of(vc, "phase");
     let dc = h.state("dictation");
     let stage = str_of(dc, "stage");
     out.push((
         "dictation",
-        (!stage.is_empty()).then(|| {
+        if !voice_phase.is_empty() {
+            Some(voice_live(vc, &voice_phase, now))
+        } else {
+            None
+        }
+        .or_else(|| (!stage.is_empty()).then(|| {
             // (the menu bar draws its own card from the state: the wave, the
             // words so far, the time limit; this is the pill and the rows)
             let (writing, done) = (stage == "writing", stage == "done");
@@ -136,7 +171,7 @@ pub fn derive(h: &Host, now: i64) -> Vec<(&'static str, Option<Value>)> {
                 "progress": -1.0,
                 "controls": controls,
             })
-        }),
+        })),
     ));
 
     // ── Live captions shown in the island (captions.placement "island")

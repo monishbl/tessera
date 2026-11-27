@@ -14,6 +14,7 @@ pub mod importexport;
 pub mod keymap;
 pub mod mouse;
 pub mod shortcuts;
+pub mod voice;
 
 use super::super::model::{Block, Ctx, Kind, Page};
 use serde_json::Value;

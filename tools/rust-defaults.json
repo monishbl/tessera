@@ -1,5 +1,6 @@
 {
  "ai.model": "",
+ "ai.ollamaUrl": "http://localhost:11434",
  "appearance.appTheme": "off",
  "appearance.cursor": "bibata",
  "appearance.decorations": "none",
@@ -132,6 +133,10 @@
  "update.channel": "",
  "update.includeAur": false,
  "update.removeDropped": true,
+ "voice.ai": true,
+ "voice.dontAskCloud": false,
+ "voice.localModel": "",
+ "voice.wakeWord": false,
  "wallpaper.livePauseOnBattery": false,
  "wallpaper.path": "",
  "weather.enabled": true,

@@ -332,6 +332,7 @@ const RUST_PAGES: &[(&str, &str, &[(&str, &str)])] = &[
     ("mouse/gestures", include_str!("pages/input/gestures.rs"), &[]),
     ("shortcuts", include_str!("pages/input/shortcuts.rs"), &[]),
     ("shortcuts", include_str!("pages/input/dictation.rs"), &[]),
+    ("shortcuts", include_str!("pages/input/voice.rs"), &[]),
     ("shortcuts", include_str!("pages/input/importexport.rs"), &[]),
     // accounts
     ("accounts", include_str!("pages/accounts/accounts.rs"), &[]),
