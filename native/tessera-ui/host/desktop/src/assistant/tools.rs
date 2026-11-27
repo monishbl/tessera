@@ -89,6 +89,25 @@ pub enum Decision {
     Refuse(String),
 }
 
+/// The tools for a session started from an app marked private
+/// (`ai.privateApps`): neither the clipboard nor a web page is read
+pub fn schema_for(clipboard: bool, private: bool) -> Value {
+    let all = schema(clipboard && !private);
+    if !private {
+        return all;
+    }
+    Value::Array(all.as_array().cloned().unwrap_or_default().into_iter().filter(|t| t["function"]["name"] != "web_read").collect())
+}
+
+/// The policy, in a session started from an app marked private: the
+/// clipboard and web pages are never read (else `decide`)
+pub fn decide_for(a: &Action, request: &str, private: bool) -> Decision {
+    if private && matches!(a, Action::ReadClipboard | Action::ReadPage { .. }) {
+        return Decision::Refuse("This was asked from an app marked private: the clipboard and web pages aren't read.".into());
+    }
+    decide(a, request)
+}
+
 /// The policy: `request` is what you asked, in your words
 pub fn decide(a: &Action, request: &str) -> Decision {
     if matches!(a, Action::ReadClipboard) && !clipboard_allowed(request) {
@@ -215,6 +234,16 @@ mod tests {
     #[test]
     fn the_clipboard_only_when_you_say() {
         assert!(matches!(decide(&Action::ReadClipboard, "summarise this"), Decision::Refuse(_)));
+        // (from an app marked private: no clipboard, no page, even when asked)
+        assert!(matches!(decide_for(&Action::ReadClipboard, "use clipboard", true), Decision::Refuse(_)));
+        assert!(matches!(decide_for(&Action::ReadPage { url: "https://example.com".into() }, "read it", true), Decision::Refuse(_)));
+        assert_eq!(decide_for(&Action::Weather, "weather?", true), Decision::Run);
+        assert_eq!(decide_for(&Action::ReadClipboard, "use clipboard", false), Decision::Run);
+        let names = |v: Value| v.as_array().unwrap().iter().map(|x| x["function"]["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let private = names(schema_for(true, true));
+        assert!(!private.iter().any(|n| n == "clipboard_read" || n == "web_read"));
+        assert!(private.iter().any(|n| n == "weather_get" || n.starts_with("timer")));
+        assert_eq!(names(schema_for(true, false)), names(schema(true)));
         assert_eq!(decide(&Action::ReadClipboard, "Summarise it, use clipboard"), Decision::Run);
         assert_eq!(decide(&Action::ReadClipboard, "translate it using the clipboard"), Decision::Run);
         assert!(!clipboard_allowed("what's on my clipboard"));

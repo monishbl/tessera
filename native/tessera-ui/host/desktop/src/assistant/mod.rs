@@ -213,6 +213,11 @@ pub struct Assistant {
     backend: &'static str,
     model_name: String,
     clipboard_ok: bool,
+    /// the app in front when last asked (not Tessera's own windows)
+    front: String,
+    /// this session began in, or went through, an app marked private
+    /// (`ai.privateApps`): nothing goes to the cloud, the clipboard and pages aren't read
+    private: bool,
     /// a typed command voice's rules know (voice_intent::parse): run at once, its own words the answer, no model
     direct: bool,
     // setting it up
@@ -252,6 +257,7 @@ impl Assistant {
                 "backend": self.backend,
                 "model": self.model_name,
                 "followUps": self.exchanges.len(),
+                "private": self.private,
                 "setup": {
                     "hasOllama": self.info.has_binary, "running": self.info.running, "models": self.info.models,
                     "installing": self.installing, "pulling": self.pulling.clone().unwrap_or_default(),
@@ -283,6 +289,15 @@ impl Assistant {
         self.waiting.clear();
         self.backend = "";
         self.model_name.clear();
+        self.private = false;
+    }
+
+    /// The window in front, noted (Tessera's own, as the island, don't count)
+    fn note_front(&mut self, h: &Host) {
+        let Some(c) = h.st.shell.get::<tessera_core::services::clients::Windows>().and_then(|w| w.active_client().map(|c| c.class.clone())) else { return };
+        if !c.is_empty() && !tessera_core::wm::own_window(&c.to_lowercase()) {
+            self.front = c;
+        }
     }
 
     fn open(&mut self, h: &mut Host, source: &str) {
@@ -331,7 +346,9 @@ impl Assistant {
         self.direct = false;
         self.queue.clear();
         self.current = None;
-        self.clipboard_ok = tools::clipboard_allowed(&text);
+        // (marked private: for the rest of this session)
+        self.private |= tessera_core::services::ai::translate::private_app(h.cfg(), &self.front);
+        self.clipboard_ok = !self.private && tools::clipboard_allowed(&text);
         self.budget = turn::Budget::new(tools::max_steps(h.cfg()));
         self.gen += 1;
         self.cloud_cancel.store(0, Ordering::SeqCst);
@@ -357,7 +374,7 @@ impl Assistant {
                 if let Ok(a) = exec::resolve(h, &a) {
                     self.direct = true;
                     let name = tools::tool_name(crate::screen::voice_intent::to_json(&a)["action"].as_str().unwrap_or(""));
-                    return match tools::decide(&a, &self.request) {
+                    return match tools::decide_for(&a, &self.request, self.private) {
                         Decision::Run => self.exec(h, a, name),
                         Decision::Ask(q, yes) => {
                             self.steps.push(Step { icon: tools::icon(&a), text: tools::chip(&a), state: "ask" });
@@ -383,7 +400,7 @@ impl Assistant {
         let base = ollama::base(h.cfg());
         let pref = h.cfg()["assistant"]["model"].as_str().unwrap_or("").to_string();
         let msgs = self.messages.clone();
-        let tools = if with_tools { tools::schema(self.clipboard_ok) } else { json!([]) };
+        let tools = if with_tools { tools::schema_for(self.clipboard_ok, self.private) } else { json!([]) };
         let gen = self.gen;
         let send = h.sender(NAME);
         std::thread::spawn(move || match local_turn(&base, &pref, &msgs, &tools) {
@@ -396,7 +413,12 @@ impl Assistant {
     /// No model here: the sidebar's, after asking; or setting one up
     fn no_local(&mut self, h: &mut Host) {
         let m = crate::ai::selected(h.cfg());
-        if m.configured() {
+        if self.private {
+            // (asked from an app marked private: never to the cloud, not even asked)
+            self.answer = "Nothing was sent: this was asked from an app marked private, and there's no local model here.".into();
+            self.stage = Stage::Answer;
+            self.messages.truncate(self.turn_start);
+        } else if m.configured() {
             if h.cfg()["assistant"]["cloudNoAsk"].as_bool().unwrap_or(false) {
                 self.send_cloud(h);
             } else {
@@ -431,6 +453,9 @@ impl Assistant {
 
     /// The sidebar's model, without tools (Ai.qml's quick answer, with the conversation so far)
     fn send_cloud(&mut self, h: &mut Host) {
+        if self.private {
+            return;
+        }
         let cfg = h.cfg().clone();
         let m = crate::ai::selected(&cfg);
         self.backend = "cloud";
@@ -506,7 +531,7 @@ impl Assistant {
                     continue;
                 }
             };
-            match tools::decide(&action, &self.request) {
+            match tools::decide_for(&action, &self.request, self.private) {
                 Decision::Run => return self.exec(h, action, c.name),
                 Decision::Ask(q, yes) => {
                     self.steps.push(Step { icon: tools::icon(&action), text: tools::chip(&action), state: "ask" });
@@ -634,6 +659,11 @@ impl Assistant {
 
     fn sidebar(&mut self, h: &mut Host) {
         let Some((q, a)) = self.exchanges.last().cloned() else { return };
+        if self.private {
+            // (the sidebar's model may be a cloud one: nothing of a private app's session goes there)
+            self.error = "Asked from an app marked private: it stays here.".into();
+            return self.publish(h);
+        }
         // (the earlier turns go with it, so the sidebar's model has them)
         let earlier: Vec<String> = self.exchanges[..self.exchanges.len() - 1].iter().map(|(q, a)| format!("Me: {q}\nAssistant: {a}")).collect();
         let question = if earlier.is_empty() { q } else { format!("{}\n\nMe: {q}", earlier.join("\n\n")) };
@@ -743,6 +773,7 @@ impl Assistant {
     fn act(&mut self, h: &mut Host, f: &str, a: &[String]) {
         let arg = |i: usize| a.get(i).cloned().unwrap_or_default();
         let yes = |i: usize| a.get(i).is_some_and(|s| s == "true" || s == "yes" || s == "1");
+        self.note_front(h);
         match f {
             "toggle" => self.toggle(h, &arg(0)),
             "open" => self.open(h, a.first().map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("keys")),
@@ -831,6 +862,7 @@ impl Service for Assistant {
         h.st.shell.want("audio");
         h.st.shell.want("brightness");
         h.st.shell.want("calendar");
+        h.st.shell.want("clients");
         self.publish(h);
     }
     fn call(&mut self, h: &mut Host, call: &str, args: &Value) {
