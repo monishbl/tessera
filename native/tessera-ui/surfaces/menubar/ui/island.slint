@@ -530,200 +530,6 @@ export struct LevelRow {
     sub-icon: string,
 }
 
-// The music card's Apps row (per-app volume): a header that opens it; each
-// app playing with its icon (a click mutes it), its name, its level and its
-// output button; under the app picked, the outputs to move it to (a tick
-// on the one it plays to)
-component MixRows inherits VerticalLayout {
-    in property <[LevelRow]> rows;
-    in property <color> ink;
-    in property <color> ink2;
-    callback pick(string);
-    callback set(string, float);
-    callback mute(string);
-    for l in rows: Rectangle {
-        height: l.kind == "mixhead" ? 30px : l.kind == "mixapp" ? 34px : l.kind == "mixout" ? 30px : 20px;
-        property <bool> pickable: l.kind == "mixhead" || l.kind == "mixout";
-        border-radius: 10px;
-        background: Theme.material && l.kind == "mixout" && l.on ? Theme.m3-tertiary-container : pickable && rt.pressed ? ink.with-alpha(Theme.material ? 0.1 : 0.14) : pickable && rt.has-hover ? ink.with-alpha(0.08) : transparent;
-        animate background { duration: Theme.hover; }
-        accessible-role: pickable ? AccessibleRole.button : AccessibleRole.none;
-        accessible-label: l.kind == "mixhead" ? (l.on ? "Hide apps" : "Apps, " + l.sub) : l.kind == "mixout" ? "Play on " + l.title : l.title;
-        accessible-action-default => { if pickable { root.pick(l.id); } }
-        rt := TouchArea {
-            enabled: pickable;
-            mouse-cursor: pointer;
-            clicked => { root.pick(l.id); }
-        }
-        // the header: "Apps · 2 playing", a caret
-        if l.kind == "mixhead": HorizontalLayout {
-            padding-left: 8px;
-            padding-right: 8px;
-            spacing: 8px;
-            SymIcon {
-                width: 16px;
-                text: l.icon;
-                font-size: 14px;
-                color: ink2;
-            }
-            Text {
-                text: "Apps";
-                color: ink;
-                font-size: Theme.small;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            Text {
-                horizontal-stretch: 1;
-                text: l.sub;
-                color: ink2;
-                font-size: Theme.small;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            SymIcon {
-                width: 16px;
-                text: l.on ? "\u{e13c}" : "\u{e136}"; // caret-up | caret-down
-                font-size: 13px;
-                color: ink2;
-            }
-        }
-        if l.kind == "mixmore": Text {
-            x: 8px;
-            text: l.title;
-            color: ink2;
-            font-size: Theme.caption;
-            vertical-alignment: center;
-        }
-        // an output to move the app to
-        if l.kind == "mixout": SymIcon {
-            x: 34px;
-            width: 20px;
-            text: l.icon;
-            fill: true;
-            font-size: 14px;
-            color: Theme.material && l.on ? Theme.m3-on-tertiary-container : ink;
-        }
-        if l.kind == "mixout": Text {
-            x: 60px;
-            width: parent.width - 60px - 30px;
-            text: l.title;
-            color: Theme.material && l.on ? Theme.m3-on-tertiary-container : ink;
-            font-size: 13px;
-            font-weight: l.on ? 600 : 400;
-            overflow: elide;
-            vertical-alignment: center;
-        }
-        if l.kind == "mixout" && l.on: SymIcon {
-            x: parent.width - 26px;
-            width: 20px;
-            text: "\u{e182}"; // check
-            bold: true;
-            font-size: 14px;
-            color: Theme.material ? Theme.m3-on-tertiary-container : ink;
-        }
-        // an app: its icon mutes it
-        if l.kind == "mixapp": Rectangle {
-            x: 4px;
-            y: (parent.height - self.height) / 2;
-            width: 28px;
-            height: 28px;
-            border-radius: 14px;
-            background: mt.pressed ? ink.with-alpha(0.14) : mt.has-hover ? ink.with-alpha(0.08) : transparent;
-            animate background { duration: Theme.hover; }
-            accessible-role: button;
-            accessible-label: (l.muted ? "Unmute " : "Mute ") + l.title;
-            accessible-action-default => { root.mute(l.id); }
-            if l.has-pic: Image {
-                x: 3px;
-                y: 3px;
-                width: 22px;
-                height: 22px;
-                source: l.pic;
-                image-fit: contain;
-                opacity: l.muted ? 0.35 : 1;
-            }
-            if !l.has-pic: SymIcon {
-                text: l.icon;
-                fill: true;
-                font-size: 16px;
-                color: ink;
-                opacity: l.muted ? 0.35 : 1;
-            }
-            if l.muted: SymIcon {
-                x: parent.width - 11px;
-                y: parent.height - 11px;
-                width: 12px;
-                height: 12px;
-                text: "\u{e45c}"; // speaker-x
-                fill: true;
-                font-size: 10px;
-                color: ink;
-            }
-            mt := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.mute(l.id); }
-            }
-        }
-        if l.kind == "mixapp": Text {
-            x: 38px;
-            width: min(self.preferred-width, parent.width * 0.28);
-            height: parent.height;
-            text: l.title;
-            color: ink;
-            font-size: 13px;
-            overflow: elide;
-            vertical-alignment: center;
-        }
-        // its level: drag, click or scroll (Glass: a 6 px track; Material: a slider's)
-        if l.kind == "mixapp": Rectangle {
-            x: 38px + parent.width * 0.28 + 10px;
-            width: parent.width - self.x - (l.sub-icon != "" ? 44px : 8px);
-            y: (parent.height - self.height) / 2;
-            height: Theme.material ? 12px : 6px;
-            border-radius: self.height / 2;
-            background: Theme.material ? Theme.m3-secondary-container : ink.with-alpha(0.16);
-            accessible-role: slider;
-            accessible-label: l.title + " volume";
-            accessible-value: round(l.value * 100) + "%";
-            Rectangle {
-                x: 0;
-                width: parent.width * max(0, min(1, l.value));
-                border-radius: parent.border-radius;
-                background: Theme.material ? Theme.m3-primary : ink;
-            }
-            TouchArea {
-                y: -8px;
-                height: parent.height + 16px;
-                mouse-cursor: pointer;
-                pointer-event(e) => {
-                    if e.kind == PointerEventKind.down { root.set(l.id, max(0, min(1, self.mouse-x / self.width))); }
-                }
-                moved => { if self.pressed { root.set(l.id, max(0, min(1, self.mouse-x / self.width))); } }
-                scroll-event(e) => {
-                    if e.delta-y == 0 { return reject; } // (sideways: not a level change; audit #31)
-                    root.set(l.id, max(0, min(1, l.value + max(-0.05, min(0.05, e.delta-y / 15px * 0.05)))));
-                    accept
-                }
-            }
-        }
-        // where it plays: a click lists the outputs under it
-        if l.kind == "mixapp" && l.sub-icon != "": IconButton {
-            x: parent.width - 36px;
-            y: (parent.height - self.height) / 2;
-            width: 32px;
-            height: 28px;
-            icon: l.sub-icon;
-            fill: l.on;
-            size: 15px;
-            ink: root.ink;
-            background: ink.with-alpha(l.on ? 0.16 : self.hovered ? 0.12 : 0);
-            label: "Output for " + l.title + (l.sub != "" ? ": " + l.sub : "");
-            clicked => { root.pick("mixout:" + l.id); }
-        }
-    }
-}
-
 // A line of the Recent list (IslandRecent)
 export struct RecentRow {
     hid: int,
@@ -971,6 +777,204 @@ global GlyphMath {
     pure public function arc(f: float) -> string {
         if f >= 0.999 { return "M 22 2 A 20 20 0 1 1 21.99 2"; }
         return "M 22 2 A 20 20 0 " + (f > 0.5 ? 1 : 0) + " 1 " + (22 + 20 * Math.sin(f * 360deg)) + " " + (22 - 20 * Math.cos(f * 360deg));
+    }
+}
+
+// The music card's Apps row (per-app volume): a header that opens it; each
+// app playing with its icon (a click mutes it), its name, its level and its
+// output button; under the app picked, the outputs to move it to (a tick
+// on the one it plays to)
+component MixRows inherits VerticalLayout {
+    in property <[LevelRow]> rows;
+    in property <color> ink;
+    in property <color> ink2;
+    callback pick(string);
+    callback set(string, float);
+    callback mute(string);
+    for l in rows: Rectangle {
+        height: l.kind == "mixhead" ? 30px : l.kind == "mixapp" ? 34px : l.kind == "mixout" ? 30px : 20px;
+        property <bool> pickable: l.kind == "mixhead" || l.kind == "mixout";
+        border-radius: 10px;
+        background: Theme.material && l.kind == "mixout" && l.on ? Theme.m3-tertiary-container : pickable && rt.pressed ? ink.with-alpha(Theme.material ? 0.1 : 0.14) : pickable && rt.has-hover ? ink.with-alpha(0.08) : transparent;
+        animate background { duration: Theme.hover; }
+        accessible-role: pickable ? AccessibleRole.button : AccessibleRole.none;
+        accessible-label: l.kind == "mixhead" ? (l.on ? "Hide apps" : "Apps, " + l.sub) : l.kind == "mixout" ? "Play on " + l.title : l.title;
+        accessible-action-default => { if pickable { root.pick(l.id); } }
+        rt := TouchArea {
+            enabled: pickable;
+            mouse-cursor: pointer;
+            clicked => { root.pick(l.id); }
+        }
+        // the header: "Apps · 2 playing", a caret
+        if l.kind == "mixhead": HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
+            SymIcon {
+                width: 16px;
+                text: l.icon;
+                font-size: 14px;
+                color: ink2;
+            }
+            Text {
+                text: "Apps";
+                color: ink;
+                font-size: Theme.small;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: l.sub;
+                color: ink2;
+                font-size: Theme.small;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            SymIcon {
+                width: 16px;
+                text: l.on ? "\u{e13c}" : "\u{e136}"; // caret-up | caret-down
+                font-size: 13px;
+                color: ink2;
+            }
+        }
+        if l.kind == "mixmore": Text {
+            x: 8px;
+            height: parent.height;
+            text: l.title;
+            color: ink2;
+            font-size: Theme.caption;
+            vertical-alignment: center;
+        }
+        // an output to move the app to
+        if l.kind == "mixout": SymIcon {
+            x: 34px;
+            width: 20px;
+            text: l.icon;
+            fill: true;
+            font-size: 14px;
+            color: Theme.material && l.on ? Theme.m3-on-tertiary-container : ink;
+        }
+        if l.kind == "mixout": Text {
+            x: 60px;
+            width: parent.width - 60px - 30px;
+            height: parent.height;
+            text: l.title;
+            color: Theme.material && l.on ? Theme.m3-on-tertiary-container : ink;
+            font-size: 13px;
+            font-weight: l.on ? 600 : 400;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if l.kind == "mixout" && l.on: SymIcon {
+            x: parent.width - 26px;
+            width: 20px;
+            text: "\u{e182}"; // check
+            bold: true;
+            font-size: 14px;
+            color: Theme.material ? Theme.m3-on-tertiary-container : ink;
+        }
+        // an app: its icon mutes it
+        if l.kind == "mixapp": Rectangle {
+            x: 4px;
+            y: (parent.height - self.height) / 2;
+            width: 28px;
+            height: 28px;
+            border-radius: 14px;
+            background: mt.pressed ? ink.with-alpha(0.14) : mt.has-hover ? ink.with-alpha(0.08) : transparent;
+            animate background { duration: Theme.hover; }
+            accessible-role: button;
+            accessible-label: (l.muted ? "Unmute " : "Mute ") + l.title;
+            accessible-action-default => { root.mute(l.id); }
+            if l.has-pic: Image {
+                x: 3px;
+                y: 3px;
+                width: 22px;
+                height: 22px;
+                source: l.pic;
+                image-fit: contain;
+                opacity: l.muted ? 0.35 : 1;
+            }
+            if !l.has-pic: SymIcon {
+                text: l.icon;
+                fill: true;
+                font-size: 16px;
+                color: ink;
+                opacity: l.muted ? 0.35 : 1;
+            }
+            if l.muted: SymIcon {
+                x: parent.width - 11px;
+                y: parent.height - 11px;
+                width: 12px;
+                height: 12px;
+                text: "\u{e45c}"; // speaker-x
+                fill: true;
+                font-size: 10px;
+                color: ink;
+            }
+            mt := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.mute(l.id); }
+            }
+        }
+        if l.kind == "mixapp": Text {
+            x: 38px;
+            width: min(self.preferred-width, parent.width * 0.28);
+            height: parent.height;
+            text: l.title;
+            color: ink;
+            font-size: 13px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        // its level: drag, click or scroll (Glass: a 6 px track; Material: a slider's)
+        if l.kind == "mixapp": Rectangle {
+            x: 38px + parent.width * 0.28 + 10px;
+            width: parent.width - self.x - (l.sub-icon != "" ? 44px : 8px);
+            y: (parent.height - self.height) / 2;
+            height: Theme.material ? 12px : 6px;
+            border-radius: self.height / 2;
+            background: Theme.material ? Theme.m3-secondary-container : ink.with-alpha(0.16);
+            accessible-role: slider;
+            accessible-label: l.title + " volume";
+            accessible-value: round(l.value * 100) + "%";
+            Rectangle {
+                x: 0;
+                width: parent.width * max(0, min(1, l.value));
+                border-radius: parent.border-radius;
+                background: Theme.material ? Theme.m3-primary : ink;
+            }
+            TouchArea {
+                y: -8px;
+                height: parent.height + 16px;
+                mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down { root.set(l.id, max(0, min(1, self.mouse-x / self.width))); }
+                }
+                moved => { if self.pressed { root.set(l.id, max(0, min(1, self.mouse-x / self.width))); } }
+                scroll-event(e) => {
+                    if e.delta-y == 0 { return reject; } // (sideways: not a level change; audit #31)
+                    root.set(l.id, max(0, min(1, l.value + max(-0.05, min(0.05, e.delta-y / 15px * 0.05)))));
+                    accept
+                }
+            }
+        }
+        // where it plays: a click lists the outputs under it
+        if l.kind == "mixapp" && l.sub-icon != "": IconButton {
+            x: parent.width - 36px;
+            y: (parent.height - self.height) / 2;
+            width: 32px;
+            height: 28px;
+            icon: l.sub-icon;
+            fill: l.on;
+            size: 15px;
+            ink: root.ink;
+            background: ink.with-alpha(l.on ? 0.16 : self.hovered ? 0.12 : 0);
+            label: "Output for " + l.title + (l.sub != "" ? ": " + l.sub : "");
+            clicked => { root.pick("mixout:" + l.id); }
+        }
     }
 }
 
