@@ -126,6 +126,16 @@ pub fn notifications(cx: &mut Ctx, p: &mut Page) {
             .value(if island { "On" } else { "Off" })
             .id(link),
     );
+    // the notification digest (pages/notify/digest.rs)
+    let digest_on = cx.b("digest.enabled");
+    let dlink = cx.link("notifications/digest", "");
+    p.group("").row(
+        Row::link("Digest", "notifications/digest")
+            .icon("sparkle")
+            .detail("Quiet messages and mail summed up in a few lines by AI")
+            .value(if digest_on { "On" } else { "Off" })
+            .id(dlink),
+    );
 
     // Sound effects: one choice, off or the style they play in (Material
     // also offers its own sounds: materialSounds wins over the pack)

@@ -8,6 +8,7 @@
 //! (`cx.ask("notify", …)`: play a sound, Do Not Disturb, Focus modes, clear
 //! notifications, install hyprbars).
 
+pub mod digest;
 pub mod focus;
 pub mod notifications;
 pub mod windowrules;
@@ -22,6 +23,7 @@ pub fn build(page: &str, cx: &mut Ctx, p: &mut Page) -> bool {
         "notifications" => notifications::notifications(cx, p),
         "notifications/island" => notifications::island(cx, p),
         "notifications/startup" => notifications::startup(cx, p),
+        "notifications/digest" => digest::digest(cx, p),
         "focus" => focus::focus(cx, p),
         "windowrules" => windowrules::windowrules(cx, p),
         _ => return false,

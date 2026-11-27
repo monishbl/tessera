@@ -38,6 +38,8 @@
 //!       {"to":"notifications","do":"banner","id":N}    the island couldn't take it
 //!       {"to":"notifications","do":"widgets"|"calendar"|"calendarError",…}  Notification
 //!                    Center's widgets (panel.rs)
+//!       {"to":"notifications","do":"digest"|"digestOpen",…}  the notification digest
+//!                    (panel.rs; host-desktop today/digest.rs)
 //!       {"to":"notifications","do":"shell","covered":bool,"osd":bool}
 //!                    Notification Center or Control Center is open on the
 //!                    banners' screen (they hide), the OSD shows (they move down)
@@ -1089,6 +1091,8 @@ impl Notifications {
             // Notification Center's widgets and calendar (panel.rs)
             "widgets" => self.nc_shell(st, c),
             "calendar" | "calendarError" => self.nc_shell(st, c),
+            // the digest (host-desktop today/digest.rs): its card, a line's group
+            "digest" | "digestOpen" => self.nc_shell(st, c),
             "shell" => {
                 self.covered = c["covered"].as_bool().unwrap_or(false);
                 self.osd = c["osd"].as_bool().unwrap_or(false);
