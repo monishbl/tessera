@@ -136,6 +136,7 @@ b("prev-key", "XF86AudioPrev", "Media", "Previous track (key)", {"exec": "player
 b("close", "$MOD + Q", "Window", "Close", dsp("hl.dsp.window.close()"))
 b("close-altf4", "ALT + F4", "Window", "Close (alternative)", dsp("hl.dsp.window.close()"))
 b("kill", "$MOD + SHIFT + ALT + Q", "Window", "Force quit", {"exec": "hyprctl kill"})
+b("reopen-closed", "CTRL + $MOD + SHIFT + T", "Window", "Reopen the window closed last", shell("reopenClosed"))
 b("fullscreen", "$MOD + F", "Window", "Full screen", dsp('hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })'))
 b("maximize", "$MOD + D", "Window", "Maximise (zoom)", dsp('hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })'))
 b("fullscreen-spoof", "$MOD + ALT + F", "Window", "Full screen inside its tile", dsp('hl.dsp.window.fullscreen_state({ internal = 0, client = 3, action = "toggle" })'))

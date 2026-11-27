@@ -707,7 +707,10 @@ impl Dock {
         let at = w.ui.get_pill_x() + slot.x + if m.material { m.base } else { slot.size } / 2.0;
         // (the Trash's count is the watcher's, counted on its thread: a
         // read_dir of a big Trash here held up the menu)
-        let rows = model::menu(&it, self.trash);
+        let mut rows = model::menu(&it, self.trash);
+        // (the recently closed windows: the host's list, in the shell's state)
+        let closed = st.shell.get::<ShellState>().map(|s| model::closed_of(s.get("recentlyClosed"))).unwrap_or_default();
+        model::with_closed(&mut rows, &it, &closed);
         if self.menu.as_ref().is_some_and(|mw| mw.output != output) {
             let mw = self.menu.take().unwrap();
             st.shell.glass.set(&mw.output, MENU_NS, &[]);
@@ -818,6 +821,8 @@ impl Dock {
                     apps::launch(e);
                 }
             }
+            Action::Heading => {}
+            Action::Reopen(id) => tessera_core::wm::ask("reopen.open", serde_json::json!([id])),
             Action::Pin => settings::write("pinned", serde_json::json!(settings::pinned_with(&s.pinned, &it.id, true))),
             Action::Unpin => settings::write("pinned", serde_json::json!(settings::pinned_with(&s.pinned, &it.id, false))),
             Action::Quit => {

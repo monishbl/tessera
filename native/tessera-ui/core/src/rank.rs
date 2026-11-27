@@ -117,6 +117,8 @@ pub struct Extras {
     pub notes: Vec<Row>,
     pub shots: Vec<Row>,
     pub clipboard: Vec<Row>,
+    /// recently closed windows (Reopen, host-desktop wm/reopen.rs)
+    pub closed: Vec<Row>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -975,6 +977,7 @@ pub fn query(text: &str, k: &Known) -> (Vec<Row>, Wants) {
         out.extend(x.store.iter().cloned());
     }
     out.extend(x.calendar.iter().cloned());
+    out.extend(x.closed.iter().cloned());
 
     if js_len(raw) >= 3 {
         out.push(ai_row(raw, k.ai));
@@ -1243,6 +1246,20 @@ mod tests {
         assert_eq!(w.define.as_deref(), Some("serendipity"));
         assert_eq!((r[0].section.as_str(), r[0].title.as_str()), ("Dictionary", "serendipity · noun"));
         assert_eq!(r[0].run, Run::Url("https://en.wiktionary.org/wiki/serendipity".into()));
+    }
+
+    #[test]
+    fn recently_closed_windows_follow_the_calendar() {
+        let x = Extras {
+            q: "recently closed".into(),
+            calendar: vec![Row { section: "Calendar".into(), title: "Recently closed shop".into(), run: Run::Shell("r0".into()), ..Default::default() }],
+            closed: vec![Row { section: "Recently closed".into(), title: "Firefox".into(), run: Run::Shell("r1".into()), ..Default::default() }],
+            ..Default::default()
+        };
+        let k = Known { extras: Some(&x), ..Default::default() };
+        let (r, _) = query("recently closed", &k);
+        let t: Vec<&str> = r.iter().map(|r| r.section.as_str()).collect();
+        assert_eq!(t, vec!["Calendar", "Recently closed", "Ask AI", "Web"]);
     }
 
     #[test]

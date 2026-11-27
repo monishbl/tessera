@@ -27,6 +27,26 @@ enum Run {
     PreviewShot(String, String),
     /// Panels.openAppStore(app): the store, on that app (null: the store)
     AppStore(Value),
+    /// a recently closed window, by its id (host-desktop wm/reopen.rs)
+    Reopen(u64),
+}
+
+/// The recently closed windows Search shows for a query (the shell state's
+/// `recentlyClosed`, most recent first): all of them for "recently
+/// closed" or "reopen" (or their start), else those whose app or title has
+/// what was typed (at most 3)
+pub fn closed_matches(list: &Value, q: &str) -> Vec<Value> {
+    let q = q.trim().to_lowercase();
+    let n = q.chars().count();
+    let all = n >= 3 && (["recently closed", "reopen", "reopen closed window"].iter().any(|w| w.starts_with(q.as_str()) || q.starts_with(w)) || (n >= 4 && "closed windows".starts_with(q.as_str())));
+    let rows = list.as_array().cloned().unwrap_or_default();
+    if all {
+        return rows.into_iter().take(10).collect();
+    }
+    if n < 3 {
+        return Vec::new();
+    }
+    rows.into_iter().filter(|c| ["name", "title"].iter().any(|k| c[*k].as_str().is_some_and(|s| s.to_lowercase().contains(&q)))).take(3).collect()
 }
 
 /// "2026-10-27 1432 Call the bank" → "Call the bank", and the quick note's
@@ -141,7 +161,7 @@ impl SearchSvc {
         let raw = raw.trim();
         self.runs.clear();
         let mut n = 0usize;
-        let mut out = json!({"q": raw, "ai": Self::ai_meta(h), "cast": [], "intents": [], "reminder": [], "store": [], "calendar": [], "contacts": [], "notes": [], "shots": [], "clipboard": []});
+        let mut out = json!({"q": raw, "ai": Self::ai_meta(h), "cast": [], "intents": [], "reminder": [], "store": [], "calendar": [], "contacts": [], "notes": [], "shots": [], "clipboard": [], "closed": []});
         if let Some(rest) = raw.strip_prefix(';') {
             let rows = h.st.shell.get::<cb::History>().map(|hist| cb::filtered(hist, rest, cb::Filter::All, tessera_core::util::now_ms())).unwrap_or_default();
             let list = rows
@@ -204,6 +224,20 @@ impl SearchSvc {
                     out["shots"] = json!(self.pack(list, &mut n));
                 }
             }
+        }
+        // Recently closed windows (reopened where they were)
+        if !raw.is_empty() && !raw.starts_with([';', '?', '>', ':', '/']) {
+            let list = closed_matches(h.state("recentlyClosed"), raw)
+                .into_iter()
+                .map(|c| {
+                    let name = c["name"].as_str().unwrap_or("");
+                    let title = c["title"].as_str().unwrap_or("");
+                    let mut row = Self::row("Recently closed", name, if title == name { "" } else { title }, "arrow-counter-clockwise");
+                    row["icon"] = c["icon"].clone();
+                    (row, Run::Reopen(c["id"].as_u64().unwrap_or(0)))
+                })
+                .collect();
+            out["closed"] = json!(self.pack(list, &mut n));
         }
         // The App Store's few installable matches (Search.qml's store rows, as
         // it answers Rust: asked only when Spotlight said so)
@@ -311,6 +345,7 @@ impl SearchSvc {
             Run::NotificationCenter => h.ask("panels.show", json!(["notificationCenter"])),
             Run::AppStore(app) => h.ask("panels.openAppStore", if app.is_null() { json!([]) } else { json!([app]) }),
             Run::OpenFile(p) => files::open(&h.cfg().clone(), &p),
+            Run::Reopen(id) => h.ask("wm", json!(["reopen.open", id])),
             Run::PreviewShot(p, query) => {
                 // (Quick Preview takes it once when it opens: LiveText.takeQuery)
                 h.set_state("livetext.query", json!(query));
@@ -369,6 +404,29 @@ impl Service for SearchSvc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recently_closed_windows_by_name_or_all_of_them() {
+        let list = json!([
+            {"id": 3, "name": "Firefox", "title": "Rust docs"},
+            {"id": 2, "name": "Files", "title": "Downloads"},
+            {"id": 1, "name": "Calculator", "title": "Calculator"},
+        ]);
+        let ids = |q: &str| closed_matches(&list, q).iter().map(|c| c["id"].as_u64().unwrap()).collect::<Vec<_>>();
+        // all of them, most recent first
+        assert_eq!(ids("recently closed"), vec![3, 2, 1]);
+        assert_eq!(ids("Recen"), vec![3, 2, 1]);
+        assert_eq!(ids("reopen"), vec![3, 2, 1]);
+        assert_eq!(ids("closed"), vec![3, 2, 1]);
+        // by the app's name or the window's title
+        assert_eq!(ids("fir"), vec![3]);
+        assert_eq!(ids("docs"), vec![3]);
+        assert_eq!(ids("calc"), vec![1]);
+        // too short, or nothing like it
+        assert!(ids("fi").is_empty());
+        assert!(ids("zebra").is_empty());
+        assert!(closed_matches(&json!(null), "recently closed").is_empty());
+    }
 
     #[test]
     fn notes_lose_their_date_prefix() {

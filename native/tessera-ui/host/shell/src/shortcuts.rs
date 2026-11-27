@@ -29,7 +29,7 @@ const OTHERS: &[&str] = &[
     "reset", "lock", "reportBug", "appExpose", "showDesktop", "settings", "screenshotScreen", "screenshotRegion", "ocr", "screenTranslate", "record",
     "askScreen", "circleSearch", "circleSearchPointer", "lens", "searchSelection", "darkMode", "caffeine", "replyLatest", "shareSelection", "shelf", "pointerDown", "pointerUp", "dictate",
     "dictateRelease", "dictateEscape", "tabs", "pip", "snap-restore", "switcher", "switcherBack", "switcherCommit", "captions", "findPointer", "superTap",
-    "superTapCancel", "superTapRelease", "closeFront", "dismiss", "volumeUp", "volumeDown", "volumeMute", "micMute", "brightnessUp", "brightnessDown",
+    "superTapCancel", "superTapRelease", "closeFront", "dismiss", "reopenClosed", "volumeUp", "volumeDown", "volumeMute", "micMute", "brightnessUp", "brightnessDown",
 ];
 
 /// A name keybinds.lua binds to a key coming up (`release = true`)
@@ -253,6 +253,8 @@ impl Shortcuts {
             "switcherCommit" => h.ask("switcher.commit", json!([])),
             "captions" => h.ask("captions", json!(["toggle"])),
             "findPointer" => h.ask("desktop.findPointer", json!([])),
+            // Ctrl+Super+Shift+T: the window closed last, back where it was (host-desktop wm/reopen.rs)
+            "reopenClosed" => h.ask("wm", json!(["reopen.last"])),
             "superTap" => self.super_down = now_ms(),
             "superTapCancel" => self.super_down = 0,
             "superTapRelease" => {
