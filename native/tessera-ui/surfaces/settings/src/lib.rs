@@ -276,10 +276,12 @@ pub fn place(sw: f32, sh: f32, w: f32, h: f32, at: Option<(f32, f32)>) -> (f32, 
 /// The page an id names now (an older id goes where it lives), and the
 /// part to show there
 pub fn resolve(page: &str, target: &str) -> (String, String) {
-    match map::alias(page) {
+    let (p, t) = match map::alias(page) {
         Some((p, part)) => (p.to_string(), if target.is_empty() { part.to_string() } else { target.to_string() }),
         None => (if page.is_empty() { "appearance".to_string() } else { page.to_string() }, target.to_string()),
-    }
+    };
+    // (a row that moved to another page: that page, showing it)
+    (map::moved(&p, &t).to_string(), t)
 }
 
 /// A menu's size (logical px) for its longest label (in characters) and
@@ -1450,6 +1452,20 @@ mod tests {
         assert_eq!(resolve("", ""), ("appearance".into(), "".into()));
         // (About → System health is part of the one Health page)
         assert_eq!(resolve("about/health", ""), ("health".into(), "".into()));
+        // (28 Nov: AI & Sidebar's pages; the deep links the shell sends)
+        assert_eq!(resolve("assistant", ""), ("ai/assistant".into(), "".into()));
+        assert_eq!(resolve("assistant", "Steps per request"), ("ai/assistant".into(), "Steps per request".into()));
+        assert_eq!(resolve("sidebar", ""), ("ai/sidebar".into(), "".into()));
+        assert_eq!(resolve("ai", "GIFs"), ("ai/sidebar".into(), "GIFs".into()));
+        assert_eq!(resolve("ai", "Your models"), ("ai/models".into(), "Your models".into()));
+        assert_eq!(resolve("ai", "Live Translate"), ("ai/writing".into(), "Live Translate".into()));
+        assert_eq!(resolve("ai", ""), ("ai".into(), "".into()));
+        assert_eq!(resolve("appearance", "Search the web"), ("ai/circle".into(), "Search the web".into()));
+        assert_eq!(resolve("appearance", "Edge light"), ("appearance".into(), "Edge light".into()));
+        assert_eq!(resolve("notifications/digest", "Private apps"), ("ai/privacy".into(), "Private apps".into()));
+        assert_eq!(resolve("shortcuts", "Dictation"), ("shortcuts".into(), "Dictation".into()));
+        assert_eq!(resolve("screentime", ""), ("screentime".into(), "".into()));
+        assert_eq!(resolve("automations", ""), ("automations".into(), "".into()));
     }
 
     #[test]

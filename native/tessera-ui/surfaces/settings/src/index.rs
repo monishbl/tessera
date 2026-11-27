@@ -19,9 +19,9 @@ pub const PAGE_IDS: &[&str] = &[
     "appearance", "appearance/glass", "wallpaper", "desktop", "menubar", "lock",
     "notifications", "notifications/island", "notifications/startup", "notifications/digest", "focus", "windowrules",
     "displays", "sound", "network", "phone",
-    "mouse", "mouse/gestures", "shortcuts",
-    "accounts", "calendar", "ai", "assistant", "defaultapps",
-    "security", "biometrics", "power", "power/cooldown", "accessibility", "automations", "health", "screentime",
+    "mouse", "mouse/gestures", "shortcuts", "automations",
+    "accounts", "calendar", "ai", "ai/models", "ai/assistant", "ai/privacy", "ai/sidebar", "ai/writing", "ai/circle", "defaultapps",
+    "security", "biometrics", "power", "power/cooldown", "accessibility", "health", "screentime",
     "update", "update/options", "update/back", "about", "about/backup", "about/bugreport", "about/loginitems",
 ];
 
@@ -320,6 +320,7 @@ const RUST_PAGES: &[(&str, &str, &[(&str, &str)])] = &[
     ("lock", include_str!("pages/look/lock.rs"), &[]),
     // notify
     ("notifications", include_str!("pages/notify/notifications.rs"), &[("island", "notifications/island"), ("startup", "notifications/startup")]),
+    ("notifications/digest", include_str!("pages/notify/digest.rs"), &[]),
     ("focus", include_str!("pages/notify/focus.rs"), &[]),
     ("windowrules", include_str!("pages/notify/windowrules.rs"), &[]),
     // devices
@@ -337,9 +338,17 @@ const RUST_PAGES: &[(&str, &str, &[(&str, &str)])] = &[
     // accounts
     ("accounts", include_str!("pages/accounts/accounts.rs"), &[]),
     ("calendar", include_str!("pages/accounts/calendar.rs"), &[]),
-    ("ai", include_str!("pages/accounts/ai.rs"), &[]),
-    ("assistant", include_str!("pages/accounts/assistant.rs"), &[]),
     ("defaultapps", include_str!("pages/accounts/defaultapps.rs"), &[]),
+    // AI & Sidebar (28 Nov: its overview, and a page for each part)
+    ("ai", include_str!("pages/ai/mod.rs"), &[]),
+    ("ai/models", include_str!("pages/ai/models.rs"), &[]),
+    ("ai/models", include_str!("pages/accounts/ai.rs"), &[("sidebar_page", "ai/sidebar"), ("sidebar", "ai/sidebar"), ("live_translate", "ai/writing")]),
+    ("ai/assistant", include_str!("pages/accounts/assistant.rs"), &[]),
+    // (voice commands: a part of Keyboard, and on the Assistant page too)
+    ("ai/assistant", include_str!("pages/input/voice.rs"), &[]),
+    ("ai/privacy", include_str!("pages/ai/privacy.rs"), &[]),
+    ("ai/writing", include_str!("pages/ai/writing.rs"), &[]),
+    ("ai/circle", include_str!("pages/ai/circle.rs"), &[]),
     // system
     ("security", include_str!("pages/system/security.rs"), &[("biometrics", "biometrics"), ("sheet", "biometrics"), ("camera_row", "biometrics")]),
     ("power", include_str!("pages/system/power.rs"), &[("cooldown", "power/cooldown")]),
@@ -611,5 +620,86 @@ mod tests {
         assert!(idx.iter().any(|e| e.page == "appearance" && e.text == "Reduce transparency"));
         let m = build(&files, true);
         assert!(!m.iter().any(|e| e.page == "appearance" && e.text == "Reduce transparency"));
+    }
+
+    /// A row's label is on a page: read from its sources (`rust_entries`),
+    /// or, for a label built by a helper (a form field, a part's heading, a
+    /// subpage's title), written in a source file that page shows
+    fn on_page(page: &str, label: &str) -> bool {
+        let lit = format!("\"{label}\"");
+        rust_entries().iter().any(|e| e.0 == page && e.1 == label) || RUST_PAGES.iter().any(|(p, src, fns)| (*p == page || fns.iter().any(|f| f.1 == page)) && src.contains(&lit))
+    }
+
+    #[test]
+    fn old_ids_and_rows_go_where_they_live_now() {
+        // (28 Nov) the rows of AI & Sidebar's one page, Assistant's section,
+        // Appearance's Circle to Search and the digest's private apps, as
+        // they were: each opens a page Settings has, with the row on it
+        const OLD: &[(&str, &[&str])] = &[
+            (
+                "ai",
+                &[
+                    "Your models", "Selected model", "Add model", "Edit model", "Display name", "Provider", "Model ID", "Authentication", "API base URL",
+                    "Google Cloud project", "Location", "API key", "OAuth access token", "Max output tokens", "Reads pictures", "Adaptive thinking",
+                    "Conversation", "Effort", "Style", "Your note", "Show reasoning summary", "Chat history", "Keep chat history", "Delete chats older than",
+                    "Saved chats", "Live Translate", "Translate to", "Ask before sending from Circle to Search", "Ask before sending live captions",
+                    "Sidebar", "GIFs", "KLIPY app key", "Content filter", "Anime", "Show Anime tab", "Allow explicit results", "Overlay", "Gaming overlays",
+                ],
+            ),
+            ("assistant", &["Model on this computer", "Requests", "Steps per request", "Assistant light", "Without a model here", "Ask before sending"]),
+            ("sidebar", &["GIFs", "Content filter", "Anime", "Overlay"]),
+            ("appearance", &["Circle to Search", "Edge light", "Search the web"]),
+            ("notifications/digest", &["AI", "Ask before sending to a cloud model", "Local model", "Private apps"]),
+            ("shortcuts", &["Voice commands", "Wake word “Hey Tessera”", "Ask the assistant the rest"]),
+        ];
+        for (old, labels) in OLD {
+            for label in labels.iter() {
+                let (page, target) = crate::resolve(old, label);
+                assert!(PAGE_IDS.contains(&page.as_str()), "{old} / {label} → {page}: no such page");
+                assert_eq!(target, *label);
+                assert!(on_page(&page, label), "{old} / {label} → {page}: not there");
+            }
+            // (the page itself)
+            let (page, _) = crate::resolve(old, "");
+            assert!(PAGE_IDS.contains(&page.as_str()), "{old} → {page}");
+        }
+        // (renamed, not moved: the old link lands on its page)
+        assert_eq!(crate::resolve("assistant", "Model").0, "ai/assistant");
+        // every moved row's new page is one Settings builds, in the section it moved within or to
+        for (old, label, new) in map::MOVED {
+            assert!(PAGE_IDS.contains(new), "{old} / {label} → {new}");
+            assert!(on_page(new, label), "{old} / {label} → {new}: not there");
+        }
+        for (old, new, _) in map::RUST_ALIASES {
+            assert!(PAGE_IDS.contains(new), "{old} → {new}");
+        }
+    }
+
+    #[test]
+    fn search_finds_the_moved_rows_under_their_new_home() {
+        let idx: Vec<Entry> = rust_entries().into_iter().map(|(page, text, detail)| Entry { page, text, detail, section: false, line: 0 }).collect();
+        let found = |q: &str, page: &str| search(&idx, q).iter().any(|e| e.page == page);
+        assert!(found("keep chat history", "ai/sidebar"));
+        assert!(found("gaming overlays", "ai/sidebar"));
+        assert!(found("klipy", "ai/sidebar") || on_page("ai/sidebar", "KLIPY app key"));
+        assert!(found("translate to", "ai/writing"));
+        assert!(found("live captions", "ai/writing"));
+        assert!(found("reads pictures", "ai/models"));
+        assert!(found("your models", "ai/models"));
+        assert!(found("download a model", "ai/models"));
+        assert!(found("steps per request", "ai/assistant"));
+        assert!(found("wake word", "ai/assistant") && found("wake word", "shortcuts"));
+        assert!(found("search the web", "ai/circle"));
+        assert!(!idx.iter().any(|e| e.page == "appearance" && e.text == "Search the web"));
+        assert!(found("edge light", "appearance"));
+        assert!(found("password managers", "ai/privacy"));
+        assert!(found("ask before sending to a cloud model", "ai/privacy"));
+        assert!(found("text actions", "ai/writing"));
+        // (a section by its new group's place: Automations is a section of its own still)
+        let r = search(&idx, "automations");
+        assert!(r.iter().any(|e| e.section && e.page == "automations"));
+        // (the Assistant section is gone: its page is in AI & Sidebar)
+        assert!(map::section("assistant").is_none());
+        assert_eq!(map::section_of("ai/assistant").unwrap().name, "AI & Sidebar");
     }
 }

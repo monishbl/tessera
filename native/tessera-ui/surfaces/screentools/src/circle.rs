@@ -1155,7 +1155,7 @@ impl Circle {
         // (on a thread: Ollama is asked what it has, the picture read for its colours)
         std::thread::spawn(move || {
             let class = lt::active_class();
-            let private = lt::private_app(&cfg, &class);
+            let private = tessera_core::services::ai::private::is_private(&cfg, &class);
             let route = lt::resolve(&cfg, &class);
             let mut blocks = blocks;
             if let Ok(img) = image::open(&path) {
@@ -1711,7 +1711,7 @@ impl Circle {
     }
 
     fn open_settings(&mut self, st: &mut State) {
-        crate::shell::ask("panels.openSettings", json!(["ai"]));
+        crate::shell::ask("panels.openSettings", json!(["ai", "Your models"]));
         self.dismiss(st);
     }
 

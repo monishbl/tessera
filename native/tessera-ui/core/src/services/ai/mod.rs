@@ -17,6 +17,7 @@ pub mod chats;
 pub mod keys;
 pub mod models;
 pub mod ollama;
+pub mod private;
 pub mod prompt;
 pub mod sse;
 pub mod translate;

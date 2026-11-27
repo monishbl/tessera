@@ -7,6 +7,7 @@
 
 pub mod about;
 pub mod accounts;
+pub mod ai;
 pub mod devices;
 pub mod input;
 pub mod keys;
@@ -24,6 +25,7 @@ pub fn build(cx: &mut Ctx, p: &mut Page) {
         || devices::build(&page, cx, p)
         || input::build(&page, cx, p)
         || accounts::build(&page, cx, p)
+        || ai::build(&page, cx, p)
         || system::build(&page, cx, p)
         || about::build(&page, cx, p);
     if !found {

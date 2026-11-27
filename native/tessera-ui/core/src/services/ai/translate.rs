@@ -20,6 +20,7 @@
 //! (locale::system_language). Everything here blocks: run it on a thread.
 
 use super::keys::Keys;
+use super::{ollama, private};
 use super::models::{self, Model, Opts, Settings};
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicU64;
@@ -67,13 +68,7 @@ pub fn captions_on(cfg: &Value) -> bool {
     cfg["captions"]["translate"].as_bool().unwrap_or(false)
 }
 
-/// The window class is one the person marked private (ai.privateApps)
-pub fn private_app(cfg: &Value, class: &str) -> bool {
-    let class = class.trim().to_lowercase();
-    !class.is_empty() && cfg["ai"]["privateApps"].as_array().is_some_and(|a| a.iter().any(|c| c.as_str().is_some_and(|c| c.trim().to_lowercase() == class)))
-}
-
-/// The focused window's class (Hyprland), for private_app
+/// The focused window's class (Hyprland), for private::is_private
 pub fn active_class() -> String {
     crate::services::hypr::request("j/activewindow").ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["class"].as_str().map(str::to_string)).unwrap_or_default()
 }
@@ -118,15 +113,6 @@ impl Route {
     }
 }
 
-/// A model that runs on this computer: Ollama here, or an endpoint on localhost
-pub fn runs_here(m: &Model) -> bool {
-    match m.provider.as_str() {
-        "ollama" => m.endpoint.is_empty() || models::is_local(&m.endpoint),
-        "custom" => models::is_local(&m.endpoint),
-        _ => false,
-    }
-}
-
 /// What there is to translate with
 pub struct Avail<'a> {
     /// the person's models (Settings → AI)
@@ -135,41 +121,33 @@ pub struct Avail<'a> {
     pub chosen: &'a str,
     /// the models pulled into Ollama (empty: none, or it isn't running)
     pub pulled: &'a [String],
+    /// the pulled model chosen for Live Translate, else the default local
+    /// model (Settings → AI & Sidebar → Models; "" none chosen)
+    pub wanted: &'a str,
+    /// where Ollama is (`ai.ollamaUrl`; "" the default)
+    pub ollama_url: &'a str,
     /// translate-shell is installed
     pub trans: bool,
     /// the text is from an app marked private: nothing goes out
     pub private: bool,
 }
 
-/// "llama3.2" and "llama3.2:latest" are the same pulled model
-fn same_tag(a: &str, b: &str) -> bool {
-    let t = |s: &str| s.strip_suffix(":latest").unwrap_or(s).to_string();
-    t(a) == t(b)
-}
-
-/// The pulled model best at translating: no embedding models; families
-/// that translate well first, else the first
-pub fn pick_pulled(pulled: &[String]) -> Option<&str> {
-    let usable: Vec<&str> = pulled.iter().map(String::as_str).filter(|n| !["embed", "bge", "minilm", "rerank", "whisper"].iter().any(|x| n.to_lowercase().contains(x))).collect();
-    for fam in ["translategemma", "aya", "qwen", "gemma", "llama", "mistral"] {
-        if let Some(n) = usable.iter().find(|n| n.to_lowercase().starts_with(fam)) {
-            return Some(n);
-        }
-    }
-    usable.first().copied()
-}
-
 /// The route: local first, cloud fallback (the module's comment)
 pub fn route(a: &Avail) -> Route {
-    let here = |m: &&Model| runs_here(m) && (m.provider != "ollama" || !m.endpoint.is_empty() || a.pulled.iter().any(|p| same_tag(p, &m.id)));
+    let runs_here = |m: &Model| ollama::runs_here(m, a.ollama_url);
+    let here = |m: &&Model| runs_here(m) && (m.provider != "ollama" || !m.endpoint.is_empty() || a.pulled.iter().any(|p| ollama::same_tag(p, &m.id)));
+    // 0. the model chosen for it (or the default one), when it's pulled
+    if let Some(id) = a.pulled.iter().find(|p| !a.wanted.is_empty() && ollama::same_tag(p, a.wanted)) {
+        return Route::Local(ollama::as_model(id));
+    }
     // 1. the person's own model on this computer: the chosen one, else the first
     let chosen = a.models.iter().find(|m| m.key == a.chosen);
     if let Some(m) = chosen.filter(here).or_else(|| a.models.iter().find(here)) {
         return Route::Local(m.clone());
     }
-    // …or any model pulled into Ollama
-    if let Some(id) = pick_pulled(a.pulled) {
-        return Route::Local(models::normalize(&json!({"provider": "ollama", "id": id, "name": pretty(id)})));
+    // …or the pulled model best at translating
+    if let Some(id) = ollama::pick(a.pulled, &[], ollama::TRANSLATE_FAMILIES) {
+        return Route::Local(ollama::as_model(&id));
     }
     if a.private {
         return Route::None;
@@ -185,54 +163,30 @@ pub fn route(a: &Avail) -> Route {
     Route::None
 }
 
-/// "llama3.2:3b" → "Llama3.2 3b" (a pulled model has no name of its own)
-fn pretty(id: &str) -> String {
-    let s = id.strip_suffix(":latest").unwrap_or(id).replace(':', " ");
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-}
-
 /// Ask before the text goes: only when it would leave the computer, the
 /// feature's "don't ask" is off and it wasn't said yes to already
 pub fn needs_ask(r: &Route, dont_ask: bool, said_yes: bool) -> bool {
     r.leaves() && !dont_ask && !said_yes
 }
 
-/// The models pulled into Ollama (GET /api/tags), kept 30 s; empty when it
-/// isn't running
-pub fn ollama_pulled(url: &str) -> Vec<String> {
-    static SEEN: Mutex<Option<(String, Instant, Vec<String>)>> = Mutex::new(None);
-    if let Some((u, at, v)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if u == url && at.elapsed() < Duration::from_secs(30) {
-            return v.clone();
-        }
-    }
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_millis(1500))).build().into();
-    let tags = format!("{}/api/tags", url.trim_end_matches('/'));
-    let v = match agent.get(&tags).call() {
-        Ok(mut r) if r.status().as_u16() == 200 => {
-            let body = r.body_mut().with_config().limit(1 << 20).read_to_vec().unwrap_or_default();
-            parse_tags(&String::from_utf8_lossy(&body))
-        }
-        _ => Vec::new(),
-    };
-    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((url.to_string(), Instant::now(), v.clone()));
-    v
-}
-
-/// /api/tags' answer: the models' names
-pub fn parse_tags(body: &str) -> Vec<String> {
-    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    v["models"].as_array().map(|a| a.iter().filter_map(|m| m["name"].as_str().or(m["model"].as_str()).map(str::to_string)).collect()).unwrap_or_default()
-}
-
 /// The route now (blocking: Ollama is asked, $PATH looked at). `class`: the
-/// window the text is from, for private_app ("" none)
+/// window the text is from, for private::is_private ("" none)
 pub fn resolve(cfg: &Value, class: &str) -> Route {
     let list = models::read(&cfg["ai"]["models"]);
-    let pulled = ollama_pulled(&Settings::from(&cfg["ai"]).ollama_url);
-    route(&Avail { models: &list, chosen: cfg["ai"]["model"].as_str().unwrap_or(""), pulled: &pulled, trans: crate::util::on_path("trans"), private: private_app(cfg, class) })
+    let url = ollama::base(cfg);
+    let pulled = ollama::pulled(&url).unwrap_or_default();
+    let wanted = ollama::preferred(cfg, ollama::Feature::Translate);
+    route(&Avail {
+        models: &list,
+        chosen: cfg["ai"]["model"].as_str().unwrap_or(""),
+        pulled: &pulled,
+        wanted: &wanted,
+        ollama_url: &url,
+        trans: crate::util::on_path("trans"),
+        private: private::is_private(cfg, class),
+    })
 }
+
 
 /// The system prompt for a translation into `lang` (its English name)
 pub fn system_prompt(lang: &str) -> String {
@@ -485,7 +439,7 @@ mod tests {
     }
 
     fn avail<'a>(models: &'a [Model], chosen: &'a str, pulled: &'a [String], trans: bool) -> Avail<'a> {
-        Avail { models, chosen, pulled, trans, private: false }
+        Avail { models, chosen, pulled, wanted: "", ollama_url: "", trans, private: false }
     }
 
     #[test]
@@ -519,14 +473,16 @@ mod tests {
     #[test]
     fn private_apps_never_leave_the_computer() {
         let claude = model("anthropic", "claude-sonnet", json!({}));
-        let a = Avail { models: std::slice::from_ref(&claude), chosen: &claude.key, pulled: &[], trans: true, private: true };
+        let a = Avail { models: std::slice::from_ref(&claude), chosen: &claude.key, pulled: &[], wanted: "", ollama_url: "", trans: true, private: true };
         assert_eq!(route(&a), Route::None);
         let a = Avail { pulled: &["gemma3".to_string()], ..a };
         assert!(matches!(route(&a), Route::Local(_)));
         let cfg = json!({"ai": {"privateApps": ["org.keepassxc.KeePassXC", "Signal"]}});
-        assert!(private_app(&cfg, "signal"));
-        assert!(!private_app(&cfg, "firefox"));
-        assert!(!private_app(&json!({}), "signal"));
+        assert!(private::is_private(&cfg, "signal"));
+        assert!(!private::is_private(&cfg, "firefox"));
+        assert!(!private::is_private(&json!({}), "signal"));
+        // (password managers, always)
+        assert!(private::is_private(&json!({}), "org.keepassxc.KeePassXC"));
     }
 
     #[test]
@@ -544,12 +500,25 @@ mod tests {
 
     #[test]
     fn pulled_models_and_names() {
-        assert_eq!(parse_tags(r#"{"models":[{"name":"qwen2.5:7b"},{"model":"aya:8b"}]}"#), vec!["qwen2.5:7b", "aya:8b"]);
-        assert!(parse_tags("not json").is_empty());
+        // (the pulled model best at translating: ollama.rs's pick, with its families)
         let p: Vec<String> = ["phi3", "mistral:7b", "aya-expanse:8b"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(pick_pulled(&p), Some("aya-expanse:8b"));
-        assert_eq!(pick_pulled(&["phi3".to_string()]), Some("phi3"));
-        assert_eq!(pretty("llama3.2:latest"), "Llama3.2");
+        match route(&avail(&[], "", &p, false)) {
+            Route::Local(m) => assert_eq!((m.id.as_str(), m.name.as_str()), ("aya-expanse:8b", "Aya-expanse 8b")),
+            r => panic!("{r:?}"),
+        }
+        // (the one chosen for Live Translate, or the default local model, first when it's pulled)
+        let claude = model("anthropic", "claude-sonnet", json!({}));
+        let llama = model("ollama", "llama3.2", json!({}));
+        let pulled = vec!["llama3.2:latest".to_string(), "phi3:latest".to_string()];
+        let list = [claude.clone(), llama.clone()];
+        let a = Avail { wanted: "phi3", ..avail(&list, &llama.key, &pulled, false) };
+        assert_eq!(route(&a), Route::Local(ollama::as_model("phi3:latest")));
+        // (not pulled: as before)
+        let a = Avail { wanted: "gemma2:2b", ..avail(&list, &llama.key, &pulled, false) };
+        assert_eq!(route(&a), Route::Local(llama));
+        // (an Ollama elsewhere: none of it runs here)
+        let a = Avail { ollama_url: "http://10.0.0.2:11434", ..avail(&list, &claude.key, &[], false) };
+        assert_eq!(route(&a), Route::Cloud(claude));
         assert_eq!(language_name("de"), "German");
         assert_eq!(language_name("zh"), "Chinese");
         assert_eq!(language_name("zh-TW"), "Chinese (Traditional)");

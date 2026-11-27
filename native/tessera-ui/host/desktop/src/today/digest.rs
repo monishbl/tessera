@@ -232,7 +232,7 @@ impl Digest {
         let send = h.sender(super::NAME);
         // (local first: is Ollama here, with a model? ~1.5 s at most, off the loop)
         std::thread::spawn(move || {
-            let names = dg::ollama_models(&url);
+            let names = tessera_core::services::ai::ollama::pulled(&url).unwrap_or_default();
             send(Box::new(super::Msg::Digest(DMsg::Local(gen, dg::pick_local(&names, &wanted, &chosen)))));
         });
         self.publish(h, notif);
@@ -242,7 +242,7 @@ impl Digest {
     fn model_found(&mut self, h: &mut Host, notif: &Notif, local: Option<String>) {
         let s = dg::Settings::from(h.cfg());
         let m = match local {
-            Some(name) => dg::ollama_model(&name, &s.ollama_url),
+            Some(name) => tessera_core::services::ai::ollama::as_model(&name),
             None => crate::ai::selected(h.cfg()),
         };
         if !m.configured() {

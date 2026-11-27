@@ -1,13 +1,18 @@
-//! Assistant (the Rust shell's only): the model it answers with (Ollama's,
-//! on this computer; set up here or from the island in one click), how many
-//! tools a request may use, its light, and whether it asks before the AI
-//! sidebar's model is used when there's none here. What Ollama has comes
-//! from the host's assistant (the shell's state `assistant.setup`); setting
-//! it up is asked of it (`assistant.setup`, `pull`, `cancelPull`, `useModel`,
+//! AI & Sidebar → Assistant (the Rust shell's only; its own section until 28
+//! Nov, `settings assistant` still opens it): the keys that ask it, the
+//! model it answers with (Ollama's, on this computer; set up here or from
+//! the island in one click; every model is on AI & Sidebar → Models), how
+//! many tools a request may use, its light (the style and where it shows),
+//! voice commands (the same part as Keyboard's), and whether it asks before
+//! the AI sidebar's model is used when there's none here. What Ollama has
+//! comes from the host's assistant (the shell's state `assistant.setup`);
+//! setting it up is asked of it (`assistant.setup`, `pull`, `cancelPull`,
 //! `refresh`).
 
 use super::super::super::model::{btn, Ctx, Page, Row};
+use super::super::ai::models::feature_row;
 use serde_json::{json, Value};
+use tessera_core::services::ai::ollama::{self, Feature};
 
 const G: &str = "assistant";
 
@@ -15,21 +20,25 @@ fn state(cx: &Ctx) -> Value {
     cx.shell.get::<tessera_core::services::bridge::ShellState>().map(|s| s.get("assistant").clone()).unwrap_or(Value::Null)
 }
 
-/// The models list: those Ollama has, the chosen one first if it's there
+/// The models list: those Ollama has
 pub fn models(setup: &Value) -> Vec<String> {
     setup["models"].as_array().map(|l| l.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default()
 }
 
-/// The row of the chosen one ("" or a name not there: the default when it's there, else the first)
-pub fn chosen_index(list: &[String], chosen: &str) -> i32 {
-    let with_latest = if chosen.contains(':') { chosen.to_string() } else { format!("{chosen}:latest") };
-    list.iter()
-        .position(|m| !chosen.is_empty() && (*m == chosen || *m == with_latest))
-        .or_else(|| list.iter().position(|m| m == tessera_core::services::ai::ollama::DEFAULT_MODEL))
-        .unwrap_or(0) as i32
+/// A shortcut's keys as Keyboard shows them (`fallback` before the keymap is read)
+fn keys_of(cx: &Ctx, id: &str, fallback: &str) -> String {
+    let km = &cx.feed["input"]["keymap"];
+    let Some(b) = km["binds"].as_array().and_then(|l| l.iter().find(|b| b["id"] == id)) else { return fallback.to_string() };
+    let keys = b["keys"].as_str().unwrap_or("");
+    if keys.is_empty() || b["disabled"].as_bool().unwrap_or(false) {
+        return "Off".into();
+    }
+    let m = km["modKey"].as_str().filter(|s| !s.is_empty()).unwrap_or("SUPER");
+    super::super::input::keymap::key_text(keys, m, &super::super::keys::style(&*cx.cfg))
 }
 
 pub fn page(cx: &mut Ctx, p: &mut Page) {
+    p.title = "Assistant".into();
     // (what Ollama has, asked once as the page opens)
     if !cx.local_b("assistant.refreshed") {
         cx.local_set("assistant.refreshed", true);
@@ -50,7 +59,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     let set_up = cx.on(|cx, _| cx.ask(G, "setup", json!([])));
     let stop = cx.on(|cx, _| cx.ask(G, "cancelPull", json!([])));
     let g = p.group("");
-    g.footer("Hold Super+J and speak, or press Super+Shift+J and type, or press Ask in the island (or hold the island). Simple commands run at once; anything else goes to the assistant, which answers in the island and can use a few safe tools: web search, timers, apps, spaces, volume and more. Closing an app or changing a setting asks first. Nothing you ask is kept once the island closes, unless you continue in the sidebar.");
+    g.footer("Simple commands run at once; anything else goes to the assistant, which answers in the island and can use a few safe tools: web search, timers, apps, spaces, volume and more. Closing an app or changing a setting asks first. Nothing you ask is kept once the island closes, unless you continue in the sidebar.");
     g.row(Row::new("Model on this computer")
         .visible(!has || list.is_empty())
         .detail(if !error.is_empty() {
@@ -70,35 +79,53 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
             if pulling.is_empty() { set_up } else { stop.clone() },
         ));
     if has && !list.is_empty() {
-        let names: Vec<String> = list.clone();
-        let idx = chosen_index(&list, &cx.s("assistant.model"));
-        let pick = cx.on(move |cx, arg| {
-            if let Some(n) = names.get(arg.i.max(0) as usize) {
-                cx.set("assistant.model", n.clone());
-            }
-        });
-        g.row(Row::new("Model").detail("Any model in Ollama that can use tools. Small ones answer fastest.").choice(&list, idx, pick).width(220.0));
+        g.row(feature_row(cx, Feature::Assistant));
         let downloading = !pulling.is_empty();
-        let get = cx.on(|cx, _| cx.ask(G, "pull", json!([tessera_core::services::ai::ollama::DEFAULT_MODEL])));
+        let get = cx.on(|cx, _| cx.ask(G, "pull", json!([ollama::DEFAULT_MODEL])));
         g.row(Row::new(format!("Download {label}"))
-            .visible(downloading || !list.iter().any(|m| m == tessera_core::services::ai::ollama::DEFAULT_MODEL))
+            .visible(downloading || !list.iter().any(|m| m == ollama::DEFAULT_MODEL))
             .detail(if downloading { format!("{words} ({:.0}%)", progress * 100.0) } else { format!("About {gb:.1} GB, good with tools") })
             .buttons(vec![if downloading { btn("Stop") } else { btn("Download").icon("download-simple") }], if downloading { stop } else { get }));
     }
+    g.row(Row::link("All models", "ai/models").icon("cpu").detail("Download and delete models, and choose one for each feature"));
 
+    // ── How you ask ──
+    let speak = keys_of(cx, "voice", "Super J");
+    let typed = keys_of(cx, "assistant", "Super Shift J");
+    p.group("Asking")
+        .row(Row::new("Speak").icon("microphone").detail(format!("{speak}: hold while you speak, or tap to start and stop")))
+        .row(Row::new("Type").icon("keyboard").detail(format!("{typed}, or Ask in the island (or hold the island)")))
+        .row(Row::link("Change the keys", "shortcuts").target("Ask the assistant (type)").icon("keyboard").detail("In Keyboard"));
+
+    // ── Requests: how far one goes, and its light ──
     let steps = cx.i("assistant.maxSteps").clamp(1, 10) as f32;
     let set_steps = cx.num("assistant.maxSteps", 1.0);
     let light = if cx.s("assistant.light") == "island" { 1 } else { 0 };
     let set_light = cx.pick("assistant.light", &["full", "island"]);
+    let glows = super::super::look::appearance::GLOWS;
+    let glow = cx.s("circle.glow");
+    let gi = glows.iter().position(|g| g.0 == glow).unwrap_or(0);
+    let gp = cx.on(move |cx, a| {
+        if let Some(g) = glows.get(a.i.max(0) as usize) {
+            cx.set("circle.glow", g.0);
+        }
+    });
+    let glow_names: Vec<String> = glows.iter().map(|g| g.1.to_string()).collect();
     p.group("Requests")
         .row(Row::new("Steps per request").detail(format!("At most {} tool{} for one request, then it answers with what it has", steps as i64, if steps as i64 == 1 { "" } else { "s" })).slider(steps, 1.0, 10.0, 1.0, set_steps).width(220.0))
-        .row(Row::new("Assistant light").detail("The edge light of Circle to Search (Appearance → Circle to Search → Edge light), round the screen or round the island while it listens and thinks").segmented(&["Full screen", "Island only"], light, set_light));
+        .row(Row::new("Assistant light").detail("Round the screen or round the island while it listens and thinks").segmented(&["Full screen", "Island only"], light, set_light))
+        .row(Row::new("Light style").detail(format!("{}. The same light as Circle to Search's", glows[gi].2)).choice(&glow_names, gi as i32, gp).width(220.0));
 
+    // ── Voice commands: the same part as Keyboard's ──
+    p.part(cx, "Voice commands", super::super::input::voice::voice);
+
+    // ── With no model here ──
     let ask_cloud = !cx.b("assistant.cloudNoAsk");
     let flip = cx.toggle("assistant.cloudNoAsk");
     p.group("Without a model here")
-        .footer("With no model on this computer, the AI sidebar's model (Settings → AI & Sidebar) can answer, without tools.")
-        .row(Row::new("Ask before sending").detail("“Send to <model>?” each time, before anything leaves this computer").switch(ask_cloud, flip));
+        .footer("With no model on this computer, the AI sidebar's model can answer, without tools. Never for an app marked private.")
+        .row(Row::new("Ask before sending").detail("“Send to <model>?” each time, before anything leaves this computer").switch(ask_cloud, flip))
+        .row(Row::link("Privacy", "ai/privacy").icon("shield-check").detail("Private apps, and asking before the cloud for every feature"));
 }
 
 #[cfg(test)]
@@ -106,14 +133,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_chosen_model() {
-        let l: Vec<String> = ["llama3.2:latest", "qwen2.5:3b"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(chosen_index(&l, "llama3.2"), 0);
-        assert_eq!(chosen_index(&l, "qwen2.5:3b"), 1);
-        // (none chosen, or one not there: the default)
-        assert_eq!(chosen_index(&l, ""), 1);
-        assert_eq!(chosen_index(&l, "mistral"), 1);
-        assert_eq!(chosen_index(&l[..1], ""), 0);
+    fn the_models_ollama_has() {
         assert_eq!(models(&json!({"models": ["a", 3, "b"]})), vec!["a", "b"]);
+        assert!(models(&Value::Null).is_empty());
     }
 }

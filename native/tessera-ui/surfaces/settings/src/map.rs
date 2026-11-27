@@ -30,17 +30,17 @@ pub const SECTIONS: &[Section] = &[
     s!("sound", "Sound", "speaker-high", "#FF375F", "Devices"),
     s!("network", "Wi-Fi & Bluetooth", "wifi-high", "#0A84FF", "Devices"),
     s!("mouse", "Mouse & Trackpad", "mouse", "#636366", "Devices"),
-    s!("shortcuts", "Keyboard", "keyboard", "#636366", "Devices"),
     s!("phone", "Phone & Sharing", "device-mobile", "#30D158", "Devices"),
+    // (28 Nov: Automations beside the shortcuts, both ways to make things happen)
+    s!("shortcuts", "Keyboard", "keyboard", "#636366", "Keyboard & Automations"),
+    s!("automations", "Automations", "lightning", "#FF9F0A", "Keyboard & Automations"),
     s!("accounts", "Accounts", "user-circle", "#4285F4", "Accounts & Apps"),
     s!("calendar", "Calendar", "calendar-blank", "#FF453A", "Accounts & Apps"),
     s!("ai", "AI & Sidebar", "sparkle", "#BF5AF2", "Accounts & Apps"),
-    s!("assistant", "Assistant", "chat-circle-dots", "#5E5CE6", "Accounts & Apps"),
     s!("defaultapps", "Default Apps", "browsers", "#0A84FF", "Accounts & Apps"),
     s!("security", "Privacy & Security", "shield-check", "#0A84FF", "System"),
     s!("power", "Battery & Power", "battery-high", "#30D158", "System"),
     s!("accessibility", "Accessibility", "person-arms-spread", "#0A84FF", "System"),
-    s!("automations", "Automations", "lightning", "#FF9F0A", "System"),
     s!("health", "Health", "heartbeat", "#FF375F", "System"),
     s!("screentime", "Screen time", "hourglass-medium", "#5E5CE6", "System"),
     s!("update", "Software Update", "arrow-circle-up", "#8E8E93", "System"),
@@ -48,7 +48,16 @@ pub const SECTIONS: &[Section] = &[
 ];
 
 /// Sections only the Rust Settings has (the QML's SettingsMap.js is frozen)
-pub const RUST_ONLY: &[&str] = &["health", "automations", "screentime", "assistant"];
+pub const RUST_ONLY: &[&str] = &["health", "automations", "screentime"];
+
+/// Sections the Rust Settings shows under another group than the frozen
+/// SettingsMap.js: (id, the JS's group)
+pub const RUST_GROUPS: &[(&str, &str)] = &[("shortcuts", "Devices")];
+
+/// The frozen SettingsMap.js's group for a section
+pub fn qml_group(s: &Section) -> &'static str {
+    RUST_GROUPS.iter().find(|g| g.0 == s.id).map_or(s.group, |g| g.1)
+}
 
 /// Page files shown as a part of another page: (file, page, part heading)
 pub const PARTS: &[(&str, &str, &str)] = &[
@@ -135,15 +144,78 @@ pub fn section_id_of(page: &str) -> &str {
     }
 }
 
-/// Where an older id goes now: (page, part) or None
+/// Where an older id goes now: (page, part) or None (the Rust Settings'
+/// own moves first: they override the frozen SettingsMap.js's)
 pub fn alias(page: &str) -> Option<(&'static str, &'static str)> {
-    ALIASES.iter().chain(RUST_ALIASES).find(|a| a.0 == page).map(|a| (a.1, a.2))
+    RUST_ALIASES.iter().chain(ALIASES).find(|a| a.0 == page).map(|a| (a.1, a.2))
 }
 
 /// Older page ids only the Rust Settings moved (SettingsMap.js is frozen):
 /// (id, page, part). About → System health is part of the one Health page
-/// now (22 Nov): links, search hits and `open settings about/health` land there
-pub const RUST_ALIASES: &[(&str, &str, &str)] = &[("about/health", "health", "")];
+/// now (22 Nov): links, search hits and `open settings about/health` land
+/// there. 28 Nov: everything AI is under AI & Sidebar (Assistant, the
+/// sidebar's options, each a page of their own there)
+pub const RUST_ALIASES: &[(&str, &str, &str)] = &[
+    ("about/health", "health", ""),
+    ("assistant", "ai/assistant", ""),
+    ("sidebar", "ai/sidebar", ""),
+];
+
+/// Rows and groups that moved to another page (28 Nov, AI & Sidebar's
+/// pages): (the page they were on, their label, the page they're on now).
+/// A link or a search hit to the old place (`settings ai "Live Translate"`)
+/// opens the new one and shows the row there
+pub const MOVED: &[(&str, &str, &str)] = &[
+    // AI & Sidebar's one page became its overview and pages
+    ("ai", "Your models", "ai/models"),
+    ("ai", "Selected model", "ai/models"),
+    ("ai", "Add model", "ai/models"),
+    ("ai", "Edit model", "ai/models"),
+    ("ai", "Cloud models", "ai/models"),
+    ("ai", "Display name", "ai/models"),
+    ("ai", "Provider", "ai/models"),
+    ("ai", "Model ID", "ai/models"),
+    ("ai", "Authentication", "ai/models"),
+    ("ai", "API base URL", "ai/models"),
+    ("ai", "Google Cloud project", "ai/models"),
+    ("ai", "Location", "ai/models"),
+    ("ai", "API key", "ai/models"),
+    ("ai", "OAuth access token", "ai/models"),
+    ("ai", "Max output tokens", "ai/models"),
+    ("ai", "Reads pictures", "ai/models"),
+    ("ai", "Adaptive thinking", "ai/models"),
+    ("ai", "Conversation", "ai/sidebar"),
+    ("ai", "Style", "ai/sidebar"),
+    ("ai", "Your note", "ai/sidebar"),
+    ("ai", "Effort", "ai/sidebar"),
+    ("ai", "Show reasoning summary", "ai/sidebar"),
+    ("ai", "Chat history", "ai/sidebar"),
+    ("ai", "Keep chat history", "ai/sidebar"),
+    ("ai", "Delete chats older than", "ai/sidebar"),
+    ("ai", "Saved chats", "ai/sidebar"),
+    ("ai", "Sidebar", "ai/sidebar"),
+    ("ai", "GIFs", "ai/sidebar"),
+    ("ai", "KLIPY app key", "ai/sidebar"),
+    ("ai", "Content filter", "ai/sidebar"),
+    ("ai", "Anime", "ai/sidebar"),
+    ("ai", "Show Anime tab", "ai/sidebar"),
+    ("ai", "Allow explicit results", "ai/sidebar"),
+    ("ai", "Overlay", "ai/sidebar"),
+    ("ai", "Gaming overlays", "ai/sidebar"),
+    ("ai", "Live Translate", "ai/writing"),
+    ("ai", "Translate to", "ai/writing"),
+    ("ai", "Ask before sending from Circle to Search", "ai/writing"),
+    ("ai", "Ask before sending live captions", "ai/writing"),
+    // Circle to Search's AI parts: their own page (the edge light stays in Appearance)
+    ("appearance", "Search the web", "ai/circle"),
+    // the digest's private apps: one list for every AI feature
+    ("notifications/digest", "Private apps", "ai/privacy"),
+];
+
+/// The page a row on `page` called `target` is on now (MOVED), else `page`
+pub fn moved<'a>(page: &'a str, target: &str) -> &'a str {
+    MOVED.iter().find(|m| m.0 == page && m.1 == target).map_or(page, |m| m.2)
+}
 
 /// A search with any former name swapped for today's (longest first)
 pub fn search_query(q: &str) -> String {
@@ -182,7 +254,7 @@ mod tests {
     fn the_same_as_settings_map_js() {
         let js = js();
         for s in SECTIONS.iter().filter(|s| !RUST_ONLY.contains(&s.id)) {
-            let line = format!("{{ id: \"{}\", name: \"{}\", icon: \"{}\", color: \"{}\", group: \"{}\" }}", s.id, s.name, s.icon, s.color, s.group);
+            let line = format!("{{ id: \"{}\", name: \"{}\", icon: \"{}\", color: \"{}\", group: \"{}\" }}", s.id, s.name, s.icon, s.color, qml_group(s));
             assert!(js.contains(&line), "{line}");
         }
         assert_eq!(js.matches("{ id: \"").count(), SECTIONS.len() - RUST_ONLY.len());

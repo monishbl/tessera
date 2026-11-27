@@ -20,7 +20,8 @@
 
 use super::markup;
 use super::model::{self, Note, CRITICAL};
-use crate::services::ai::models::{self, Model};
+use crate::services::ai::models::Model;
+use crate::services::ai::ollama;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -90,10 +91,11 @@ impl Settings {
             times: cfg["digest"]["times"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).filter_map(parse_time).collect(),
             apps: lower_list(&cfg["digest"]["apps"]),
             excluded: lower_list(&cfg["digest"]["excluded"]),
-            private: lower_list(&cfg["ai"]["privateApps"]),
+            // (and the password managers: services/ai/private.rs)
+            private: crate::services::ai::private::all(cfg),
             dont_ask: cfg["digest"]["dontAsk"].as_bool().unwrap_or(false),
-            local_model: cfg["digest"]["localModel"].as_str().unwrap_or("").trim().to_string(),
-            ollama_url: cfg["ai"]["ollamaUrl"].as_str().unwrap_or("http://localhost:11434").trim_end_matches('/').to_string(),
+            local_model: ollama::preferred(cfg, ollama::Feature::Digest),
+            ollama_url: ollama::base(cfg),
         }
     }
 }
@@ -395,13 +397,12 @@ pub fn due(s: &Settings, pending: usize, since_ms: i64, at_time: bool) -> bool {
 
 // ── Which model ─────────────────────────────────────────────────────────────
 
+
+// (Ollama itself, what it has and where a model runs: services/ai/ollama.rs)
+
 /// On this computer: Ollama at a loopback address, or an endpoint on one
 pub fn is_local(m: &Model, ollama_url: &str) -> bool {
-    match m.provider.as_str() {
-        "ollama" => models::is_local(if m.endpoint.is_empty() { ollama_url } else { &m.endpoint }),
-        "custom" => models::is_local(&m.endpoint),
-        _ => false,
-    }
+    ollama::runs_here(m, ollama_url)
 }
 
 /// Asked before it's sent: a model not on this computer, unless the person said not to ask
@@ -409,51 +410,19 @@ pub fn needs_ask(m: &Model, s: &Settings) -> bool {
     !is_local(m, &s.ollama_url) && !s.dont_ask
 }
 
-/// The models Ollama has pulled (its /api/tags answer)
-pub fn parse_tags(body: &str) -> Vec<String> {
-    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    v["models"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str().or(m["model"].as_str())).map(String::from).collect()
-}
-
-/// The local model to use: the one asked for, else the chosen AI model if
-/// it's Ollama's, else the first that isn't for embeddings
+/// The local model to use: the one chosen for the digest (or the default
+/// local model), else the chosen AI model if it's Ollama's, else the first
+/// that can answer
 pub fn pick_local(names: &[String], wanted: &str, chosen: &Model) -> Option<String> {
-    let has = |n: &str| names.iter().find(|x| x.as_str() == n || x.strip_suffix(":latest") == Some(n)).cloned();
-    if !wanted.is_empty() {
-        if let Some(n) = has(wanted) {
-            return Some(n);
-        }
-    }
-    if chosen.provider == "ollama" {
-        if let Some(n) = has(&chosen.id) {
-            return Some(n);
-        }
-    }
-    names.iter().find(|n| !n.to_lowercase().contains("embed")).cloned()
+    let sidebar = if chosen.provider == "ollama" { chosen.id.as_str() } else { "" };
+    ollama::pick(names, &[wanted, sidebar], &[])
 }
 
-/// An Ollama model to ask (no key: Ollama has none)
-pub fn ollama_model(name: &str, url: &str) -> Model {
-    models::normalize(&serde_json::json!({"provider": "ollama", "id": name, "name": name, "endpoint": format!("{}/v1", url.trim_end_matches('/'))}))
-}
-
-/// Ask Ollama (only on this computer) which models it has; none when it
-/// isn't running or isn't local. Blocking, ~1.5 s at most: call it off the UI thread
-pub fn ollama_models(url: &str) -> Vec<String> {
-    if !models::is_local(url) {
-        return Vec::new();
-    }
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_millis(1500))).build().into();
-    let Ok(mut r) = agent.get(&format!("{}/api/tags", url.trim_end_matches('/'))).call() else { return Vec::new() };
-    match r.body_mut().with_config().limit(1024 * 1024).read_to_string() {
-        Ok(t) => parse_tags(&t),
-        Err(_) => Vec::new(),
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::ai::models;
     use serde_json::json;
 
     fn note(id: u32, app: &str, summary: &str, body: &str) -> Note {
@@ -669,21 +638,22 @@ mod tests {
         assert_eq!(pick_local(&names, "", &chosen), Some("qwen2.5:7b".into()));
         assert_eq!(pick_local(&["nomic-embed-text".to_string()], "", &none), None);
         assert_eq!(pick_local(&["mistral:latest".to_string()], "mistral", &none), Some("mistral:latest".into()));
-        assert_eq!(parse_tags(r#"{"models":[{"name":"llama3.2:3b","model":"llama3.2:3b"},{"model":"x"}]}"#), vec!["llama3.2:3b", "x"]);
-        assert!(parse_tags("not json").is_empty());
-        assert!(ollama_models("http://example.com:11434").is_empty());
+        // (the digest's own choice, else the default local model: ollama::preferred)
+        let cfg = json!({"ai": {"localModel": "qwen2.5:7b"}});
+        assert_eq!(Settings::from(&cfg).local_model, "qwen2.5:7b");
+        assert_eq!(Settings::from(&json!({"ai": {"localModel": "x"}, "digest": {"localModel": "llama3.2:3b"}})).local_model, "llama3.2:3b");
     }
 
     #[test]
     fn cloud_models_are_asked_about() {
         let s = settings();
         let cloud = models::normalize(&json!({"provider": "anthropic", "id": "claude-x"}));
-        let local = ollama_model("llama3.2:3b", "http://localhost:11434");
+        let local = ollama::as_model("llama3.2:3b");
         let lan = models::normalize(&json!({"provider": "custom", "id": "m", "endpoint": "http://192.168.1.5:8080/v1", "auth": "none"}));
         let own = models::normalize(&json!({"provider": "custom", "id": "m", "endpoint": "http://127.0.0.1:8080/v1", "auth": "none"}));
         assert!(needs_ask(&cloud, &s) && needs_ask(&lan, &s));
         assert!(!needs_ask(&local, &s) && !needs_ask(&own, &s));
-        assert_eq!(local.endpoint, "http://localhost:11434/v1");
+        assert_eq!(local.endpoint, "");
         assert!(models::validate(&local).is_empty());
         // Ollama somewhere else isn't this computer
         let far = Settings { ollama_url: "http://10.0.0.2:11434".into(), ..settings() };
