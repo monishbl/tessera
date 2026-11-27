@@ -163,6 +163,9 @@ enum Act {
     WindowToDisplay(String, String),
     WindowToSpace(String, i32),
     SpaceToDisplay(i32, String),
+    /// a space's windows as a layout (Rust only: host wm/layouts.rs)
+    SaveLayout(i32),
+    RestoreLayout(String),
 }
 
 struct MenuItem {
@@ -1194,6 +1197,18 @@ impl Overview {
         if out.is_empty() {
             out.push(MenuItem { text: "Only one display is connected".into(), header: false, separator: false, enabled: false, act: None });
         }
+        // Saved layouts: this space's windows saved, or one put back (on
+        // this space when it's empty, else a new one)
+        let has_windows = wins.clients.iter().any(|c| c.workspace.id == id && !c.pinned);
+        out.push(MenuItem { text: String::new(), header: false, separator: true, enabled: false, act: None });
+        out.push(MenuItem { text: "Save as layout".into(), header: false, separator: false, enabled: has_windows, act: Some(Act::SaveLayout(id)) });
+        let names = wm::layouts::names();
+        if !names.is_empty() {
+            out.push(MenuItem { text: "Restore layout".into(), header: true, separator: false, enabled: false, act: None });
+            for n in names.into_iter().take(6) {
+                out.push(MenuItem { text: format!("\u{201c}{n}\u{201d}"), header: false, separator: false, enabled: true, act: Some(Act::RestoreLayout(n)) });
+            }
+        }
         out
     }
 
@@ -1223,6 +1238,11 @@ impl Overview {
             Some(Act::WindowToDisplay(a, n)) => self.move_window_to_display(&a, &n),
             Some(Act::WindowToSpace(a, id)) => self.move_window(&a, id),
             Some(Act::SpaceToDisplay(id, n)) => self.move_space(st, &snap, id, &n),
+            Some(Act::SaveLayout(id)) => wm::ask("tiling.saveLayout", serde_json::json!(["", id])),
+            Some(Act::RestoreLayout(n)) => {
+                wm::ask("panels.closeOpen", serde_json::json!([]));
+                wm::ask("tiling.restoreLayout", serde_json::json!([n]));
+            }
             None => {}
         }
     }

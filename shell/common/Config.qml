@@ -644,6 +644,9 @@ Singleton {
                 // How spaces are numbered (tessera-ui, with menubar.spacesShown open):
                 // perDisplay (each display its own 1..n) | sequential (1..n across all displays, left to right)
                 property string numbering: "perDisplay"
+                // Smart layouts (tessera-ui): suggest arranging apps often used together on a space;
+                // off also stops learning which apps those are (state folder layout-learning.json)
+                property bool layoutSuggestions: true
             }
             property JsonObject mouse: JsonObject {
                 // Mice (Settings → Mouse); trackpads keep their own settings

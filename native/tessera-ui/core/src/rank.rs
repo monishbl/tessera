@@ -758,6 +758,11 @@ pub fn shown(title: &str) -> String {
         };
         out.push(shown);
         i += 1;
+        // (after a colon, a name as it was given: "Restore Layout: Deep Work")
+        if w.ends_with(':') {
+            out.extend(words[i..].iter().map(|w| w.to_string()));
+            break;
+        }
     }
     out.join(" ")
 }
@@ -1078,6 +1083,9 @@ mod tests {
             ("All Windows", "All Windows"),
             ("Ask AI", "Ask AI"),
             ("Sleep…", "Sleep…"),
+            // a name after a colon stays as given (saved layouts)
+            ("Restore Layout: Deep Work", "Restore layout: Deep Work"),
+            ("Save Layout As: work", "Save layout as: work"),
             ("", ""),
         ];
         for (key, label) in cases {

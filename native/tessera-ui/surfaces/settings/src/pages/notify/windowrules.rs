@@ -560,6 +560,14 @@ pub fn windows(cx: &mut Ctx, p: &mut Page) {
             .segmented(&["Off", "On", "On with recents"], idx(&stages, now), sp)
             .width(300.0));
 
+    // Saved layouts and suggestions (Rust only: host wm/layouts.rs)
+    let suggest = sw(cx, "workspaces.layoutSuggestions", "Suggest layouts", "When apps you often use together open on one space, offer to arrange them side by side. At most once an hour per space.");
+    let clear = cx.on(|cx, _| cx.ask("notify", "clearLayoutLearning", Value::Null));
+    p.group("Layouts")
+        .footer("Save a space's windows as a layout from the Overview's space menu, the Window menu or Spotlight (type \"save layout\" and a name). Restore it from the Overview or Spotlight. Which apps you use together is learned on this computer only.")
+        .row(suggest)
+        .row(Row::new("Learned apps").detail("What suggestions are based on").button("Clear", clear));
+
     let styles = ["grid", "macos"];
     let style = cx.s("overview.style");
     let op = cx.pick("overview.style", &styles);

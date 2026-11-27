@@ -138,5 +138,6 @@
  "weather.location": "",
  "welcome.done": false,
  "windowRules.defaultLayout": "tiled",
+ "workspaces.layoutSuggestions": true,
  "workspaces.warpPointer": true
 }

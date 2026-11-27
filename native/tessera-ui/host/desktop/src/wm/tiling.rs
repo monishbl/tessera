@@ -74,14 +74,20 @@ pub fn area(mon: Option<&Value>, gap_out: f64) -> Area {
 /// Rect for a layout; edges shared with another tile get half the inner gap
 pub fn rect(name: &str, a: Area, gap_in: f64) -> Option<R> {
     let f = layout(name)?;
-    let l = if f[0] > 0.0 { gap_in } else { 0.0 };
-    let t = if f[1] > 0.0 { gap_in } else { 0.0 };
+    if name == "center" {
+        return Some(rect_of(f, a, 0.0));
+    }
+    Some(rect_of(f, a, gap_in))
+}
+
+/// Rect for fractions [x, y, w, h] of the area; edges shared with another
+/// tile (not at the area's edge) get half the inner gap (layouts.rs' plans too)
+pub fn rect_of(f: [f64; 4], a: Area, gap_in: f64) -> R {
+    let l = if f[0] > 0.001 { gap_in } else { 0.0 };
+    let t = if f[1] > 0.001 { gap_in } else { 0.0 };
     let r = if f[0] + f[2] < 0.999 { gap_in } else { 0.0 };
     let b = if f[1] + f[3] < 0.999 { gap_in } else { 0.0 };
-    if name == "center" {
-        return Some(R { x: (a.x + a.w * f[0]).round() as i64, y: (a.y + a.h * f[1]).round() as i64, w: (a.w * f[2]).round() as i64, h: (a.h * f[3]).round() as i64 });
-    }
-    Some(R { x: (a.x + a.w * f[0] + l).round() as i64, y: (a.y + a.h * f[1] + t).round() as i64, w: (a.w * f[2] - l - r).round() as i64, h: (a.h * f[3] - t - b).round() as i64 })
+    R { x: (a.x + a.w * f[0] + l).round() as i64, y: (a.y + a.h * f[1] + t).round() as i64, w: (a.w * f[2] - l - r).round() as i64, h: (a.h * f[3] - t - b).round() as i64 }
 }
 
 #[derive(Clone, Debug)]
@@ -97,12 +103,13 @@ pub struct Tiling {
     pipped: HashSet<String>,
 }
 
-fn monitor_of<'a>(f: &'a Fresh, c: &Client) -> Option<&'a Value> {
+pub(super) fn monitor_of<'a>(f: &'a Fresh, c: &Client) -> Option<&'a Value> {
     f.monitors.iter().find(|m| m["id"].as_i64() == Some(c.monitor as i64)).or_else(|| f.focused_monitor())
 }
 
 impl Tiling {
-    fn place(&mut self, c: &Client, r: R) {
+    /// Float a window into a rect (its size and place before kept for Restore)
+    pub(super) fn place(&mut self, c: &Client, r: R) {
         let k = hx::key(&c.address);
         self.previous.entry(k).or_insert(Prev { floating: c.floating, at: c.at, size: c.size });
         if c.fullscreen > 0 {
