@@ -760,7 +760,7 @@ export component ScreenToolbar inherits Window {
     }
     property <length> opt-bw: opt-measure.preferred-width + 40px;
     // (Glass: the label + 40 + its gap; Material: the split button, 18 icon + 8 + 32 + 2 + 40, in 20)
-    property <length> rec-w: !record-only ? 0 : Theme.material ? rec-measure.preferred-width + 120px : rec-measure.preferred-width + 44px;
+    property <length> rec-w: !record-only ? 0 : Theme.material ? max(rec-measure.preferred-width, 54px) + 120px : rec-measure.preferred-width + 44px;
     // The bar in one row with tools `tw` wide (each button + 4 px, the bar's 20 px)
     pure function one-row(tw: length) -> length {
         return fit.tools * (tw + 4px) + fit.seps * 21px + fit.opts * (opt-bw + 4px) + rec-w + 20px;
@@ -1031,8 +1031,9 @@ export component ScreenToolbar inherits Window {
                                 lead := Rectangle {
                                     // (at least the icon, its gap and the measured word: the
                                     // row's own preferred width came out short, and the
-                                    // caret's half covered "Record" down to "Recorc")
-                                    width: max(lead-row.preferred-width, 18px + 8px + rec-measure.preferred-width) + 32px;
+                                    // caret's half covered "Record" down to "Recorc"; the word measured
+                                    // short as well, so at least 54 px for it)
+                                    width: max(lead-row.preferred-width, 18px + 8px + max(rec-measure.preferred-width, 54px)) + 32px;
                                     height: 40px;
                                     border-top-left-radius: 20px;
                                     border-bottom-left-radius: 20px;
