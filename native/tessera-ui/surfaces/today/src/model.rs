@@ -209,8 +209,9 @@ pub fn event_rows(events: &[Event], now: i64, h24: bool) -> Vec<EventRow> {
     events
         .iter()
         .map(|e| {
-            // (a meeting in its location or notes: Join, through tessera_core::weblink)
-            let m = tessera_core::weblink::meeting_link(&e.location, &e.notes);
+            // (a meeting: the call its calendar attached, else one in its
+            // location or notes: Join, through tessera_core::weblink)
+            let m = tessera_core::weblink::event_meeting(&e.conference, &e.location, &e.notes);
             EventRow { time: time_text(e, h24), title: e.title.clone(), color: e.color.clone(), past: !e.all_day && e.end < now, link: m.as_ref().map(|m| m.url.clone()).unwrap_or_default(), service: m.map(|m| m.service.to_string()).unwrap_or_default() }
         })
         .collect()
@@ -366,6 +367,10 @@ mod tests {
         let call = Event { title: "Standup".into(), notes: "Join: https://meet.google.com/abc-defg-hij".into(), start: now, end: now + 1, ..Default::default() };
         let r = &event_rows(&[call], now, false)[0];
         assert_eq!((r.link.as_str(), r.service.as_str()), ("https://meet.google.com/abc-defg-hij", "Google Meet"));
+        // (Google's own Meet link, with none written in the notes; before one that is)
+        let own = Event { title: "Sync".into(), conference: "https://meet.google.com/own-link-xyz".into(), notes: "https://meet.jit.si/Other".into(), start: now, end: now + 1, ..Default::default() };
+        let r = &event_rows(&[own], now, false)[0];
+        assert_eq!((r.link.as_str(), r.service.as_str()), ("https://meet.google.com/own-link-xyz", "Google Meet"));
         let item = |u: &str, read: bool| tessera_core::readlist::Item { url: u.into(), title: String::new(), added: now, read };
         let rl = reading_rows(&[item("https://a.b/good-read", false), item("https://a.b/old", true)], now);
         assert_eq!(rl, vec![("https://a.b/good-read".to_string(), "Good read".to_string(), "a.b · Today".to_string())]);

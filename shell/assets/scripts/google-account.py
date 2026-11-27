@@ -209,6 +209,16 @@ def event_body(fields, patching=False):
     return body
 
 
+def meet_link(row):
+    """The call Google attached to an event (its own field, not a link
+    written in the notes): the Meet link (hangoutLink), else the video entry
+    of its conference (an add-on's: Zoom, Teams); "" none"""
+    links = [row.get('hangoutLink') or '']
+    links += [p.get('uri') or '' for p in (row.get('conferenceData') or {}).get('entryPoints') or []
+              if isinstance(p, dict) and p.get('entryPointType') == 'video']
+    return next((l for l in links if isinstance(l, str) and l.startswith(('https://', 'http://'))), '')
+
+
 def task_body(patch):
     body = {}
     if 'text' in patch:
@@ -415,7 +425,7 @@ class Account:
     def event(row, calendar):
         return dict(id=row['id'], calendarId=calendar['id'], title=row.get('summary', '(Untitled)'),
                     start=row['start'], end=row['end'], location=row.get('location', ''),
-                    notes=row.get('description', ''), color=calendar.get('color', ''),
+                    notes=row.get('description', ''), meet=meet_link(row), color=calendar.get('color', ''),
                     calendar=calendar.get('title', 'Google'), url=row.get('htmlLink', ''),
                     etag=row.get('etag', ''), recurring=bool(row.get('recurringEventId')),
                     series=row.get('recurringEventId', ''),
@@ -433,8 +443,9 @@ class Account:
         started = time.time()
         now = datetime.now(timezone.utc)
         cache = {} if full else read(self.cache)
-        # A cache from before events carried their version and series: read again in full once
-        if any('series' not in e for e in cache.get('events', [])) or any('etag' not in t for t in cache.get('tasks', [])):
+        # A cache from before events carried their version, series and call
+        # link (meet): read again in full once
+        if any('series' not in e or 'meet' not in e for e in cache.get('events', [])) or any('etag' not in t for t in cache.get('tasks', [])):
             full, cache = True, {}
         position = {} if full else read(self.position)
         cal_pos = dict(position.get('calendars', {}))

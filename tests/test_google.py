@@ -422,6 +422,36 @@ class IncrementalSync(unittest.TestCase):
         self.assertTrue(any('timeMin=' in u for u in api.requests if '/events' in u))
         self.assertNotIn(google.read(self.account.position)['calendars']['work'], api.expired)
 
+    def test_an_events_own_call_link_is_kept(self):
+        # (Google's Meet link is its own field, not in the notes: hangoutLink,
+        # or conferenceData's video entry for an add-on's call)
+        api = self.api
+        api.events['work']['m'] = {'id': 'm', 'summary': 'Sync', 'hangoutLink': 'https://meet.google.com/abc-defg-hij',
+                                   'start': {'dateTime': api.day(2) + 'T09:00:00Z'}, 'end': {'dateTime': api.day(2) + 'T10:00:00Z'}}
+        api.events['work']['z'] = {'id': 'z', 'summary': 'Zoom', 'start': {'date': api.day(3)}, 'end': {'date': api.day(4)},
+                                   'conferenceData': {'entryPoints': [{'entryPointType': 'phone', 'uri': 'tel:+1-555-0100'},
+                                                                      {'entryPointType': 'video', 'uri': 'https://us02web.zoom.us/j/81234567890?pwd=x'}]}}
+        api.change('ev', 'work/m')
+        api.change('ev', 'work/z')
+        with api.serving(self.account):
+            self.account.sync()
+        ev = self.events()
+        self.assertEqual(ev['m']['meet'], 'https://meet.google.com/abc-defg-hij')
+        self.assertEqual(ev['z']['meet'], 'https://us02web.zoom.us/j/81234567890?pwd=x')
+        self.assertEqual(ev['a']['meet'], '')
+        self.assertEqual(google.meet_link({'conferenceData': {'entryPoints': [{'entryPointType': 'phone', 'uri': 'tel:1'}]}}), '')
+        self.assertEqual(google.meet_link({'hangoutLink': 'javascript:x'}), '')
+
+    def test_a_cache_from_before_call_links_is_read_again_in_full(self):
+        cache = google.read(self.account.cache)
+        for e in cache['events']:
+            del e['meet']
+        google.atomic(self.account.cache, cache)
+        with self.api.serving(self.account):
+            self.account.sync()
+        self.assertTrue(any('timeMin=' in u for u in self.api.requests if '/events' in u))
+        self.assertEqual(self.events()['a']['meet'], '')
+
     def test_tasks_updated_or_deleted_since_last_sync_are_merged(self):
         api = self.api
         now = google.time.time()

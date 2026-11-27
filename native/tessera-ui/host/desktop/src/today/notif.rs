@@ -481,7 +481,8 @@ pub fn calendar_payload(c: &Calendar, todo_list: &[todos::Item], raw: &[Value], 
             format!("{}\nFrom {}, a subscribed calendar (read-only).", calq::time_text(e), if name.is_empty() { "a calendar" } else { &name })
         };
         // (a video meeting's link in it: its Join button, tessera_core::weblink)
-        let meeting = tessera_core::weblink::meeting_link(&e.location, r.and_then(|r| r["notes"].as_str()).unwrap_or(&e.notes));
+        // (the call its calendar attached first: Google's Meet, Outlook's Teams)
+        let meeting = tessera_core::weblink::event_meeting(&e.conference, &e.location, r.and_then(|r| r["notes"].as_str()).unwrap_or(&e.notes));
         json!({"kind": "event", "title": e.title, "sub": format!("{}{}", calq::time_text(e), if name.is_empty() { String::new() } else { format!(" · {name}") }),
                "link": meeting.as_ref().map_or("", |m| m.url.as_str()), "service": meeting.as_ref().map_or("", |m| m.service),
                "color": if e.color.is_empty() { accent.to_string() } else { e.color.clone() }, "key": e.key,
@@ -598,6 +599,8 @@ mod tests {
             title: key.into(),
             location: "Room 4".into(),
             notes: "Agenda".into(),
+            // (Outlook's own Teams link on the Microsoft one)
+            conference: if provider == "microsoft" { "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x/0".into() } else { String::new() },
             writable,
             recurring: !series.is_empty(),
             series: series.into(),
@@ -620,6 +623,9 @@ mod tests {
         let m = items.iter().find(|i| i["key"] == "cloud:ms:m1").unwrap();
         assert_eq!((m["editable"].as_bool(), m["movable"].as_bool(), m["recurring"].as_bool()), (Some(false), Some(false), Some(false)));
         assert!(m["info"].as_str().unwrap().ends_with("Change repeating events on your phone or on the web."));
+        // (Join: the event's own call link; none, and none in its text: no button)
+        assert_eq!((m["link"].as_str(), m["service"].as_str()), (Some("https://teams.microsoft.com/l/meetup-join/19%3ameeting_x/0"), Some("Teams")));
+        assert_eq!(g["link"], "");
         assert_eq!(v["targets"][1]["value"], "g|c");
         assert_eq!((v["target"].as_str(), v["targetLabel"].as_str()), (Some("g|c"), Some("Work")));
     }

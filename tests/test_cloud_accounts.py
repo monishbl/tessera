@@ -242,7 +242,8 @@ class FakeGraph(http.server.ThreadingHTTPServer):
         self.events = {"e1": {"id": "e1", "@odata.etag": 'W/"1"', "subject": "Standup", "type": "occurrence", "seriesMasterId": "s1",
                               "start": {"dateTime": "2026-11-02T09:00:00.0000000", "timeZone": "UTC"},
                               "end": {"dateTime": "2026-11-02T09:15:00.0000000", "timeZone": "UTC"}, "isAllDay": False,
-                              "location": {"displayName": "Teams"}, "bodyPreview": ""},
+                              "location": {"displayName": "Teams"}, "bodyPreview": "",
+                              "onlineMeeting": {"joinUrl": "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x/0"}},
                        "e2": {"id": "e2", "@odata.etag": 'W/"7"', "subject": "Holiday", "type": "singleInstance",
                               "start": {"dateTime": "2026-12-25T00:00:00.0000000", "timeZone": "UTC"},
                               "end": {"dateTime": "2026-12-26T00:00:00.0000000", "timeZone": "UTC"}, "isAllDay": True}}
@@ -358,6 +359,11 @@ class Microsoft(unittest.TestCase):
         self.assertEqual(s["tasks"][0]["date"], "2026-11-03")
         view = next(c for c in self.srv.calls if c[1].endswith("/calendarView"))
         self.assertIn("startDateTime", view[2])
+        # (Outlook's own Teams link: the event's Join, not only one in the notes)
+        self.assertIn("onlineMeeting", view[2]["$select"][0].split(","))
+        self.assertEqual(ev["e1"]["meet"], "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x/0")
+        self.assertEqual(ev["e2"]["meet"], "")
+        self.assertEqual(ca.graph_meet({"onlineMeeting": None, "onlineMeetingUrl": "https://join.skype.com/abc"}), "https://join.skype.com/abc")
 
     def test_refused(self):
         s = self.connect("expired")

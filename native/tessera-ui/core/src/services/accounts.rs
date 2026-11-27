@@ -50,6 +50,10 @@ pub struct AccEvent {
     pub title: String,
     pub location: String,
     pub notes: String,
+    /// the call the account attached itself ("meet": Google's hangoutLink or
+    /// conference, Outlook's onlineMeeting); iCloud's is in its iCalendar
+    /// text (IcsEvent::conference); "" none
+    pub conference: String,
     pub writable: bool,
     pub recurring: bool,
     /// Google's / Microsoft's series id ("" none)
@@ -223,6 +227,7 @@ pub fn from_bus(google: &Value, cloud: &Value, cfg: &Value) -> Data {
             title: s(e, "title"),
             location: s(e, "location"),
             notes: s(e, "notes"),
+            conference: s(e, "meet"),
             writable: e["writable"].as_bool().unwrap_or(false),
             recurring: !s(e, "series").is_empty(),
             series: s(e, "series"),
@@ -268,6 +273,7 @@ pub fn from_bus(google: &Value, cloud: &Value, cfg: &Value) -> Data {
                 title: s(raw, "title"),
                 location: s(raw, "location"),
                 notes: s(p, "notes"),
+                conference: s(raw, "meet"),
                 writable: raw["writable"].as_bool().unwrap_or(false),
                 recurring: !s(raw, "series").is_empty(),
                 series: s(raw, "series"),
@@ -360,6 +366,7 @@ pub fn between(d: &Data, from: i64, to: i64) -> Vec<Event> {
             account: e.account.clone(),
             location: e.location.clone(),
             notes: e.notes.clone(),
+            conference: e.conference.clone(),
             writable: e.writable,
             recurring: e.recurring,
             series: if e.series.is_empty() { String::new() } else { format!("{}:{}", e.provider, e.series) },
@@ -378,6 +385,7 @@ pub fn between(d: &Data, from: i64, to: i64) -> Vec<Event> {
                             key: format!("{}|{}", e.key, s),
                             title: ev.title.clone(),
                             location: ev.location.clone(),
+                            conference: if ev.conference.is_empty() { e.conference.clone() } else { ev.conference.clone() },
                             start: s,
                             end: en,
                             all_day: ev.all_day,
@@ -484,7 +492,7 @@ mod tests {
                  "series": "", "accountName": "jane@gmail.com", "etag": "\"1\""},
                 {"key": "google:g1:primary:s1_1", "account": "g1", "calendarId": "primary", "id": "s1_1", "title": "Standup",
                  "start": {"dateTime": "2026-11-20T09:30:00Z"}, "end": {"dateTime": "2026-11-20T09:45:00Z"},
-                 "calendar": "Jane", "writable": true, "series": "s1", "accountName": "jane@gmail.com"},
+                 "calendar": "Jane", "writable": true, "series": "s1", "accountName": "jane@gmail.com", "meet": "https://meet.google.com/abc-defg-hij"},
                 {"key": "google:g1:holidays:h", "account": "g1", "calendarId": "holidays", "id": "h", "title": "Holiday",
                  "start": {"date": "2026-11-21"}, "end": {"date": "2026-11-22"}, "calendar": "Holidays", "writable": false, "accountName": "jane@gmail.com"}
             ],
@@ -494,7 +502,7 @@ mod tests {
     }
 
     fn cloud() -> Value {
-        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:w\r\nDTSTART:20261116T080000Z\r\nDTEND:20261116T083000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Run\r\nLOCATION:Park\r\nBEGIN:VALARM\r\nTRIGGER:-PT15M\r\nACTION:DISPLAY\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:w\r\nDTSTART:20261116T080000Z\r\nDTEND:20261116T083000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Run\r\nLOCATION:Park\r\nCONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.jit.si/Run\r\nBEGIN:VALARM\r\nTRIGGER:-PT15M\r\nACTION:DISPLAY\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         json!({
             "accounts": [{"id": "icloud-1", "provider": "icloud"}, {"id": "ms-1", "provider": "microsoft"}],
             "calendars": [{"account": "icloud-1", "id": "/cal/home/", "title": "Home", "color": "#ff2968", "writable": true},
@@ -505,7 +513,8 @@ mod tests {
                  "cal": {"account": "icloud-1", "id": "/cal/home/", "title": "Home", "color": "#ff2968"}, "key": "cloud:icloud-1:/cal/home/w.ics",
                  "ics": ics, "notes": "", "hidden": false, "patch": null},
                 {"raw": {"account": "ms-1", "calendarId": "c1", "id": "m1", "title": "Review", "start": {"dateTime": "2026-11-20T13:00:00Z"},
-                         "end": {"dateTime": "2026-11-20T14:00:00Z"}, "location": "Teams", "series": "", "writable": true},
+                         "end": {"dateTime": "2026-11-20T14:00:00Z"}, "location": "Teams", "series": "", "writable": true,
+                         "meet": "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x/0"},
                  "cal": {"account": "ms-1", "id": "c1", "title": "Calendar", "color": "#0078d4"}, "key": "cloud:ms-1:m1", "notes": "Agenda",
                  "hidden": false, "patch": {"title": "Review (moved)", "start": 1795222800000i64, "end": 1795226400000i64}},
                 {"raw": {"account": "ms-1", "calendarId": "c1", "id": "gone", "title": "Deleted", "start": {"dateTime": "2026-11-20T13:00:00Z"},
@@ -545,6 +554,11 @@ mod tests {
         let review = list.iter().find(|e| e.key == "cloud:ms-1:m1").unwrap();
         assert_eq!((review.title.as_str(), review.start, review.notes.as_str()), ("Review (moved)", 1795222800000, "Agenda"));
         assert!(!list.iter().any(|e| e.title == "Deleted"));
+        // each account's own call link rides along (Join uses it first); none: ""
+        assert_eq!(standup.conference, "https://meet.google.com/abc-defg-hij");
+        assert_eq!(review.conference, "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x/0");
+        assert_eq!(runs[0].conference, "https://meet.jit.si/Run");
+        assert_eq!(dentist.conference, "");
         // the occurrence finds its event
         assert_eq!(d.event(&runs[2].key).map(|e| e.provider.as_str()), Some("icloud"));
         assert_eq!(d.event("google:g1:primary:e1").map(|e| e.source["etag"].clone()), Some(json!("\"1\"")));

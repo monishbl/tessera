@@ -104,6 +104,10 @@ pub struct Event {
     pub account: String,
     pub location: String,
     pub notes: String,
+    /// the call its calendar attached (Google's Meet link, Outlook's Teams
+    /// link, an iCalendar CONFERENCE): Join uses it before a link in the
+    /// location or notes (weblink::event_meeting); "" none
+    pub conference: String,
     /// its own alert in minutes before (None: the default alert)
     pub alert: Option<i64>,
     /// an account's event you may change from here
@@ -154,6 +158,9 @@ pub struct IcsEvent {
     pub recurrence: Option<i64>,
     pub cancelled: bool,
     pub location: String,
+    /// its call: X-GOOGLE-CONFERENCE, or a web CONFERENCE (RFC 7986; a
+    /// video one first); "" none
+    pub conference: String,
     /// the first VALARM's TRIGGER before the start, in minutes
     pub alert: Option<i64>,
 }
@@ -186,7 +193,7 @@ impl Calendar {
             }
             for ev in self.parsed.get(&src.url).map(Vec::as_slice).unwrap_or(&[]) {
                 for (s, e) in expand(ev, from, to) {
-                    out.push(Event { key: format!("{}|{}|{}", src.url, ev.uid, s), title: ev.title.clone(), start: s, end: e, all_day: ev.all_day, color: src.color.clone(), location: ev.location.clone(), alert: ev.alert, ..Default::default() });
+                    out.push(Event { key: format!("{}|{}|{}", src.url, ev.uid, s), title: ev.title.clone(), start: s, end: e, all_day: ev.all_day, color: src.color.clone(), location: ev.location.clone(), conference: ev.conference.clone(), alert: ev.alert, ..Default::default() });
                 }
             }
         }
@@ -340,11 +347,14 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
     let mut ev: Option<(IcsEvent, bool, Option<i64>)> = None; // (event, has start, duration minutes)
     let mut has_end = false;
     let mut in_alarm = false;
+    // (how good the call found so far is: 2 a video or Google's, 1 another web CONFERENCE)
+    let mut conf_rank = 0;
     for line in unfolded.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line == "BEGIN:VEVENT" {
             ev = Some((IcsEvent { title: "(No title)".into(), ..Default::default() }, false, None));
             has_end = false;
+            conf_rank = 0;
             continue;
         }
         let Some((e, started, dur)) = ev.as_mut() else { continue };
@@ -400,6 +410,14 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
             "UID" => e.uid = value.to_string(),
             "SUMMARY" => e.title = unescape(value),
             "LOCATION" => e.location = unescape(value),
+            "X-GOOGLE-CONFERENCE" | "CONFERENCE" => {
+                let url = value.trim();
+                let rank = if name == "X-GOOGLE-CONFERENCE" || params.to_ascii_uppercase().contains("VIDEO") { 2 } else { 1 };
+                if crate::weblink::is_web(url) && rank > conf_rank {
+                    e.conference = url.to_string();
+                    conf_rank = rank;
+                }
+            }
             "DTSTART" => {
                 let (d, all) = ics_date(value, params);
                 e.start = d;
@@ -996,6 +1014,25 @@ mod tests {
         let evs = parse_ics(text);
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].title, "Kept");
+    }
+
+    #[test]
+    fn an_events_call_link_is_read() {
+        // (Google's iCalendar export, and RFC 7986's CONFERENCE: a video one
+        // before a phone or other one, whichever comes first)
+        let text = "BEGIN:VEVENT\r\nUID:g\r\nSUMMARY:Sync\r\nDTSTART:20261105T090000Z\r\nX-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:r\r\nSUMMARY:Call\r\nDTSTART:20261105T100000Z\r\nCONFERENCE;VALUE=URI;FEATURE=PHONE;LABEL=Dial:tel:+1-555-0100\r\n\
+CONFERENCE;VALUE=URI;FEATURE=CHAT:https://chat.example.org/x\r\nCONFERENCE;VALUE=URI;FEATURE=AUDIO,VIDEO;LABEL=Join:https://video.exam\r\n ple.org/room/42\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:n\r\nSUMMARY:None\r\nDTSTART:20261105T110000Z\r\nEND:VEVENT\r\n";
+        let evs = parse_ics(text);
+        assert_eq!(evs.iter().map(|e| e.conference.as_str()).collect::<Vec<_>>(), vec!["https://meet.google.com/abc-defg-hij", "https://video.example.org/room/42", ""]);
+        // (a subscription's occurrences carry it)
+        let mut cal = Calendar::default();
+        cal.sources.push(Source { name: "Work".into(), url: "/w.ics".into(), color: String::new(), enabled: true });
+        cal.parsed.insert("/w.ics".into(), evs);
+        let at = make_utc(2026, 10, 5, 12, 0, 0);
+        let day = cal.between(at - DAY, at + DAY);
+        assert_eq!(day.iter().find(|e| e.title == "Sync").map(|e| e.conference.as_str()), Some("https://meet.google.com/abc-defg-hij"));
     }
 
     #[test]

@@ -512,6 +512,20 @@ pub fn meeting_link(location: &str, notes: &str) -> Option<Meeting> {
     None
 }
 
+/// An event's meeting: the call its calendar attached itself (Google's
+/// hangoutLink or conference, Outlook's onlineMeeting, an iCalendar
+/// CONFERENCE or X-GOOGLE-CONFERENCE), else the first link in its location
+/// or notes. An attached call on a service not known here still joins
+/// (service "")
+pub fn event_meeting(conference: &str, location: &str, notes: &str) -> Option<Meeting> {
+    let c = conference.trim();
+    if is_web(c) && !c.contains(char::is_whitespace) {
+        let service = meeting_service(c).unwrap_or("");
+        return Some(Meeting { url: meeting_web(c, service), service });
+    }
+    meeting_link(location, notes)
+}
+
 /// Whether a Hyprland event line says a window of `class` opened
 /// (`openwindow>>ADDRESS,WORKSPACE,CLASS,TITLE`)
 pub fn opened(line: &str, class: &str) -> bool {
@@ -699,6 +713,22 @@ mod tests {
     fn the_bars_thumbnail() {
         assert_eq!((bar::THUMB_X, bar::THUMB_Y, bar::THUMB, bar::THUMB_RADIUS), (130, 14, 22, 6));
         assert_eq!(bar::H, 50);
+    }
+
+    #[test]
+    fn an_events_own_call_comes_first() {
+        // (Google's hangoutLink, Outlook's joinUrl: before any link in the text)
+        let m = event_meeting("https://meet.google.com/abc-defg-hij", "https://meet.jit.si/Other", "").unwrap();
+        assert_eq!((m.url.as_str(), m.service), ("https://meet.google.com/abc-defg-hij", "Google Meet"));
+        let z = event_meeting(" https://us02web.zoom.us/j/8123456789?pwd=abc123 ", "", "").unwrap();
+        assert_eq!((z.url.as_str(), z.service), ("https://us02web.zoom.us/wc/join/8123456789?pwd=abc123", "Zoom"));
+        // (a call on a service not known here still joins; no service named)
+        let o = event_meeting("https://video.example.org/room/42", "", "").unwrap();
+        assert_eq!((o.url.as_str(), o.service), ("https://video.example.org/room/42", ""));
+        // (none attached, or not a web link: the text's, as before)
+        assert_eq!(event_meeting("", "", "Join: https://meet.google.com/x-y-z").unwrap().service, "Google Meet");
+        assert_eq!(event_meeting("tel:+15550100", "Room 4", "https://meet.jit.si/Standup").unwrap().service, "Jitsi");
+        assert_eq!(event_meeting("", "Room 4", "Agenda"), None);
     }
 
     #[test]

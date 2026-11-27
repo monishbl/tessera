@@ -857,6 +857,15 @@ def graph_time(ms, all_day):
     return {"dateTime": d.strftime("%Y-%m-%dT00:00:00" if all_day else "%Y-%m-%dT%H:%M:%S"), "timeZone": "UTC"}
 
 
+def graph_meet(e):
+    """An Outlook event's own call link (onlineMeeting.joinUrl, else the
+    older onlineMeetingUrl): Teams, or Skype; "" none"""
+    for u in ((e.get("onlineMeeting") or {}).get("joinUrl"), e.get("onlineMeetingUrl")):
+        if isinstance(u, str) and u.startswith(("https://", "http://")):
+            return u
+    return ""
+
+
 def graph_event_body(fields):
     b = {}
     if "title" in fields:
@@ -1092,13 +1101,13 @@ class Hub:
         for c in g.pages("/me/calendars?$top=100"):
             cals.append({"account": a["id"], "id": c["id"], "title": c.get("name", "Calendar"),
                          "color": c.get("hexColor") or "", "writable": bool(c.get("canEdit", True))})
-            q = "&$select=id,subject,start,end,isAllDay,location,bodyPreview,type,seriesMasterId&$top=200"
+            q = "&$select=id,subject,start,end,isAllDay,location,bodyPreview,type,seriesMasterId,onlineMeeting,onlineMeetingUrl&$top=200"
             for e in g.pages(f"/me/calendars/{urllib.parse.quote(c['id'])}/calendarView?{rng}{q}"):
                 all_day = bool(e.get("isAllDay"))
                 events.append({"account": a["id"], "calendarId": c["id"], "id": e["id"], "etag": e.get("@odata.etag", ""),
                                "title": e.get("subject") or "(No title)", "start": graph_when(e.get("start"), all_day),
                                "end": graph_when(e.get("end"), all_day), "location": (e.get("location") or {}).get("displayName", ""),
-                               "notes": e.get("bodyPreview", ""), "series": e.get("seriesMasterId") or "",
+                               "notes": e.get("bodyPreview", ""), "meet": graph_meet(e), "series": e.get("seriesMasterId") or "",
                                "writable": bool(c.get("canEdit", True)) and e.get("type", "singleInstance") == "singleInstance"})
         lists, tasks = [], []
         for l in g.pages("/me/todo/lists"):
