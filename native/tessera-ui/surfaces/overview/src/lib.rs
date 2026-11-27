@@ -570,6 +570,8 @@ impl Overview {
         // (Search draws into the focused display's Overview)
         if let Some(v) = self.wins.iter().find(|w| w.output == screen).map(|w| w.view.clone()) {
             self.search.attach(st, Some(v.clone() as Rc<dyn View>));
+            // (Expand's window grows from the web panel's place on this screen)
+            self.search.set_screen(&screen);
             self.search.reset_view(st);
             v.set_placeholder(Self::placeholder(st));
         }
@@ -1017,6 +1019,8 @@ impl Overview {
         }
         let v = self.wins[i].view.clone();
         self.search.attach(st, Some(v.clone() as Rc<dyn View>));
+        let out = self.wins[i].output.clone();
+        self.search.set_screen(&out);
         // (nothing of the last search shows as the results grow in)
         self.search.reset_view(st);
         self.search.activate(st);

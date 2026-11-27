@@ -164,7 +164,7 @@ mod tests {
     use crate::args::Rect;
 
     fn browse(target: Option<&str>) -> Args {
-        Args { mode: Mode::Browse, place: Place::Rules, title: None, target: target.map(str::to_string), reader: false }
+        Args { mode: Mode::Browse, place: Place::Rules, title: None, target: target.map(str::to_string), reader: false, placeholder: None }
     }
 
     #[test]

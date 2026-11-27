@@ -28,17 +28,126 @@
 //! address asked for), and out (1), --every or not.
 //! Google's search pages render in a session of their own that keeps
 //! nothing (src/quirk.rs), with the Safari-on-a-Mac user agent.
+//!
+//! A Google results page's own results also go to DIR/results.json
+//! (src/serp.rs reads them from the page's markup): {"results": [{url,
+//! title, site, crumb, snippet, icon}], "knowledge": {title, subtitle,
+//! description, url, image} or null}; `icon` and `image` are PNG files
+//! (the favicons in $XDG_CACHE_HOME/tessera/web/favicons, one per site,
+//! from the page's own pictures; a site the page had none for is asked of
+//! Google's favicon service through this same session afterwards, each
+//! one told as {"event":"icon","index":…,"path":…}). Search draws them as
+//! rows of its own (surfaces/spotlight); other engines' pages give none.
+//!
+//! --keep (Search's web results): after the first render it stays, hidden,
+//! with the page loaded, and reads lines on stdin. {"show": {x, y, w, h},
+//! "url": …} (a rectangle in the layout, the panel's) moves this very page
+//! into a browser window (main.rs's `adopt`: the bar, tabs, keep open, all
+//! of it) that grows from the rectangle: nothing loads again. With "url"
+//! (a result picked) the window opens that link from the results (Back
+//! returns to them), unless a kept window takes it as a tab. The window
+//! keeps the session the page rendered in: for Google, one that keeps
+//! nothing (fine for a look at search results; a site signed in to in the
+//! kept browser isn't signed in here). Its stdin closing (Search closed or
+//! another query: Search kills it anyway) ends it while it's hidden; once
+//! shown it's an ordinary window. Hidden for more than HIDDEN_MOST: it ends.
 
-use crate::args::{Area, Render};
+use crate::args::{Area, Rect, Render};
+use gtk::glib::prelude::ObjectExt;
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use serde_json::{json, Value};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 use webkit6::prelude::*;
 use webkit6::{LoadEvent, NetworkSession, SnapshotOptions, SnapshotRegion, UserContentManager, WebView};
+
+/// --keep: the longest a page waits hidden for its "show"
+const HIDDEN_MOST: Duration = Duration::from_secs(10 * 60);
+/// At most this many favicons asked of Google's service per render
+const ASK_ICONS: usize = 6;
+
+/// Phase three, on a Google results page: its results' markup as it is
+/// now (the page's scripts have run: lazy pictures are in), without its
+/// scripts and styles, for serp.rs to read (`''` on any other page)
+const SERP_JS: &str = r#"(function () {
+  if (!/(^|\.)google\.[a-z.]+$/.test(location.hostname)) return '';
+  var root = document.querySelector('#rcnt') || document.querySelector('#main') || document.body;
+  if (!root) return '';
+  var c = root.cloneNode(true);
+  c.querySelectorAll('script, style, noscript, template, link, meta, iframe, textarea, svg').forEach(function (n) { n.remove(); });
+  var h = c.outerHTML;
+  return h.length > 4000000 ? h.slice(0, 4000000) : h;
+})()"#;
+
+/// A data: URL's bytes (base64 or plain), None: not one
+pub fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
+    let rest = url.strip_prefix("data:")?;
+    let (head, body) = rest.split_once(',')?;
+    if head.ends_with(";base64") {
+        base64(body)
+    } else {
+        Some(crate::nav::decode(body).into_bytes())
+    }
+}
+
+/// Standard base64 (spaces and padding allowed), None: not base64
+pub fn base64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// A site's name for its favicon's file: its host, lower case, nothing but
+/// letters, digits, dots and dashes ("" for none)
+pub fn icon_host(url: &str) -> String {
+    let h = crate::nav::host_of(url).to_ascii_lowercase();
+    let h = h.strip_prefix("www.").unwrap_or(&h).to_string();
+    if h.is_empty() || h.len() > 200 || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') || h.starts_with('.') {
+        return String::new();
+    }
+    h
+}
+
+/// Google's favicon service for a site (asked through the render's session)
+pub fn icon_service(host: &str) -> String {
+    format!("https://www.google.com/s2/favicons?domain={}&sz=64", crate::nav::encode(host))
+}
+
+/// stdin's {"show": {x, y, w, h}, "url": …}: where the window grows from
+/// (layout px) and the link to open in it (None: the page as it is)
+pub fn show_line(line: &str) -> Option<(Rect, Option<String>)> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    let s = v.get("show")?;
+    let n = |k: &str| s[k].as_f64().filter(|x| x.is_finite() && x.abs() < 1e6).map(|x| x.round() as i32);
+    let r = Rect { x: n("x")?, y: n("y")?, w: n("w")?, h: n("h")? };
+    if r.w <= 0 || r.h <= 0 {
+        return None;
+    }
+    let url = v["url"].as_str().map(str::trim).filter(|u| crate::nav::is_http(u) && !u.chars().any(char::is_control)).map(str::to_string);
+    Some((r, url))
+}
 
 /// After the page has loaded: a moment for its scripts to finish drawing
 const SETTLE: Duration = Duration::from_millis(400);
@@ -205,11 +314,22 @@ fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 struct R {
     cfg: Render,
     view: WebView,
+    /// the view's session and content (--keep: the window takes them)
+    session: NetworkSession,
+    content: UserContentManager,
     /// Google's results as Safari on a Mac (src/quirk.rs)
     quirk: Rc<crate::quirk::Quirk>,
     // (never shown: it only holds the view, as a window holds a page)
-    _window: gtk::Window,
+    window: gtk::Window,
     main_loop: glib::MainLoop,
+    /// the render's own signals on the view (let go when it's shown)
+    handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    /// --keep: shown in a window (no more renders, no more lines)
+    shown: Cell<bool>,
+    /// that window
+    app: RefCell<Option<Rc<crate::App>>>,
+    /// the favicons being asked for
+    downloads: RefCell<Vec<webkit6::Download>>,
     /// this load's number: a newer load (--every) makes an older render stop
     pass: Cell<u64>,
     /// a render of this load is under way or done
@@ -228,6 +348,9 @@ impl R {
     fn links_path(&self) -> PathBuf {
         self.cfg.out.join("links.json")
     }
+    fn results_path(&self) -> PathBuf {
+        self.cfg.out.join("results.json")
+    }
 
     /// Lay the page out at the size asked for: the view's allocation (an
     /// unshown window is never laid out, so it's given here)
@@ -243,7 +366,7 @@ impl R {
 
     /// Google's robot check came: said, never drawn, and out
     fn blocked(self: &Rc<Self>) {
-        if self.code.get() != 0 {
+        if self.code.get() != 0 || self.shown.get() {
             return;
         }
         self.taken.set(u64::MAX);
@@ -253,13 +376,18 @@ impl R {
     }
 
     fn fail(self: &Rc<Self>, why: &str) {
+        if self.shown.get() {
+            return;
+        }
         crate::emit(json!({"event": "error", "message": why, "url": self.cfg.url}));
         self.done(false);
     }
 
-    /// One render over: once, then out; with --every, again in a while
+    /// One render over: once, then out; with --every, again in a while;
+    /// with --keep, rendered, it stays for its "show"
     fn done(self: &Rc<Self>, ok: bool) {
         match self.cfg.every {
+            None if self.cfg.keep && ok => self.code.set(1),
             None => {
                 self.code.set(if ok { 1 } else { 2 });
                 self.main_loop.quit();
@@ -289,7 +417,7 @@ impl R {
     }
 
     fn poll(self: &Rc<Self>, pass: u64, until: std::time::Instant) {
-        if pass != self.pass.get() || self.taken.get() >= pass {
+        if pass != self.pass.get() || self.taken.get() >= pass || self.shown.get() {
             return;
         }
         let sel = match &self.cfg.area {
@@ -309,7 +437,7 @@ impl R {
     }
 
     fn take(self: &Rc<Self>, pass: u64) {
-        if pass != self.pass.get() || self.taken.get() >= pass {
+        if pass != self.pass.get() || self.taken.get() >= pass || self.shown.get() {
             return;
         }
         self.taken.set(pass);
@@ -328,7 +456,7 @@ impl R {
     }
 
     fn measure(self: &Rc<Self>, pass: u64) {
-        if pass != self.pass.get() {
+        if pass != self.pass.get() || self.shown.get() {
             return;
         }
         self.size();
@@ -348,7 +476,7 @@ impl R {
     }
 
     fn links_then_shoot(self: &Rc<Self>, pass: u64, area: Found) {
-        if pass != self.pass.get() {
+        if pass != self.pass.get() || self.shown.get() {
             return;
         }
         if crate::quirk::is_robot_check(&self.view.uri().map(|s| s.to_string()).unwrap_or_default()) {
@@ -365,17 +493,148 @@ impl R {
                     Value::Null
                 }
             };
+            // (then a results page's markup, for its results: serp.rs)
             let me2 = me.clone();
-            me.view.snapshot(SnapshotRegion::Visible, SnapshotOptions::NONE, None::<&gio::Cancellable>, move |shot| match shot {
-                Ok(tex) => me2.write(pass, area, &got, &tex),
-                Err(e) => me2.fail(&format!("the page couldn't be drawn: {e}")),
+            me.view.evaluate_javascript(SERP_JS, None, Some("tessera-render"), None::<&gio::Cancellable>, move |h| {
+                let html = h.ok().map(|v| v.to_str().to_string()).unwrap_or_default();
+                let me3 = me2.clone();
+                me2.view.snapshot(SnapshotRegion::Visible, SnapshotOptions::NONE, None::<&gio::Cancellable>, move |shot| match shot {
+                    Ok(tex) => me3.write(pass, area, &got, &html, &tex),
+                    Err(e) => me3.fail(&format!("the page couldn't be drawn: {e}")),
+                });
             });
         });
     }
 
+    /// results.json's value, its favicons written (or found in the cache);
+    /// the sites that had none, to ask for (their row's index, their host)
+    fn results(&self, serp: &crate::serp::Serp) -> (Value, Vec<(usize, String)>) {
+        let cache = crate::cache_dir().join("favicons");
+        let _ = std::fs::create_dir_all(&cache);
+        let mut missing = Vec::new();
+        let mut rows = Vec::new();
+        for (i, h) in serp.results.iter().enumerate() {
+            let host = icon_host(&h.url);
+            let mut icon = String::new();
+            if !host.is_empty() {
+                let file = cache.join(format!("{host}.png"));
+                let from_page = data_url_bytes(&h.icon).is_some_and(|b| save_png(&b, &file));
+                if from_page || file.is_file() {
+                    icon = file.to_string_lossy().into_owned();
+                } else {
+                    missing.push((i, host));
+                }
+            }
+            rows.push(json!({"url": h.url, "title": h.title, "site": h.site, "crumb": h.crumb, "snippet": h.snippet, "icon": icon}));
+        }
+        let knowledge = serp.knowledge.as_ref().map(|k| {
+            let file = self.cfg.out.join("knowledge.png");
+            let _ = std::fs::remove_file(&file);
+            let image = if data_url_bytes(&k.image).is_some_and(|b| save_png(&b, &file)) { file.to_string_lossy().into_owned() } else { String::new() };
+            json!({"title": k.title, "subtitle": k.subtitle, "description": k.description, "url": k.url, "image": image})
+        });
+        (json!({"results": rows, "knowledge": knowledge}), missing)
+    }
+
+    /// The favicons a results page had none for, asked of Google's service
+    /// through this render's own session (one per site, kept in the cache);
+    /// each one there is told ({"event":"icon"}) while the page is hidden
+    fn ask_icons(self: &Rc<Self>, missing: Vec<(usize, String)>) {
+        let cache = crate::cache_dir().join("favicons");
+        for (i, host) in missing.into_iter().take(ASK_ICONS) {
+            let file = cache.join(format!("{host}.png"));
+            let part = cache.join(format!("{host}.download"));
+            let d = self.session.download_uri(&icon_service(&host));
+            d.set_allow_overwrite(true);
+            let to = part.to_string_lossy().into_owned();
+            d.connect_decide_destination(move |d, _| {
+                d.set_destination(&to);
+                true
+            });
+            let me = self.clone();
+            d.connect_finished(move |_| {
+                let bytes = std::fs::read(&part).unwrap_or_default();
+                let _ = std::fs::remove_file(&part);
+                if !bytes.is_empty() && save_png(&bytes, &file) && !me.shown.get() {
+                    crate::emit(json!({"event": "icon", "index": i, "path": file}));
+                }
+            });
+            self.downloads.borrow_mut().push(d);
+        }
+    }
+
+    /// --keep: stdin's lines, looked at on the main loop
+    fn listen(self: &Rc<Self>) {
+        use std::io::BufRead;
+        let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(l) = line else { break };
+                if tx.send(Some(l)).is_err() {
+                    return;
+                }
+            }
+            let _ = tx.send(None);
+        });
+        let me = self.clone();
+        let since = std::time::Instant::now();
+        glib::timeout_add_local(Duration::from_millis(25), move || {
+            loop {
+                match rx.try_recv() {
+                    Ok(Some(line)) => {
+                        if let Some((at, url)) = show_line(&line) {
+                            me.show(at, url);
+                        }
+                    }
+                    Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        // (Search is gone: a hidden page ends; a shown one stays)
+                        if !me.shown.get() {
+                            me.main_loop.quit();
+                        }
+                        return glib::ControlFlow::Break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                }
+            }
+            if me.shown.get() {
+                return glib::ControlFlow::Break;
+            }
+            if since.elapsed() > HIDDEN_MOST {
+                me.main_loop.quit();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// --keep's "show": this page into a browser window, as it is
+    fn show(self: &Rc<Self>, at: Rect, url: Option<String>) {
+        if self.shown.replace(true) {
+            return;
+        }
+        // (a result picked while a window is kept open: a tab there, as
+        // every link from the shell; this one is done)
+        if let (Some(u), Some(sock)) = (&url, crate::single::sock_path()) {
+            let h = crate::single::Handover { url: u.clone(), reader: false, token: String::new() };
+            if crate::single::send(&sock, &h).is_ok() {
+                self.main_loop.quit();
+                return;
+            }
+        }
+        // (the render's own handlers let go: the window's take over)
+        for id in self.handlers.take() {
+            self.view.disconnect(id);
+        }
+        self.window.set_child(None::<&gtk::Widget>);
+        let given = crate::Adopted { view: self.view.clone(), content: self.content.clone(), quirk: self.quirk.clone(), session: self.session.clone() };
+        let app = crate::adopt(given, at, url, self.main_loop.clone());
+        *self.app.borrow_mut() = Some(app);
+        self.window.destroy();
+    }
+
     /// The picture and its links into the folder, then the line on stdout
-    fn write(self: &Rc<Self>, pass: u64, area: Found, got: &Value, tex: &gdk::Texture) {
-        if pass != self.pass.get() {
+    fn write(self: &Rc<Self>, pass: u64, area: Found, got: &Value, html: &str, tex: &gdk::Texture) {
+        if pass != self.pass.get() || self.shown.get() {
             return;
         }
         // (moved on to the robot check meanwhile: never written)
@@ -419,7 +678,14 @@ impl R {
             return self.fail(&format!("the text wasn't written: {e}"));
         }
         let uri = self.view.uri().map(|s| s.to_string()).unwrap_or_default();
-        crate::emit(json!({"event": "rendered", "png": png, "links": lp, "text": tp, "width": cw, "height": ch, "scale": k, "url": uri}));
+        // (a results page's own results, for Search's rows)
+        let (results, missing) = self.results(&crate::serp::extract(html, &uri));
+        let rp = self.results_path();
+        if let Err(e) = write_whole(&rp, results.to_string().as_bytes()) {
+            return self.fail(&format!("the results weren't written: {e}"));
+        }
+        crate::emit(json!({"event": "rendered", "png": png, "links": lp, "text": tp, "results": rp, "width": cw, "height": ch, "scale": k, "url": uri}));
+        self.ask_icons(missing);
         self.done(true);
     }
 }
@@ -462,10 +728,27 @@ pub fn run(cfg: Render) -> i32 {
     let window = gtk::Window::builder().title("Tessera Web render").decorated(false).build();
     window.set_child(Some(&view));
     let main_loop = glib::MainLoop::new(None, false);
-    let r = Rc::new(R { cfg, view, quirk, _window: window, main_loop: main_loop.clone(), pass: Cell::new(0), taken: Cell::new(0), code: Cell::new(0) });
+    let keep = cfg.keep;
+    let r = Rc::new(R {
+        cfg,
+        view,
+        session: session.clone(),
+        content: content.clone(),
+        quirk,
+        window,
+        main_loop: main_loop.clone(),
+        handlers: RefCell::new(Vec::new()),
+        shown: Cell::new(false),
+        app: RefCell::new(None),
+        downloads: RefCell::new(Vec::new()),
+        pass: Cell::new(0),
+        taken: Cell::new(0),
+        code: Cell::new(0),
+    });
     {
+        let mut ids = Vec::new();
         let me = r.clone();
-        r.view.connect_load_changed(move |view, ev| {
+        ids.push(r.view.connect_load_changed(move |view, ev| {
             // (sent to Google's robot check: said at once, never drawn)
             if matches!(ev, LoadEvent::Redirected | LoadEvent::Committed) && crate::quirk::is_robot_check(&view.uri().map(|s| s.to_string()).unwrap_or_default()) {
                 me.blocked();
@@ -474,22 +757,22 @@ pub fn run(cfg: Render) -> i32 {
             if ev == LoadEvent::Finished {
                 me.settle();
             }
-        });
+        }));
         let me = r.clone();
-        r.view.connect_load_failed(move |_, _, _, e| {
+        ids.push(r.view.connect_load_failed(move |_, _, _, e| {
             if !e.matches(webkit6::NetworkError::Cancelled) {
                 me.taken.set(me.pass.get());
                 me.fail(&format!("the page didn't load: {e}"));
             }
             true
-        });
+        }));
         // (no new windows, no dialogs: nobody would see them)
-        r.view.connect_create(|_, _| None);
-        r.view.connect_script_dialog(|_, d| {
+        ids.push(r.view.connect_create(|_, _| None));
+        ids.push(r.view.connect_script_dialog(|_, d| {
             d.close();
             true
-        });
-        r.view.connect_decide_policy(|_, decision, kind| {
+        }));
+        ids.push(r.view.connect_decide_policy(|_, decision, kind| {
             if kind == webkit6::PolicyDecisionType::Response {
                 if let Some(d) = decision.downcast_ref::<webkit6::ResponsePolicyDecision>() {
                     if d.is_main_frame_main_resource() && !d.is_mime_type_supported() {
@@ -500,13 +783,17 @@ pub fn run(cfg: Render) -> i32 {
                 }
             }
             false
-        });
-        r.view.connect_permission_request(|_, req| {
+        }));
+        ids.push(r.view.connect_permission_request(|_, req| {
             req.deny();
             true
-        });
+        }));
+        *r.handlers.borrow_mut() = ids;
         // (after the decide-policy above: the agent follows the page's own navigations)
         r.quirk.watch(&r.view);
+    }
+    if keep {
+        r.listen();
     }
     // Once, Google's cookies from before the user agent quirk
     // (src/quirk.rs); then the blocker (as the browser's), then the page
@@ -534,11 +821,30 @@ pub fn run(cfg: Render) -> i32 {
         }
     }
     main_loop.run();
+    // (shown: the window's history kept, as the browser's own)
+    if let Some(app) = r.app.borrow().as_ref() {
+        app.save_history();
+        return 0;
+    }
     if r.code.get() == 1 {
         0
     } else {
         1
     }
+}
+
+/// A picture's bytes (PNG, JPEG, …) as a PNG file, written whole
+fn save_png(bytes: &[u8], path: &Path) -> bool {
+    let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from(bytes)) else { return false };
+    if tex.width() < 1 || tex.height() < 1 || tex.width() > 1024 || tex.height() > 1024 {
+        return false;
+    }
+    let tmp = path.with_extension("tmp.png");
+    let ok = tex.save_to_png(&tmp).is_ok() && std::fs::rename(&tmp, path).is_ok();
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    ok
 }
 
 #[cfg(test)]
@@ -574,8 +880,38 @@ mod tests {
     }
 
     #[test]
+    fn pictures_in_the_page() {
+        assert_eq!(base64("aGVsbG8="), Some(b"hello".to_vec()));
+        assert_eq!(base64("aGVs\nbG8"), Some(b"hello".to_vec()));
+        assert_eq!(base64("a*b"), None);
+        assert_eq!(data_url_bytes("data:image/png;base64,iVBORw0KGgo=").unwrap()[..4], [0x89, b'P', b'N', b'G']);
+        assert_eq!(data_url_bytes("data:text/plain,a%20b"), Some(b"a b".to_vec()));
+        assert_eq!(data_url_bytes("https://x/y.png"), None);
+        assert_eq!(icon_host("https://www.Wikipedia.org/wiki/X"), "wikipedia.org");
+        assert_eq!(icon_host("https://a.example:8080/"), "a.example");
+        assert_eq!(icon_host("https://../etc/"), "");
+        assert_eq!(icon_host("not a url"), "");
+        assert_eq!(icon_service("en.wikipedia.org"), "https://www.google.com/s2/favicons?domain=en.wikipedia.org&sz=64");
+    }
+
+    #[test]
+    fn searchs_line_to_show_the_page() {
+        let (r, u) = show_line(r#"{"show": {"x": 100.4, "y": 200, "w": 680, "h": 300}}"#).unwrap();
+        assert_eq!(r, Rect { x: 100, y: 200, w: 680, h: 300 });
+        assert_eq!(u, None);
+        let (_, u) = show_line(r#"{"show": {"x": 0, "y": 0, "w": 1, "h": 1}, "url": "https://en.wikipedia.org/wiki/Nymphaea"}"#).unwrap();
+        assert_eq!(u.as_deref(), Some("https://en.wikipedia.org/wiki/Nymphaea"));
+        // (only a web link goes with it)
+        assert_eq!(show_line(r#"{"show": {"x": 0, "y": 0, "w": 1, "h": 1}, "url": "file:///etc/passwd"}"#).unwrap().1, None);
+        assert!(show_line(r#"{"show": {"x": 0, "y": 0, "w": 0, "h": 1}}"#).is_none());
+        assert!(show_line(r#"{"hide": true}"#).is_none());
+        assert!(show_line("nonsense").is_none());
+        assert!(SERP_JS.starts_with("(function () {"));
+    }
+
+    #[test]
     fn the_pages_settings() {
-        let r = |area: Area| Render { url: "https://a.b".into(), out: "/tmp/x".into(), width: 640, height: 480, area, every: None, scale: 2.0 };
+        let r = |area: Area| Render { url: "https://a.b".into(), out: "/tmp/x".into(), width: 640, height: 480, area, every: None, scale: 2.0, keep: false };
         assert_eq!(measure_cfg(&r(Area::Top)), json!({"height": 480, "clip": null, "selector": null}));
         assert_eq!(measure_cfg(&r(Area::Selector("#rso".into())))["selector"], "#rso");
         assert_eq!(measure_cfg(&r(Area::Clip(crate::args::Rect { x: 1, y: 2, w: 3, h: 4 })))["clip"], json!([1, 2, 3, 4]));

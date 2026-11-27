@@ -58,6 +58,18 @@ export struct SRow {
     key-label: string,
 }
 
+// One of the engine's results as a row of Search's own (src/web.rs Hit):
+// the site's picture, the title, the site and where on it, a short snippet;
+// the page's knowledge panel the same, its picture bigger
+export struct SWebRow {
+    title: string,
+    crumb: string,
+    snippet: string,
+    icon: image,
+    has-icon: bool,
+    knowledge: bool,
+}
+
 component SIcon inherits Rectangle {
     in property <SGlyph> glyph;
     in property <length> size: 16px;
@@ -633,11 +645,243 @@ component MHero inherits Rectangle {
 
 // ── Live web results (src/web.rs) ─────────────────────────────────────────
 
-// Under the local results, a moment after typing stops: the top of the
-// engine's results page, drawn by tessera-web out of sight, a picture here.
-// A click goes to the link under it (Rust maps it through links.json);
-// Expand opens the page in the quick-look browser, Open in browser in
-// yours. A shimmer while it's drawn; the one-time note under it.
+// Glass: one of the engine's results, a row as GRow draws them (the same
+// inset, radius, selection and hover; the picture where the icon goes, the
+// words where the title goes), three lines: the title, the site and where
+// on it, the snippet (two lines at most)
+component GWebRow inherits Rectangle {
+    in property <SWebRow> r;
+    in property <bool> selected;
+    in property <SGlyph> globe;
+    callback activate();
+    property <length> lead: r.knowledge ? 44px : 26px;
+    border-radius: Theme.radius-control;
+    background: selected ? Theme.accent : touch.has-hover ? Theme.fill : transparent;
+    accessible-role: list-item;
+    accessible-label: r.title + (r.crumb != "" ? ", " + r.crumb : "");
+    accessible-description: r.snippet;
+    accessible-item-selectable: true;
+    accessible-item-selected: selected;
+    accessible-action-default => { activate(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { activate(); }
+    }
+    // (a site's favicon on a light tile, as it's made to be seen; none: the globe)
+    tile := Rectangle {
+        x: 10px;
+        y: 10px;
+        width: lead;
+        height: lead;
+        border-radius: r.knowledge ? 10px : 7px;
+        background: r.has-icon && !r.knowledge ? #ffffffeb : Theme.fill;
+        clip: true;
+        if r.has-icon && !r.knowledge: Image {
+            x: (parent.width - 18px) / 2;
+            y: (parent.height - 18px) / 2;
+            width: 18px;
+            height: 18px;
+            source: r.icon;
+            accessible-role: none;
+        }
+        if r.has-icon && r.knowledge: Image {
+            width: 100%;
+            height: 100%;
+            source: r.icon;
+            image-fit: cover;
+            accessible-role: none;
+        }
+        if !r.has-icon: SIcon {
+            glyph: globe;
+            size: 15px;
+            tint: selected ? Theme.on-accent : Theme.secondary;
+        }
+    }
+    property <length> tx: tile.x + lead + 10px;
+    Text {
+        x: tx;
+        y: 7px;
+        width: parent.width - tx - 12px;
+        height: 20px;
+        text: r.title;
+        color: selected ? Theme.on-accent : Theme.label;
+        font-size: Theme.title;
+        font-weight: 500;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Text {
+        x: tx;
+        y: 27px;
+        width: parent.width - tx - 12px;
+        height: 15px;
+        text: r.crumb;
+        color: selected ? Theme.on-accent.with-alpha(0.75) : Theme.tertiary;
+        font-size: Theme.caption;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Text {
+        x: tx;
+        y: 43px;
+        width: parent.width - tx - 12px;
+        height: 30px;
+        text: r.snippet;
+        color: selected ? Theme.on-accent.with-alpha(0.85) : Theme.secondary;
+        font-size: Theme.small;
+        wrap: word-wrap;
+        overflow: elide;
+        vertical-alignment: top;
+        accessible-role: none;
+    }
+}
+
+// Material: one of the engine's results, an Expressive segmented list
+// item as MRow draws them (the group's outer corners 20 px, inner 4 px, a
+// pill when selected; the leading circle, a cookie when selected), three
+// lines: the title, the site and where on it, the snippet (two at most)
+component MWebRow inherits Rectangle {
+    in property <SWebRow> r;
+    in property <bool> selected;
+    in property <bool> first;
+    in property <bool> last;
+    in property <string> cookie9;
+    in property <color> surface-bright;
+    in property <SGlyph> globe;
+    callback activate();
+    property <float> round: selected ? 1 : 0;
+    animate round { duration: Theme.move-spatial; easing: spring(0.4); } // (springFast)
+    property <color> ink: selected ? Theme.m3-on-secondary-container : Theme.m3-on-surface;
+    property <length> full: min(self.height / 2, 28px);
+    property <length> top-r: max(0, min(full, (first ? 20px : 4px) + (full - (first ? 20px : 4px)) * round));
+    property <length> bottom-r: max(0, min(full, (last ? 20px : 4px) + (full - (last ? 20px : 4px)) * round));
+    border-top-left-radius: top-r;
+    border-top-right-radius: top-r;
+    border-bottom-left-radius: bottom-r;
+    border-bottom-right-radius: bottom-r;
+    background: selected ? Theme.m3-secondary-container.with-alpha(SLook.ca) : surface-bright.with-alpha(SLook.ca);
+    animate background { duration: Theme.hover; }
+    accessible-role: list-item;
+    accessible-label: r.title + (r.crumb != "" ? ", " + r.crumb : "");
+    accessible-description: r.snippet;
+    accessible-item-selectable: true;
+    accessible-item-selected: selected;
+    accessible-action-default => { activate(); }
+    // state layer
+    Rectangle {
+        border-top-left-radius: top-r;
+        border-top-right-radius: top-r;
+        border-bottom-left-radius: bottom-r;
+        border-bottom-right-radius: bottom-r;
+        background: ink.with-alpha(touch.pressed ? 0.1 : touch.has-hover ? 0.08 : 0);
+        animate background { duration: Theme.hover; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { activate(); }
+    }
+    // Leading: the favicon in a circle (a cookie when selected); the
+    // knowledge panel's picture, a rounded square
+    lead := MShape {
+        visible: !r.knowledge;
+        x: 8px;
+        y: 12px;
+        width: 40px;
+        height: 40px;
+        outline: selected ? cookie9 : "";
+        tint: r.has-icon ? (selected ? #ffffff : #ffffffeb) : selected ? Theme.m3-primary : Theme.m3-surface-container-highest.with-alpha(SLook.ca);
+    }
+    if !r.knowledge && r.has-icon: Image {
+        x: lead.x + 10px;
+        y: lead.y + 10px;
+        width: 20px;
+        height: 20px;
+        source: r.icon;
+        accessible-role: none;
+    }
+    if !r.knowledge && !r.has-icon: SIcon {
+        x: lead.x;
+        y: lead.y;
+        width: 40px;
+        height: 40px;
+        glyph: globe;
+        size: 20px;
+        tint: selected ? Theme.m3-on-primary : Theme.m3-on-surface-variant;
+    }
+    if r.knowledge: Rectangle {
+        x: 8px;
+        y: 12px;
+        width: 56px;
+        height: 56px;
+        border-radius: selected ? 28px : 16px;
+        animate border-radius { duration: Theme.move-spatial; easing: spring(0.4); }
+        background: Theme.m3-surface-container-highest.with-alpha(SLook.ca);
+        clip: true;
+        if r.has-icon: Image {
+            width: 100%;
+            height: 100%;
+            source: r.icon;
+            image-fit: cover;
+            accessible-role: none;
+        }
+        if !r.has-icon: SIcon {
+            glyph: globe;
+            size: 24px;
+            tint: Theme.m3-on-surface-variant;
+        }
+    }
+    property <length> tx: r.knowledge ? 76px : 60px;
+    Text {
+        x: tx;
+        y: 9px;
+        width: parent.width - tx - 16px;
+        height: 22px;
+        text: r.title;
+        color: ink;
+        font-size: 16px;
+        font-weight: selected ? 500 : 400;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Text {
+        x: tx;
+        y: 31px;
+        width: parent.width - tx - 16px;
+        height: 17px;
+        text: r.crumb;
+        color: Theme.m3-on-surface-variant;
+        font-size: 12px;
+        letter-spacing: 0.1px;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Text {
+        x: tx;
+        y: 50px;
+        width: parent.width - tx - 16px;
+        height: 34px;
+        text: r.snippet;
+        color: Theme.m3-on-surface-variant;
+        font-size: 13px;
+        wrap: word-wrap;
+        overflow: elide;
+        vertical-alignment: top;
+        accessible-role: none;
+    }
+}
+
+// Under the local results, a moment after typing stops: the engine's
+// results, loaded by tessera-web out of sight. Google's as rows of Search's
+// own (mode 3: GWebRow / MWebRow, as many as fit), any other engine's page
+// (or Google's when none could be read) as a picture of its top, a click
+// going to the link under it (Rust maps it through links.json). Expand
+// shows that same page in the quick-look browser (it isn't loaded again),
+// Open in browser in yours. A shimmer while it's on its way (rows of it,
+// for rows); the one-time note under it.
 component WebResults inherits Rectangle {
     in property <bool> loading;
     in property <bool> has-shot;
@@ -658,6 +902,16 @@ component WebResults inherits Rectangle {
     // in browser (Expand's quick-look browser, where it can be passed)
     in property <int> mode;
     in property <string> title;
+    // 3: the engine's results as rows, the arrow keys' one, how many fit,
+    // a row's height and the rows' height
+    in property <[SWebRow]> rows;
+    in property <int> sel: -1;
+    in property <int> fit: 5;
+    in property <length> row-h: 76px;
+    in property <length> rows-h;
+    in property <string> cookie9;
+    in property <color> surface-bright;
+    callback row(int);
     callback click(float, float); // where, as fractions of the picture
     callback expand();
     callback browser();
@@ -682,7 +936,7 @@ component WebResults inherits Rectangle {
         }
         Text {
             horizontal-stretch: 1;
-            text: mode == 0 ? name : title;
+            text: mode == 0 || mode == 3 ? name : title;
             color: ink;
             font-size: Theme.material ? 14px : Theme.caption;
             font-weight: Theme.material ? 500 : 600;
@@ -769,8 +1023,91 @@ component WebResults inherits Rectangle {
             clicked => { root.click(self.mouse-x / parent.width, self.mouse-y / max(1px, root.full-h)); }
         }
     }
+    // The results as rows (mode 3)
+    if mode == 3: Rectangle {
+        y: 40px;
+        height: rows-h;
+        clip: true;
+        accessible-role: list;
+        accessible-label: name + " results";
+        for r[i] in rows: Rectangle {
+            visible: i < fit;
+            y: i * (row-h + 2px);
+            height: row-h;
+            opacity: loading ? 0.45 : 1;
+            animate opacity { duration: Theme.hover; }
+            if !Theme.material: GWebRow {
+                r: r;
+                selected: i == sel;
+                globe: glyph;
+                activate => { root.row(i); }
+            }
+            if Theme.material: MWebRow {
+                r: r;
+                selected: i == sel;
+                first: i == 0;
+                last: i == min(rows.length, fit) - 1;
+                cookie9: cookie9;
+                surface-bright: surface-bright;
+                globe: glyph;
+                activate => { root.row(i); }
+            }
+        }
+        // (on their way: rows of shimmer, shaped as the rows are)
+        if loading && rows.length == 0: Rectangle {
+            for i in min(3, fit): Rectangle {
+                y: i * (row-h + 2px);
+                height: row-h;
+                border-top-left-radius: Theme.material ? (i == 0 ? 20px : 4px) : Theme.radius-control;
+                border-top-right-radius: self.border-top-left-radius;
+                border-bottom-left-radius: Theme.material ? (i == min(3, fit) - 1 ? 20px : 4px) : Theme.radius-control;
+                border-bottom-right-radius: self.border-bottom-left-radius;
+                background: Theme.material ? surface-bright.with-alpha(SLook.ca) : transparent;
+                property <color> bar: Theme.material ? Theme.m3-surface-container-highest : Theme.fill-hover;
+                Rectangle {
+                    x: Theme.material ? 8px : 10px;
+                    y: Theme.material ? 12px : 10px;
+                    width: Theme.material ? 40px : 26px;
+                    height: self.width;
+                    border-radius: Theme.material ? 20px : 7px;
+                    background: parent.bar;
+                }
+                Rectangle {
+                    x: Theme.material ? 60px : 46px;
+                    y: Theme.material ? 12px : 10px;
+                    width: (parent.width - self.x - 16px) * (i == 1 ? 0.5 : 0.62);
+                    height: 12px;
+                    border-radius: 6px;
+                    background: parent.bar;
+                }
+                Rectangle {
+                    x: Theme.material ? 60px : 46px;
+                    y: Theme.material ? 34px : 30px;
+                    width: (parent.width - self.x - 16px) * 0.34;
+                    height: 9px;
+                    border-radius: 4.5px;
+                    background: parent.bar;
+                }
+                Rectangle {
+                    x: Theme.material ? 60px : 46px;
+                    y: Theme.material ? 54px : 46px;
+                    width: (parent.width - self.x - 16px) * (i == 2 ? 0.7 : 0.9);
+                    height: 10px;
+                    border-radius: 5px;
+                    background: parent.bar;
+                }
+            }
+        }
+        if loading: Rectangle {
+            property <duration> t: animation-tick();
+            property <float> p: mod(t / 1300ms, 1);
+            x: (p * 1.6 - 0.4) * parent.width;
+            width: parent.width * 0.4;
+            background: @linear-gradient(90deg, #ffffff00 0%, #ffffff2e 50%, #ffffff00 100%);
+        }
+    }
     if notice: HorizontalLayout {
-        y: (mode == 0 ? 40px + pic-h : 36px) + 6px;
+        y: (mode == 0 ? 40px + pic-h : mode == 3 ? 40px + rows-h : 36px) + 6px;
         height: 22px;
         spacing: 6px;
         alignment: start;
@@ -862,6 +1199,9 @@ export global SearchState {
     in property <bool> web-notice;
     in property <int> web-mode; // (WebResults.mode)
     in property <string> web-title;
+    // the engine's results as rows (web-mode 3), the arrow keys' one (-1 none)
+    in property <[SWebRow]> web-rows;
+    in property <int> web-sel: -1;
 
     callback key(string, bool, bool) -> bool; // text, shift, control: handled?
     callback edited(string);
@@ -878,6 +1218,7 @@ export global SearchState {
     callback web-browser();
     callback web-phone();
     callback web-notice-off();
+    callback web-row(int); // one of the rows clicked
 }
 
 // ── The view ──────────────────────────────────────────────────────────────
@@ -948,6 +1289,8 @@ export component SearchView inherits Rectangle {
     property <bool> web-notice: SearchState.web-notice;
     property <int> web-mode: SearchState.web-mode;
     property <string> web-title: SearchState.web-title;
+    property <[SWebRow]> web-rows: SearchState.web-rows;
+    property <int> web-sel: SearchState.web-sel;
 
     callback key(string, bool, bool) -> bool;
     key(t, s, c) => { return SearchState.key(t, s, c); }
@@ -979,6 +1322,8 @@ export component SearchView inherits Rectangle {
     web-phone => { SearchState.web-phone(); }
     callback web-notice-off();
     web-notice-off => { SearchState.web-notice-off(); }
+    callback web-row(int);
+    web-row(i) => { SearchState.web-row(i); }
 
     // Where the field is: Search's place, or on the way from the rest
     property <length> m-w: min(720px, root.width - 64px);
@@ -1003,6 +1348,11 @@ export component SearchView inherits Rectangle {
     // (the web results' glass panel, under the results; 0 high when hidden)
     out property <length> g-web-y: g-web.y;
     out property <length> g-web-h: !Theme.material && web-on ? g-web.height : 0;
+    // (the web panel in the window, either look: Expand's window grows from it)
+    out property <length> web-px: Theme.material ? col-x + 20px : col-x;
+    out property <length> web-py: Theme.material ? col-y + 56px + 8px + min(content-h, m-list-max) + 12px : col-y + g-web.y;
+    out property <length> web-pw: Theme.material ? col-w - 40px : col-w;
+    out property <length> web-ph: !web-on ? 0 : Theme.material ? web-block : g-web.height;
 
     property <bool> m-open: answering || rows.length > 0;
     // The lists' most, kept on a short screen (#1078): 440 / 480 px, or what
@@ -1014,7 +1364,14 @@ export component SearchView inherits Rectangle {
     property <length> web-w: Theme.material ? col-w - 40px : col-w - 24px;
     property <length> web-pic-max: max(120px, min(380px, root.height * 0.3));
     property <length> web-pic-h: web-has-shot ? min(web-w * web-aspect, web-pic-max) : min(150px, web-pic-max);
-    property <length> web-block: (web-mode == 0 ? 40px + web-pic-h : 36px) + (web-notice ? 30px : 0) + 6px;
+    // (the results as rows: as many as fit in about 40 % of the screen, 2 to 5)
+    property <length> web-row-h: Theme.material ? 92px : 76px;
+    property <length> web-pitch: web-row-h + 2px;
+    property <length> web-rows-room: max(2 * web-pitch, min(5 * web-pitch, root.height * 0.42 - 46px));
+    out property <int> web-fit: max(1, min(5, floor(web-rows-room / web-pitch)));
+    property <int> web-n: web-rows.length > 0 ? min(web-rows.length, web-fit) : min(3, web-fit);
+    property <length> web-rows-h: max(0px, web-n * web-pitch - 2px);
+    property <length> web-block: (web-mode == 0 ? 40px + web-pic-h : web-mode == 3 ? 40px + web-rows-h : 36px) + (web-notice ? 30px : 0) + 6px;
     property <length> web-room: web-on ? web-block + (Theme.material ? 12px : 28px) : 0;
     property <length> g-list-max: max(120px, min(440px, root.height - round(root.height * 0.2 / 1px) * 1px - 64px - 16px - 24px - web-room));
     property <length> m-list-max: max(120px, min(480px, root.height - m-top - 56px - 20px - 24px - web-room));
@@ -1246,6 +1603,14 @@ export component SearchView inherits Rectangle {
                 notice: web-notice;
                 mode: web-mode;
                 title: web-title;
+                rows: web-rows;
+                sel: web-sel;
+                fit: web-fit;
+                row-h: web-row-h;
+                rows-h: web-rows-h;
+                cookie9: cookie9;
+                surface-bright: surface-bright;
+                row(i) => { root.web-row(i); }
                 click(x, y) => { root.web-click(x, y); }
                 expand => { root.web-expand(); }
                 browser => { root.web-browser(); }
@@ -1355,10 +1720,18 @@ export component SearchView inherits Rectangle {
                     notice: web-notice;
                     mode: web-mode;
                     title: web-title;
+                    rows: web-rows;
+                    sel: web-sel;
+                    fit: web-fit;
+                    row-h: web-row-h;
+                    rows-h: web-rows-h;
+                    cookie9: cookie9;
+                    surface-bright: surface-bright;
+                    row(i) => { root.web-row(i); }
                     click(x, y) => { root.web-click(x, y); }
                     expand => { root.web-expand(); }
                     browser => { root.web-browser(); }
-                phone => { root.web-phone(); }
+                    phone => { root.web-phone(); }
                     notice-off => { root.web-notice-off(); }
                 }
                 // Inline AI answer

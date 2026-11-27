@@ -200,6 +200,57 @@ pub fn open_quick(url: &str) {
     });
 }
 
+/// The fallback of Search's seamless Expand (its hidden page gone): the
+/// quick-look browser growing from `from` (layout px), showing `placeholder`
+/// (the panel's picture of the page) until its page first paints; never
+/// handed to a kept window (a placed window always gets its own)
+pub fn open_quick_from(url: &str, from: Option<(i32, i32, i32, i32)>, placeholder: Option<&Path>) {
+    let url = url.trim().to_string();
+    if !is_web(&url) {
+        return xdg_open(&url);
+    }
+    let args = quick_from_args(&url, from, placeholder);
+    std::thread::spawn(move || {
+        if bin().is_none() {
+            return xdg_open(&url);
+        }
+        let u = url.clone();
+        start_or(args, move || xdg_open(&u));
+    });
+}
+
+/// tessera-web's arguments for `open_quick_from`
+pub fn quick_from_args(url: &str, from: Option<(i32, i32, i32, i32)>, placeholder: Option<&Path>) -> Vec<String> {
+    let mut a = Vec::new();
+    if let Some((x, y, w, h)) = from.filter(|r| r.2 > 0 && r.3 > 0) {
+        a.push("--from".to_string());
+        a.push(format!("{x},{y},{w},{h}"));
+    }
+    if let Some(p) = placeholder {
+        a.push("--placeholder".into());
+        a.push(p.to_string_lossy().into_owned());
+    }
+    a.push("--".into());
+    a.push(url.to_string());
+    a
+}
+
+/// Where an output's top-left corner is in the layout (Hyprland's
+/// `j/monitors`, logical px), by its name
+pub fn layout_corner(monitors: &Value, output: &str) -> Option<(i32, i32)> {
+    let m = monitors.as_array()?.iter().find(|m| m["name"].as_str() == Some(output))?;
+    Some((m["x"].as_f64().unwrap_or(0.0).round() as i32, m["y"].as_f64().unwrap_or(0.0).round() as i32))
+}
+
+/// A rectangle on an output (its own logical px, as a full-screen layer on
+/// it has them) in the layout's coordinates, as tessera-web's --from takes
+/// it; the output's corner asked of Hyprland now (0, 0 without it)
+pub fn on_layout(output: &str, x: f32, y: f32, w: f32, h: f32) -> (i32, i32, i32, i32) {
+    let mons = crate::services::hypr::request("j/monitors").ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
+    let (ox, oy) = layout_corner(&mons, output).unwrap_or((0, 0));
+    (ox + x.round() as i32, oy + y.round() as i32, w.round().max(1.0) as i32, h.round().max(1.0) as i32)
+}
+
 /// An http or https link (any case, spaces round it allowed)
 pub fn is_web(url: &str) -> bool {
     let u = url.trim();
@@ -300,22 +351,29 @@ pub fn bin() -> Option<PathBuf> {
 /// shell's apps: app-scope.sh) and a session of its own (setsid without -f
 /// execs in place, so the child here is tessera-web and its exit is seen)
 pub fn spawn(args: &[String]) -> std::io::Result<Child> {
-    spawn_with(args, Stdio::null())
+    spawn_with(args, Stdio::null(), Stdio::null())
 }
 
 /// `spawn` with its stdout piped: tessera-web --render, whose JSON lines
 /// say each picture is ready (Search's web results read them)
 pub fn spawn_render(args: &[String]) -> std::io::Result<Child> {
-    spawn_with(args, Stdio::piped())
+    spawn_with(args, Stdio::null(), Stdio::piped())
 }
 
-fn spawn_with(args: &[String], stdout: Stdio) -> std::io::Result<Child> {
+/// `spawn_render` with its stdin piped too: tessera-web --render --keep,
+/// which stays with its page and takes lines on stdin ({"show": …}: the
+/// page in a window of its own); its stdin closing ends it while it's hidden
+pub fn spawn_render_keep(args: &[String]) -> std::io::Result<Child> {
+    spawn_with(args, Stdio::piped(), Stdio::piped())
+}
+
+fn spawn_with(args: &[String], stdin: Stdio, stdout: Stdio) -> std::io::Result<Child> {
     let exe = bin().ok_or(std::io::ErrorKind::NotFound)?;
     let mut c = Command::new("setsid");
     if let Some(scope) = crate::util::asset("shell/assets/scripts/app-scope.sh") {
         c.arg(scope).args(["--id", BIN, "--"]);
     }
-    c.arg(exe).args(args).stdin(Stdio::null()).stdout(stdout).stderr(Stdio::null());
+    c.arg(exe).args(args).stdin(stdin).stdout(stdout).stderr(Stdio::null());
     // (every signal unblocked in it: the shell's blocked ones are inherited)
     unsafe {
         c.pre_exec(|| {
@@ -611,6 +669,17 @@ pub fn rect_arg(x: f32, y: f32, w: f32, h: f32) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn search_expands_from_its_panel_on_the_right_screen() {
+        let mons = serde_json::json!([{"name": "eDP-1", "x": 0, "y": 0}, {"name": "DP-2", "x": 1440, "y": -200}]);
+        assert_eq!(super::layout_corner(&mons, "DP-2"), Some((1440, -200)));
+        assert_eq!(super::layout_corner(&mons, "HDMI-A-1"), None);
+        assert_eq!(super::layout_corner(&serde_json::json!("x"), "eDP-1"), None);
+        let a = super::quick_from_args("https://www.google.com/search?q=x", Some((10, 20, 300, 200)), Some(std::path::Path::new("/run/user/1/tessera/search-web/shot.png")));
+        assert_eq!(a, ["--from", "10,20,300,200", "--placeholder", "/run/user/1/tessera/search-web/shot.png", "--", "https://www.google.com/search?q=x"]);
+        assert_eq!(super::quick_from_args("https://a.b", Some((0, 0, 0, 10)), None), ["--", "https://a.b"]);
+    }
+
     use super::*;
     use serde_json::json;
 

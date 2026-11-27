@@ -10,10 +10,14 @@
 //!     --quicklook            Quick Look mode: read-only preview, Space/Esc closes
 //!     --title TEXT           a title for the bar when there's no page title yet
 //!     --reader               start in reading mode (the reading list's links)
+//!     --placeholder PICTURE  this picture over the page until it first paints
+//!                            (Search's Expand when its hidden page is gone)
 //!
 //!   tessera-web --render URL --out DIR [--width W] [--height H]
-//!               [--clip X,Y,W,H | --selector CSS] [--every SECONDS] [--scale S]
-//!     renders the page out of sight (src/render.rs): DIR/shot.png, DIR/links.json
+//!               [--clip X,Y,W,H | --selector CSS] [--every SECONDS] [--scale S] [--keep]
+//!     renders the page out of sight (src/render.rs): DIR/shot.png, DIR/links.json,
+//!     DIR/results.json; --keep: stays with the page, hidden, for stdin's
+//!     {"show": …} (the page in a browser window of its own, never loaded again)
 
 use std::path::{Path, PathBuf};
 
@@ -65,6 +69,8 @@ pub struct Args {
     pub target: Option<String>,
     /// --reader: reading mode once the page has loaded (Browse and Quick Look)
     pub reader: bool,
+    /// --placeholder: a picture of the page shown until it first paints
+    pub placeholder: Option<PathBuf>,
 }
 
 /// The part of a rendered page the picture shows
@@ -92,6 +98,9 @@ pub struct Render {
     pub every: Option<u64>,
     /// pixels per CSS px in the picture (2 for a sharp one on a 2× screen)
     pub scale: f64,
+    /// --keep: after the render, stay with the page (hidden) for stdin's
+    /// lines: {"show": {x, y, w, h}, "url": …} shows it in a window
+    pub keep: bool,
 }
 
 pub const RENDER_DEFAULT_W: i32 = 1024;
@@ -119,17 +128,22 @@ usage: tessera-web [OPTIONS] [URL|FILE]
   --quicklook            read-only preview: Space or Esc closes
   --title TEXT           a title for the bar until the page has one
   --reader               start in reading mode (a link from the reading list)
+  --placeholder PICTURE  show this picture over the page until it first paints
   --version              which build this is
 
 usage: tessera-web --render URL --out DIR [--width W] [--height H]
-                   [--clip X,Y,W,H | --selector CSS] [--every SECONDS] [--scale S]
+                   [--clip X,Y,W,H | --selector CSS] [--every SECONDS] [--scale S] [--keep]
   renders the page out of sight (never on screen) in this program's own
   session, writes DIR/shot.png and DIR/links.json ([{x,y,w,h,href,title}]
   in the picture's pixels; a search result's also has result, url, snippet)
   and prints {\"event\":\"rendered\",\"png\":…,\"links\":…}; with --every it
   stays and renders again every SECONDS. W×H: the page's width and the
   picture's most height, CSS px (1024×768); --scale 2 for a sharp picture
-  on a 2× screen.
+  on a 2× screen. A Google results page's results also go to DIR/results.json.
+  --keep: after the first render it stays, hidden, with the page; a line
+  {\"show\":{\"x\":…,\"y\":…,\"w\":…,\"h\":…},\"url\":…} on stdin shows that page
+  in a browser window grown from the rectangle (never loaded again); stdin
+  closing while it's hidden ends it.
 
 Esc closes the window, unless it's kept open (the pin, Ctrl+K). Plain
 browsing has tabs: Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+1…9; a middle click or
@@ -178,6 +192,8 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
     let mut every: Option<u64> = None;
     let mut scale: Option<f64> = None;
     let mut reader = false;
+    let mut keep = false;
+    let mut placeholder: Option<PathBuf> = None;
     let mut i = 0;
     let mut only_positional = false;
     while i < argv.len() {
@@ -248,16 +264,21 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
                 scale = Some(v.trim().parse::<f64>().ok().filter(|n| n.is_finite() && (0.5..=4.0).contains(n)).ok_or_else(|| format!("--scale: {v:?} isn't from 0.5 to 4"))?);
             }
             "--reader" => reader = true,
+            "--keep" => keep = true,
+            "--placeholder" => placeholder = Some(PathBuf::from(value("a picture")?)),
             _ => return Err(format!("unknown option {name}")),
         }
-        if inline.is_some() && matches!(name, "--portal" | "--quicklook" | "--reader") {
+        if inline.is_some() && matches!(name, "--portal" | "--quicklook" | "--reader" | "--keep") {
             return Err(format!("{name} takes no value"));
         }
     }
-    let render_opts = out.is_some() || width.is_some() || height.is_some() || clip.is_some() || selector.is_some() || every.is_some() || scale.is_some();
+    let render_opts = out.is_some() || width.is_some() || height.is_some() || clip.is_some() || selector.is_some() || every.is_some() || scale.is_some() || keep;
     if let Some(url) = render {
-        if lens.is_some() || portal || signin.is_some() || done.is_some() || quicklook || reader || place != Place::Rules || title.is_some() || target.is_some() {
+        if lens.is_some() || portal || signin.is_some() || done.is_some() || quicklook || reader || place != Place::Rules || title.is_some() || target.is_some() || placeholder.is_some() {
             return Err("--render takes only its own options".into());
+        }
+        if keep && every.is_some() {
+            return Err("--keep and --every: one of them".into());
         }
         if !crate::nav::is_http(&url) {
             return Err(format!("--render: {url:?} isn't an http or https address"));
@@ -271,10 +292,10 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
             (_, Some(s)) => Area::Selector(s),
             _ => Area::Top,
         };
-        return Ok(Parsed::Render(Render { url: url.trim().to_string(), out, width: width.unwrap_or(RENDER_DEFAULT_W), height: height.unwrap_or(RENDER_DEFAULT_H), area, every, scale: scale.unwrap_or(1.0) }));
+        return Ok(Parsed::Render(Render { url: url.trim().to_string(), out, width: width.unwrap_or(RENDER_DEFAULT_W), height: height.unwrap_or(RENDER_DEFAULT_H), area, every, scale: scale.unwrap_or(1.0), keep }));
     }
     if render_opts {
-        return Err("--out, --width, --height, --clip, --selector, --every and --scale go with --render".into());
+        return Err("--out, --width, --height, --clip, --selector, --every, --scale and --keep go with --render".into());
     }
     let modes = [lens.is_some(), portal, signin.is_some(), quicklook].iter().filter(|x| **x).count();
     if modes > 1 {
@@ -312,8 +333,11 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
     if reader && target.is_none() {
         return Err("--reader needs a URL or a file".into());
     }
+    if placeholder.is_some() && mode != Mode::Browse {
+        return Err("--placeholder is for a page: not with --lens, --portal, --signin or --quicklook".into());
+    }
     let title = title.filter(|t| !t.trim().is_empty());
-    Ok(Parsed::Run(Args { mode, place, title, target, reader }))
+    Ok(Parsed::Run(Args { mode, place, title, target, reader, placeholder }))
 }
 
 /// What the window loads first for a URL|FILE argument: a file that's there
@@ -432,6 +456,22 @@ mod tests {
         assert!(p(&["--render", "https://a.b", "--out", "/tmp/o", "https://c.d"]).is_err());
         assert!(p(&["--out", "/tmp/o", "https://c.d"]).is_err());
         assert!(p(&["--render", "https://a.b", "--out", "/tmp/o", "--reader"]).is_err());
+        // (--keep: Search's hidden page, shown later)
+        assert!(r(&["--render", "https://a.b", "--out", "/tmp/o", "--keep"]).keep);
+        assert!(!r(&["--render", "https://a.b", "--out", "/tmp/o"]).keep);
+        assert!(p(&["--render", "https://a.b", "--out", "/tmp/o", "--keep", "--every", "60"]).is_err());
+        assert!(p(&["--keep", "https://a.b"]).is_err());
+        assert!(p(&["--render", "https://a.b", "--out", "/tmp/o", "--keep=yes"]).is_err());
+    }
+
+    #[test]
+    fn a_placeholder_until_the_page_paints() {
+        let a = run(&["--from", "1,2,3,4", "--placeholder", "/run/x/shot.png", "--", "https://www.google.com/search?q=x"]);
+        assert_eq!(a.placeholder.as_deref(), Some(Path::new("/run/x/shot.png")));
+        assert_eq!(a.target.as_deref(), Some("https://www.google.com/search?q=x"));
+        assert_eq!(run(&["https://a.b"]).placeholder, None);
+        assert!(p(&["--quicklook", "--placeholder", "/x.png", "https://a.b"]).is_err());
+        assert!(p(&["--render", "https://a.b", "--out", "/tmp/o", "--placeholder", "/x.png"]).is_err());
     }
 
     #[test]

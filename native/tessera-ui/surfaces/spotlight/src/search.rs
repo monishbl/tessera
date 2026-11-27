@@ -40,6 +40,17 @@ use tessera_core::wayland::State;
 /// A picture made off the UI thread (an icon, a web results page)
 pub type Px = SharedPixelBuffer<slint::Rgba8Pixel>;
 
+/// A picture file read into pixels (off the UI thread); None: "" or unreadable
+fn load_px(path: &str) -> Option<Px> {
+    if path.is_empty() {
+        return None;
+    }
+    let t = image::open(path).ok()?.to_rgba8();
+    let mut b = Px::new(t.width(), t.height());
+    b.make_mut_bytes().copy_from_slice(t.as_raw());
+    Some(b)
+}
+
 // ── The view ────────────────────────────────────────────────────────────────
 
 /// A glyph as Icon.qml picks it (SGlyph)
@@ -80,6 +91,19 @@ pub struct RowView {
     pub hero_kind: i32,
     pub key: Glyph,
     pub key_label: SharedString,
+}
+
+/// One of the engine's results as a row of Search's own (SWebRow)
+#[derive(Clone, Default)]
+pub struct WebRowView {
+    pub title: SharedString,
+    /// the site and where on it (a knowledge panel: its subtitle)
+    pub crumb: SharedString,
+    pub snippet: SharedString,
+    pub icon: Image,
+    pub has_icon: bool,
+    /// the page's knowledge panel: its picture bigger, rounded
+    pub knowledge: bool,
 }
 
 /// What follows the look and settings
@@ -128,6 +152,9 @@ pub struct Pushed {
     /// the arrow keys' result, as fractions of the picture (x, y, w, h)
     pub web_hl: Option<(f32, f32, f32, f32)>,
     pub web_notice: bool,
+    /// the engine's results as rows (web_mode 3), and the one the arrow keys are on (-1 none)
+    pub web_rows: Vec<WebRowView>,
+    pub web_sel: i32,
 }
 
 /// The Theme's colours the rows are drawn with
@@ -182,6 +209,9 @@ pub trait View {
     fn set_text_end(&self, t: &str);
     fn focus(&self);
     fn glass(&self) -> GlassGeo;
+    /// The web results' panel in the window (x, y, w, h: where Expand's
+    /// window grows from) and how many of its rows fit on this screen
+    fn web_geo(&self) -> (f32, f32, f32, f32, i32);
 }
 
 /// Glass's field and panels on the plugin's glass, as they are now
@@ -212,7 +242,7 @@ macro_rules! search_view {
         mod __search_ui {
             use super::$ui;
             use $crate::__slint::ComponentHandle as _;
-            use $crate::search::{Glyph, GlassGeo, LookView, Msg, Pushed, RowView, ThemeColors};
+            use $crate::search::{Glyph, GlassGeo, LookView, Msg, Pushed, RowView, ThemeColors, WebRowView};
             use std::any::Any;
             use std::rc::Rc;
 
@@ -224,14 +254,21 @@ macro_rules! search_view {
             pub struct SearchUi {
                 comp: $crate::__slint::Weak<$ui::$comp>,
                 rows: $crate::__core::rows::Rows<$ui::SRow>,
+                web_rows: $crate::__core::rows::Rows<$ui::SWebRow>,
             }
 
             impl SearchUi {
                 pub fn new(c: &$ui::$comp) -> Self {
                     let rows = $crate::__core::rows::Rows::new();
                     c.global::<$ui::SearchState>().set_rows(rows.model());
-                    Self { comp: c.as_weak(), rows }
+                    let web_rows = $crate::__core::rows::Rows::new();
+                    c.global::<$ui::SearchState>().set_web_rows(web_rows.model());
+                    Self { comp: c.as_weak(), rows, web_rows }
                 }
+            }
+
+            fn web_row(r: &WebRowView) -> $ui::SWebRow {
+                $ui::SWebRow { title: r.title.clone(), crumb: r.crumb.clone(), snippet: r.snippet.clone(), icon: r.icon.clone(), has_icon: r.has_icon, knowledge: r.knowledge }
             }
 
             impl $crate::search::View for SearchUi {
@@ -299,6 +336,10 @@ macro_rules! search_view {
                     {
                         let to = to.clone();
                         s.on_web_phone(move || to(Box::new(Msg::WebPhone)));
+                    }
+                    {
+                        let to = to.clone();
+                        s.on_web_row(move |i| to(Box::new(Msg::WebRow(i))));
                     }
                     s.on_web_notice_off(move || to(Box::new(Msg::WebNoticeOff)));
                 }
@@ -456,6 +497,8 @@ macro_rules! search_view {
                         s.set_web_hl_h(h);
                     }
                     s.set_web_notice(p.web_notice);
+                    self.web_rows.set(p.web_rows.iter().map(web_row).collect());
+                    s.set_web_sel(p.web_sel);
                 }
 
                 fn list_y(&self) -> f32 {
@@ -521,6 +564,11 @@ macro_rules! search_view {
                         web_h: c.get_search_g_web_h(),
                     }
                 }
+
+                fn web_geo(&self) -> (f32, f32, f32, f32, i32) {
+                    let Some(c) = self.comp.upgrade() else { return (0.0, 0.0, 0.0, 0.0, 0) };
+                    (c.get_search_web_x(), c.get_search_web_y(), c.get_search_web_w(), c.get_search_web_h(), c.get_search_web_fit())
+                }
             }
         }
         pub use __search_ui::SearchUi;
@@ -570,6 +618,15 @@ pub enum Msg {
     /// Send to phone: the picked result's link, else the results page
     WebPhone,
     WebNoticeOff,
+    /// the results as rows came with the picture (results.json, their
+    /// pictures), a site's favicon after (its row), a row clicked
+    WebRows(u64, Vec<web::Hit>, Vec<Option<Px>>),
+    WebIcon(u64, usize, Option<Px>),
+    WebRow(i32),
+    /// the hidden page is on screen in its window (Search goes), or it's
+    /// been long enough waiting for it (by the hand-off's number)
+    WebShown(u64),
+    WebHanded(u64),
 }
 
 // ── Search's live web results now (src/web.rs) ──────────────────────────────
@@ -604,7 +661,18 @@ struct Web {
     blocked_at: Option<u64>,
     /// when the last searches went out (unix ms, oldest first): web::wait_ms
     starts: Vec<u64>,
+    /// the engine's results as rows (Google's: results.json), their
+    /// pictures; none: the picture is shown instead
+    hits: Vec<web::Hit>,
+    hit_icons: Vec<Option<slint::Image>>,
+    /// Expand handed the page to its window: Search closes when it shows
+    /// (this query's number)
+    handing: Option<u64>,
 }
+
+/// How long Search waits for the window it handed its page to before it
+/// closes anyway (it closes as soon as the window shows)
+const HAND_MOST_MS: u64 = 450;
 
 /// The state key of the one-time note under the web results
 const WEB_NOTICE_KEY: &str = "searchWebNotice";
@@ -860,6 +928,7 @@ const T_HOLD: usize = 4;
 const T_INTRO: usize = 5;
 const T_IDLE: usize = 6;
 const T_WEB: usize = 7;
+const T_HAND: usize = 8;
 
 pub struct Search {
     /// the host's part (its messages go there)
@@ -913,7 +982,7 @@ pub struct Search {
     home: String,
     /// the reading list's unread links, read as it opens (reading.rs)
     reading: Vec<tessera_core::readlist::Item>,
-    timers: [slint::Timer; 8],
+    timers: [slint::Timer; 9],
     // pictures
     icons: HashMap<IconKey, slint::Image>,
     /// each row's icon render
@@ -924,6 +993,8 @@ pub struct Search {
     remote: HashMap<String, Option<PathBuf>>,
     /// the live web results under the rows
     web: Web,
+    /// the output its window is on (Expand's window grows from its panel there)
+    screen: String,
 }
 
 impl Search {
@@ -977,7 +1048,14 @@ impl Search {
             pictures: HashMap::new(),
             remote: HashMap::new(),
             web: Web::default(),
+            screen: String::new(),
         }
+    }
+
+    /// The output the host's window is on now (for Expand's window: it
+    /// grows from the web panel's place on the screen)
+    pub fn set_screen(&mut self, output: &str) {
+        self.screen = output.to_string();
     }
 
     fn send(&self, st: &State) -> impl Fn(Box<dyn Any + Send>) + Clone + 'static {
@@ -1543,12 +1621,26 @@ impl Search {
         let short = rank::ai_row("", Some(&self.ai)).title;
         // The live web results
         let wv = &self.web;
-        let web_shown = wv.loading || wv.shot.is_some() || wv.blocked || wv.plain;
+        let web_shown = wv.loading || wv.shot.is_some() || wv.blocked || wv.plain || !wv.hits.is_empty();
+        // (rows: the engine's results read from its page; while Google's are on their way, rows of shimmer)
+        let rows_mode = !wv.blocked && !wv.plain && (!wv.hits.is_empty() || (wv.loading && wv.shot.is_none() && wv.engine == "google"));
         let name = tessera_core::weblink::search::name(wv.engine);
         let title = if wv.blocked { format!("{name} wants to check this is you") } else { format!("Search {name} for “{}”", tessera_core::weblink::search::short(&wv.query, 40)) };
-        let web_hl = match (wv.sel.and_then(|i| wv.results.get(i)).and_then(|i| wv.links.get(*i)), &wv.shot) {
+        let web_hl = match (wv.sel.filter(|_| !rows_mode).and_then(|i| wv.results.get(i)).and_then(|i| wv.links.get(*i)), &wv.shot) {
             (Some(l), Some((_, w, h))) if *w > 0 && *h > 0 => Some((l.x / *w as f32, l.y / *h as f32, l.w / *w as f32, l.h / *h as f32)),
             _ => None,
+        };
+        let web_rows: Vec<WebRowView> = if rows_mode {
+            wv.hits
+                .iter()
+                .enumerate()
+                .map(|(i, h)| {
+                    let icon = wv.hit_icons.get(i).cloned().flatten();
+                    WebRowView { title: h.title.as_str().into(), crumb: h.crumb.as_str().into(), snippet: h.snippet.as_str().into(), has_icon: icon.is_some(), icon: icon.unwrap_or_default(), knowledge: h.knowledge }
+                })
+                .collect()
+        } else {
+            Vec::new()
         };
         v.push(Pushed {
             // (the arrow keys in the web results: no row looks selected)
@@ -1565,11 +1657,13 @@ impl Search {
             web_shown,
             web_loading: wv.loading,
             web_name: name.into(),
-            web_mode: if wv.blocked { 2 } else if wv.plain { 1 } else { 0 },
+            web_mode: if wv.blocked { 2 } else if wv.plain { 1 } else if rows_mode { 3 } else { 0 },
             web_title: title.as_str().into(),
             web_shot: wv.shot.as_ref().map(|(img, w, h)| (img.clone(), if *w > 0 { *h as f32 / *w as f32 } else { 0.0 })),
             web_hl,
             web_notice: web_shown && wv.notice,
+            web_rows,
+            web_sel: if rows_mode { wv.sel.map_or(-1, |i| i as i32) } else { -1 },
         });
         if web_shown && self.web.notice {
             self.web.noticed = true;
@@ -1581,6 +1675,8 @@ impl Search {
     /// Stop the render under way (its process killed)
     fn web_stop(&mut self) {
         self.timers[T_WEB].stop();
+        self.timers[T_HAND].stop();
+        self.web.handing = None;
         self.web.renderer.stop();
         self.web.gen += 1;
         self.web.loading = false;
@@ -1595,6 +1691,8 @@ impl Search {
         self.web.shot = None;
         self.web.links.clear();
         self.web.results.clear();
+        self.web.hits.clear();
+        self.web.hit_icons.clear();
         self.web.sel = None;
     }
 
@@ -1613,7 +1711,7 @@ impl Search {
         if q == self.web.query {
             return;
         }
-        let was_shown = self.web.loading || self.web.shot.is_some();
+        let was_shown = self.web.loading || self.web.shot.is_some() || !self.web.hits.is_empty();
         self.timers[T_WEB].stop();
         self.web.renderer.stop();
         self.web.gen += 1;
@@ -1663,16 +1761,19 @@ impl Search {
                 // (read here, off the UI thread: the picture and its links)
                 match v["event"].as_str() {
                     Some("rendered") => {
-                        let png = v["png"].as_str().unwrap_or("").to_string();
-                        let px = image::open(&png).ok().map(|i| {
-                            let t = i.to_rgba8();
-                            let mut b = Px::new(t.width(), t.height());
-                            b.make_mut_bytes().copy_from_slice(t.as_raw());
-                            b
-                        });
+                        let px = load_px(v["png"].as_str().unwrap_or(""));
                         let links = std::fs::read_to_string(v["links"].as_str().unwrap_or("")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|j| web::parse_links(&j)).unwrap_or_default();
+                        // (the engine's own results, as rows: Google's; their pictures read here too)
+                        let hits = std::fs::read_to_string(v["results"].as_str().unwrap_or("")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|j| web::parse_results(&j)).unwrap_or_default();
+                        let icons = hits.iter().map(|h| load_px(&h.icon)).collect();
+                        to(Box::new(Msg::WebRows(gen, hits, icons)));
                         to(Box::new(Msg::WebShot(gen, px, links)));
                     }
+                    Some("icon") => {
+                        let px = load_px(v["path"].as_str().unwrap_or(""));
+                        to(Box::new(Msg::WebIcon(gen, v["index"].as_u64().unwrap_or(u64::MAX) as usize, px)));
+                    }
+                    Some("shown") => to(Box::new(Msg::WebShown(gen))),
                     Some("error") => to(Box::new(Msg::WebShot(gen, None, Vec::new()))),
                     Some("blocked") => to(Box::new(Msg::WebBlocked(gen))),
                     _ => {}
@@ -1691,19 +1792,80 @@ impl Search {
     }
 
     /// Expand: the results page in the quick-look browser
-    fn web_expand(&mut self) {
+    fn web_expand(&mut self, st: &State) {
         if self.web.url.is_empty() {
             return;
         }
-        let u = self.web.url.clone();
+        // (Google's robot check: the page in the browser, where it can be passed)
+        if self.web.blocked {
+            let u = self.web.url.clone();
+            self.close_self();
+            tessera_core::weblink::open_quick(&u);
+            return;
+        }
+        self.web_hand(st, None);
+    }
+
+    /// The web panel on the screen, in the layout (Expand's window grows from it)
+    fn web_on_screen(&self) -> Option<(i32, i32, i32, i32)> {
+        let (x, y, w, h, _) = self.view.as_ref()?.web_geo();
+        (w > 0.0 && h > 0.0).then(|| tessera_core::weblink::on_layout(&self.screen, x, y, w, h))
+    }
+
+    /// The hand-off: the hidden page shown in its window, growing from the
+    /// panel (nothing loads again; `url`: a result picked, opened from it),
+    /// Search closing as it appears. Its page gone: Expand opens a window
+    /// of its own at the results, the panel's picture over it until it
+    /// paints; a result opens as any link does.
+    fn web_hand(&mut self, st: &State, url: Option<String>) {
+        let at = self.web_on_screen();
+        if self.web.renderer.show(&web::show_line(at.unwrap_or((0, 0, 1, 1)), url.as_deref())) {
+            let gen = self.web.gen;
+            self.web.handing = Some(gen);
+            self.after(st, T_HAND, HAND_MOST_MS, move || Msg::WebHanded(gen));
+            return;
+        }
+        let rendered = self.web.shot.is_some() || !self.web.hits.is_empty();
         self.close_self();
-        tessera_core::weblink::open_quick(&u);
+        match url {
+            Some(u) => tessera_core::weblink::open_quick(&u),
+            None => {
+                let pic = web::out_dir().join("shot.png");
+                let placeholder = (rendered && pic.is_file()).then_some(pic);
+                tessera_core::weblink::open_quick_from(&self.web.url, at, placeholder.as_deref());
+            }
+        }
+    }
+
+    /// The rows the arrow keys go through now: the engine's results as rows
+    /// (as many as fit), else the picture's links
+    fn web_count(&self) -> usize {
+        if self.web.hits.is_empty() {
+            return self.web.results.len();
+        }
+        let fit = self.view.as_ref().map_or(web::MOST_ROWS as i32, |v| v.web_geo().4);
+        self.web.hits.len().min(fit.max(1) as usize)
+    }
+
+    /// A result picked (a row, Enter on it): its link, opened from the
+    /// results page (the knowledge panel without a link: the page itself)
+    fn web_open(&mut self, st: &State, i: usize) {
+        if let Some(h) = self.web.hits.get(i) {
+            let u = h.url.clone();
+            self.web_hand(st, (!u.is_empty()).then_some(u));
+            return;
+        }
+        let u = self.web.results.get(i).and_then(|k| self.web.links.get(*k)).map(|l| l.target().to_string());
+        if let Some(u) = u {
+            self.close_self();
+            tessera_core::weblink::open_quick(&u);
+        }
     }
 
     /// The arrow keys in the web results: Down from the last row goes in,
     /// Up from their first comes back out. True: it moved there
     fn web_step(&mut self, st: &State, down: bool) -> bool {
-        let n = self.web.results.len();
+        let n = self.web_count();
         if n == 0 || self.web.loading {
             return false;
         }
@@ -1837,10 +1999,8 @@ impl Search {
                 _ if self.answering => tessera_core::shell::ask("ai.continueQuick", serde_json::json!([])),
                 // (a web result picked with the arrow keys: the quick-look browser there)
                 _ if self.web.sel.is_some() => {
-                    let u = self.web.sel.and_then(|i| self.web.results.get(i)).and_then(|i| self.web.links.get(*i)).map(|l| l.target().to_string());
-                    if let Some(u) = u {
-                        self.close_self();
-                        tessera_core::weblink::open_quick(&u);
+                    if let Some(i) = self.web.sel {
+                        self.web_open(st, i);
                     }
                 }
                 _ => self.run(st, self.sel),
@@ -2105,6 +2265,8 @@ impl Search {
                             self.web.links = links;
                             self.web.sel = None;
                         }
+                        // (no picture, but rows: they're shown)
+                        None if !self.web.hits.is_empty() => self.web.sel = None,
                         // (it couldn't be drawn: no panel, no noise)
                         None => self.web_clear(),
                     }
@@ -2124,7 +2286,7 @@ impl Search {
                 // (ended without a picture: the shimmer goes)
                 if gen == self.web.gen && self.web.loading {
                     self.web.loading = false;
-                    if self.web.shot.is_none() {
+                    if self.web.shot.is_none() && self.web.hits.is_empty() {
                         self.web_clear();
                     }
                     self.push(st);
@@ -2133,11 +2295,41 @@ impl Search {
             Msg::WebClick(fx, fy) => {
                 let link = self.web.shot.as_ref().and_then(|(_, w, h)| web::link_at(&self.web.links, fx * *w as f32, fy * *h as f32)).map(|l| l.target().to_string());
                 if let Some(u) = link {
-                    self.close_self();
-                    tessera_core::weblink::open_quick(&u);
+                    // (the picture's link, opened from the hidden page as a row's is)
+                    self.web_hand(st, Some(u));
                 }
             }
-            Msg::WebExpand => self.web_expand(),
+            Msg::WebExpand => self.web_expand(st),
+            Msg::WebRows(gen, hits, icons) => {
+                // (with the picture, just after: WebShot shows them)
+                if gen == self.web.gen && self.web.loading {
+                    self.web.hit_icons = icons.into_iter().map(|p| p.map(slint::Image::from_rgba8)).collect();
+                    self.web.hits = hits;
+                }
+            }
+            Msg::WebIcon(gen, i, px) => {
+                if gen == self.web.gen && i < self.web.hits.len() {
+                    if let Some(px) = px {
+                        if self.web.hit_icons.len() < self.web.hits.len() {
+                            self.web.hit_icons.resize(self.web.hits.len(), None);
+                        }
+                        self.web.hit_icons[i] = Some(slint::Image::from_rgba8(px));
+                        self.push(st);
+                    }
+                }
+            }
+            Msg::WebRow(i) => {
+                if i >= 0 && !self.web.loading {
+                    self.web_open(st, i as usize);
+                }
+            }
+            Msg::WebShown(gen) | Msg::WebHanded(gen) => {
+                if self.web.handing == Some(gen) {
+                    self.web.handing = None;
+                    self.timers[T_HAND].stop();
+                    self.close_self();
+                }
+            }
             Msg::WebBrowser => {
                 if !self.web.url.is_empty() {
                     let u = self.web.url.clone();
@@ -2146,7 +2338,11 @@ impl Search {
                 }
             }
             Msg::WebPhone => {
-                let picked = self.web.sel.and_then(|i| self.web.results.get(i)).and_then(|&k| self.web.links.get(k)).map(|l| l.target().to_string());
+                let picked = if self.web.hits.is_empty() {
+                    self.web.sel.and_then(|i| self.web.results.get(i)).and_then(|&k| self.web.links.get(k)).map(|l| l.target().to_string())
+                } else {
+                    self.web.sel.and_then(|i| self.web.hits.get(i)).map(|h| h.url.clone()).filter(|u| !u.is_empty())
+                };
                 let u = picked.unwrap_or_else(|| self.web.url.clone());
                 if tessera_core::weblink::is_web(&u) {
                     self.close_self();
@@ -2335,6 +2531,9 @@ mod tests {
         fn focus(&self) {}
         fn glass(&self) -> GlassGeo {
             self.geo
+        }
+        fn web_geo(&self) -> (f32, f32, f32, f32, i32) {
+            (self.geo.x, self.geo.top + self.geo.web_y, self.geo.w, self.geo.web_h, 4)
         }
     }
 

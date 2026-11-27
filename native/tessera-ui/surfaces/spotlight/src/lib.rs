@@ -155,6 +155,8 @@ impl Spotlight {
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
         self.win = Some(Win { output: output.into(), surface, ui, view: view.clone(), a11y, glass_sent: String::new() });
         self.search.attach(st, Some(view as Rc<dyn View>));
+        // (Expand's window grows from the web panel's place on this screen)
+        self.search.set_screen(output);
         true
     }
 

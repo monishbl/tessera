@@ -200,6 +200,13 @@ export component OverviewPanel inherits Window {
     out property <length> search-g-body-h: sv.g-body-h;
     out property <length> search-g-web-y: sv.g-web-y;
     out property <length> search-g-web-h: sv.g-web-h;
+    // (the web results' panel in the window, and how many of its rows fit:
+    // Expand's window grows from it; the arrow keys go through those rows)
+    out property <length> search-web-x: sv.web-px;
+    out property <length> search-web-y: sv.web-py;
+    out property <length> search-web-w: sv.web-pw;
+    out property <length> search-web-h: sv.web-ph;
+    out property <int> search-web-fit: sv.web-fit;
     public function search-open() {
         sv.open();
     }

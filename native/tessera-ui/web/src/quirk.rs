@@ -145,13 +145,16 @@ pub struct Quirk {
     on: bool,
     /// the page is loading, not yet committed
     page_loading: Cell<bool>,
+    /// `watch` connected already (a page Search rendered, then shown in a
+    /// window, is watched once)
+    watching: Cell<bool>,
 }
 
 impl Quirk {
     pub fn new(view: &WebView, on: bool) -> Rc<Self> {
         let settings = WebViewExt::settings(view).unwrap_or_default();
         let honest = settings.user_agent().map(|s| s.to_string()).unwrap_or_default();
-        Rc::new(Quirk { settings, honest, on, page_loading: Cell::new(false) })
+        Rc::new(Quirk { settings, honest, on, page_loading: Cell::new(false), watching: Cell::new(false) })
     }
 
     /// Whether this view uses the quirk (not the sign-in windows)
@@ -173,6 +176,9 @@ impl Quirk {
     /// Follows the page's own navigations. Connected after the program's
     /// own decide-policy, so it sees only what goes ahead.
     pub fn watch(self: &Rc<Self>, view: &WebView) {
+        if self.watching.replace(true) {
+            return;
+        }
         let q = self.clone();
         view.connect_load_changed(move |_, ev| match ev {
             webkit6::LoadEvent::Started => q.page_loading.set(true),

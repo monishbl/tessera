@@ -18,7 +18,9 @@
 //! start (exit 1), the shell opens the default browser instead.
 //!
 //! --render draws a page out of sight for a picture of it (src/render.rs):
-//! Search's live web results, desktop web clips.
+//! Search's live web results, desktop web clips. With --keep (Search's), the
+//! page stays loaded, hidden, and Search's Expand moves it into this
+//! program's window as it is (`adopt`): the hand-off never loads it again.
 //!
 //! Its data: $XDG_DATA_HOME/tessera/web (site data: cookies, storage; and
 //! history.json, the address field's local history: never sent anywhere),
@@ -27,6 +29,7 @@
 
 mod args;
 mod history;
+mod html;
 mod keys;
 mod lens;
 mod nav;
@@ -34,6 +37,7 @@ mod perms;
 mod place;
 mod quirk;
 mod render;
+mod serp;
 mod session;
 mod single;
 mod tabs;
@@ -331,7 +335,18 @@ struct App {
     ticking: Cell<bool>,
     /// last time's kept window, never closed: the menu's "Reopen last tabs"
     restore: RefCell<Option<session::Kept>>,
+    /// --placeholder: the picture over the page until it first paints
+    placeholder: RefCell<Option<gtk::Widget>>,
     main_loop: glib::MainLoop,
+}
+
+/// Search's hidden page (render.rs --keep), handed to a window: its view
+/// with its content, its user agent quirk and its session
+pub struct Adopted {
+    pub view: WebView,
+    pub content: UserContentManager,
+    pub quirk: Rc<quirk::Quirk>,
+    pub session: NetworkSession,
 }
 
 impl App {
@@ -761,6 +776,13 @@ impl App {
         }
     }
 
+    /// The page has painted: the --placeholder picture goes
+    fn drop_placeholder(&self) {
+        if let Some(p) = self.placeholder.borrow_mut().take() {
+            p.set_visible(false);
+        }
+    }
+
     /// The blocker's list is ready: every tab has it, and every tab to come
     fn use_filter(&self, f: webkit6::UserContentFilter) {
         for t in self.open_tabs.borrow().values() {
@@ -774,23 +796,48 @@ impl App {
     /// window.opener works). `opener`: the tab whose link opened it (it goes
     /// after it); `select`: shown now.
     fn new_tab(self: &Rc<Self>, related: Option<&WebView>, opener: Option<u64>, select: bool) -> Rc<Tab> {
-        let content = UserContentManager::new();
+        self.new_tab_with(related, opener, select, None)
+    }
+
+    /// `new_tab`, or (`given`) a tab round a page that's there already:
+    /// Search's hidden render, shown (`adopt`), its page as it is
+    fn new_tab_with(self: &Rc<Self>, related: Option<&WebView>, opener: Option<u64>, select: bool, given: Option<(WebView, UserContentManager, Rc<quirk::Quirk>)>) -> Rc<Tab> {
+        let (view, content, quirk) = match given {
+            Some((view, content, quirk)) => {
+                // (drawn out of sight at the picture's size and zoom, muted:
+                // now a tab's, laid out by the window; the page stays)
+                if let Some(s) = WebViewExt::settings(&view) {
+                    s.set_enable_back_forward_navigation_gestures(true);
+                    s.set_enable_smooth_scrolling(true);
+                    perms::enable_media(&s);
+                }
+                view.set_size_request(-1, -1);
+                view.set_zoom_level(1.0);
+                view.set_is_muted(false);
+                (view, content, quirk)
+            }
+            None => {
+                let content = UserContentManager::new();
+                if let Some(f) = self.filter.borrow().as_ref() {
+                    content.add_filter(f);
+                }
+                let settings = page_settings();
+                let builder = WebView::builder().user_content_manager(&content).settings(&settings);
+                let view = match related {
+                    Some(r) => builder.related_view(r).build(),
+                    None => builder.network_session(&self.session).build(),
+                };
+                // (Google Search as Safari on a Mac: never for sign-in or Wi-Fi sign-in pages)
+                let quirk = quirk::Quirk::new(&view, matches!(self.args.mode, Mode::Browse | Mode::Lens(_) | Mode::QuickLook));
+                (view, content, quirk)
+            }
+        };
         if self.editable() {
-            // (the selected text, for the menu's search: in a world of its own)
+            // (the selected text, for the menu's search: in a world of its own;
+            // an adopted page has it from its next load on)
             content.register_script_message_handler(SELECTION_HANDLER, Some(SELECTION_WORLD));
             content.add_script(&webkit6::UserScript::for_world(SELECTION_JS, webkit6::UserContentInjectedFrames::AllFrames, webkit6::UserScriptInjectionTime::End, SELECTION_WORLD, &[], &[]));
         }
-        if let Some(f) = self.filter.borrow().as_ref() {
-            content.add_filter(f);
-        }
-        let settings = page_settings();
-        let builder = WebView::builder().user_content_manager(&content).settings(&settings);
-        let view = match related {
-            Some(r) => builder.related_view(r).build(),
-            None => builder.network_session(&self.session).build(),
-        };
-        // (Google Search as Safari on a Mac: never for sign-in or Wi-Fi sign-in pages)
-        let quirk = quirk::Quirk::new(&view, matches!(self.args.mode, Mode::Browse | Mode::Lens(_) | Mode::QuickLook));
         view.set_vexpand(true);
         view.set_hexpand(true);
         view.add_css_class("page");
@@ -1255,7 +1302,13 @@ fn with_blocker_for(app: &Rc<App>, then: impl Fn() + Clone + 'static) {
     load_blocker(move |f| a.use_filter(f), then);
 }
 
-fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
+/// The window. `given`: Search's hidden page (`adopt`), its first tab, in
+/// its own session
+fn build(args: Args, main_loop: glib::MainLoop, given: Option<Adopted>) -> Rc<App> {
+    let (given_session, given_tab) = match given {
+        Some(g) => (Some(g.session), Some((g.view, g.content, g.quirk))),
+        None => (None, None),
+    };
     let palette = theme::current();
     if let Some(display) = gdk::Display::default() {
         let css = gtk::CssProvider::new();
@@ -1275,7 +1328,10 @@ fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
     }
-    let session = if args.mode == Mode::Portal {
+    let session = if let Some(s) = given_session {
+        // (Search's render's: for Google, one that keeps nothing)
+        s
+    } else if args.mode == Mode::Portal {
         NetworkSession::new_ephemeral()
     } else {
         let (site, site_cache) = (data.join("site").to_string_lossy().into_owned(), cache.join("site").to_string_lossy().into_owned());
@@ -1397,12 +1453,35 @@ fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
     let pages = gtk::Stack::new();
     pages.set_vexpand(true);
     pages.set_hexpand(true);
+    // (--placeholder: Search's picture of the page over it until it paints,
+    // on the page's colour: never a blank window first)
+    let page_area = gtk::Overlay::new();
+    page_area.set_child(Some(&pages));
+    let placeholder = args.placeholder.as_ref().map(|p| {
+        let pic = gtk::Picture::for_filename(p);
+        pic.set_can_shrink(true);
+        pic.set_content_fit(gtk::ContentFit::ScaleDown);
+        pic.set_halign(gtk::Align::Start);
+        pic.set_valign(gtk::Align::Start);
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        holder.add_css_class("placeholder");
+        holder.set_can_target(false);
+        holder.append(&pic);
+        page_area.add_overlay(&holder);
+        if let Some(display) = gdk::Display::default() {
+            let pg = palette.page;
+            let css = gtk::CssProvider::new();
+            css.load_from_string(&format!(".placeholder {{ background-color: {}; }}", theme::css_color([pg[0], pg[1], pg[2], 255])));
+            gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
+        holder.upcast::<gtk::Widget>()
+    });
 
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.append(&bar);
     column.append(&strip);
     column.append(&progress);
-    column.append(&pages);
+    column.append(&page_area);
     // The suggestions, a sheet over the page under the pill
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::Single);
@@ -1482,10 +1561,12 @@ fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
         owner: RefCell::new(None),
         ticking: Cell::new(false),
         restore: RefCell::new(restore),
+        placeholder: RefCell::new(placeholder),
         main_loop,
     });
-    // (the first tab: the page the command line asked for, once begun)
-    let first = app.new_tab(None, None, true);
+    // (the first tab: the page the command line asked for, once begun; or
+    // Search's page, there already)
+    let first = app.new_tab_with(None, None, true, given_tab);
     first.reader_at_load.set(reader_first);
     wire(&app, &pill, &browser);
     app.refresh();
@@ -1553,6 +1634,11 @@ fn wire_tab(app: &Rc<App>, tab: &Rc<Tab>) {
                     }
                 }
                 webkit6::LoadEvent::Committed => {
+                    // (--placeholder: a moment for the new page to paint, then it goes)
+                    if a.placeholder.borrow().is_some() {
+                        let a2 = a.clone();
+                        glib::timeout_add_local_once(Duration::from_millis(600), move || a2.drop_placeholder());
+                    }
                     let uri = view_uri(view);
                     if a.keeps_history(&uri) {
                         let title = view.title().map(|s| s.to_string()).unwrap_or_default();
@@ -1562,6 +1648,7 @@ fn wire_tab(app: &Rc<App>, tab: &Rc<Tab>) {
                     a.save_kept();
                 }
                 webkit6::LoadEvent::Finished => {
+                    a.drop_placeholder();
                     if here {
                         a.progress.set_opacity(0.0);
                         a.progress.set_fraction(0.0);
@@ -1979,6 +2066,66 @@ fn place_before(args: &Args) -> Option<Rect> {
     Some(if still { r } else { place::usual(&m) })
 }
 
+/// Once the window is on screen: the --from/--at move (Hyprland grows it to
+/// its place), the entering look off; `tell`: {"event":"shown"} on stdout
+/// (Search fades out as it appears)
+fn when_mapped(app: &Rc<App>, target: Option<Rect>, tell: bool) {
+    let a = app.clone();
+    let told = Cell::new(false);
+    app.window.connect_map(move |_| {
+        if tell && !told.replace(true) {
+            emit(serde_json::json!({"event": "shown"}));
+        }
+        let a = a.clone();
+        glib::timeout_add_local_once(Duration::from_millis(40), move || {
+            if let Some(to) = target {
+                if a.placing.replace(false) {
+                    let lua = format!("{}{}", place::move_lua(std::process::id(), &to), place::rule_off_lua());
+                    std::thread::spawn(move || {
+                        place::eval(&lua);
+                    });
+                }
+            }
+            a.root.remove_css_class("entering");
+        });
+    });
+}
+
+/// Search's Expand (render.rs --keep's "show"): the page its hidden render
+/// has, loaded, in this program's browser window (the bar, tabs, keep open,
+/// all as any), growing from Search's panel at `from` (layout px). `url`: a
+/// result picked, opened from the results page (Back comes back to it).
+/// Nothing loads again. Why its own window, even with a kept one open:
+/// a tab there would load the page again in that window's session (the
+/// seen reload this is for); a result picked does go to a kept window
+/// (render.rs), as it loads anyway.
+fn adopt(given: Adopted, from: Rect, url: Option<String>, main_loop: glib::MainLoop) -> Rc<App> {
+    // (render's windows have a class of their own that Hyprland hides; this
+    // one is the browser's)
+    glib::set_prgname(Some(tessera_core::weblink::CLASS));
+    let args = Args { mode: Mode::Browse, place: Place::From(from), title: None, target: None, reader: false, placeholder: None };
+    let target = place_before(&args);
+    let app = build(args, main_loop, Some(given));
+    app.placing.set(target.is_some());
+    when_mapped(&app, target, true);
+    // (its page is in: nothing to begin; the blocker for tabs to come)
+    app.begun.set(true);
+    with_blocker_for(&app, || {});
+    if let Some(t) = app.cur() {
+        app.label_tab(&t);
+        if let Some(u) = url {
+            app.load_in(&t, &u);
+        }
+    }
+    app.window.present();
+    set_app_id(&app.window, tessera_core::weblink::CLASS);
+    if let Some(t) = app.cur() {
+        t.view.grab_focus();
+    }
+    app.refresh();
+    app
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = match args::parse(&argv) {
@@ -2024,24 +2171,13 @@ fn main() {
     }
     let main_loop = glib::MainLoop::new(None, false);
     let target = place_before(&args);
-    let app = build(args, main_loop.clone());
+    let app = build(args, main_loop.clone(), None);
     app.placing.set(target.is_some());
-    {
+    when_mapped(&app, target, false);
+    if app.placeholder.borrow().is_some() {
+        // (a page that never paints doesn't keep the picture up)
         let a = app.clone();
-        app.window.connect_map(move |_| {
-            let a = a.clone();
-            glib::timeout_add_local_once(Duration::from_millis(40), move || {
-                if let Some(to) = target {
-                    if a.placing.replace(false) {
-                        let lua = format!("{}{}", place::move_lua(std::process::id(), &to), place::rule_off_lua());
-                        std::thread::spawn(move || {
-                            place::eval(&lua);
-                        });
-                    }
-                }
-                a.root.remove_css_class("entering");
-            });
-        });
+        glib::timeout_add_local_once(Duration::from_secs(10), move || a.drop_placeholder());
     }
     // The blocker first (not for sign-in or Wi-Fi pages: nothing may break those)
     let blocked = matches!(app.args.mode, Mode::Browse | Mode::Lens(_) | Mode::QuickLook);

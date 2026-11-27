@@ -1,16 +1,23 @@
 //! Search's live web results: under the local results, a moment after you
-//! stop typing, the top of the engine's own results page (Google's unless
-//! Settings chose another), drawn by `tessera-web --render` out of sight
-//! and shown here as a picture; a click goes through its links.json to
-//! the quick-look browser at that link. Settings → Default apps, "Web
-//! results in Search" (`search.webResults`, on); never for paths,
-//! commands or sums (rank::wants_web). One render at a time: a new query
-//! stops the last, and closing Search stops it too.
+//! stop typing, the engine's results (Google's unless Settings chose
+//! another), loaded by `tessera-web --render --keep` out of sight. Google's
+//! come as rows of Search's own (results.json: the page's results read from
+//! its markup, web/src/serp.rs); any other engine's page, or Google's when
+//! none could be read, as a picture of its top, a click going through its
+//! links.json. Settings → Default apps, "Web results in Search"
+//! (`search.webResults`, on); never for paths, commands or sums
+//! (rank::wants_web). One render at a time: a new query stops the last, and
+//! closing Search stops it too.
+//!
+//! The render stays, hidden, with its page loaded (--keep): Expand (or a
+//! result picked) tells it to show (`Renderer::show`): that same page moves
+//! into a browser window growing from the panel, so nothing loads again,
+//! and Search lets it go (`release`) and closes as it appears.
 
 use serde_json::Value;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, ChildStdin};
 use std::sync::{Arc, Mutex};
 
 /// How long typing has to stop before the words go out: long enough that
@@ -90,6 +97,56 @@ pub fn link_at(links: &[Link], x: f32, y: f32) -> Option<&Link> {
     links.iter().filter(|l| l.contains(x, y)).min_by(|a, b| (a.w * a.h).partial_cmp(&(b.w * b.h)).unwrap_or(std::cmp::Ordering::Equal))
 }
 
+/// One of the engine's own results, a row here (results.json); the page's
+/// knowledge panel is one too, first (`knowledge`)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hit {
+    pub url: String,
+    pub title: String,
+    /// under the title: the site and where on it ("Wikipedia · en.wikipedia.org › wiki"),
+    /// or the knowledge panel's subtitle
+    pub crumb: String,
+    pub snippet: String,
+    /// its picture's file (a favicon; the knowledge panel's picture), or ""
+    pub icon: String,
+    pub knowledge: bool,
+}
+
+/// The most rows shown
+pub const MOST_ROWS: usize = 5;
+
+/// results.json, as tessera-web --render writes it (web/src/render.rs): the
+/// knowledge panel first when there's one, then the results, MOST_ROWS at most
+pub fn parse_results(v: &Value) -> Vec<Hit> {
+    let s = |o: &Value, k: &str| o[k].as_str().unwrap_or("").trim().to_string();
+    let mut out = Vec::new();
+    let k = &v["knowledge"];
+    if k.is_object() && !s(k, "title").is_empty() {
+        out.push(Hit { url: Some(s(k, "url")).filter(|u| tessera_core::weblink::is_web(u)).unwrap_or_default(), title: s(k, "title"), crumb: s(k, "subtitle"), snippet: s(k, "description"), icon: s(k, "image"), knowledge: true });
+    }
+    for r in v["results"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        let url = s(r, "url");
+        if !tessera_core::weblink::is_web(&url) || s(r, "title").is_empty() {
+            continue;
+        }
+        let (site, crumb) = (s(r, "site"), s(r, "crumb"));
+        let crumb = if site.is_empty() || crumb.to_lowercase().starts_with(&site.to_lowercase()) { crumb } else if crumb.is_empty() { site } else { format!("{site} · {crumb}") };
+        out.push(Hit { url, title: s(r, "title"), crumb, snippet: s(r, "snippet"), icon: s(r, "icon"), knowledge: false });
+    }
+    out.truncate(MOST_ROWS);
+    out
+}
+
+/// The line that shows the hidden page (web/src/render.rs `show_line`):
+/// growing from `at` (layout px), `url` opened in it (a result picked)
+pub fn show_line(at: (i32, i32, i32, i32), url: Option<&str>) -> String {
+    let mut v = serde_json::json!({"show": {"x": at.0, "y": at.1, "w": at.2.max(1), "h": at.3.max(1)}});
+    if let Some(u) = url.filter(|u| tessera_core::weblink::is_web(u)) {
+        v["url"] = Value::from(u.trim());
+    }
+    format!("{v}\n")
+}
+
 /// The results the arrow keys go through, top to bottom (one per address)
 pub fn results(links: &[Link]) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..links.len()).filter(|i| links[*i].result).collect();
@@ -122,6 +179,8 @@ pub fn args(engine: &str, url: &str, out: &Path, scale: f32) -> Vec<String> {
         RENDER_H.to_string(),
         "--scale".into(),
         format!("{scale:.2}"),
+        // (it stays with the page, hidden, for Expand: Renderer::show)
+        "--keep".into(),
     ];
     if let Some(s) = selector(engine) {
         a.push("--selector".into());
@@ -160,10 +219,13 @@ pub fn out_dir() -> PathBuf {
 }
 
 /// The one render process: started for a query, stopped (killed, by its
-/// own handle: never a name) when the text changes or Search closes
+/// own handle: never a name) when the text changes or Search closes; or
+/// shown (its page in a window: `show`) and let go
 #[derive(Default)]
 pub struct Renderer {
     child: Option<Arc<Mutex<Option<Child>>>>,
+    /// its stdin, for "show" (closing it ends a hidden one)
+    stdin: Option<ChildStdin>,
 }
 
 impl Renderer {
@@ -171,10 +233,11 @@ impl Renderer {
     /// prints; `on_end`: it ended (after its last line). False: it couldn't start
     pub fn start(&mut self, args: Vec<String>, on_line: impl Fn(Value) + Send + 'static, on_end: impl FnOnce() + Send + 'static) -> bool {
         self.stop();
-        let mut child = match tessera_core::weblink::spawn_render(&args) {
+        let mut child = match tessera_core::weblink::spawn_render_keep(&args) {
             Ok(c) => c,
             Err(_) => return false,
         };
+        self.stdin = child.stdin.take();
         let Some(out) = child.stdout.take() else {
             let _ = child.kill();
             let _ = child.wait();
@@ -199,8 +262,34 @@ impl Renderer {
         true
     }
 
+    /// Still there (not ended): its page can be shown
+    pub fn alive(&self) -> bool {
+        self.stdin.is_some() && self.child.as_ref().is_some_and(|h| h.lock().map(|g| g.is_some()).unwrap_or(false))
+    }
+
+    /// Its page shown in a window (`line`: show_line's), then let go: it's
+    /// the browser now, not Search's. False: it's gone (nothing shown)
+    pub fn show(&mut self, line: &str) -> bool {
+        if !self.alive() {
+            return false;
+        }
+        let ok = self.stdin.as_mut().is_some_and(|s| s.write_all(line.as_bytes()).and_then(|_| s.flush()).is_ok());
+        if ok {
+            self.release();
+        }
+        ok
+    }
+
+    /// Let it go without stopping it (its thread still reaps it when it ends)
+    pub fn release(&mut self) {
+        // (its stdin closed: a shown one goes on as a window)
+        self.stdin = None;
+        self.child = None;
+    }
+
     /// Stop the one running (if any); its thread reaps it
     pub fn stop(&mut self) {
+        self.stdin = None;
         if let Some(held) = self.child.take() {
             if let Ok(mut g) = held.lock() {
                 if let Some(c) = g.as_mut() {
@@ -281,6 +370,51 @@ mod tests {
     }
 
     #[test]
+    fn results_as_rows() {
+        let v = json!({
+            "results": [
+                {"url": "https://en.wikipedia.org/wiki/Nymphaea", "title": "Nymphaea - Wikipedia", "site": "Wikipedia", "crumb": "en.wikipedia.org › wiki › Nymphaea", "snippet": "A genus.", "icon": "/c/favicons/en.wikipedia.org.png"},
+                {"url": "https://rhs.org.uk/x", "title": "Water lilies", "site": "", "crumb": "rhs.org.uk › x", "snippet": "", "icon": ""},
+                {"url": "https://Rhs.example/", "title": "Same name", "site": "rhs.example", "crumb": "rhs.example › y", "snippet": "", "icon": ""},
+                {"url": "javascript:alert(1)", "title": "Script", "site": "", "crumb": "", "snippet": "", "icon": ""},
+                {"url": "https://no.title/", "title": " ", "site": "", "crumb": "", "snippet": "", "icon": ""},
+                {"url": "https://d.example/", "title": "D", "site": "D", "crumb": "", "snippet": "", "icon": ""},
+                {"url": "https://e.example/", "title": "E", "site": "", "crumb": "", "snippet": "", "icon": ""},
+                {"url": "https://f.example/", "title": "F", "site": "", "crumb": "", "snippet": "", "icon": ""}
+            ],
+            "knowledge": {"title": "Water lily", "subtitle": "Genus of plants", "description": "Nymphaea is…", "url": "https://en.wikipedia.org/wiki/Nymphaea", "image": "/run/k.png"}
+        });
+        let h = parse_results(&v);
+        assert_eq!(h.len(), MOST_ROWS);
+        assert!(h[0].knowledge && h[0].title == "Water lily" && h[0].crumb == "Genus of plants" && h[0].icon == "/run/k.png");
+        assert_eq!(h[1].crumb, "Wikipedia · en.wikipedia.org › wiki › Nymphaea");
+        assert_eq!(h[2].crumb, "rhs.org.uk › x");
+        // (a site named as its address isn't said twice)
+        assert_eq!(h[3].crumb, "rhs.example › y");
+        assert_eq!(h[4].crumb, "D");
+        assert!(h.iter().all(|x| x.title != "Script" && !x.title.trim().is_empty()));
+        // (no knowledge panel, no results: nothing; the picture then)
+        assert!(parse_results(&json!({"results": [], "knowledge": null})).is_empty());
+        assert!(parse_results(&json!("nonsense")).is_empty());
+    }
+
+    #[test]
+    fn the_line_that_shows_the_page() {
+        let l = show_line((10, 20, 680, 300), None);
+        assert!(l.ends_with('\n'));
+        let v: Value = serde_json::from_str(l.trim()).unwrap();
+        assert_eq!(v, json!({"show": {"x": 10, "y": 20, "w": 680, "h": 300}}));
+        let v: Value = serde_json::from_str(show_line((0, 0, 0, 0), Some("https://a.example/")).trim()).unwrap();
+        assert_eq!(v["url"], "https://a.example/");
+        assert_eq!(v["show"]["w"], 1);
+        let v: Value = serde_json::from_str(show_line((0, 0, 5, 5), Some("file:///etc/passwd")).trim()).unwrap();
+        assert!(v.get("url").is_none());
+        // (nothing running: nothing shown)
+        let mut r = Renderer::default();
+        assert!(!r.alive() && !r.show(&l));
+    }
+
+    #[test]
     fn google_is_left_alone_for_a_while_after_its_robot_check() {
         let b = 1_000_000;
         // never blocked: renders as usual
@@ -307,6 +441,7 @@ mod tests {
         assert!(a.windows(2).any(|w| w[0] == "--selector" && w[1] == "#center_col"));
         assert!(a.windows(2).any(|w| w[0] == "--scale" && w[1] == "1.25"));
         assert!(a.windows(2).any(|w| w[0] == "--width" && w[1] == "1200"));
+        assert!(a.contains(&"--keep".to_string()));
         let b = args("duckduckgo", "https://duckduckgo.com/?q=x", Path::new("/tmp"), 9.0);
         assert!(!b.contains(&"--selector".to_string()));
         assert!(b.windows(2).any(|w| w[0] == "--scale" && w[1] == "2.00"));
