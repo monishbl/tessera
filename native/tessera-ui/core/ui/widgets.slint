@@ -53,6 +53,8 @@ export component IconButton inherits Rectangle {
     in property <bool> holdable;
     out property <bool> hovered: touch.has-hover;
     out property <bool> pressed: touch.pressed;
+    // (the keyboard is on it: a host keeps it in view)
+    out property <bool> keyed-focus: keys.has-focus && keys.keyed;
     callback clicked();
     callback right-clicked();
     callback long-pressed();
@@ -587,6 +589,8 @@ export component PillButton inherits Rectangle {
     // the widest it grows (a long or translated label is elided)
     in property <length> limit: 320px;
     out property <bool> hovered: touch.has-hover;
+    // (the keyboard is on it: a host keeps it in view)
+    out property <bool> keyed-focus: keys.has-focus && keys.keyed;
     callback clicked();
     property <bool> m3: Theme.material;
     property <bool> live: enabled && !busy;
@@ -704,6 +708,8 @@ export component Switch inherits Rectangle {
     in property <bool> checked;
     in property <bool> enabled: true;
     in property <string> label;
+    // (the keyboard is on it: a host keeps it in view)
+    out property <bool> keyed-focus: keys.has-focus;
     callback toggled();
     property <bool> m3: Theme.material;
     width: m3 ? 52px : 38px;
@@ -1086,6 +1092,9 @@ export component Chip inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> label; // what a screen reader says ("": the text)
     in property <bool> ring;
+    out property <bool> hovered: t.has-hover;
+    // (the keyboard is on it: a host keeps it in view)
+    out property <bool> keyed-focus: keys.has-focus && keys.keyed;
     callback clicked();
     property <bool> m3: Theme.material;
     property <bool> has-glyph: icon != "" || symbol != "" || busy;
@@ -1187,6 +1196,8 @@ export component Dropdown inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> label;
     in property <bool> ring;
+    // (the keyboard is on it: a host keeps it in view)
+    out property <bool> keyed-focus: keys.has-focus && keys.keyed;
     callback clicked();
     callback step(int);
     property <bool> m3: Theme.material;
