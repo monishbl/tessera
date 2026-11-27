@@ -561,7 +561,7 @@ export component Spinner inherits Rectangle {
 // the error container: Remove). An optional icon before the text (after it
 // with `icon-after`); `busy`: a spinner in the icon's place, not pressable.
 // `compact`: Glass 28 high in small type (SettingsButton's, a card's
-// actions); `capsule`: Glass's ends round too. `inked`: on a surface of its
+// actions; Material 16 px a side); `capsule`: Glass's ends round too. `inked`: on a surface of its
 // own colour (the island): Glass draws the label in `ink-color` and the
 // tonal fill and the outline from it. `ring`: the keyboard's ring on a
 // surface that moves its own focus. Glass presses in to 97%; Material's
@@ -601,7 +601,8 @@ export component PillButton inherits Rectangle {
         : kind == 5 ? (m3 ? Theme.m3-primary : inked ? ink-color : Theme.label)
         : kind == 6 ? (m3 ? Theme.m3-on-error-container : Theme.danger)
         : m3 ? Theme.m3-on-secondary-container : inked ? ink-color : Theme.label;
-    property <length> pad: m3 ? (kind == 2 || kind == 3 ? 24px : 48px) : 24px;
+    // (Material: 24 a side, a text button 12; compact 16 a side, as the island's and a card's small buttons had)
+    property <length> pad: m3 ? (kind == 2 || kind == 3 ? 24px : compact ? 32px : 48px) : 24px;
     width: min(limit, row.preferred-width + pad);
     height: m3 ? 40px : compact ? 28px : 32px;
     opacity: enabled ? 1 : Theme.disabled-alpha;
