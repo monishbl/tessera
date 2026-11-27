@@ -937,6 +937,7 @@ export component TextField inherits Rectangle {
     in property <bool> autofocus;
     in property <InputType> input-type: InputType.text;
     out property <bool> focused: input.has-focus;
+    forward-focus: input;
     callback accepted(string);
     callback edited(string);
     callback left(string);
@@ -1077,8 +1078,8 @@ export component MenuRow inherits Rectangle {
 // off, the secondary container and a tick when on; Glass a pill, when on
 // the accent (`solid`) or its tint and an outline) or, with an `icon`, an
 // assist chip (Material its icon in primary; `busy` a spinner in its place,
-// `on` the tonal fill while it works or is done). `radio`: one of a set
-// (a screen reader hears a radio button, else a check box). Space or Enter
+// `on` the tonal fill while it works or is done). A screen reader hears a
+// check box, on or off (Slint's role can't change per chip). Space or Enter
 // presses it.
 export component Chip inherits Rectangle {
     in property <string> text;
@@ -1088,7 +1089,6 @@ export component Chip inherits Rectangle {
     in property <bool> on;
     in property <bool> solid;
     in property <bool> busy;
-    in property <bool> radio;
     in property <bool> enabled: true;
     in property <string> label; // what a screen reader says ("": the text)
     in property <bool> ring;
@@ -1116,7 +1116,7 @@ export component Chip inherits Rectangle {
     border-color: m3 ? Theme.m3-outline-variant : Theme.accent;
     transform-scale: t.pressed && !m3 ? 0.97 : 1;
     animate transform-scale { duration: Theme.motion(100ms); easing: ease-out; }
-    accessible-role: radio ? AccessibleRole.radio-button : AccessibleRole.checkbox;
+    accessible-role: checkbox;
     accessible-label: label != "" ? label : text;
     accessible-checkable: true;
     accessible-checked: on;

@@ -564,7 +564,6 @@ export component AppStoreWindow inherits Window {
                     for c[i] in ["All", "Arch repos", "Flathub", "AUR"]: Chip {
                         text: c;
                         on: filter == i;
-                        radio: true;
                         clicked => { root.choose-filter(i); }
                     }
                 }
