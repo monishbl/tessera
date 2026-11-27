@@ -634,6 +634,14 @@ Singleton {
                 property bool webSearch: true // the "Search the web" chip (sends the circled picture to Google Lens)
                 property bool lensAccepted: false // you said yes, once, to the circled picture going to Google
             }
+            // (the Rust shell's only, kept for the same reason: the assistant
+            // in the island, tessera-ui host/desktop assistant/)
+            property JsonObject assistant: JsonObject {
+                property string model: "" // an Ollama model ("": the small default once downloaded, else any)
+                property int maxSteps: 5 // tool calls one request may make, 1 to 10
+                property string light: "full" // its light while it listens and thinks: full (round the screen) | island
+                property bool cloudNoAsk: false // no local model: send to the AI sidebar's model without asking each time
+            }
             property JsonObject keyboard: JsonObject {
                 property string superTap: "overview" // tapping Super alone: overview | spotlight | none
                 // the on-screen keyboard's button beside password fields (lock,
@@ -653,6 +661,11 @@ Singleton {
                 property string model: "base" // tiny | base | small | medium | large-v3-turbo (assets/scripts/dictate.py)
                 property string language: "" // a code ("en"), "auto", or "" for the system's language
                 property bool sounds: true // a tick as it starts and stops listening
+            }
+            property JsonObject voice: JsonObject {
+                // Voice commands (the Rust shell only: host/desktop voice.rs; Super+J)
+                property bool wakeWord: false // listen for "Hey Tessera" (on this computer)
+                property bool ai: true // what the built-in commands don't know goes to the assistant (local first)
             }
             property JsonObject captions: JsonObject {
                 // Live captions (Settings → Accessibility, services/Captions):

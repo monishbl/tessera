@@ -16,6 +16,10 @@ pub mod screentools;
 pub mod search;
 pub mod service;
 pub mod util;
+pub mod voice;
+pub mod voice_exec;
+pub mod voice_intent;
+pub mod voice_wake;
 
 use tessera_core::host::Service;
 
@@ -30,5 +34,6 @@ pub fn services() -> Vec<Box<dyn Service>> {
         Box::new(service::ScreenSvc::new()),
         Box::new(captions::CaptionsSvc::new()),
         Box::new(dictation::DictationSvc::new()),
+        Box::new(voice::VoiceSvc::new()),
     ]
 }

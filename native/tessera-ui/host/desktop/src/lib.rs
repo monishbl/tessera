@@ -7,10 +7,12 @@
 //!   today/   Today, todos, timers, alarms, weather, calendar, notes, notifications, media, calls, badges
 //!   ai/      the AI chat (Ai.qml and its helpers)
 //!   screentime.rs  Screen time's recorder, limits and bedtime nudge (Rust only)
+//!   assistant/  the assistant in the island (local models, the allow-listed tools)
 
 use tessera_core::host::Service;
 
 mod ai;
+mod assistant;
 mod screen;
 mod screentime;
 mod today;
@@ -24,5 +26,6 @@ pub fn services() -> Vec<Box<dyn Service>> {
     v.extend(today::services());
     v.extend(ai::services());
     v.extend(screentime::services());
+    v.extend(assistant::services());
     v
 }

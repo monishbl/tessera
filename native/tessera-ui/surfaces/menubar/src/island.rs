@@ -380,7 +380,7 @@ impl Island {
 pub fn with_music(mut acts: Vec<Activity>, music: Option<Activity>) -> Vec<Activity> {
     acts.retain(|a| a.kind != "music");
     if let Some(m) = music {
-        let before = ["mirroring", "casting", "dictation", "captions", "recording", "timer"];
+        let before = ["assistant", "mirroring", "casting", "dictation", "captions", "recording", "timer"];
         let at = acts.iter().position(|a| !before.contains(&a.kind.as_str())).unwrap_or(acts.len());
         acts.insert(at, m);
     }

@@ -28,7 +28,7 @@ const SNAPS: &[&str] = &["left", "right", "top", "bottom", "fill", "center"];
 const OTHERS: &[&str] = &[
     "reset", "lock", "reportBug", "appExpose", "showDesktop", "settings", "screenshotScreen", "screenshotRegion", "ocr", "screenTranslate", "record",
     "askScreen", "circleSearch", "circleSearchPointer", "lens", "searchSelection", "darkMode", "caffeine", "replyLatest", "shareSelection", "shelf", "pointerDown", "pointerUp", "dictate",
-    "dictateRelease", "dictateEscape", "tabs", "pip", "snap-restore", "switcher", "switcherBack", "switcherCommit", "captions", "findPointer", "superTap",
+    "dictateRelease", "dictateEscape", "voice", "voiceRelease", "assistant", "tabs", "pip", "snap-restore", "switcher", "switcherBack", "switcherCommit", "captions", "findPointer", "superTap",
     "superTapCancel", "superTapRelease", "closeFront", "dismiss", "reopenClosed", "volumeUp", "volumeDown", "volumeMute", "micMute", "brightnessUp", "brightnessDown",
 ];
 
@@ -217,7 +217,15 @@ impl Shortcuts {
             "dictateRelease" => h.ask("dictation.released", json!([])),
             // Esc, anywhere (non-consuming: the app still gets it): cancels
             // dictation while it listens or writes, else nothing
-            "dictateEscape" => h.ask("dictation.escape", json!([])),
+            "dictateEscape" => {
+                h.ask("dictation.escape", json!([]));
+                h.ask("voice.escape", json!([]));
+            }
+            // Voice commands (host/desktop voice.rs): held, or tapped twice
+            "voice" => h.ask("voice.pressed", json!([])),
+            "voiceRelease" => h.ask("voice.released", json!([])),
+            // the assistant: its field in the island opens (pressed again, it closes)
+            "assistant" => h.ask("assistant.toggle", json!(["keys"])),
             // Merge windows into tabs, or move a tab out
             "tabs" => {
                 let grouped = h.st.shell.get::<tessera_core::services::hypr::Snapshot>().is_some_and(|s| s.window.grouped.len() > 1);

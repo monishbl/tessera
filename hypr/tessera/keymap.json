@@ -313,6 +313,25 @@
   }
  },
  {
+  "id": "voice",
+  "keys": "$MOD + J",
+  "group": "Shell",
+  "label": "Voice commands (hold while you speak, or tap to start and stop)",
+  "action": {
+   "shell": "voice",
+   "release": "voiceRelease"
+  }
+ },
+ {
+  "id": "assistant",
+  "keys": "$MOD + SHIFT + J",
+  "group": "Shell",
+  "label": "Ask the assistant (type)",
+  "action": {
+   "shell": "assistant"
+  }
+ },
+ {
   "id": "captions",
   "keys": "$MOD + CTRL + L",
   "group": "Shell",

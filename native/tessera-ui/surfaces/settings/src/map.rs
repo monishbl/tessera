@@ -35,6 +35,7 @@ pub const SECTIONS: &[Section] = &[
     s!("accounts", "Accounts", "user-circle", "#4285F4", "Accounts & Apps"),
     s!("calendar", "Calendar", "calendar-blank", "#FF453A", "Accounts & Apps"),
     s!("ai", "AI & Sidebar", "sparkle", "#BF5AF2", "Accounts & Apps"),
+    s!("assistant", "Assistant", "chat-circle-dots", "#5E5CE6", "Accounts & Apps"),
     s!("defaultapps", "Default Apps", "browsers", "#0A84FF", "Accounts & Apps"),
     s!("security", "Privacy & Security", "shield-check", "#0A84FF", "System"),
     s!("power", "Battery & Power", "battery-high", "#30D158", "System"),
@@ -47,7 +48,7 @@ pub const SECTIONS: &[Section] = &[
 ];
 
 /// Sections only the Rust Settings has (the QML's SettingsMap.js is frozen)
-pub const RUST_ONLY: &[&str] = &["health", "automations", "screentime"];
+pub const RUST_ONLY: &[&str] = &["health", "automations", "screentime", "assistant"];
 
 /// Page files shown as a part of another page: (file, page, part heading)
 pub const PARTS: &[(&str, &str, &str)] = &[

@@ -45,7 +45,8 @@ use tessera_core::*;
 
 pub mod circle;
 pub mod draw;
-pub mod edgefx;
+// (the edge light is tessera-core's: the assistant draws it too)
+pub use tessera_core::edgefx;
 pub mod geometry;
 pub mod livetext;
 pub mod ltui;

@@ -7,6 +7,7 @@
 
 import { Theme, Icons } from "@tessera/theme.slint";
 import { Spaces, Chip, Island, Live, Ctl, AlertRow, Ring, IslandStats, BatteryGlyph, ActRow, RecentRow, LevelRow, DictView, DictWord } from "island.slint";
+import { AsstView, AsstStep, AsstLink } from "assistant.slint";
 import { Symbols, SymIcon } from "@tessera/symbols.slint";
 
 export { Chip, Live, Ctl, AlertRow, Ring, IslandStats, ActRow, RecentRow, LevelRow, DictView, DictWord, Symbols }
@@ -402,6 +403,7 @@ export component Bar inherits Window {
     in property <[RecentRow]> recent;
     in property <int> recent-n;
     out property <bool> island-keys: island.wants-keys;
+    out property <bool> island-typing: island.wants-typing;
     in property <int> live-index;
     in property <[AlertRow]> alerts;
     in property <string> pill-text;
@@ -492,6 +494,14 @@ export component Bar inherits Window {
     in property <[float]> dict-bars;
     in property <[DictWord]> dict-top;
     in property <[DictWord]> dict-bottom;
+    // the assistant (menubar assistant.rs): its card, steps, links, the island-only glow; "Ask"
+    in property <AsstView> asst;
+    in property <[AsstStep]> asst-steps;
+    in property <[AsstLink]> asst-links;
+    in property <float> asst-glow-alpha;
+    in property <length> asst-glow-blur;
+    callback asst-act(string, string);
+    callback ask();
     // ResourceHover: the popover under a figure (its key) opens or closes, at x (centre), y (top)
     callback res-popover(string, bool, length, length);
 
@@ -807,6 +817,13 @@ export component Bar inherits Window {
         dict-bars: root.dict-bars;
         dict-top: root.dict-top;
         dict-bottom: root.dict-bottom;
+        asst: root.asst;
+        asst-steps: root.asst-steps;
+        asst-links: root.asst-links;
+        asst-glow-alpha: root.asst-glow-alpha;
+        asst-glow-blur: root.asst-glow-blur;
+        asst-act(w, x) => { root.asst-act(w, x); }
+        ask => { root.ask(); }
         live-index: root.live-index;
         alerts: root.alerts;
         pill-text: root.pill-text;

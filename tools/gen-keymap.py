@@ -93,6 +93,12 @@ b("search-selection", "$MOD + SHIFT + G", "Screen", "Search the web for the sele
 b("text-actions", "$MOD + ALT + G", "Screen", "Text actions on the selection", shell("textActions"))
 # (held down, Dictation listens until the key is let go: keybinds.lua binds the release too)
 b("dictate", "$MOD + H", "Shell", "Dictation (tap to start and stop, or hold while you speak)", {"shell": "dictate", "release": "dictateRelease"})
+# (voice commands: held down, it listens until the key is let go, as Dictation;
+# Super+V is the clipboard, so Super+J, beside Dictation's H)
+b("voice", "$MOD + J", "Shell", "Voice commands (hold while you speak, or tap to start and stop)", {"shell": "voice", "release": "voiceRelease"})
+# (the assistant, typed: its field opens in the island, pressed again it
+# closes; Super+J held is the same assistant by voice)
+b("assistant", "$MOD + SHIFT + J", "Shell", "Ask the assistant (type)", shell("assistant"))
 b("captions", "$MOD + CTRL + L", "Shell", "Live captions on or off", shell("captions"))
 b("shelf", "$MOD + ALT + D", "Shell", "Drop shelf", shell("shelf"))
 b("ocr", "$MOD + SHIFT + X", "Screen", "Copy text from the screen", shell("ocr"))

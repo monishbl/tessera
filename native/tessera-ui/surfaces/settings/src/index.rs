@@ -20,7 +20,7 @@ pub const PAGE_IDS: &[&str] = &[
     "notifications", "notifications/island", "notifications/startup", "notifications/digest", "focus", "windowrules",
     "displays", "sound", "network", "phone",
     "mouse", "mouse/gestures", "shortcuts",
-    "accounts", "calendar", "ai", "defaultapps",
+    "accounts", "calendar", "ai", "assistant", "defaultapps",
     "security", "biometrics", "power", "power/cooldown", "accessibility", "automations", "health", "screentime",
     "update", "update/options", "update/back", "about", "about/backup", "about/bugreport", "about/loginitems",
 ];
@@ -332,11 +332,13 @@ const RUST_PAGES: &[(&str, &str, &[(&str, &str)])] = &[
     ("mouse/gestures", include_str!("pages/input/gestures.rs"), &[]),
     ("shortcuts", include_str!("pages/input/shortcuts.rs"), &[]),
     ("shortcuts", include_str!("pages/input/dictation.rs"), &[]),
+    ("shortcuts", include_str!("pages/input/voice.rs"), &[]),
     ("shortcuts", include_str!("pages/input/importexport.rs"), &[]),
     // accounts
     ("accounts", include_str!("pages/accounts/accounts.rs"), &[]),
     ("calendar", include_str!("pages/accounts/calendar.rs"), &[]),
     ("ai", include_str!("pages/accounts/ai.rs"), &[]),
+    ("assistant", include_str!("pages/accounts/assistant.rs"), &[]),
     ("defaultapps", include_str!("pages/accounts/defaultapps.rs"), &[]),
     // system
     ("security", include_str!("pages/system/security.rs"), &[("biometrics", "biometrics"), ("sheet", "biometrics"), ("camera_row", "biometrics")]),

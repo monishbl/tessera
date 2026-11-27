@@ -1,0 +1,199 @@
+//! The tool loop's bookkeeping, apart from the requests (tested below): how
+//! many tool calls a request may still make (Settings → Assistant, 1–10,
+//! 5 by default), what the model's reply leads to, and what's said when the
+//! budget runs out.
+
+use serde_json::{json, Value};
+use tessera_core::services::ai::ollama::{Call, Reply};
+
+/// What happens after a reply
+#[derive(Clone, Debug, PartialEq)]
+pub enum Next {
+    /// the answer
+    Answer(String),
+    /// run these (within the budget)
+    Tools(Vec<Call>),
+    /// it wants more than the budget: run these last ones, then one more
+    /// turn without tools for the answer
+    ToolsThenFinish(Vec<Call>),
+    /// the budget is spent: one more turn without tools for the answer
+    Finish,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Budget {
+    pub limit: usize,
+    pub used: usize,
+    /// the last turn, without tools, has been asked for
+    pub finishing: bool,
+}
+
+impl Budget {
+    pub fn new(limit: usize) -> Budget {
+        Budget { limit: limit.clamp(1, 10), used: 0, finishing: false }
+    }
+
+    pub fn left(&self) -> usize {
+        self.limit.saturating_sub(self.used)
+    }
+
+    /// The model replied
+    pub fn next(&mut self, r: &Reply) -> Next {
+        if r.calls.is_empty() || self.finishing {
+            return Next::Answer(r.content.clone());
+        }
+        let left = self.left();
+        if left == 0 {
+            self.finishing = true;
+            return Next::Finish;
+        }
+        let take: Vec<Call> = r.calls.iter().take(left).cloned().collect();
+        self.used += take.len();
+        if r.calls.len() > take.len() {
+            self.finishing = true;
+            Next::ToolsThenFinish(take)
+        } else {
+            Next::Tools(take)
+        }
+    }
+}
+
+/// The turn that asks for the answer once the budget is spent
+pub fn finish_note(limit: usize) -> Value {
+    json!({"role": "user", "content": format!("(You have used all {limit} tool calls for this request. Don't call any more tools. Answer now, briefly, from what you have, and say what you did.)")})
+}
+
+/// What the card says when the model gave no answer at the end: what was done
+pub fn report(done: &[(String, bool)], limit: usize, hit_limit: bool) -> String {
+    let ok: Vec<&str> = done.iter().filter(|d| d.1).map(|d| d.0.as_str()).collect();
+    let mut s = String::new();
+    if hit_limit {
+        s += &format!("I stopped after {limit} step{}.", if limit == 1 { "" } else { "s" });
+    }
+    if ok.is_empty() {
+        if s.is_empty() {
+            s += "I couldn't find an answer.";
+        }
+    } else {
+        if !s.is_empty() {
+            s.push(' ');
+        }
+        s += &format!("Done: {}.", ok.join(", "));
+    }
+    s
+}
+
+/// The model's tool call as the conversation keeps it
+pub fn assistant_turn(content: &str, calls: &[Call]) -> Value {
+    let mut m = json!({"role": "assistant", "content": content});
+    if !calls.is_empty() {
+        m["tool_calls"] = Value::Array(calls.iter().map(|c| json!({"function": {"name": c.name, "arguments": c.args}})).collect());
+    }
+    m
+}
+
+/// A tool's answer as the conversation keeps it
+pub fn tool_turn(name: &str, text: &str) -> Value {
+    json!({"role": "tool", "tool_name": name, "content": text})
+}
+
+/// Links in the answer's text (http and https, as written; punctuation after them left off)
+pub fn links_in(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in text.split(|c: char| c.is_whitespace() || c == '<' || c == '>' || c == '"' || c == '(' || c == ')' || c == '[' || c == ']') {
+        let w = w.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*']);
+        if crate::screen::voice_intent::web_link(w) && !out.iter().any(|x| x == w) {
+            out.push(w.to_string());
+        }
+    }
+    out
+}
+
+/// An answer this long goes on in the sidebar ("Continue in sidebar")
+pub const LONG: usize = 480;
+
+pub fn is_long(answer: &str) -> bool {
+    answer.chars().count() > LONG || answer.lines().count() > 8
+}
+
+/// The system prompt: what it is, what it may do, how it answers
+pub fn system_prompt(now: &str, clipboard: bool) -> String {
+    let mut s = String::from(
+        "You are Tessera's assistant, in the island at the top of the screen of a Linux desktop. \
+         Answer briefly: one to three short sentences, plain text, no markdown headings or tables. \
+         Use a tool only when it's needed to do what was asked or to answer with facts you don't know; \
+         for small talk or general knowledge, just answer. After using tools, say in a few words what you did. \
+         Never make up tool results. If something can't be done with your tools, say so.",
+    );
+    s += &format!(" It is now {now}.");
+    if !clipboard {
+        s += " You can't read the clipboard unless the user says \"use clipboard\".";
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(n: &str) -> Call {
+        Call { name: n.into(), args: json!({}) }
+    }
+
+    #[test]
+    fn the_loop_stops_at_its_limit() {
+        let mut b = Budget::new(5);
+        let r = Reply { content: String::new(), calls: vec![call("a"), call("b")] };
+        assert_eq!(b.next(&r), Next::Tools(vec![call("a"), call("b")]));
+        assert_eq!(b.left(), 3);
+        let r = Reply { content: String::new(), calls: vec![call("c"), call("d"), call("e"), call("f")] };
+        // (four asked, three left: those three, then the answer without tools)
+        assert_eq!(b.next(&r), Next::ToolsThenFinish(vec![call("c"), call("d"), call("e")]));
+        assert_eq!(b.left(), 0);
+        assert!(b.finishing);
+        // (the last turn: whatever it asks for, it's the answer now)
+        let r = Reply { content: "Done.".into(), calls: vec![call("g")] };
+        assert_eq!(b.next(&r), Next::Answer("Done.".into()));
+        assert_eq!(b.used, 5);
+    }
+
+    #[test]
+    fn a_spent_budget_asks_for_the_answer() {
+        let mut b = Budget::new(1);
+        assert_eq!(b.next(&Reply { content: String::new(), calls: vec![call("a")] }), Next::Tools(vec![call("a")]));
+        assert_eq!(b.next(&Reply { content: String::new(), calls: vec![call("b")] }), Next::Finish);
+        assert!(b.finishing);
+        // (limits outside 1–10 are brought in)
+        assert_eq!(Budget::new(0).limit, 1);
+        assert_eq!(Budget::new(99).limit, 10);
+        // (no tools asked: the answer at once)
+        assert_eq!(Budget::new(5).next(&Reply { content: "Hi".into(), calls: vec![] }), Next::Answer("Hi".into()));
+    }
+
+    #[test]
+    fn what_it_did_when_it_has_no_answer() {
+        let done = vec![("Setting a 10-minute timer".to_string(), true), ("Opening Foo".to_string(), false)];
+        assert_eq!(report(&done, 5, true), "I stopped after 5 steps. Done: Setting a 10-minute timer.");
+        assert_eq!(report(&done, 5, false), "Done: Setting a 10-minute timer.");
+        assert_eq!(report(&[], 1, true), "I stopped after 1 step.");
+        assert_eq!(report(&[], 5, false), "I couldn't find an answer.");
+    }
+
+    #[test]
+    fn turns_kept_as_ollama_takes_them() {
+        let t = assistant_turn("", &[Call { name: "set_timer".into(), args: json!({"minutes": 2}) }]);
+        assert_eq!(t["tool_calls"][0]["function"]["arguments"]["minutes"], 2);
+        assert!(assistant_turn("Hi", &[]).get("tool_calls").is_none());
+        assert_eq!(tool_turn("x", "y")["role"], "tool");
+        assert!(finish_note(5)["content"].as_str().unwrap().contains("5 tool calls"));
+    }
+
+    #[test]
+    fn links_and_long_answers() {
+        assert_eq!(links_in("See https://a.org/x. And (http://b.com) or ftp://c, https://a.org/x"), vec!["https://a.org/x", "http://b.com"]);
+        assert!(!is_long("short"));
+        assert!(is_long(&"word ".repeat(200)));
+        assert!(system_prompt("Friday 18:00", false).contains("use clipboard"));
+        assert!(!system_prompt("Friday 18:00", true).contains("use clipboard"));
+    }
+}

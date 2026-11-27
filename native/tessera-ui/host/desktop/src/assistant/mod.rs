@@ -1,0 +1,954 @@
+//! The assistant: a small Siri in the island, on a model on this computer.
+//!
+//! You ask by typing (its shortcut, or "Ask" in the island) or by voice
+//! (voice commands' hold-to-talk and wake word: `assistant.listen` /
+//! `assistant.heard`). It answers in the island's card (the menu bar's
+//! assistant.rs draws it from the state `assistant`), with each tool it uses
+//! as a chip, then a short answer, links, Follow-up, Stop, Copy and, for a
+//! long answer, Continue in sidebar.
+//!
+//! The model: Ollama on this computer, always first (Settings → Assistant's
+//! `assistant.model`; else the small default once downloaded; else any it
+//! has). None there: the AI sidebar's model, asking each time before
+//! anything is sent ("Send to <model>?"; `assistant.cloudNoAsk` stops the
+//! asking), without tools. Neither: the island offers to set it up: Ollama
+//! from the system's packages (Software Update's install, with its password
+//! dialog: never a script from the web), then the model through Ollama's
+//! own API (/api/pull), its progress in the island and in Settings.
+//!
+//! Tools: voice commands' actions (screen/voice_intent.rs: one allow-list,
+//! one schema) and their one executor (screen/voice_exec.rs); tools.rs
+//! offers them to the model and keeps the policy. What voice's rules know
+//! runs at once without a model (voice.rs); the rest of what's said comes
+//! here (`assistant.heard`). At most `assistant.maxSteps` (1–10, 5) tool
+//! calls a request (turn.rs); then one turn without tools for the answer.
+//!
+//! Privacy: the conversation lives only while the island shows it; closed,
+//! it's gone. Continue in sidebar is the one way it's kept (the sidebar's
+//! chat history).
+//!
+//! Calls (and the `assistant` IPC target, the same names):
+//!   assistant.toggle [source]  the shortcut: the field opens, or it all closes
+//!   assistant.open [source]    the field ("Ask" in the island)
+//!   assistant.ask [text, source]  a request (typed, or heard)
+//!   assistant.listen [source] / assistant.heard [text] / assistant.level [0..1]
+//!                              voice: listening (the light follows the level), then the words
+//!   assistant.stop | close | followUp | copy | sidebar | openLink [url]
+//!   assistant.confirm [yes]    a changing tool's question answered
+//!   assistant.consent [yes, always]  "Send to <model>?" answered
+//!   assistant.setup | pull [model] | cancelPull | refresh | useModel [model] | installDone [ok]
+
+mod tools;
+mod turn;
+
+use serde_json::{json, Value};
+use std::any::Any;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use tessera_core::host::{Host, Service};
+use tessera_core::services::ai::keys::{self, Keys};
+use tessera_core::services::ai::models::{self, Opts, Settings};
+use tessera_core::services::ai::ollama::{self, Call, Reply};
+use crate::screen::voice_exec as exec;
+use crate::screen::voice_intent::{site, web_link, Action};
+use tools::Decision;
+use tessera_core::services::ai::{prompt, stream, Event};
+
+const NAME: &str = "Assistant";
+/// A request is at most this long
+const MOST: usize = 2000;
+/// Follow-ups kept for the model (a short conversation: the oldest go first)
+const KEEP_TURNS: usize = 24;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum Stage {
+    #[default]
+    Idle,
+    Typing,
+    Listening,
+    Thinking,
+    Confirm,
+    Consent,
+    Answer,
+    Error,
+    Setup,
+}
+
+impl Stage {
+    fn word(self) -> &'static str {
+        match self {
+            Stage::Idle => "",
+            Stage::Typing => "typing",
+            Stage::Listening => "listening",
+            Stage::Thinking => "thinking",
+            Stage::Confirm => "confirm",
+            Stage::Consent => "consent",
+            Stage::Answer => "answer",
+            Stage::Error => "error",
+            Stage::Setup => "setup",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Step {
+    icon: &'static str,
+    text: String,
+    /// run | done | fail | ask | no
+    state: &'static str,
+}
+
+/// What Ollama is here
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Info {
+    has_binary: bool,
+    running: bool,
+    models: Vec<String>,
+}
+
+enum Inner {
+    Reply { gen: u64, model: String, r: Result<Reply, String> },
+    /// no local model to ask (why, for the log)
+    NoLocal { gen: u64, why: String },
+    ToolDone { gen: u64, got: exec::Got },
+    Cloud(Event),
+    CloudFailed(u64, String),
+    Status(Info),
+    Pull { name: String, fraction: f32, words: String },
+    PullDone { name: String, r: Result<(), String> },
+}
+
+/// `ollama serve` is started once a minute at most (this computer's own, for this user)
+static SERVE_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Ollama answering at `base`, started if it's installed and isn't running
+fn ensure_server(base: &str) -> Result<(), String> {
+    if ollama::version(base).is_some() {
+        return Ok(());
+    }
+    if !ollama::is_local(base) {
+        return Err(format!("Ollama doesn't answer at {base}."));
+    }
+    if !tessera_core::util::on_path("ollama") {
+        return Err("Ollama isn't installed.".into());
+    }
+    let now = tessera_core::util::now_ms() as u64;
+    if now.saturating_sub(SERVE_AT.load(Ordering::Relaxed)) > 60_000 {
+        SERVE_AT.store(now, Ordering::Relaxed);
+        crate::screen::util::detached(&["setsid", "-f", "ollama", "serve"]);
+    }
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if ollama::version(base).is_some() {
+            return Ok(());
+        }
+    }
+    Err("Ollama didn't start.".into())
+}
+
+/// The model to use: the one chosen, else the default once downloaded, else any
+fn choose(models: &[String], pref: &str) -> Option<String> {
+    let with_latest = |n: &str| if n.contains(':') { n.to_string() } else { format!("{n}:latest") };
+    if !pref.is_empty() {
+        if let Some(m) = models.iter().find(|m| **m == pref || **m == with_latest(pref)) {
+            return Some(m.clone());
+        }
+    }
+    models.iter().find(|m| *m == ollama::DEFAULT_MODEL).or(models.first()).cloned()
+}
+
+/// What only reads (a search, a page, the weather…): the model says it in
+/// words, so a typed one goes to the model, not straight to its result
+fn reads(a: &Action) -> bool {
+    matches!(a, Action::WebSearch { .. } | Action::ReadPage { .. } | Action::Weather | Action::Calendar { .. } | Action::ReadClipboard)
+}
+
+/// A model name Ollama could have ("qwen2.5:3b", "library/llama3.2:latest")
+fn model_name_ok(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 120 && !n.starts_with(['-', '/', '.']) && !n.contains("..") && n.chars().all(|c| c.is_ascii_alphanumeric() || "._:-/".contains(c))
+}
+
+/// One local turn (a thread): Err(None) when there's no local model to ask
+fn local_turn(base: &str, pref: &str, messages: &[Value], tools: &Value) -> Result<(String, Reply), Option<String>> {
+    if !ollama::is_local(base) {
+        return Err(None);
+    }
+    ensure_server(base).map_err(|_| None)?;
+    let list: Vec<String> = ollama::tags(base).map_err(|_| None)?.into_iter().map(|m| m.name).collect();
+    let model = choose(&list, pref).ok_or(None)?;
+    let r = ollama::chat(base, &ollama::chat_body(&model, messages, tools)).map_err(Some)?;
+    Ok((model, r))
+}
+
+#[derive(Default)]
+pub struct Assistant {
+    stage: Stage,
+    session: i64,
+    source: String,
+    request: String,
+    steps: Vec<Step>,
+    answer: String,
+    links: Vec<(String, String)>,
+    error: String,
+    /// the local model's conversation (the system prompt first)
+    messages: Vec<Value>,
+    /// where this request's turns start in `messages` (Stop goes back to it)
+    turn_start: usize,
+    /// the cloud model's ({role, text})
+    cloud_turns: Vec<Value>,
+    /// the questions and answers so far (Continue in sidebar)
+    exchanges: Vec<(String, String)>,
+    gen: u64,
+    budget: turn::Budget,
+    queue: VecDeque<Call>,
+    /// the tool running: its name and its step
+    current: Option<(String, usize)>,
+    /// a changing tool waiting for your yes: the action, its call's name, the question, the yes button
+    confirm: Option<(Action, String, String, String)>,
+    /// "Send to <model>?"
+    consent: String,
+    /// a request waiting for consent or for the model's download
+    waiting: String,
+    backend: &'static str,
+    model_name: String,
+    clipboard_ok: bool,
+    /// a typed command voice's rules know (voice_intent::parse): run at once, its own words the answer, no model
+    direct: bool,
+    // setting it up
+    info: Info,
+    installing: bool,
+    pulling: Option<String>,
+    progress: f32,
+    words: String,
+    setup_error: String,
+    pull_stop: Arc<AtomicBool>,
+    cloud_cancel: Arc<AtomicU64>,
+}
+
+pub fn services() -> Vec<Box<dyn Service>> {
+    vec![Box::new(Assistant::default())]
+}
+
+impl Assistant {
+    fn publish(&self, h: &mut Host) {
+        let steps: Vec<Value> = self.steps.iter().map(|s| json!({"icon": s.icon, "text": s.text, "state": s.state})).collect();
+        let links: Vec<Value> = self.links.iter().take(4).map(|(t, u)| json!({"title": t, "url": u})).collect();
+        let (confirm, yes) = self.confirm.as_ref().map(|c| (c.2.clone(), c.3.clone())).unwrap_or_default();
+        h.set_state(
+            "assistant",
+            json!({
+                "stage": self.stage.word(),
+                "session": self.session,
+                "source": self.source,
+                "request": self.request,
+                "steps": steps,
+                "answer": self.answer,
+                "links": links,
+                "long": turn::is_long(&self.answer),
+                "error": self.error,
+                "confirm": confirm, "yes": yes,
+                "consent": self.consent,
+                "backend": self.backend,
+                "model": self.model_name,
+                "followUps": self.exchanges.len(),
+                "setup": {
+                    "hasOllama": self.info.has_binary, "running": self.info.running, "models": self.info.models,
+                    "installing": self.installing, "pulling": self.pulling.clone().unwrap_or_default(),
+                    "progress": self.progress, "words": self.words, "error": self.setup_error,
+                    "defaultModel": ollama::DEFAULT_MODEL, "defaultLabel": ollama::DEFAULT_MODEL_LABEL, "sizeGb": ollama::DEFAULT_MODEL_GB,
+                },
+            }),
+        );
+    }
+
+    /// A new session: nothing of the last one is kept
+    fn fresh(&mut self, source: &str) {
+        self.session += 1;
+        self.source = source.to_string();
+        self.request.clear();
+        self.steps.clear();
+        self.answer.clear();
+        self.links.clear();
+        self.error.clear();
+        self.messages.clear();
+        self.turn_start = 0;
+        self.cloud_turns.clear();
+        self.exchanges.clear();
+        self.queue.clear();
+        self.current = None;
+        self.confirm = None;
+        self.direct = false;
+        self.consent.clear();
+        self.waiting.clear();
+        self.backend = "";
+        self.model_name.clear();
+    }
+
+    fn open(&mut self, h: &mut Host, source: &str) {
+        match self.stage {
+            Stage::Idle => {
+                self.fresh(source);
+                self.stage = Stage::Typing;
+            }
+            // (a running request goes on; its card stays)
+            Stage::Thinking | Stage::Confirm | Stage::Consent => return,
+            _ => self.stage = Stage::Typing,
+        }
+        self.refresh(h);
+        self.publish(h);
+    }
+
+    fn toggle(&mut self, h: &mut Host, source: &str) {
+        if matches!(self.stage, Stage::Idle | Stage::Answer | Stage::Error) {
+            self.open(h, source);
+        } else {
+            self.close(h);
+        }
+    }
+
+    fn ask(&mut self, h: &mut Host, text: &str, source: &str) {
+        let text: String = text.trim().chars().filter(|c| !c.is_control() || *c == '\n').take(MOST).collect();
+        if text.is_empty() {
+            return;
+        }
+        if matches!(self.stage, Stage::Thinking | Stage::Confirm) {
+            self.stop(h);
+        }
+        if self.stage == Stage::Idle {
+            self.fresh(source);
+        }
+        if !source.is_empty() {
+            self.source = source.to_string();
+        }
+        self.request = text.clone();
+        self.steps.clear();
+        self.answer.clear();
+        self.links.clear();
+        self.error.clear();
+        self.consent.clear();
+        self.confirm = None;
+        self.direct = false;
+        self.queue.clear();
+        self.current = None;
+        self.clipboard_ok = tools::clipboard_allowed(&text);
+        self.budget = turn::Budget::new(tools::max_steps(h.cfg()));
+        self.gen += 1;
+        self.cloud_cancel.store(0, Ordering::SeqCst);
+        // (the conversation: the prompt first, then the turns; a long one loses its oldest)
+        let now = tessera_core::util::now("%A %-d %B %Y, %H:%M");
+        let sys = json!({"role": "system", "content": turn::system_prompt(&now, self.clipboard_ok)});
+        if self.messages.is_empty() {
+            self.messages.push(sys);
+        } else {
+            self.messages[0] = sys;
+        }
+        while self.messages.len() > KEEP_TURNS {
+            self.messages.remove(1);
+        }
+        self.turn_start = self.messages.len();
+        self.messages.push(json!({"role": "user", "content": text}));
+        self.waiting = text.clone();
+        self.stage = Stage::Thinking;
+        // (typed: a command voice's rules know runs at once, without a model;
+        // what was said went through them already in voice.rs)
+        if source != "voice" {
+            if let Some(a) = crate::screen::voice_intent::parse(&text).filter(|a| !reads(a)) {
+                if let Ok(a) = exec::resolve(h, &a) {
+                    self.direct = true;
+                    let name = tools::tool_name(crate::screen::voice_intent::to_json(&a)["action"].as_str().unwrap_or(""));
+                    return match tools::decide(&a, &self.request) {
+                        Decision::Run => self.exec(h, a, name),
+                        Decision::Ask(q, yes) => {
+                            self.steps.push(Step { icon: tools::icon(&a), text: tools::chip(&a), state: "ask" });
+                            self.confirm = Some((a, name, q, yes.to_string()));
+                            self.stage = Stage::Confirm;
+                            self.publish(h)
+                        }
+                        Decision::Refuse(_) => {
+                            self.direct = false;
+                            self.local(h, true);
+                            self.publish(h)
+                        }
+                    };
+                }
+            }
+        }
+        self.local(h, true);
+        self.publish(h);
+    }
+
+    /// The next turn of the local model (a thread)
+    fn local(&mut self, h: &mut Host, with_tools: bool) {
+        let base = ollama::base(h.cfg());
+        let pref = h.cfg()["assistant"]["model"].as_str().unwrap_or("").to_string();
+        let msgs = self.messages.clone();
+        let tools = if with_tools { tools::schema(self.clipboard_ok) } else { json!([]) };
+        let gen = self.gen;
+        let send = h.sender(NAME);
+        std::thread::spawn(move || match local_turn(&base, &pref, &msgs, &tools) {
+            Ok((model, r)) => send(Box::new(Inner::Reply { gen, model, r: Ok(r) })),
+            Err(Some(e)) => send(Box::new(Inner::Reply { gen, model: pref, r: Err(e) })),
+            Err(None) => send(Box::new(Inner::NoLocal { gen, why: "no local model".into() })),
+        });
+    }
+
+    /// No model here: the sidebar's, after asking; or setting one up
+    fn no_local(&mut self, h: &mut Host) {
+        let m = crate::ai::selected(h.cfg());
+        if m.configured() {
+            if h.cfg()["assistant"]["cloudNoAsk"].as_bool().unwrap_or(false) {
+                self.send_cloud(h);
+            } else {
+                self.consent = m.name.clone();
+                self.stage = Stage::Consent;
+            }
+        } else {
+            self.stage = Stage::Setup;
+            self.refresh(h);
+        }
+        self.publish(h);
+    }
+
+    fn consent(&mut self, h: &mut Host, yes: bool, always: bool) {
+        if self.stage != Stage::Consent {
+            return;
+        }
+        self.consent.clear();
+        if !yes {
+            // (nothing sent; the question stays on the card)
+            self.answer = "Nothing was sent.".into();
+            self.stage = Stage::Answer;
+            self.messages.truncate(self.turn_start);
+            return self.publish(h);
+        }
+        if always {
+            crate::screen::util::cfg_set("assistant.cloudNoAsk", json!(true));
+        }
+        self.send_cloud(h);
+        self.publish(h);
+    }
+
+    /// The sidebar's model, without tools (Ai.qml's quick answer, with the conversation so far)
+    fn send_cloud(&mut self, h: &mut Host) {
+        let cfg = h.cfg().clone();
+        let m = crate::ai::selected(&cfg);
+        self.backend = "cloud";
+        self.model_name = m.name.clone();
+        self.stage = Stage::Thinking;
+        self.steps.push(Step { icon: "sparkle", text: format!("Asking {}", m.name), state: "run" });
+        self.cloud_turns.push(json!({"role": "user", "text": self.request}));
+        let turns = self.cloud_turns.clone();
+        let gen = self.gen;
+        self.cloud_cancel.store(gen, Ordering::SeqCst);
+        let cancel = self.cloud_cancel.clone();
+        let cached = h.st.shell.get::<Keys>().cloned();
+        let send = h.sender(NAME);
+        std::thread::spawn(move || {
+            let fail = |e: String| send(Box::new(Inner::CloudFailed(gen, e)));
+            let cred = models::credential_provider(&m);
+            let mut ks = cached.unwrap_or_default();
+            if m.auth != "none" && !ks.has(&cred, &m.key) {
+                let mut slots: Vec<String> = keys::SLOTS.iter().map(|s| s.to_string()).collect();
+                slots.push(m.key.clone());
+                ks.merge(Keys::load(&slots));
+            }
+            if m.auth != "none" && !ks.has(&cred, &m.key) {
+                return fail(format!("Add your {} {} in Settings → AI first.", models::provider_name(&m.provider), models::credential_label(&m).to_lowercase()));
+            }
+            let opts = Opts { system: prompt::system(&cfg["ai"], true), max_tokens: Some(1024), thinking: Some(false), effort: Some("low".into()) };
+            let req = match models::build_request(&m, &turns, &opts, &Settings::from(&cfg["ai"]), &ks.get(&cred, &m.key)) {
+                Ok(r) => r,
+                Err(e) => return fail(e),
+            };
+            let s = send.clone();
+            stream(req, models::protocol(&m).to_string(), gen, cancel, move |e| s(Box::new(Inner::Cloud(e))));
+        });
+    }
+
+    fn reply(&mut self, h: &mut Host, model: String, r: Result<Reply, String>) {
+        self.backend = "local";
+        self.model_name = model;
+        let reply = match r {
+            Ok(r) => r,
+            Err(e) => {
+                self.error = e;
+                self.stage = Stage::Error;
+                self.messages.truncate(self.turn_start);
+                return self.publish(h);
+            }
+        };
+        match self.budget.next(&reply) {
+            turn::Next::Answer(text) => self.finish(h, text),
+            turn::Next::Tools(calls) | turn::Next::ToolsThenFinish(calls) => {
+                self.messages.push(turn::assistant_turn(&reply.content, &calls));
+                self.queue = calls.into();
+                self.run_next(h);
+            }
+            turn::Next::Finish => {
+                if !reply.content.is_empty() {
+                    self.messages.push(turn::assistant_turn(&reply.content, &[]));
+                }
+                self.messages.push(turn::finish_note(self.budget.limit));
+                self.local(h, false);
+                self.publish(h);
+            }
+        }
+    }
+
+    /// The next tool call of this turn; none left: the model's next turn
+    fn run_next(&mut self, h: &mut Host) {
+        while let Some(c) = self.queue.pop_front() {
+            let action = match tools::parse(&c.name, &c.args) {
+                Ok(a) => a,
+                Err(e) => {
+                    self.messages.push(turn::tool_turn(&c.name, &format!("Error: {e}")));
+                    continue;
+                }
+            };
+            match tools::decide(&action, &self.request) {
+                Decision::Run => return self.exec(h, action, c.name),
+                Decision::Ask(q, yes) => {
+                    self.steps.push(Step { icon: tools::icon(&action), text: tools::chip(&action), state: "ask" });
+                    self.confirm = Some((action, c.name, q, yes.to_string()));
+                    self.stage = Stage::Confirm;
+                    return self.publish(h);
+                }
+                Decision::Refuse(why) => {
+                    self.steps.push(Step { icon: tools::icon(&action), text: tools::chip(&action), state: "no" });
+                    self.messages.push(turn::tool_turn(&c.name, &why));
+                }
+            }
+        }
+        if self.budget.finishing {
+            self.messages.push(turn::finish_note(self.budget.limit));
+            self.local(h, false);
+        } else {
+            self.local(h, true);
+        }
+        self.stage = Stage::Thinking;
+        self.publish(h);
+    }
+
+    fn exec(&mut self, h: &mut Host, action: Action, name: String) {
+        self.stage = Stage::Thinking;
+        self.steps.push(Step { icon: tools::icon(&action), text: tools::chip(&action), state: "run" });
+        self.current = Some((name, self.steps.len() - 1));
+        let gen = self.gen;
+        let send = h.sender(NAME);
+        match exec::answer(h, &action, move |got| send(Box::new(Inner::ToolDone { gen, got }))) {
+            exec::Out::Now(got) => self.tool_done(h, got),
+            exec::Out::Later => self.publish(h),
+        }
+    }
+
+    fn tool_done(&mut self, h: &mut Host, got: exec::Got) {
+        let Some((name, i)) = self.current.take() else { return };
+        if let Some(s) = self.steps.get_mut(i) {
+            s.state = if got.ok { "done" } else { "fail" };
+        }
+        for l in got.links {
+            if !self.links.iter().any(|x| x.1 == l.1) {
+                self.links.push(l);
+            }
+        }
+        if std::mem::take(&mut self.direct) {
+            // (a command run at once: its own words are the answer, no model asked)
+            return self.finish(h, got.text);
+        }
+        self.messages.push(turn::tool_turn(&name, if got.text.is_empty() { "(nothing)" } else { &got.text }));
+        self.run_next(h);
+    }
+
+    fn confirm(&mut self, h: &mut Host, yes: bool) {
+        if self.stage != Stage::Confirm {
+            return;
+        }
+        let Some((action, name, _, _)) = self.confirm.take() else { return };
+        // (the step that asked becomes the one that runs, or the one you said no to)
+        if let Some(i) = self.steps.iter().rposition(|s| s.state == "ask") {
+            self.steps.remove(i);
+        }
+        if yes {
+            self.exec(h, action, name);
+        } else {
+            self.steps.push(Step { icon: tools::icon(&action), text: tools::chip(&action), state: "no" });
+            if std::mem::take(&mut self.direct) {
+                return self.finish(h, "Not done.".into());
+            }
+            self.messages.push(turn::tool_turn(&name, "The user said no. Don't do it, and don't ask again."));
+            self.run_next(h);
+        }
+    }
+
+    /// The answer
+    fn finish(&mut self, h: &mut Host, text: String) {
+        let done: Vec<(String, bool)> = self.steps.iter().map(|s| (s.text.clone(), s.state == "done")).collect();
+        let text = if text.trim().is_empty() { turn::report(&done, self.budget.limit, self.budget.finishing) } else { text.trim().to_string() };
+        self.messages.push(turn::assistant_turn(&text, &[]));
+        for u in turn::links_in(&text) {
+            if !self.links.iter().any(|x| x.1 == u) {
+                self.links.push((site(&u), u));
+            }
+        }
+        self.exchanges.push((self.request.clone(), text.clone()));
+        self.answer = text;
+        self.waiting.clear();
+        self.stage = Stage::Answer;
+        self.publish(h);
+    }
+
+    fn stop(&mut self, h: &mut Host) {
+        if !matches!(self.stage, Stage::Thinking | Stage::Confirm | Stage::Consent | Stage::Listening) {
+            return;
+        }
+        self.gen += 1;
+        self.cloud_cancel.store(0, Ordering::SeqCst);
+        self.queue.clear();
+        self.current = None;
+        self.confirm = None;
+        self.direct = false;
+        self.consent.clear();
+        for s in &mut self.steps {
+            if s.state == "run" || s.state == "ask" {
+                s.state = "no";
+            }
+        }
+        // (what it was doing is dropped from the conversation: a follow-up starts clean)
+        self.messages.truncate(self.turn_start);
+        if self.answer.is_empty() {
+            self.answer = "Stopped.".into();
+        }
+        self.stage = Stage::Answer;
+        self.publish(h);
+    }
+
+    /// Closed: the conversation goes with it
+    fn close(&mut self, h: &mut Host) {
+        self.gen += 1;
+        self.cloud_cancel.store(0, Ordering::SeqCst);
+        self.fresh("");
+        self.stage = Stage::Idle;
+        self.publish(h);
+    }
+
+    fn sidebar(&mut self, h: &mut Host) {
+        let Some((q, a)) = self.exchanges.last().cloned() else { return };
+        // (the earlier turns go with it, so the sidebar's model has them)
+        let earlier: Vec<String> = self.exchanges[..self.exchanges.len() - 1].iter().map(|(q, a)| format!("Me: {q}\nAssistant: {a}")).collect();
+        let question = if earlier.is_empty() { q } else { format!("{}\n\nMe: {q}", earlier.join("\n\n")) };
+        h.command("continue", "sidebar", None, json!({"question": question, "answer": a}));
+        h.ask("sidebar.tab", json!([0]));
+        h.ask("panels.show", json!(["sidebar", ""]));
+        self.close(h);
+    }
+
+    // ── Setting it up ───────────────────────────────────────────────────
+
+    fn refresh(&mut self, h: &mut Host) {
+        let base = ollama::base(h.cfg());
+        let send = h.sender(NAME);
+        std::thread::spawn(move || {
+            let running = ollama::is_local(&base) && ollama::version(&base).is_some();
+            let models = if running { ollama::tags(&base).unwrap_or_default().into_iter().map(|m| m.name).collect() } else { Vec::new() };
+            send(Box::new(Inner::Status(Info { has_binary: tessera_core::util::on_path("ollama"), running, models })));
+        });
+    }
+
+    /// One click: Ollama installed if it isn't (the system's packages, the
+    /// password dialog), then the model downloaded
+    fn setup(&mut self, h: &mut Host) {
+        self.setup_error.clear();
+        if !tessera_core::util::on_path("ollama") {
+            if !self.installing {
+                self.installing = true;
+                self.words = "Installing Ollama…".into();
+                // (Software Update's install; the system host tells
+                // `assistant.installDone` when its job ends)
+                h.ask("system.update", json!(["--install", "ollama"]));
+            }
+            return self.publish(h);
+        }
+        let pref = h.cfg()["assistant"]["model"].as_str().unwrap_or("").to_string();
+        let name = if pref.is_empty() { ollama::DEFAULT_MODEL.to_string() } else { pref };
+        self.pull(h, &name);
+    }
+
+    fn pull(&mut self, h: &mut Host, name: &str) {
+        if self.pulling.is_some() || !model_name_ok(name) {
+            return;
+        }
+        self.pulling = Some(name.to_string());
+        self.progress = 0.0;
+        self.words = "Starting the download…".into();
+        self.setup_error.clear();
+        self.pull_stop = Arc::new(AtomicBool::new(false));
+        let stop = self.pull_stop.clone();
+        let base = ollama::base(h.cfg());
+        let send = h.sender(NAME);
+        let name = name.to_string();
+        std::thread::spawn(move || {
+            let r = ensure_server(&base).and_then(|_| {
+                let s2 = send.clone();
+                let n2 = name.clone();
+                ollama::pull(&base, &name, &|| stop.load(Ordering::Relaxed), &mut |p| s2(Box::new(Inner::Pull { name: n2.clone(), fraction: p.fraction(), words: p.words() })))
+            });
+            send(Box::new(Inner::PullDone { name, r }));
+        });
+        self.publish(h);
+    }
+
+    fn pull_done(&mut self, h: &mut Host, name: String, r: Result<(), String>) {
+        self.pulling = None;
+        match r {
+            Ok(()) => {
+                self.progress = 1.0;
+                self.words = "Ready".into();
+                let chosen = h.cfg()["assistant"]["model"].as_str().unwrap_or("").to_string();
+                if chosen.is_empty() || chosen == name {
+                    crate::screen::util::cfg_set("assistant.model", json!(name));
+                }
+                self.info.models.push(name);
+                self.refresh(h);
+                // (what you asked before it was set up, asked now)
+                if self.stage == Stage::Setup && !self.waiting.is_empty() {
+                    let (w, src) = (std::mem::take(&mut self.waiting), self.source.clone());
+                    self.messages.truncate(self.turn_start);
+                    return self.ask(h, &w, &src);
+                }
+            }
+            Err(e) => {
+                self.progress = 0.0;
+                self.words.clear();
+                self.setup_error = if e == "Stopped" { String::new() } else { e };
+            }
+        }
+        self.publish(h);
+    }
+
+    fn install_done(&mut self, h: &mut Host, ok: bool) {
+        if !self.installing {
+            return;
+        }
+        self.installing = false;
+        self.words.clear();
+        if ok && tessera_core::util::on_path("ollama") {
+            self.info.has_binary = true;
+            return self.setup(h);
+        }
+        self.setup_error = "Ollama wasn't installed.".into();
+        self.publish(h);
+    }
+
+    fn act(&mut self, h: &mut Host, f: &str, a: &[String]) {
+        let arg = |i: usize| a.get(i).cloned().unwrap_or_default();
+        let yes = |i: usize| a.get(i).is_some_and(|s| s == "true" || s == "yes" || s == "1");
+        match f {
+            "toggle" => self.toggle(h, &arg(0)),
+            "open" => self.open(h, a.first().map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("keys")),
+            "ask" => {
+                let src = arg(1);
+                self.ask(h, &arg(0), if src.is_empty() { "keys" } else { src.as_str() })
+            }
+            // voice (voice commands' hold-to-talk and wake word): listening, then the words
+            "listen" => {
+                if self.stage == Stage::Idle {
+                    self.fresh(&arg(0));
+                }
+                self.stage = Stage::Listening;
+                self.publish(h);
+            }
+            "heard" => {
+                let t = arg(0);
+                if t.trim().is_empty() {
+                    // (nothing heard: back to what it showed, or closed)
+                    if self.exchanges.is_empty() {
+                        self.close(h);
+                    } else {
+                        self.stage = Stage::Answer;
+                        self.publish(h);
+                    }
+                } else {
+                    self.ask(h, &t, "voice");
+                }
+            }
+            "level" => {
+                let v = arg(0).parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0);
+                h.tell("menubar", json!({"assistantLevel": v}));
+            }
+            "stop" => self.stop(h),
+            "close" | "notNow" => self.close(h),
+            "followUp" => {
+                if matches!(self.stage, Stage::Answer | Stage::Error) {
+                    self.stage = Stage::Typing;
+                    self.publish(h);
+                }
+            }
+            "copy" => {
+                if !self.answer.is_empty() {
+                    tessera_core::util::pipe_to(&["wl-copy"], self.answer.clone().into_bytes());
+                }
+            }
+            "sidebar" => self.sidebar(h),
+            "openLink" => {
+                let u = arg(0);
+                if web_link(&u) {
+                    tessera_core::weblink::open_quick(&u);
+                }
+            }
+            "confirm" => self.confirm(h, yes(0)),
+            "consent" => self.consent(h, yes(0), yes(1)),
+            "setup" => self.setup(h),
+            "pull" => self.pull(h, &arg(0)),
+            "cancelPull" => self.pull_stop.store(true, Ordering::Relaxed),
+            "refresh" => self.refresh(h),
+            "useModel" => {
+                let n = arg(0);
+                if n.is_empty() || model_name_ok(&n) {
+                    crate::screen::util::cfg_set("assistant.model", json!(n));
+                }
+            }
+            "installDone" => self.install_done(h, a.first().map(|s| s == "ok" || s == "true").unwrap_or(true)),
+            other => eprintln!("tessera-ui: host: no assistant call {other}"),
+        }
+    }
+}
+
+impl Service for Assistant {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+    fn calls(&self) -> &'static [&'static str] {
+        &["assistant"]
+    }
+    fn ipc_targets(&self) -> &'static [&'static str] {
+        &["assistant"]
+    }
+    fn start(&mut self, h: &mut Host) {
+        // (the cloud model's credentials; and what the tools read)
+        h.st.shell.want("ai");
+        h.st.shell.want("apps");
+        h.st.shell.want("audio");
+        h.st.shell.want("brightness");
+        h.st.shell.want("calendar");
+        self.publish(h);
+    }
+    fn call(&mut self, h: &mut Host, call: &str, args: &Value) {
+        let f = call.strip_prefix("assistant.").unwrap_or("");
+        let a: Vec<String> = args.as_array().map(|l| l.iter().map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).collect()).unwrap_or_default();
+        self.act(h, f, &a);
+    }
+    fn ipc(&mut self, h: &mut Host, _target: &str, func: &str, args: &[String]) -> Option<String> {
+        if func == "status" {
+            return Some(json!({"stage": self.stage.word(), "model": self.model_name, "backend": self.backend}).to_string());
+        }
+        self.act(h, func, args);
+        None
+    }
+    fn message(&mut self, h: &mut Host, msg: Box<dyn Any + Send>) {
+        let Ok(inner) = msg.downcast::<Inner>() else { return };
+        match *inner {
+            Inner::Reply { gen, model, r } => {
+                if gen == self.gen && self.stage == Stage::Thinking {
+                    self.reply(h, model, r);
+                }
+            }
+            Inner::NoLocal { gen, why } => {
+                if gen == self.gen && self.stage == Stage::Thinking {
+                    if tessera_core::env::is_set("DEBUG") {
+                        eprintln!("debug: assistant: {why}");
+                    }
+                    self.no_local(h);
+                }
+            }
+            Inner::ToolDone { gen, got } => {
+                if gen == self.gen {
+                    self.tool_done(h, got);
+                }
+            }
+            Inner::Cloud(Event::Update { gen, text, .. }) => {
+                if gen == self.gen && self.stage == Stage::Thinking {
+                    self.answer = text;
+                    self.publish(h);
+                }
+            }
+            Inner::Cloud(Event::Done { gen, status, parser, body }) => {
+                if gen != self.gen || self.stage != Stage::Thinking {
+                    return;
+                }
+                if let Some(s) = self.steps.iter_mut().rev().find(|s| s.state == "run") {
+                    s.state = if status == 200 { "done" } else { "fail" };
+                }
+                let m = crate::ai::selected(h.cfg());
+                if status != 200 {
+                    self.error = crate::ai::error_text(&m, status, &body);
+                    self.answer.clear();
+                    self.cloud_turns.pop();
+                    self.stage = Stage::Error;
+                    return self.publish(h);
+                }
+                let text = parser.text.clone();
+                self.cloud_turns.push(json!({"role": "assistant", "text": text}));
+                self.finish(h, text);
+            }
+            Inner::CloudFailed(gen, e) => {
+                if gen == self.gen && self.stage == Stage::Thinking {
+                    self.error = e;
+                    self.cloud_turns.pop();
+                    self.stage = Stage::Error;
+                    self.publish(h);
+                }
+            }
+            Inner::Status(i) => {
+                self.info = i;
+                self.publish(h);
+            }
+            Inner::Pull { name, fraction, words } => {
+                if self.pulling.as_deref() == Some(name.as_str()) {
+                    self.progress = fraction;
+                    self.words = words;
+                    self.publish(h);
+                }
+            }
+            Inner::PullDone { name, r } => self.pull_done(h, name, r),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_model_chosen_then_the_default_then_any() {
+        let l = vec!["llama3.2:latest".to_string(), "qwen2.5:3b".to_string()];
+        assert_eq!(choose(&l, "llama3.2"), Some("llama3.2:latest".into()));
+        assert_eq!(choose(&l, "mistral"), Some("qwen2.5:3b".into()));
+        assert_eq!(choose(&l, ""), Some("qwen2.5:3b".into()));
+        assert_eq!(choose(&l[..1], ""), Some("llama3.2:latest".into()));
+        assert_eq!(choose(&[], "x"), None);
+    }
+
+    #[test]
+    fn model_names_checked() {
+        assert!(model_name_ok("qwen2.5:3b"));
+        assert!(model_name_ok("library/llama3.2:latest"));
+        assert!(!model_name_ok("-rf"));
+        assert!(!model_name_ok("../x"));
+        assert!(!model_name_ok("a b"));
+        assert!(!model_name_ok("x;rm"));
+        assert!(!model_name_ok(""));
+    }
+
+    #[test]
+    fn stages_as_the_card_reads_them() {
+        assert_eq!(Stage::Idle.word(), "");
+        assert_eq!(Stage::Thinking.word(), "thinking");
+        // (the light's phases read the same words)
+        use tessera_core::edgefx::assist::Phase;
+        assert_eq!(Phase::from_stage(Stage::Listening.word()), Phase::Listening);
+        assert_eq!(Phase::from_stage(Stage::Confirm.word()), Phase::Thinking);
+        assert_eq!(Phase::from_stage(Stage::Answer.word()), Phase::Done);
+        assert_eq!(Phase::from_stage(Stage::Typing.word()), Phase::Off);
+    }
+}
