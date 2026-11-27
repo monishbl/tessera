@@ -140,7 +140,7 @@ export component TextActions inherits Window {
             height: col.preferred-height + 2 * pad;
             opacity: min(1, openness);
             transform-scale: 0.97 + 0.03 * min(1, openness);
-            transform-origin: { x: self.width / 2, y: above ? self.height : 0 };
+            transform-origin: { x: self.width / 2, y: above ? self.height : 0px };
             border-radius: Theme.material ? 24px : Theme.radius-popover;
             background: Theme.material ? Theme.m3-surface-container.with-alpha(Theme.panel-alpha) : Theme.plugin ? transparent : Theme.panel;
             border-width: Theme.material || Theme.plugin ? 0 : 0.5px;
@@ -221,8 +221,8 @@ export component TextActions inherits Window {
                     if root.body != "" || !root.busy: Flickable {
                         property <length> want: answer.preferred-height;
                         height: min(want, 260px);
-                        viewport-height: want;
-                        viewport-width: self.width;
+                        content-height: want;
+                        content-width: self.width;
                         answer := Text {
                             width: parent.width;
                             text: root.body;

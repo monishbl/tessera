@@ -5611,6 +5611,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tessera-textactions"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "slint",
+ "slint-build",
+ "smithay-client-toolkit",
+ "tessera-core",
+ "tessera-spotlight",
+ "ureq",
+]
+
+[[package]]
 name = "tessera-tiling"
 version = "0.1.0"
 dependencies = [
@@ -5688,6 +5701,7 @@ dependencies = [
  "tessera-statusmenus",
  "tessera-switcher",
  "tessera-tabs",
+ "tessera-textactions",
  "tessera-tiling",
  "tessera-today",
  "tessera-updatescreen",
