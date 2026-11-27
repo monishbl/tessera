@@ -9,7 +9,7 @@
 import { Theme } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { Symbols, SymIcon } from "@tessera/symbols.slint";
-import { ScrollIndicator } from "@tessera/widgets.slint";
+import { ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
 
 // The drawn battery (BatteryGlyph): a capsule, its fill, the nub; a bolt or
 // plug when on power; the number inside when asked
@@ -611,62 +611,6 @@ export struct AlertRow {
     call-photo: image,
 }
 
-// Its buttons: a pill (the action: filled; others outlined)
-component Pill inherits Rectangle {
-    in property <string> text;
-    in property <bool> filled: true;
-    in property <bool> outlined;
-    in property <color> ink;
-    callback clicked();
-    width: label.preferred-width + 24px;
-    height: Theme.material ? 32px : 28px;
-    border-radius: self.height / 2;
-    background: Theme.material
-        ? (filled ? Theme.m3-primary.mix(Theme.m3-on-primary, t.pressed ? 0.9 : t.has-hover ? 0.92 : 1) : outlined ? Theme.m3-on-surface.with-alpha(t.pressed ? 0.1 : t.has-hover ? 0.08 : 0) : Theme.m3-secondary-container)
-        : (outlined ? #ffffff.with-alpha(t.pressed ? 0.16 : t.has-hover ? 0.1 : 0) : #ffffff.with-alpha(t.pressed ? 0.3 : t.has-hover ? 0.24 : 0.16));
-    border-width: outlined ? 1px : 0;
-    border-color: Theme.material ? Theme.m3-on-surface.with-alpha(0.38) : #ffffff33;
-    accessible-role: button;
-    accessible-label: text;
-    accessible-action-default => { clicked(); }
-    label := Text {
-        text: root.text;
-        color: Theme.material ? (filled ? Theme.m3-on-primary : outlined ? root.ink : Theme.m3-on-secondary-container) : root.ink;
-        font-size: Theme.small;
-        font-weight: outlined ? 500 : 600;
-        vertical-alignment: center;
-        horizontal-alignment: center;
-        accessible-role: none;
-    }
-    t := TouchArea {
-        clicked => { root.clicked(); }
-    }
-}
-
-component IconButton inherits Rectangle {
-    in property <string> icon;
-    in property <bool> fill;
-    in property <color> ink;
-    in property <length> size: 13px;
-    in property <string> label;
-    callback clicked();
-    out property <bool> hovered: t.has-hover;
-    border-radius: self.height / 2;
-    background: ink.with-alpha(t.pressed ? 0.2 : t.has-hover ? 0.12 : 0);
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { clicked(); }
-    SymIcon {
-        text: icon;
-        fill: root.fill;
-        font-size: size;
-        color: ink;
-    }
-    t := TouchArea {
-        clicked => { root.clicked(); }
-    }
-}
-
 // A ringing call's round button (IslandCall.CallButton): 44 px, lighter on
 // hover, darker and 94 % pressed (100 ms), its label under it
 component CallButton inherits VerticalLayout {
@@ -831,12 +775,15 @@ component AlertView inherits Rectangle {
         // the outputs, inputs or displays (IslandLevels opens them inline;
         // here: the shell's Sound menu, or the Control Center for displays)
         IconButton {
+            icon-size: 13px;
+            inked: true;
+            round: true;
             x: parent.width - self.width - 2px;
             y: (parent.height - self.height) / 2;
             width: 28px;
             height: 28px;
             icon: levels-open ? "\u{e13c}" : "\u{e136}"; // caret-up | caret-down
-            ink: root.ink;
+            icon-color: root.ink;
             label: a.hud-of == "brightness" ? (levels-open ? "Hide displays" : "Displays") : a.hud-of == "mic" ? (levels-open ? "Hide inputs" : "Inputs") : (levels-open ? "Hide outputs" : "Outputs");
             clicked => { root.act(a.uid, "levels " + (self.absolute-position.x / 1px)); }
         }
@@ -1362,19 +1309,27 @@ component AlertView inherits Rectangle {
             // (centred on the row: a fixed-height child of the row sat at its top)
             if a.action2 != "": VerticalLayout {
                 alignment: center;
-                Pill {
+                PillButton {
+                    inked: true;
+                    ink-color: root.ink;
+                    capsule: true;
+                    compact: true;
+                    height: Theme.material ? 32px : 28px;
+                    kind: 5;
                     text: a.action2;
-                    outlined: true;
-                    filled: false;
-                    ink: root.ink;
                     clicked => { root.act(a.uid, "2"); }
                 }
             }
             if a.action != "": VerticalLayout {
                 alignment: center;
-                Pill {
+                PillButton {
+                    inked: true;
+                    ink-color: root.ink;
+                    capsule: true;
+                    compact: true;
+                    height: Theme.material ? 32px : 28px;
+                    kind: Theme.material ? 1 : 0;
                     text: a.action;
-                    ink: root.ink;
                     clicked => { root.act(a.uid, "1"); }
                 }
             }
@@ -1418,10 +1373,14 @@ component AlertView inherits Rectangle {
         height: 28px;
         alignment: end;
         spacing: 6px;
-        for m[i] in a.more: Pill {
+        for m[i] in a.more: PillButton {
+            inked: true;
+            ink-color: root.ink;
+            capsule: true;
+            compact: true;
+            height: Theme.material ? 32px : 28px;
+            kind: 0;
             text: m;
-            filled: false;
-            ink: root.ink;
             clicked => { root.act(a.uid, "more " + i); }
         }
     }
@@ -1520,10 +1479,14 @@ component AlertView inherits Rectangle {
                         padding-top: 6px;
                         spacing: 6px;
                         alignment: start;
-                        for label[i] in a.card-buttons: Pill {
-                            text: label;
-                            filled: false;
-                            ink: root.ink;
+                        for btn[i] in a.card-buttons: PillButton {
+                            inked: true;
+                            ink-color: root.ink;
+                            capsule: true;
+                            compact: true;
+                            height: Theme.material ? 32px : 28px;
+                            kind: 0;
+                            text: btn;
                             clicked => { root.act(a.uid, "btn " + i); }
                         }
                     }
@@ -1691,12 +1654,14 @@ component ActivityRow inherits Rectangle {
             height: 32px;
             spacing: 2px;
             for c[i] in r.controls: IconButton {
+                inked: true;
+                round: true;
                 width: 32px;
                 height: 32px;
                 icon: c.icon;
                 fill: c.fill;
-                size: 16px;
-                ink: c.danger ? (Theme.material ? Theme.m3-error : #ff453a) : root.ink;
+                icon-size: 16px;
+                icon-color: c.danger ? (Theme.material ? Theme.m3-error : #ff453a) : root.ink;
                 opacity: c.on ? 1 : 0.4;
                 label: c.name;
                 clicked => { if c.on { root.control(r.kind, i); } }
@@ -2253,12 +2218,14 @@ component DictCard inherits VerticalLayout {
                 background: c.fill ? accent : quiet;
                 opacity: c.on ? 1 : 0.4;
                 IconButton {
+                    inked: true;
+                    round: true;
                     width: 100%;
                     height: 100%;
                     icon: c.icon;
                     fill: c.fill;
-                    size: 16px;
-                    ink: c.fill ? (Theme.material ? Theme.m3-on-primary : #ffffff) : root.ink;
+                    icon-size: 16px;
+                    icon-color: c.fill ? (Theme.material ? Theme.m3-on-primary : #ffffff) : root.ink;
                     label: c.name;
                     clicked => { if c.on { root.control(i); } }
                 }
@@ -2830,11 +2797,14 @@ export component Island inherits Rectangle {
                     animate shown { duration: Theme.move-fast; }
                     opacity: shown * swap;
                     for c[i] in live.controls: IconButton {
+                        icon-size: 13px;
+                        inked: true;
+                        round: true;
                         width: 24px;
                         height: 22px;
                         icon: c.icon;
                         fill: c.fill;
-                        ink: c.danger ? (Theme.material ? Theme.m3-error : Theme.danger) : root.ink;
+                        icon-color: c.danger ? (Theme.material ? Theme.m3-error : Theme.danger) : root.ink;
                         opacity: c.on ? 1 : 0.4;
                         label: c.name;
                         clicked => { if c.on && compact { root.control(live.kind, i, false); } }
@@ -3052,14 +3022,16 @@ export component Island inherits Rectangle {
                                 }
                             }
                             for c[i] in card.controls: IconButton {
+                                inked: true;
+                                round: true;
                                 x: parent.width - 36px;
                                 y: 0;
                                 width: 36px;
                                 height: 36px;
                                 icon: c.icon;
                                 fill: c.fill;
-                                size: 18px;
-                                ink: root.ink;
+                                icon-size: 18px;
+                                icon-color: root.ink;
                                 label: c.name;
                                 clicked => { root.control(card.kind, i, true); }
                             }
@@ -3119,12 +3091,14 @@ export component Island inherits Rectangle {
                                 height: 36px;
                                 spacing: 4px;
                                 for c[i] in card.controls: IconButton {
+                                    inked: true;
+                                    round: true;
                                     width: 36px;
                                     height: 36px;
                                     icon: c.icon;
                                     fill: c.fill;
-                                    size: 18px;
-                                    ink: c.danger ? (Theme.material ? Theme.m3-error : Theme.danger) : root.ink;
+                                    icon-size: 18px;
+                                    icon-color: c.danger ? (Theme.material ? Theme.m3-error : Theme.danger) : root.ink;
                                     opacity: c.on ? 1 : 0.4;
                                     label: c.name;
                                     clicked => { if c.on { root.control(card.kind, i, true); } }
@@ -3292,13 +3266,15 @@ export component Island inherits Rectangle {
                                         accept
                                     }
                                     IconButton {
+                                        inked: true;
+                                        round: true;
                                         x: 0;
                                         width: 36px;
                                         height: 36px;
                                         icon: card.muted ? "\u{e45c}" : card.volume < 0.4 ? "\u{e44c}" : "\u{e44a}"; // speaker-x | -low | -high
                                         fill: !vol.open;
-                                        size: 18px;
-                                        ink: root.ink;
+                                        icon-size: 18px;
+                                        icon-color: root.ink;
                                         label: card.muted ? "Unmute" : "Mute";
                                         clicked => { root.mute(); }
                                     }
@@ -3346,13 +3322,15 @@ export component Island inherits Rectangle {
                                         clicked => { root.control(card.kind, i, true); }
                                     }
                                     if !(Theme.material && i == 1): IconButton {
+                                        inked: true;
+                                        round: true;
                                     y: (44px - self.height) / 2;
                                     width: i == 1 ? 44px : 36px; // (play, the middle one, wider)
                                     height: 36px;
                                     icon: c.icon;
                                     fill: true;
-                                    size: 18px;
-                                    ink: root.ink;
+                                    icon-size: 18px;
+                                    icon-color: root.ink;
                                     opacity: c.on ? 1 : 0.4;
                                     label: c.name;
                                     clicked => { if c.on { root.control(card.kind, i, true); } }
@@ -3361,14 +3339,16 @@ export component Island inherits Rectangle {
                             }
                             // Cast what's playing to a TV (the Control Center's Cast page); filled while casting
                             if card.cast-shown: IconButton {
+                                inked: true;
+                                round: true;
                                 x: oa.x - 4px - self.width;
                                 y: (parent.height - self.height) / 2;
                                 width: 36px;
                                 height: 36px;
                                 icon: "\u{e404}"; // screencast
                                 fill: card.casting;
-                                size: 17px;
-                                ink: root.ink;
+                                icon-size: 17px;
+                                icon-color: root.ink;
                                 label: card.casting ? "Casting to " + (card.cast-name != "" ? card.cast-name : "a TV") : "Cast to a TV";
                                 clicked => { root.open-cast(); }
                             }
@@ -3484,6 +3464,8 @@ export component Island inherits Rectangle {
 
         // Recent, when live activities share the island: opens the last alerts in their place
         recb := IconButton {
+            inked: true;
+            round: true;
             x: 6px;
             y: 3px;
             width: 26px;
@@ -3492,14 +3474,16 @@ export component Island inherits Rectangle {
             opacity: content-in;
             icon: "\u{e1a0}"; // clock-counter-clockwise
             fill: recent-open;
-            size: 14px;
-            ink: recent-open ? root.ink : root.ink2;
+            icon-size: 14px;
+            icon-color: recent-open ? root.ink : root.ink2;
             label: recent-open ? "Hide recent alerts" : "Recent alerts · " + min(8, recent-n);
             clicked => { recent-hold-h = recent-open ? 0 : shape.height; recent-open = !recent-open; }
         }
 
         // Pin: keep the island open even with nothing happening
         pinb := IconButton {
+            inked: true;
+            round: true;
             x: parent.width - self.width - 6px;
             y: 3px;
             width: 26px;
@@ -3508,8 +3492,8 @@ export component Island inherits Rectangle {
             opacity: content-in;
             icon: pinned ? "\u{e3e4}" : "\u{e3e2}"; // push-pin-slash | push-pin
             fill: pinned;
-            size: 14px;
-            ink: pinned ? root.ink : root.ink2;
+            icon-size: 14px;
+            icon-color: pinned ? root.ink : root.ink2;
             label: pinned ? "Unpin the island" : "Keep the island open";
             clicked => { root.pin(); }
         }
