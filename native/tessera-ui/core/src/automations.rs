@@ -1025,7 +1025,7 @@ mod tests {
             (base(json!({"kind": "login"}), json!([{"kind": "power", "mode": "turbo"}])), "mode"),
             (base(json!({"kind": "login"}), json!([{"kind": "open", "app": ""}])), "app"),
             (base(json!({"kind": "login"}), json!([{"kind": "shell", "command": "rm -rf ~"}])), "no action"),
-            (base(json!({"kind": "login"}), json!([{"kind": "command", "command": "a\nb"}])), "one line"),
+            (base(json!({"kind": "login"}), json!([{"kind": "command", "command": "a\nb"}])), "control characters"),
             (base(json!({"kind": "app", "event": "opened"}), json!([{"kind": "dnd"}])), "app"),
             (base(json!({"kind": "manual", "keys": "SUPER + `rm`"}), json!([{"kind": "dnd"}])), "keys"),
         ];
