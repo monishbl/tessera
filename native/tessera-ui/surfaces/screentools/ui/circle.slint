@@ -19,7 +19,7 @@
 // bottom. Exit: everything fades, a third faster, ease-in.
 
 import { Theme } from "@tessera/theme.slint";
-import { ScrollIndicator } from "@tessera/widgets.slint";
+import { ScrollIndicator, Chip, PillButton, IconButton } from "@tessera/widgets.slint";
 import { StIc, StIcon, StSpin } from "screentools.slint";
 
 export struct CsChip {
@@ -27,125 +27,6 @@ export struct CsChip {
     icon: StIc,
     busy: bool,
     done: bool,
-}
-
-// A chip: Glass, a pill on the glass; Material, an assist chip (32 px, 8 px
-// corners, an outline; tonal while it works)
-component Chip inherits Rectangle {
-    in property <CsChip> chip;
-    in property <bool> off;
-    callback clicked();
-    height: Theme.material ? 32px : 30px;
-    width: row.preferred-width + (Theme.material ? 24px : 22px);
-    border-radius: Theme.material ? (ta.pressed ? 12px : 8px) : self.height / 2;
-    animate border-radius { duration: Theme.move-fast; easing: ease-out; }
-    background: Theme.material
-        ? (chip.busy || chip.done ? Theme.m3-secondary-container : ta.pressed ? Theme.m3-on-surface.with-alpha(0.12) : ta.has-hover ? Theme.m3-on-surface.with-alpha(0.08) : transparent)
-        : (ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill-hover : Theme.fill);
-    border-width: Theme.material && !(chip.busy || chip.done) ? 1px : 0;
-    border-color: Theme.m3-outline-variant;
-    opacity: off && !chip.busy ? 0.5 : 1;
-    transform-scale: ta.pressed ? 0.97 : 1;
-    animate transform-scale { duration: Theme.motion(100ms); easing: ease-out; }
-    accessible-role: button;
-    accessible-label: chip.label;
-    accessible-action-default => { if !off { root.clicked(); } }
-    row := HorizontalLayout {
-        x: (parent.width - self.width) / 2;
-        width: self.preferred-width;
-        height: parent.height;
-        spacing: 6px;
-        if chip.busy: StSpin {
-            size: 14px;
-            color: Theme.material ? Theme.m3-on-secondary-container : Theme.label;
-        }
-        if !chip.busy: StIcon {
-            width: 16px;
-            icon: chip.icon;
-            size: 15px;
-            color: Theme.material ? (chip.done ? Theme.m3-on-secondary-container : Theme.m3-primary) : (chip.done ? Theme.success : Theme.secondary);
-        }
-        Text {
-            text: chip.label;
-            vertical-alignment: center;
-            font-size: Theme.material ? 14px : 13px;
-            font-weight: 500;
-            color: Theme.material ? (chip.busy || chip.done ? Theme.m3-on-secondary-container : Theme.m3-on-surface-variant) : Theme.label;
-        }
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { if !off { root.clicked(); } }
-    }
-}
-
-// A labelled button (the card's "Continue in sidebar", the fixes)
-component CsButton inherits Rectangle {
-    in property <string> label;
-    in property <StIc> icon;
-    in property <bool> primary;
-    callback clicked();
-    height: Theme.material ? 40px : 30px;
-    width: row.preferred-width + (Theme.material ? 32px : 24px);
-    border-radius: Theme.material ? (ta.pressed ? 12px : self.height / 2) : 9px;
-    animate border-radius { duration: Theme.move-fast; easing: ease-out; }
-    background: primary
-        ? (Theme.material ? Theme.m3-primary : Theme.accent).mix(#000000, ta.pressed ? 0.85 : ta.has-hover ? 0.92 : 1)
-        : Theme.material ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, ta.pressed ? 0.88 : ta.has-hover ? 0.92 : 1)
-        : ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill-hover : Theme.fill;
-    transform-scale: ta.pressed ? 0.97 : 1;
-    animate transform-scale { duration: Theme.motion(100ms); easing: ease-out; }
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { root.clicked(); }
-    row := HorizontalLayout {
-        x: (parent.width - self.width) / 2;
-        width: self.preferred-width;
-        height: parent.height;
-        spacing: 6px;
-        if icon.t != "": StIcon {
-            width: 16px;
-            icon: root.icon;
-            size: 15px;
-            color: primary ? (Theme.material ? Theme.m3-on-primary : Theme.on-accent) : Theme.material ? Theme.m3-on-secondary-container : Theme.label;
-        }
-        Text {
-            text: label;
-            vertical-alignment: center;
-            font-size: Theme.material ? 14px : 13px;
-            font-weight: 500;
-            color: primary ? (Theme.material ? Theme.m3-on-primary : Theme.on-accent) : Theme.material ? Theme.m3-on-secondary-container : Theme.label;
-        }
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-// A round icon button (the card's copy and close)
-component CsIconButton inherits Rectangle {
-    in property <StIc> icon;
-    in property <string> label;
-    callback clicked();
-    width: Theme.material ? 36px : 28px;
-    height: self.width;
-    border-radius: Theme.material && ta.pressed ? 10px : self.width / 2;
-    background: Theme.material ? (ta.pressed ? Theme.m3-on-surface.with-alpha(0.12) : ta.has-hover ? Theme.m3-on-surface.with-alpha(0.08) : transparent)
-        : ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill-hover : transparent;
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { root.clicked(); }
-    StIcon {
-        icon: root.icon;
-        bold: !Theme.material;
-        size: Theme.material ? 18px : 14px;
-        color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
 }
 
 // One edge's glow: thin bands from the edge inwards, each a gradient along
@@ -982,9 +863,17 @@ export component CircleSearch inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
+                    // (the kit's assist chip: tonal in Material while it works or is done)
                     for c[i] in chips: Chip {
-                        chip: c;
-                        off: busy;
+                        height: Theme.material ? 32px : 30px;
+                        text: c.label;
+                        icon: c.icon.t;
+                        symbol: c.icon.s ? c.icon.t : "";
+                        busy: c.busy;
+                        on: Theme.material && (c.busy || c.done);
+                        enabled: !root.busy;
+                        // (greyed while another works, not the one working)
+                        opacity: root.busy && !c.busy ? 0.5 : 1;
                         clicked => { root.chip(i); }
                     }
                 }
@@ -997,9 +886,10 @@ export component CircleSearch inherits Window {
                         font-size: 13px;
                         color: status-error ? (Theme.material ? Theme.m3-error : Theme.danger) : Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
                     }
-                    if status-action != "": CsButton {
+                    if status-action != "": PillButton {
                         horizontal-stretch: 0;
-                        label: status-action;
+                        height: Theme.material ? 40px : 30px;
+                        text: status-action;
                         clicked => { root.status-act(); }
                     }
                 }
@@ -1052,15 +942,29 @@ export component CircleSearch inherits Window {
                         font-weight: 600;
                         color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
                     }
-                    if answer-state == 2: CsIconButton {
+                    if answer-state == 2: IconButton {
                         horizontal-stretch: 0;
-                        icon: ic-copy;
+                        width: Theme.material ? 36px : 28px;
+                        height: self.width;
+                        round: true;
+                        bold: !Theme.material;
+                        icon-size: Theme.material ? 18px : 14px;
+                        icon-color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
+                        icon: ic-copy.t;
+                        symbol: ic-copy.s ? ic-copy.t : "";
                         label: "Copy answer";
                         clicked => { root.copy-answer(); }
                     }
-                    CsIconButton {
+                    IconButton {
                         horizontal-stretch: 0;
-                        icon: ic-close;
+                        width: Theme.material ? 36px : 28px;
+                        height: self.width;
+                        round: true;
+                        bold: !Theme.material;
+                        icon-size: Theme.material ? 18px : 14px;
+                        icon-color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
+                        icon: ic-close.t;
+                        symbol: ic-close.s ? ic-close.t : "";
                         label: "Close";
                         clicked => { root.dismiss(); }
                     }
@@ -1123,15 +1027,19 @@ export component CircleSearch inherits Window {
                 HorizontalLayout {
                     alignment: start;
                     spacing: 8px;
-                    if answer-state == 2: CsButton {
-                        label: "Continue in sidebar";
-                        icon: ic-sidebar;
+                    if answer-state == 2: PillButton {
+                        height: Theme.material ? 40px : 30px;
+                        text: "Continue in sidebar";
+                        icon: ic-sidebar.t;
+                        symbol: ic-sidebar.s ? ic-sidebar.t : "";
                         clicked => { root.continue-sidebar(); }
                     }
-                    if answer-state == 3 && answer-action != "": CsButton {
-                        label: answer-action;
-                        icon: ic-gear;
-                        primary: true;
+                    if answer-state == 3 && answer-action != "": PillButton {
+                        height: Theme.material ? 40px : 30px;
+                        text: answer-action;
+                        icon: ic-gear.t;
+                        symbol: ic-gear.s ? ic-gear.t : "";
+                        kind: 1;
                         clicked => { root.answer-act(); }
                     }
                 }
