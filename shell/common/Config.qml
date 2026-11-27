@@ -466,6 +466,17 @@ Singleton {
                 property string entrance: "bloom" // bloom | shrink | drop
                 property string name: "" // what the greeting calls you (Settings → About); empty = your account's name
             }
+            // (Rust shell) Settings → Screen time: a private record of your own app use,
+            // kept only on this computer (~/.local/share/tessera/screentime)
+            property JsonObject screentime: JsonObject {
+                property bool enabled: false // off: nothing is recorded
+                property bool introSeen: false // what it keeps was explained (the first time it's turned on)
+                property int keepDays: 30 // 7 | 30 | 90
+                property list<string> limits: [] // daily limits, "appId=minutes"
+                property bool bedtime: false // a gentle reminder in the island once a night
+                property string bedtimeFrom: "22:30"
+                property string bedtimeTo: "07:00"
+            }
             property JsonObject weather: JsonObject {
                 property bool enabled: true // (Rust shell) off: wttr.in is never asked and no weather shows
                 property string location: "" // empty = detect from IP
