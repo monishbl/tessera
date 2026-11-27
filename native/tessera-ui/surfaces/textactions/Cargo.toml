@@ -1,0 +1,23 @@
+[package]
+name = "tessera-textactions"
+description = "tessera-ui: text actions on a selection (search, define, translate, summarise, rewrite)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false # (comments' code blocks are prose, not examples)
+
+[dependencies]
+tessera-core.workspace = true
+# (Define: Spotlight's dictionary, providers::define)
+tessera-spotlight = { path = "../spotlight" }
+slint.workspace = true
+smithay-client-toolkit.workspace = true
+serde_json.workspace = true
+# (is Ollama running, and which models are pulled: GET /api/tags)
+ureq.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

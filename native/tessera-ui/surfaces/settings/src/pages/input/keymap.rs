@@ -46,6 +46,7 @@ pub const SHELL_ACTIONS: &[(&str, &str)] = &[
     ("screenTranslate", "Translate text on the screen"),
     ("lens", "Search an area with Google Lens"),
     ("searchSelection", "Search the web for the selected text"),
+    ("textActions", "Text actions on the selection"),
     ("askScreen", "Ask AI about part of the screen"),
     ("circleSearch", "Circle to search"),
     ("volumeUp", "Volume up"),

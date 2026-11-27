@@ -417,6 +417,8 @@ Singleton {
                 // off; older ones deleted after this many days (0: never; pinned kept)
                 property bool keepHistory: true
                 property int historyDays: 0
+                // (Rust shell) apps whose text never goes to a cloud model or the web (window classes, any case); password managers always count
+                property list<string> privateApps: []
                 // Legacy user models, imported once into models above.
                 property list<var> extraModels: []
             }
@@ -532,6 +534,11 @@ Singleton {
             property JsonObject search: JsonObject {
                 property string engine: "google" // (Rust shell) where every web search of Tessera's goes: google | duckduckgo | bing | brave | startpage
                 property bool webResults: true // (Rust shell) Search shows the engine's results page under yours, a moment after you stop typing
+            }
+            // (Rust shell) Text actions on a selection (Super+Alt+G)
+            property JsonObject textActions: JsonObject {
+                property string translateTo: "" // a language code ("de"); empty = the system's language
+                property bool dontAskCloud: false // send to a cloud model without asking each time
             }
             property JsonObject apps: JsonObject {
                 property string webLinks: "tessera" // (Rust shell) links from Tessera open in: tessera (its quick-look browser, tessera-web; your browser when it isn't installed) | browser

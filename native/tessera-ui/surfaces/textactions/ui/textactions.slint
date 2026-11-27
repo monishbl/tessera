@@ -1,0 +1,270 @@
+// Text actions (surfaces/textactions): a small popover near the pointer for
+// the text selected anywhere. A transparent full-screen layer (a click
+// outside closes it) with the panel: the selection's first words, then
+// either the actions, "Send to <model>?", or a result with its buttons.
+// Rust (src/lib.rs) owns the state, the keys and what each action does;
+// this draws it. Glass: the plugin's glass behind a clear panel (lib.rs
+// sends its shape); Material: its own tonal surface.
+
+import { Theme } from "@tessera/theme.slint";
+import { PillButton, Spinner, Switch } from "@tessera/widgets.slint";
+
+export struct TaRow {
+    text: string,
+    // opens a list of its own (Rewrite)
+    more: bool,
+}
+
+component ActionRow inherits Rectangle {
+    in property <string> text;
+    in property <bool> more;
+    in property <bool> hot;
+    callback activate();
+    callback hovered();
+    height: Theme.material ? 40px : 30px;
+    border-radius: Theme.material ? 20px : Theme.radius-menu-row;
+    background: hot ? (Theme.material ? Theme.m3-secondary-container : Theme.highlight) : touch.pressed ? Theme.fill-pressed : transparent;
+    animate background { duration: Theme.motion(Theme.hover); }
+    accessible-role: list-item;
+    accessible-label: text;
+    accessible-item-selected: hot;
+    accessible-action-default => { activate(); }
+    property <color> ink: hot ? (Theme.material ? Theme.m3-on-secondary-container : Theme.on-highlight) : Theme.label;
+    Text {
+        x: 12px;
+        width: parent.width - 36px;
+        height: parent.height;
+        text: root.text;
+        color: ink;
+        font-size: Theme.body;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    if more: Text {
+        x: parent.width - 24px;
+        width: 14px;
+        height: parent.height;
+        text: "›";
+        color: ink;
+        font-size: Theme.body * 1.2;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => {
+            if self.has-hover { root.hovered(); }
+        }
+        clicked => { root.activate(); }
+    }
+}
+
+export component TextActions inherits Window {
+    // Where it sits: its left, and its top (or, `above`, its bottom)
+    in property <length> panel-x;
+    in property <length> anchor-y;
+    in property <bool> above;
+    in property <bool> shown; // drives the open/close animation
+    // 0 the actions, 1 "Send to…?", 2 a result
+    in property <int> screen;
+    in property <string> preview; // the selection, short
+    in property <[TaRow]> rows;
+    in property <int> hot;
+    in property <bool> sub; // Rewrite's own list (a way back above it)
+    in property <string> heading; // the ask's or the result's
+    in property <string> body; // the ask's line, the result's text
+    in property <string> note; // under the result: what did it
+    in property <bool> busy;
+    in property <bool> error;
+    in property <[string]> buttons;
+    in property <int> button; // the lit one (the keys move it)
+    in property <bool> dont-ask;
+
+    callback key(string, bool) -> bool; // text, shift: handled?
+    callback hovered(int);
+    callback activate(int);
+    callback press(int);
+    callback toggle-dont-ask();
+    callback back();
+    callback dismissed(); // a click outside
+    callback closed(); // the close animation ended
+
+    out property <float> openness: shown ? 1 : 0;
+    out property <length> panel-width: 320px;
+    out property <length> panel-height: panel.height;
+    out property <length> body-x: panel.x;
+    out property <length> body-y: panel.y;
+    out property <float> body-scale: panel.transform-scale;
+    out property <float> body-opacity: panel.opacity;
+    property <length> pad: Theme.material ? 12px : 8px;
+    property <length> inner: panel-width - 2 * pad;
+
+    background: transparent;
+    no-frame: true;
+    title: "Text actions";
+    default-font-family: Theme.font;
+
+    // (as the emoji picker's: Material's spring, Glass's softer one; closing on the exit curve)
+    animate openness {
+        duration: Theme.motion(shown ? (Theme.material ? 303ms : 370ms) : Theme.popover * 0.7);
+        easing: shown ? (Theme.material ? spring(0.16) : spring(0.3)) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.4, 0, 1, 1);
+    }
+    changed openness => {
+        if !shown && openness <= 0.001 { closed(); }
+    }
+
+    public function focus-keys() {
+        keys.focus();
+    }
+
+    // A click outside closes it
+    TouchArea {
+        enabled: shown;
+        clicked => { dismissed(); }
+    }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if root.key(e.text, e.modifiers.shift) {
+                return accept;
+            }
+            reject
+        }
+
+        panel := Rectangle {
+            x: panel-x;
+            y: (above ? anchor-y - self.height : anchor-y) + (1 - openness) * (above ? 6px : -6px);
+            width: panel-width;
+            height: col.preferred-height + 2 * pad;
+            opacity: min(1, openness);
+            transform-scale: 0.97 + 0.03 * min(1, openness);
+            transform-origin: { x: self.width / 2, y: above ? self.height : 0px };
+            border-radius: Theme.material ? 24px : Theme.radius-popover;
+            background: Theme.material ? Theme.m3-surface-container.with-alpha(Theme.panel-alpha) : Theme.plugin ? transparent : Theme.panel;
+            border-width: Theme.material || Theme.plugin ? 0 : 0.5px;
+            border-color: Theme.separator;
+            drop-shadow-blur: Theme.material ? 24px : 0;
+            drop-shadow-offset-y: Theme.material ? 6px : 0;
+            drop-shadow-color: Theme.material && Theme.panel-alpha >= 1 ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.3 : 0.12) : transparent;
+            accessible-role: groupbox;
+            accessible-label: "Text actions";
+
+            // Clicks on the panel don't reach the outside catcher
+            TouchArea { }
+
+            col := VerticalLayout {
+                x: pad;
+                y: pad;
+                width: inner;
+                height: parent.height - 2 * pad;
+                alignment: start;
+                spacing: 2px;
+
+                // The selection's first words (Rewrite's list: the way back)
+                Rectangle {
+                    height: 26px;
+                    Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height;
+                        text: sub ? "‹  Rewrite" : root.preview;
+                        color: sub ? Theme.label : Theme.secondary;
+                        font-size: Theme.small;
+                        font-weight: sub ? 600 : 400;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if sub && screen == 0: TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.back(); }
+                    }
+                }
+
+                // The actions
+                if screen == 0: VerticalLayout {
+                    spacing: Theme.material ? 2px : 0px;
+                    accessible-role: list;
+                    accessible-label: sub ? "Rewrite" : "Actions";
+                    for r[i] in rows: ActionRow {
+                        text: r.text;
+                        more: r.more;
+                        hot: i == root.hot;
+                        hovered => { root.hovered(i); }
+                        activate => { root.activate(i); }
+                    }
+                }
+
+                // "Send to <model>?" or a result
+                if screen != 0: VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: root.heading;
+                            color: root.error ? (Theme.material ? Theme.m3-error : Theme.danger) : Theme.label;
+                            font-size: Theme.material ? Theme.title : Theme.body;
+                            font-weight: Theme.material ? 400 : 600;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        if root.busy: Spinner {
+                            size: 16px;
+                            label: "Working";
+                        }
+                    }
+                    if root.body != "" || !root.busy: Flickable {
+                        property <length> want: answer.preferred-height;
+                        height: min(want, 260px);
+                        content-height: want;
+                        content-width: self.width;
+                        answer := Text {
+                            width: parent.width;
+                            text: root.body;
+                            color: root.screen == 1 ? Theme.secondary : Theme.label;
+                            font-size: Theme.body;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.note != "": Text {
+                        text: root.note;
+                        color: Theme.secondary;
+                        font-size: Theme.small;
+                        wrap: word-wrap;
+                    }
+                    // the ask's "Don't ask again" (Space)
+                    if root.screen == 1: HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "Don't ask again for text actions";
+                            color: Theme.label;
+                            font-size: Theme.small;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                        Switch {
+                            checked: root.dont-ask;
+                            label: "Don't ask again for text actions";
+                            toggled => { root.toggle-dont-ask(); }
+                        }
+                    }
+                    if root.buttons.length > 0: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        for b[i] in root.buttons: PillButton {
+                            text: b;
+                            kind: i == root.button ? 1 : 0;
+                            clicked => { root.press(i); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

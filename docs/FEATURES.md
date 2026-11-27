@@ -166,6 +166,7 @@ Super is the key with the logo. Press **Super+/** for the full list, which is re
 | Super+Alt+A | Ask AI about part of the screen |
 | Super+Shift+A | Search an area with Google Lens (sends it to Google) |
 | Super+Shift+G | Search the web for the selected text (Google unless Settings chose another engine) |
+| Super+Alt+G | Text actions on the selection: search, define, translate, summarise, rewrite |
 | Super+Shift+Space | Circle to search |
 | Super+Shift+R | Start or stop recording an area |
 | Super+G / Super+K | Overlay widgets / on-screen keyboard |
