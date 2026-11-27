@@ -1982,7 +1982,17 @@ export component Block inherits VerticalLayout {
             accessible-role: button;
             accessible-label: (b.flag ? "Unmute " : "Mute ") + b.title;
             accessible-action-default => { do("mute", ""); }
-            Ic {
+            // (the app's own icon from the app index, else a window)
+            if b.has-pic: Image {
+                x: 3px;
+                y: 3px;
+                width: 22px;
+                height: 22px;
+                source: b.pic;
+                image-fit: contain;
+                opacity: b.flag ? 0.35 : 1;
+            }
+            if !b.has-pic: Ic {
                 icon: b.icon;
                 size: 20px;
                 color: Theme.label;
@@ -2013,17 +2023,57 @@ export component Block inherits VerticalLayout {
                 radius: parent.border-radius;
             }
         }
+        property <length> out-w: b.act.t != "" ? min(out-measure.preferred-width, (self.width - 38px) * 0.45) + 34px : 0;
+        out-measure := Text {
+            visible: false;
+            text: b.status;
+            font-size: Theme.small;
+        }
         Text {
             x: 38px;
             y: 0;
             height: 28px;
-            width: parent.width - 38px;
+            width: parent.width - 38px - out-w;
             vertical-alignment: center;
             overflow: elide;
             text: b.title;
             color: Theme.label;
             font-size: Theme.body;
             font-weight: 600;
+        }
+        // where it plays: a click lists the outputs under it, to move it there
+        if b.act.t != "": Rectangle {
+            x: parent.width - self.width;
+            y: 0;
+            width: out-w;
+            height: 28px;
+            border-radius: m3 ? 14px : 6px;
+            background: b.hl ? Theme.fill-pressed : mixot.pressed ? Theme.fill-pressed : mixot.has-hover ? Theme.fill : transparent;
+            animate background { duration: Theme.hover; }
+            accessible-role: button;
+            accessible-label: "Output for " + b.title + (b.status != "" ? ": " + b.status : "");
+            accessible-action-default => { do("action", ""); }
+            Text {
+                x: 8px;
+                width: parent.width - 8px - 26px;
+                height: parent.height;
+                vertical-alignment: center;
+                overflow: elide;
+                text: b.status;
+                color: Theme.secondary;
+                font-size: Theme.small;
+            }
+            Ic {
+                x: parent.width - 24px;
+                width: 18px;
+                icon: b.act;
+                size: 15px;
+                color: Theme.secondary;
+            }
+            mixot := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { do("action", ""); }
+            }
         }
     }
 }

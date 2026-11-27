@@ -70,6 +70,7 @@ use std::time::{Duration, Instant};
 use tessera_controlcenter::bridge::{self, Block, BlockKind, Page, Profile, Tone};
 use tessera_controlcenter::live;
 use tessera_core::rows::Rows;
+use tessera_core::services::appmix;
 use tessera_core::services::audio::{self, Cmd, Sound};
 use tessera_core::services::bluez::Bluetooth;
 use tessera_core::services::bridge::ShellState;
@@ -146,6 +147,8 @@ pub struct StatusMenus {
     feed: Value,
     shown_bt: Page,
     shown_sound: Page,
+    /// Sound: the app whose outputs are listed under it ("" none)
+    mix_pick: String,
     /// the Bluetooth and Sound menus' rows, changed in place (a slider being
     /// dragged keeps its row; tessera_controlcenter::live)
     page_rows: Rows<ui::CcBlock>,
@@ -528,7 +531,10 @@ impl StatusMenus {
     fn push_sound(&mut self, st: &State) {
         let snd = st.shell.get::<Sound>().cloned().unwrap_or_default();
         let mic_in = st.shell.cfg["controlCenter"]["micInSound"].as_bool().unwrap_or(true);
-        let page = bridge::sound_page(&snd, &self.profiles(), mic_in);
+        if !self.mix_pick.is_empty() && appmix::find(&snd, &self.mix_pick).is_none() {
+            self.mix_pick.clear();
+        }
+        let page = bridge::sound_page(&snd, &self.profiles(), mic_in, &self.mix_pick);
         let fonts = self.fonts();
         let m = Self::material(st);
         self.held.sweep();
@@ -876,9 +882,20 @@ impl StatusMenus {
             audio::send(Cmd::DefaultSink(name.into()));
         } else if let Some(name) = b.id.strip_prefix("in:") {
             audio::send(Cmd::DefaultSource(name.into()));
-        } else if let Some(s) = b.id.strip_prefix("app:").and_then(|n| n.parse::<u32>().ok()).and_then(|n| snd.streams.iter().find(|s| s.index == n)) {
+        } else if let Some((key, sink)) = bridge::mix_target(&b.id) {
+            // (this app to that output; the list closes)
+            if let Some(a) = appmix::find(&snd, key) {
+                appmix::send_all(appmix::move_plan(&a, &snd, sink));
+            }
+            self.mix_pick.clear();
+            self.push_sound(st);
+        } else if let Some(a) = b.id.strip_prefix("app:").and_then(|k| appmix::find(&snd, k)) {
             if what == "mute" {
-                audio::send(Cmd::StreamMute { index: s.index, muted: !s.muted });
+                appmix::send_all(appmix::mute_cmds(&a));
+            } else if what == "action" {
+                // its output button: its outputs listed under it, or put away
+                self.mix_pick = if self.mix_pick == a.key { String::new() } else { a.key.clone() };
+                self.push_sound(st);
             }
         }
     }
@@ -897,11 +914,8 @@ impl StatusMenus {
                 }
                 audio::send(Cmd::SourceVolume { index: d.index, channels: d.channels, volume: v });
             }
-        } else if let Some(s) = b.id.strip_prefix("app:").and_then(|n| n.parse::<u32>().ok()).and_then(|n| snd.streams.iter().find(|s| s.index == n)) {
-            if s.muted {
-                audio::send(Cmd::StreamMute { index: s.index, muted: false });
-            }
-            audio::send(Cmd::StreamVolume { index: s.index, channels: s.channels, volume: v });
+        } else if let Some(a) = b.id.strip_prefix("app:").and_then(|k| appmix::find(&snd, k)) {
+            appmix::send_all(appmix::volume_cmds(&a, v));
         }
     }
 }

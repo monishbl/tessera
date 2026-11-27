@@ -35,6 +35,7 @@
 pub mod accounts;
 pub mod ai;
 pub mod apps;
+pub mod appmix;
 pub mod audio;
 pub mod bluez;
 pub mod bridge;

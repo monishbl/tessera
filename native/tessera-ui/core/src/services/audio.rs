@@ -44,6 +44,14 @@ pub struct Stream {
     pub volume: f64,
     pub muted: bool,
     pub channels: u8,
+    /// the output (sink) it plays to, by index
+    pub sink: u32,
+    /// paused (corked): not playing now
+    pub corked: bool,
+    /// a level meter's or a monitor's stream, not an app's sound
+    pub meter: bool,
+    /// application.process.id (0: not said)
+    pub pid: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -173,15 +181,15 @@ pub fn device(r: &mut Reader, v: u32, sink: bool) -> Option<(Device, bool)> {
 pub fn stream(r: &mut Reader, v: u32) -> Option<Stream> {
     let index = r.u32()?;
     let media = r.string()?;
-    r.skip_n(5)?; // owner module, client, sink, sample spec, channel map
+    r.skip_n(2)?; // owner module, client
+    let sink = r.u32()?;
+    r.skip_n(2)?; // sample spec, channel map
     let vol = r.cvolume()?;
     remember_levels((4, index), &vol);
     r.skip_n(4)?; // buffer and sink latency, resample method, driver
     let muted = if v >= 11 { r.bool()? } else { false };
     let props = if v >= 13 { r.proplist()? } else { Vec::new() };
-    if v >= 19 {
-        r.skip()?; // corked
-    }
+    let corked = if v >= 19 { r.bool()? } else { false };
     if v >= 20 {
         r.skip_n(2)?; // has volume, volume writable
     }
@@ -191,13 +199,30 @@ pub fn stream(r: &mut Reader, v: u32) -> Option<Stream> {
     let first = |ks: &[&str]| ks.iter().map(|k| prop(&props, k)).find(|s| !s.is_empty()).unwrap_or("").to_string();
     Some(Stream {
         index,
-        name: { let n = first(&["application.name", "media.name"]); if n.is_empty() { media } else { n } },
+        name: { let n = first(&["application.name", "media.name"]); if n.is_empty() { media.clone() } else { n } },
         binary: first(&["application.process.binary"]),
         icon: first(&["application.icon-name", "application.id"]),
         volume: pulse::average(&vol),
         muted,
         channels: vol.len() as u8,
+        sink,
+        corked,
+        meter: is_meter(&props, &media),
+        pid: prop(&props, "application.process.id").parse().unwrap_or(0),
     })
+}
+
+/// A stream that only measures or mirrors sound (a peak meter, a monitor,
+/// a loopback), not an app playing: by its properties or its media name
+pub fn is_meter(props: &[(String, String)], media: &str) -> bool {
+    let yes = |k: &str| prop(props, k) == "true";
+    let media = media.to_lowercase();
+    yes("stream.monitor")
+        || yes("stream.capture.sink")
+        || yes("pulse.peak_detect")
+        || media.contains("peak detect")
+        || prop(props, "media.role").eq_ignore_ascii_case("monitor")
+        || prop(props, "node.name").to_lowercase().contains("peak")
 }
 
 /// The server's defaults: (output, input) names
@@ -336,6 +361,8 @@ pub enum Cmd {
     StreamMute { index: u32, muted: bool },
     DefaultSink(String),
     DefaultSource(String),
+    /// a stream to another output (by the output's name)
+    MoveStream { index: u32, sink: String },
 }
 
 impl Cmd {
@@ -350,6 +377,7 @@ impl Cmd {
             Cmd::StreamMute { index, .. } => (5, *index),
             Cmd::DefaultSink(_) => (6, 0),
             Cmd::DefaultSource(_) => (7, 0),
+            Cmd::MoveStream { index, .. } => (8, *index),
         }
     }
     fn request(&self) -> (u32, Tags) {
@@ -366,6 +394,8 @@ impl Cmd {
             Cmd::StreamMute { index, muted } => (pulse::SET_SINK_INPUT_MUTE, t.u32(*index).bool(*muted)),
             Cmd::DefaultSink(n) => (pulse::SET_DEFAULT_SINK, t.string(n)),
             Cmd::DefaultSource(n) => (pulse::SET_DEFAULT_SOURCE, t.string(n)),
+            // (pa_context_move_sink_input_by_name: the stream, no sink index, its name)
+            Cmd::MoveStream { index, sink } => (pulse::MOVE_SINK_INPUT, t.u32(*index).u32(pulse::INVALID).string(sink)),
         }
     }
 }
@@ -489,11 +519,32 @@ mod tests {
         t.extend([b'f', b'B', 1, b'P', b'N']);
         let s = stream(&mut Reader::new(&t), 32).unwrap();
         assert_eq!((s.index, s.name.as_str(), s.binary.as_str(), s.volume, s.muted), (7, "Firefox", "firefox", 0.75, false));
+        assert_eq!((s.sink, s.corked, s.meter), (42, false, false));
 
         let mut t = Tags::new().string("pulseaudio").string("15.0.0").string("me").string("host").0;
         t.extend([b'a', 3, 2, 0, 0, 0xbb, 0x80]);
         t.extend(Tags::new().string("alsa_output.pci").string("alsa_input.pci").u32(1).0);
         assert_eq!(defaults(&mut Reader::new(&t)), Some(("alsa_output.pci".into(), "alsa_input.pci".into())));
+    }
+
+    #[test]
+    fn meters_and_monitors_are_told_apart() {
+        let p = |kv: &[(&str, &str)]| kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        assert!(is_meter(&p(&[("stream.monitor", "true")]), "x"));
+        assert!(is_meter(&p(&[]), "Peak detect"));
+        assert!(is_meter(&p(&[("node.name", "pavucontrol-peak")]), ""));
+        assert!(!is_meter(&p(&[("application.name", "Firefox")]), "AudioStream"));
+        assert!(!is_meter(&p(&[("stream.monitor", "false")]), "Playback"));
+    }
+
+    #[test]
+    fn a_move_names_its_output() {
+        let (cmd, body) = Cmd::MoveStream { index: 7, sink: "bluez_output.AA".into() }.request();
+        assert_eq!(cmd, pulse::MOVE_SINK_INPUT);
+        assert_eq!(body.0, Tags::new().u32(7).u32(pulse::INVALID).string("bluez_output.AA").0);
+        // (two moves of one stream: the newest wins; of two streams: both go)
+        let m = |i: u32, s: &str| Cmd::MoveStream { index: i, sink: s.into() };
+        assert_eq!(coalesce(vec![m(1, "a"), m(1, "b"), m(2, "a")]), vec![m(1, "b"), m(2, "a")]);
     }
 
     #[test]
