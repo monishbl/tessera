@@ -528,15 +528,15 @@ export component AsstPanel inherits Rectangle {
     drop-shadow-offset-y: 2px;
     // (with no blur Slint still draws it, hard: none for Glass)
     drop-shadow-color: Theme.material ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.4 : 0.16) : transparent;
-    accessible-role: list;
+    accessible-role: AccessibleRole.list;
     accessible-label: "Assistant results";
 
     // the chosen row in view
     function reveal(y: length, h: length) {
-        if y + flick.viewport-y < 0 {
-            flick.viewport-y = -y;
-        } else if y + h + flick.viewport-y > flick.height {
-            flick.viewport-y = min(0px, flick.height - y - h);
+        if y + flick.content-y < 0 {
+            flick.content-y = -y;
+        } else if y + h + flick.content-y > flick.height {
+            flick.content-y = min(0px, flick.height - y - h);
         }
     }
 
@@ -544,8 +544,8 @@ export component AsstPanel inherits Rectangle {
         y: 8px;
         width: parent.width;
         height: parent.height - 16px;
-        viewport-width: self.width;
-        viewport-height: list.preferred-height;
+        content-width: self.width;
+        content-height: list.preferred-height;
         list := VerticalLayout {
             width: flick.width;
             height: self.preferred-height;
