@@ -119,6 +119,7 @@
  "search.engine": "google",
  "search.webResults": true,
  "sharing.name": "",
+ "sharing.quickSharePhotos": "none",
  "shelf.edge": true,
  "sidebar.booru": false,
  "sidebar.booruNsfw": false,

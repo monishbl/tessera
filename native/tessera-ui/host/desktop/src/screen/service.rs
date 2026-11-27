@@ -375,6 +375,19 @@ impl ScreenSvc {
                 }
             }
             "livetext.install" => self.install_ocr(h, ""),
+            // Copy text of a whole picture (a photo from a phone, Quick
+            // Share's "Copy text"): read as Text Capture reads, copied, said
+            "livetext.copyText" => {
+                let path = a[0].as_str().unwrap_or("").to_string();
+                if path.starts_with('/') && std::path::Path::new(&path).is_file() {
+                    if !self.has_tesseract() {
+                        util::notify("Text Capture", "Reading text needs Tesseract", "Install tesseract, then try again.");
+                    } else {
+                        let c = format!("tesseract {} stdout -l '{}' 2>/dev/null", util::q(&path), self.ocr_lang_arg());
+                        self.run(h, "ocr", c);
+                    }
+                }
+            }
             // (from Spotlight's "Screen Recording Options", and a toolbar of its own)
             "recorder.options" => self.open_options(h),
             "recorder.toolbar" => self.open_toolbar(h),

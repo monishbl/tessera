@@ -296,6 +296,10 @@ macro_rules! search_view {
                         let to = to.clone();
                         s.on_web_browser(move || to(Box::new(Msg::WebBrowser)));
                     }
+                    {
+                        let to = to.clone();
+                        s.on_web_phone(move || to(Box::new(Msg::WebPhone)));
+                    }
                     s.on_web_notice_off(move || to(Box::new(Msg::WebNoticeOff)));
                 }
 
@@ -563,6 +567,8 @@ pub enum Msg {
     WebClick(f32, f32),
     WebExpand,
     WebBrowser,
+    /// Send to phone: the picked result's link, else the results page
+    WebPhone,
     WebNoticeOff,
 }
 
@@ -2137,6 +2143,15 @@ impl Search {
                     let u = self.web.url.clone();
                     self.close_self();
                     tessera_core::weblink::xdg_open(&u);
+                }
+            }
+            Msg::WebPhone => {
+                let picked = self.web.sel.and_then(|i| self.web.results.get(i)).and_then(|&k| self.web.links.get(k)).map(|l| l.target().to_string());
+                let u = picked.unwrap_or_else(|| self.web.url.clone());
+                if tessera_core::weblink::is_web(&u) {
+                    self.close_self();
+                    // (host-sharing's continuity.rs: Quick Share to the last-used phone)
+                    tessera_core::shell::ask("share.toPhone", serde_json::json!([[], u]));
                 }
             }
             Msg::WebNoticeOff => {
