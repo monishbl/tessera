@@ -51,6 +51,7 @@ pub mod livetext;
 pub mod ltui;
 pub mod session;
 pub mod quicklook;
+pub mod translate;
 mod cards;
 mod region;
 mod shots;
@@ -262,7 +263,10 @@ impl Part for ScreenTools {
                 if let Some(s) = v.get("state") {
                     self.state(st, s);
                 } else if let Some(k) = v["livetext"].as_str() {
-                    self.shots.live_done(k, &v["result"]);
+                    // (Circle to Search's Translate, else the editor's Live Text)
+                    if !self.circle.live_done(st, k, &v["result"]) {
+                        self.shots.live_done(k, &v["result"]);
+                    }
                 } else if let Some(k) = v["wifi"].as_str() {
                     self.shots.wifi(k, &v["found"]);
                 }

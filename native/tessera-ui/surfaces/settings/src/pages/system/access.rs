@@ -178,7 +178,14 @@ pub fn accessibility(cx: &mut Ctx, p: &mut Page) {
         if index < 0 {
             lang = lang.placeholder(cur);
         }
-        p.group("Live captions").row(lang).row(Row::new("The bar's place").visible(moved).detail("Moved by you").button("Put it back", back));
+        // (Live Translate: into translate.target, set in AI)
+        let tr_on = cx.b("captions.translate");
+        let tr_id = cx.toggle("captions.translate");
+        let into = tessera_core::services::ai::translate::language_name(&tessera_core::services::ai::translate::target(&serde_json::json!({"translate": {"target": cx.s("translate.target")}})));
+        let tr = Row::new(format!("Translate captions to {into}"))
+            .detail("Each line as it comes. On this computer with Ollama when it's installed; otherwise with your AI model, after asking once. Change the language in AI → Live Translate")
+            .switch(tr_on, tr_id);
+        p.group("Live captions").row(lang).row(tr).row(Row::new("The bar's place").visible(moved).detail("Moved by you").button("Put it back", back));
     }
     p.end_more();
 }

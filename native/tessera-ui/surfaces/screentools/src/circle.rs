@@ -21,8 +21,13 @@
 //!    Search the web: tessera-web, Tessera's quick-look browser, grows out
 //!    of the circled area as the film shows it (web_search), else the
 //!    shell's lens-upload.py (the browser uploads it);
-//!    Copy text: tesseract on the area, if installed; Translate: the model,
-//!    else tesseract and translate-shell.
+//!    Copy text: tesseract on the area, if installed; Translate (Live
+//!    Translate): Live Text reads the area, translate.rs groups its words
+//!    into paragraphs, and each is translated (core's ai::translate: a model
+//!    on this computer first, else the chosen model or translate-shell after
+//!    asking "Send the text to … ?") and laid over the picture where it was,
+//!    with Show original / Show translation and Copy. No Tesseract: a model
+//!    that reads pictures translates it in the card, as before.
 //! 4. Esc, a right click or the card's close: it plays back out, hides, and
 //!    the glass goes with it. A press outside the bar starts a new circle.
 //!
@@ -31,7 +36,9 @@
 //! again), Lens failing, no Tesseract (Install).
 
 use super::geometry::{stroke_box, stroke_kind, Rect, Stroke};
+use super::translate as tr;
 use super::{ic, Bridge, M};
+use crate::services::ai::translate::{self as lt, Route};
 use crate::services::ai::models::{self, Model, Opts, Settings};
 use crate::services::ai::{keys::Keys, prompt, stream, Chat, Event, CIRCLE_QUESTION};
 use crate::services::hypr::Glass;
@@ -166,6 +173,8 @@ pub enum Fix {
     Install,
     /// yes to the circled picture going to Google (asked once: #1058)
     SendToGoogle,
+    /// yes to the circled text going to a cloud model to translate (asked each time)
+    SendToCloud,
 }
 
 impl Fix {
@@ -176,6 +185,7 @@ impl Fix {
             Fix::Retry => "Try again",
             Fix::Install => "Install",
             Fix::SendToGoogle => "Send to Google",
+            Fix::SendToCloud => "Send",
         }
     }
 }
@@ -209,6 +219,16 @@ pub enum Cm {
     Text(u64, Result<String, String>),
     /// the translation (tesseract, then translate-shell)
     Translated(u64, Result<String, String>),
+    /// Translate: the paragraphs read (their colours sampled), how they'd
+    /// be translated, and whether the window is a private app's
+    TrRoute(u64, Vec<tr::Block>, Route, bool),
+    /// Translate: one translation per paragraph, or why not
+    TrDone(u64, Result<Vec<String>, String>),
+    /// the status row's second button (Not now)
+    StatusAct2,
+    /// Show original / Show translation
+    TrToggle,
+    TrCopy,
     Hide(u64),
 }
 
@@ -312,6 +332,17 @@ pub struct Circle {
     status_fix: Fix,
     /// Lens (true) or Copy text failed: which Try again means
     status_lens: bool,
+    /// Translate failed: Try again translates again
+    status_tr: bool,
+    /// the circled area (logical px): where the translation is laid
+    sel: Rect,
+    /// Translate: the Live Text reading waited for (its key), the
+    /// paragraphs, their translations, the route, and which is shown
+    tr_key: String,
+    tr_blocks: Vec<tr::Block>,
+    tr_out: Vec<String>,
+    tr_route: Option<Route>,
+    tr_show: bool,
     /// "Search the web" hidden by the setting (this opening's)
     no_web: bool,
     /// said yes to Google this session (the settings file may not have caught up)
@@ -379,7 +410,8 @@ pub fn plain(md: &str) -> String {
     out.join("\n").trim_end().to_string()
 }
 
-/// A language's English name for the prompt (sidebar.translateTarget's codes)
+/// A language's English name for the prompt (sidebar.translateTarget's codes;
+/// Live Translate's are core's translate::language_name)
 pub fn language(code: &str) -> String {
     let n = match code {
         "en" => "English",
@@ -582,6 +614,9 @@ impl Circle {
         };
         ui.on_dismiss(cb(|| Cm::Dismiss));
         ui.on_status_act(cb(|| Cm::StatusAct));
+        ui.on_status_act2(cb(|| Cm::StatusAct2));
+        ui.on_tr_toggle(cb(|| Cm::TrToggle));
+        ui.on_tr_copy(cb(|| Cm::TrCopy));
         ui.on_answer_act(cb(|| Cm::AnswerAct));
         ui.on_copy_answer(cb(|| Cm::CopyAnswer));
         ui.on_continue_sidebar(cb(|| Cm::Continue));
@@ -659,6 +694,7 @@ impl Circle {
         self.cropping = false;
         self.pending = None;
         self.chips = Default::default();
+        self.tr_reset();
         self.asked = Asked::default();
         self.answer.clear();
         self.status_fix = Fix::None;
@@ -738,7 +774,9 @@ impl Circle {
         if let Some(w) = &self.win {
             w.ui.set_status(text.into());
             w.ui.set_status_error(error);
-            w.ui.set_status_action(if error || self.status_fix == Fix::SendToGoogle { self.status_fix.label() } else { "" }.into());
+            let ask = matches!(self.status_fix, Fix::SendToGoogle | Fix::SendToCloud);
+            w.ui.set_status_action(if error || ask { self.status_fix.label() } else { "" }.into());
+            w.ui.set_status_action2(if self.status_fix == Fix::SendToCloud { "Not now" } else { "" }.into());
         }
     }
 
@@ -832,7 +870,7 @@ impl Circle {
         }
         self.model = Model { name: "Translate".into(), ..Model::none() };
         self.sync_answer(0);
-        let target = st.shell.cfg["sidebar"]["translateTarget"].as_str().unwrap_or("en").to_string();
+        let target = lt::target(&st.shell.cfg);
         let (to, gen, path, langs) = (to_part(st), self.gen, crop.path.clone(), self.langs.clone());
         std::thread::spawn(move || {
             let src = Command::new("tesseract").args([&path, "stdout", "-l", &langs]).stdin(Stdio::null()).stderr(Stdio::null()).output();
@@ -863,11 +901,7 @@ impl Circle {
             0 => self.ask(st, Asked { shown: "What is this?".into(), prompt: CIRCLE_QUESTION.into(), translate: false }),
             1 => self.lens(st),
             2 => self.copy_text(st, b),
-            3 => {
-                let lang = language(st.shell.cfg["sidebar"]["translateTarget"].as_str().unwrap_or("en"));
-                let prompt = format!("Translate the text in this picture into {lang}. Reply with the translation only.");
-                self.ask(st, Asked { shown: format!("Translate into {lang}"), prompt, translate: true });
-            }
+            3 => self.translate(st, b),
             _ => {}
         }
     }
@@ -1050,9 +1084,171 @@ impl Circle {
             self.sync_chips();
             self.status_fix = Fix::Retry;
             self.status_lens = true;
+            self.status_tr = false;
             let why = r["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("Lens didn't answer. Check your internet connection, then try again.");
             self.set_status(why, true);
         }
+    }
+
+    /// Translate (Live Translate): Live Text reads the circled area (the
+    /// shell's livetext.read; its answer comes to live_done)
+    fn translate(&mut self, st: &mut State, b: &Bridge) {
+        if self.crop.is_none() || self.chips[3].0 {
+            return;
+        }
+        if !b.ocr.available {
+            // (no Tesseract: a model that reads pictures translates it whole, in the card)
+            let m = selected(&st.shell.cfg);
+            if m.configured() && m.vision {
+                let lang = lt::language_name(&lt::target(&st.shell.cfg));
+                let prompt = format!("Translate the text in this picture into {lang}. Reply with the translation only.");
+                return self.ask(st, Asked { shown: format!("Translate into {lang}"), prompt, translate: true });
+            }
+            self.status_fix = if b.ocr.installing { Fix::None } else { Fix::Install };
+            let why = if b.ocr.installing { "Tesseract is being installed. Try again in a moment." } else { "Translating needs Tesseract to read the text, which isn't installed." };
+            return self.set_status(why, true);
+        }
+        let path = self.crop.as_ref().map(|c| c.path.clone()).unwrap_or_default();
+        self.tr_reset();
+        self.chips[3] = (true, false);
+        self.sync_chips();
+        self.status_fix = Fix::None;
+        self.set_status("", false);
+        let rev = format!("circle-{}", self.gen);
+        self.tr_key = super::livetext::key_of(&path, &rev);
+        crate::shell::ask("livetext.read", json!([path, rev]));
+    }
+
+    /// Live Text's answer for a picture: true when it was Translate's
+    pub fn live_done(&mut self, st: &mut State, key: &str, r: &Value) -> bool {
+        if self.tr_key.is_empty() || key != self.tr_key {
+            return false;
+        }
+        self.tr_key.clear();
+        let fail = |c: &mut Self, why: &str, fix: Fix| {
+            c.chips[3] = (false, false);
+            c.sync_chips();
+            c.status_fix = fix;
+            c.status_tr = fix == Fix::Retry;
+            c.set_status(why, true);
+        };
+        let page = (r["width"].as_f64().unwrap_or(0.0) as f32, r["height"].as_f64().unwrap_or(0.0) as f32);
+        let words: Vec<super::livetext::Word> = r["words"].as_array().map(|a| a.iter().filter_map(super::livetext::Word::from_json).collect()).unwrap_or_default();
+        let blocks = tr::group(&words, page);
+        match r["status"].as_str().unwrap_or("error") {
+            "missing" => {
+                fail(self, "Translating needs Tesseract to read the text, which isn't installed.", Fix::Install);
+                return true;
+            }
+            "ready" if !blocks.is_empty() => {}
+            "ready" | "none" => {
+                fail(self, "No text found in the circled area. Circle a larger area with clearer text.", Fix::None);
+                return true;
+            }
+            _ => {
+                fail(self, "Couldn't read the text. Make sure Tesseract and its language data are installed, then try again.", Fix::Retry);
+                return true;
+            }
+        }
+        let Some(crop) = &self.crop else { return true };
+        let (to, gen, path, cfg) = (to_part(st), self.gen, crop.path.clone(), st.shell.cfg.clone());
+        // (on a thread: Ollama is asked what it has, the picture read for its colours)
+        std::thread::spawn(move || {
+            let class = lt::active_class();
+            let private = lt::private_app(&cfg, &class);
+            let route = lt::resolve(&cfg, &class);
+            let mut blocks = blocks;
+            if let Ok(img) = image::open(&path) {
+                let img = img.to_rgba8();
+                for b in &mut blocks {
+                    b.bg = tr::behind(&img, b);
+                    b.fg = tr::ink_for(b.bg);
+                }
+            } else {
+                for b in &mut blocks {
+                    b.bg = [255, 255, 255];
+                    b.fg = tr::ink_for(b.bg);
+                }
+            }
+            to(Cm::TrRoute(gen, blocks, route, private));
+        });
+        true
+    }
+
+    /// Translate: the paragraphs go to the route (asked first, when it's the cloud)
+    fn tr_routed(&mut self, st: &mut State, blocks: Vec<tr::Block>, route: Route, private: bool) {
+        self.tr_blocks = blocks;
+        self.tr_route = Some(route.clone());
+        self.chips[3] = (false, false);
+        self.sync_chips();
+        if route == Route::None {
+            self.status_fix = Fix::Settings;
+            self.status_tr = false;
+            let why = if private {
+                "This app is marked private, so its text stays on this computer. Install Ollama and a model to translate it here."
+            } else {
+                "Translating needs a model. Set one up in Settings → AI, or install Ollama to translate on this computer."
+            };
+            return self.set_status(why, true);
+        }
+        if lt::needs_ask(&route, lt::no_ask_circle(&st.shell.cfg), false) {
+            self.status_fix = Fix::SendToCloud;
+            return self.set_status(&route.ask(), false);
+        }
+        self.tr_go(st);
+    }
+
+    /// Translate: send the paragraphs
+    fn tr_go(&mut self, st: &mut State) {
+        let Some(route) = self.tr_route.clone() else { return };
+        self.chips[3] = (true, false);
+        self.sync_chips();
+        self.status_fix = Fix::None;
+        self.set_status("", false);
+        if let Some(w) = &self.win {
+            w.ui.set_busy(true);
+        }
+        let texts: Vec<String> = self.tr_blocks.iter().map(|b| b.text.clone()).collect();
+        let (to, gen, cfg) = (to_part(st), self.gen, st.shell.cfg.clone());
+        std::thread::spawn(move || {
+            let target = lt::target(&cfg);
+            to(Cm::TrDone(gen, lt::run(&route, &texts, &target, &cfg)));
+        });
+    }
+
+    /// Translate over: nothing laid over the picture
+    fn tr_reset(&mut self) {
+        self.tr_key.clear();
+        self.tr_blocks.clear();
+        self.tr_out.clear();
+        self.tr_route = None;
+        self.tr_show = false;
+        self.status_tr = false;
+        if let Some(w) = &self.win {
+            w.ui.set_tr_blocks(ModelRc::default());
+            w.ui.set_tr_on(false);
+            w.ui.set_tr_show(false);
+        }
+    }
+
+    /// The translation into the window: laid over the circled area
+    fn sync_tr(&self, cfg: &Value) {
+        let Some(w) = &self.win else { return };
+        let c = |p: [u8; 3]| slint::Color::from_rgb_u8(p[0], p[1], p[2]);
+        let v: Vec<ui::CsTrBlock> = self
+            .tr_blocks
+            .iter()
+            .zip(&self.tr_out)
+            .map(|(b, t)| {
+                let (x, y, bw, bh, size) = tr::layout(b, t, self.sel.w, self.sel.h);
+                ui::CsTrBlock { x, y, w: bw, h: bh, size, text: t.as_str().into(), bg: c(b.bg), fg: c(b.fg) }
+            })
+            .collect();
+        w.ui.set_tr_blocks(ModelRc::new(VecModel::from(v)));
+        w.ui.set_tr_show(self.tr_show);
+        w.ui.set_tr_on(!self.tr_out.is_empty());
+        let credit = self.tr_route.as_ref().map(Route::credit).unwrap_or_default();
+        w.ui.set_tr_note(format!("Translated into {} {credit}", lt::language_name(&lt::target(cfg))).trim().into());
     }
 
     /// Copy text: tesseract reads the circled area, if it's installed
@@ -1064,6 +1260,7 @@ impl Circle {
         if !b.ocr.available {
             self.status_fix = if b.ocr.installing { Fix::None } else { Fix::Install };
             self.status_lens = false;
+            self.status_tr = false;
             let why = if b.ocr.installing { "Tesseract is being installed. Try again in a moment." } else { "Copying text needs Tesseract, which isn't installed." };
             return self.set_status(why, true);
         }
@@ -1111,6 +1308,7 @@ impl Circle {
                 }
                 self.gen += 1;
                 self.stop_ai();
+                self.tr_reset();
                 self.crop = None;
                 self.cropping = false;
                 self.pending = None;
@@ -1129,6 +1327,8 @@ impl Circle {
                 }
                 self.gen += 1;
                 self.stop_ai();
+                self.tr_reset();
+                self.sel = r;
                 self.crop = None;
                 self.chips = Default::default();
                 self.sync_chips();
@@ -1187,6 +1387,7 @@ impl Circle {
                 self.ask(st, Asked { shown: q.clone(), prompt: q, translate: false });
             }
             Cm::StatusAct => match self.status_fix {
+                Fix::Retry if self.status_tr => self.translate(st, b),
                 Fix::Retry if self.status_lens => self.lens(st),
                 Fix::Retry => self.copy_text(st, b),
                 Fix::Install => {
@@ -1202,8 +1403,62 @@ impl Circle {
                     self.set_status("", false);
                     self.lens(st);
                 }
+                Fix::SendToCloud => self.tr_go(st),
                 Fix::None => {}
             },
+            Cm::StatusAct2 => {
+                // (Not now: nothing is sent)
+                if self.status_fix == Fix::SendToCloud {
+                    self.status_fix = Fix::None;
+                    self.set_status("", false);
+                }
+            }
+            Cm::TrRoute(gen, blocks, route, private) => {
+                if gen == self.gen && self.open {
+                    self.tr_routed(st, blocks, route, private);
+                }
+            }
+            Cm::TrDone(gen, r) => {
+                if gen != self.gen {
+                    return;
+                }
+                if let Some(w) = &self.win {
+                    w.ui.set_busy(false);
+                }
+                match r {
+                    Ok(v) => {
+                        self.chips[3] = (false, true);
+                        self.tr_out = v;
+                        self.tr_show = true;
+                        let cfg = st.shell.cfg.clone();
+                        self.sync_tr(&cfg);
+                    }
+                    Err(e) => {
+                        self.chips[3] = (false, false);
+                        self.status_fix = Fix::Retry;
+                        self.status_tr = true;
+                        self.set_status(&e, true);
+                    }
+                }
+                self.sync_chips();
+            }
+            Cm::TrToggle => {
+                if !self.tr_out.is_empty() {
+                    self.tr_show = !self.tr_show;
+                    if let Some(w) = &self.win {
+                        w.ui.set_tr_show(self.tr_show);
+                    }
+                }
+            }
+            Cm::TrCopy => {
+                let texts: Vec<String> = if self.tr_show { self.tr_out.clone() } else { self.tr_blocks.iter().map(|b| b.text.clone()).collect() };
+                let t = tr::copy_text(&texts);
+                if !t.is_empty() {
+                    crate::util::pipe_to(&["wl-copy"], t.clone().into_bytes());
+                    self.status_fix = Fix::None;
+                    self.set_status(&copied(&t), false);
+                }
+            }
             Cm::AnswerAct => match self.answer_fix {
                 Fix::Settings => self.open_settings(st),
                 Fix::Retry => {
@@ -1311,6 +1566,7 @@ impl Circle {
                     Err(e) => {
                         self.status_fix = Fix::Retry;
                         self.status_lens = false;
+                        self.status_tr = false;
                         self.set_status(&e, true);
                     }
                 }
@@ -1335,6 +1591,7 @@ impl Circle {
                 }
                 self.shot = None;
                 self.crop = None;
+                self.tr_reset();
                 self.web_reset();
                 if let Some(w) = &mut self.win {
                     w.surface.hide();
@@ -1546,6 +1803,7 @@ mod tests {
         assert!(!lens_accepted(&json!({})));
         assert!(lens_accepted(&json!({"circle": {"lensAccepted": true}})));
         assert_eq!(Fix::SendToGoogle.label(), "Send to Google");
+        assert_eq!(Fix::SendToCloud.label(), "Send");
     }
 
     #[test]

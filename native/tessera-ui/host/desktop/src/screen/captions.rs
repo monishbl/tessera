@@ -10,11 +10,23 @@
 //! the bar's place. `qs ipc call captions toggle | on | off | demo`.
 //! For Settings it publishes the host state "captions" (hasBinary, hasModel,
 //! ready, error, languages) and answers `captions [install|download|refresh]`.
+//!
+//! Translate captions (captions.translate, Live Translate): each finished
+//! line is translated into translate.target (the system's language when
+//! unset) as it comes, a few at a time (core's translate::Batcher: after
+//! 0.6 s without a new line, 2 s at most, 4 lines at most), by a model on
+//! this computer when there is one (Ollama). Otherwise by the chosen AI model or
+//! translate-shell, but only after asking once ("Translate captions with
+//! …?", a notification with Send / Not now) for this session (until the
+//! shell restarts; translate.noAskCaptions: never asked). Until a line's
+//! translation is back, it shows as said.
 
 use super::util;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use tessera_core::host::{Host, Service};
+use tessera_core::services::ai::translate::{self as lt, Batcher, Route};
 use tessera_core::services::clients::Windows;
 
 struct Status(Value);
@@ -28,6 +40,29 @@ const LANGUAGES: &[(&str, &str)] = &[
 struct Line(String);
 struct Ended(u64);
 struct Retry;
+/// Translate captions: a batch is due (maybe)
+struct Flush;
+/// Translate captions: what came back
+enum Tr {
+    /// the translations of these lines
+    Done(Vec<u64>, Vec<String>),
+    /// none (offline, a model's error, the cloud said no to): they stay as said
+    Failed(String),
+    /// the route leaves the computer: asked first (the batch, and where it'd go)
+    AskFirst(Vec<(u64, String)>, Route),
+    /// the answer: Send (true) or Not now
+    Answer(bool),
+}
+
+/// Asked whether captions may go to the cloud to be translated (this session)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Asked {
+    #[default]
+    Not,
+    Asking,
+    Yes,
+    No,
+}
 
 #[derive(Default)]
 pub struct CaptionsSvc {
@@ -44,6 +79,14 @@ pub struct CaptionsSvc {
     /// start), and when it last started: the retry backs off, then stops
     fails: u32,
     started_at: i64,
+    /// Translate captions: each line's id (beside `lines`), the next one,
+    /// the translations come back, the lines waiting, and the session's answer
+    ids: Vec<u64>,
+    next_id: u64,
+    translated: HashMap<u64, String>,
+    batch: Batcher,
+    asked: Asked,
+    was_translating: bool,
 }
 
 /// The pause before the helper is started again after `fails` quick failures
@@ -72,21 +115,121 @@ impl CaptionsSvc {
         let bin = self.info["binary"].as_str().is_some_and(|s| !s.is_empty()) || self.info["binary"].as_bool() == Some(true);
         bin && self.info["models"]["tiny"].as_bool().unwrap_or(false)
     }
+    /// Line i as shown: its translation once it's back
+    fn line(&self, i: usize) -> String {
+        let said = self.lines.get(i).cloned().unwrap_or_default();
+        self.ids.get(i).and_then(|id| self.translated.get(id)).cloned().unwrap_or(said)
+    }
     fn latest(&self) -> String {
         if !self.partial.is_empty() {
             self.partial.clone()
+        } else if self.lines.is_empty() {
+            String::new()
         } else {
-            self.lines.last().cloned().unwrap_or_default()
+            self.line(self.lines.len() - 1)
         }
     }
     fn previous(&self) -> String {
         if !self.partial.is_empty() {
-            self.lines.last().cloned().unwrap_or_default()
+            if self.lines.is_empty() { String::new() } else { self.line(self.lines.len() - 1) }
         } else if self.lines.len() >= 2 {
-            self.lines[self.lines.len() - 2].clone()
+            self.line(self.lines.len() - 2)
         } else {
             String::new()
         }
+    }
+
+    /// Translate captions: send the waiting lines when they're due (else
+    /// look again when they will be)
+    fn tr_flush(&mut self, h: &mut Host) {
+        let now = tessera_core::util::now_ms();
+        match self.batch.wait(now) {
+            None => return,
+            Some(ms) if ms > 0 => return util::later(h.sender("Captions"), ms as u64, Box::new(Flush)),
+            _ => {}
+        }
+        if self.asked == Asked::Asking {
+            return;
+        }
+        let items = self.batch.take();
+        if items.is_empty() {
+            return;
+        }
+        let cfg = h.cfg().clone();
+        let (yes, no) = (self.asked == Asked::Yes, self.asked == Asked::No);
+        let send = h.sender("Captions");
+        std::thread::spawn(move || {
+            let class = lt::active_class();
+            let route = lt::resolve(&cfg, &class);
+            if route.leaves() && no {
+                return send(Box::new(Tr::Failed(String::new())));
+            }
+            if lt::needs_ask(&route, lt::no_ask_captions(&cfg), yes) {
+                return send(Box::new(Tr::AskFirst(items, route)));
+            }
+            let (ids, texts): (Vec<u64>, Vec<String>) = items.into_iter().unzip();
+            match lt::run(&route, &texts, &lt::target(&cfg), &cfg) {
+                Ok(out) => send(Box::new(Tr::Done(ids, out))),
+                Err(e) => send(Box::new(Tr::Failed(e))),
+            }
+        });
+    }
+
+    /// Translate captions: asked once this session, as a notification
+    fn tr_ask(&mut self, h: &mut Host, route: &Route) {
+        self.asked = Asked::Asking;
+        let name = route.name();
+        let lang = lt::language_name(&lt::target(h.cfg()));
+        let send = h.sender("Captions");
+        std::thread::spawn(move || {
+            let title = format!("Translate captions with {name}?");
+            let body = format!("Each caption is sent to {name} to translate it into {lang}. Asked once until you log out. To translate on this computer instead, install Ollama and a model.");
+            let out = Command::new("timeout")
+                .args(["600", "notify-send", "-a", "Live captions", "-i", "preferences-desktop-locale", "-A", "send=Send", "-A", "no=Not now", "--", &title, &body])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output();
+            let yes = out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "send");
+            send(Box::new(Tr::Answer(yes)));
+        });
+    }
+
+    fn tr_message(&mut self, h: &mut Host, m: Tr) {
+        let now = tessera_core::util::now_ms();
+        match m {
+            Tr::Done(ids, out) => {
+                self.batch.finished(now);
+                for (id, t) in ids.into_iter().zip(out) {
+                    // (only lines still kept)
+                    if self.ids.contains(&id) && !t.trim().is_empty() {
+                        self.translated.insert(id, t.trim().to_string());
+                    }
+                }
+                self.translated.retain(|id, _| self.ids.contains(id));
+                self.send(h);
+            }
+            Tr::Failed(e) => {
+                self.batch.finished(now);
+                if !e.is_empty() {
+                    eprintln!("tessera-ui: live captions: couldn't translate: {e}");
+                }
+            }
+            Tr::AskFirst(items, route) => {
+                self.batch.put_back(items, now);
+                if self.asked == Asked::Not {
+                    self.tr_ask(h, &route);
+                }
+                return;
+            }
+            Tr::Answer(yes) => {
+                self.asked = if yes { Asked::Yes } else { Asked::No };
+                if !yes {
+                    self.batch.clear();
+                    return;
+                }
+            }
+        }
+        self.tr_flush(h);
     }
 
     fn refresh(&self, h: &Host) {
@@ -111,9 +254,22 @@ impl CaptionsSvc {
                 self.refresh(h); // (installed since it was last looked at?)
             }
             self.lines.clear();
+            self.ids.clear();
+            self.translated.clear();
+            self.batch.clear();
             self.partial.clear();
             self.error.clear();
             self.fails = 0;
+        }
+        let translating = lt::captions_need(h.cfg());
+        if translating != self.was_translating {
+            self.was_translating = translating;
+            self.translated.clear();
+            self.batch.clear();
+            // (turned on again: Not now can become Send)
+            if translating && self.asked == Asked::No {
+                self.asked = Asked::Not;
+            }
         }
         let want = enabled && self.ready();
         // (the language changed: started again with it)
@@ -203,7 +359,7 @@ impl CaptionsSvc {
         }
         // In the island (placement "island"): its live activity (Island.activities' captions,
         // LiveInfo's title/detail, the open card's last four lines)
-        let mut lines: Vec<String> = self.lines.clone();
+        let mut lines: Vec<String> = (0..self.lines.len()).map(|i| self.line(i)).collect();
         if !self.partial.is_empty() {
             lines.push(self.partial.clone());
         }
@@ -269,6 +425,8 @@ impl Service for CaptionsSvc {
             // (to see how they look: captions demo "a sentence" "the next")
             "demo" => {
                 self.lines = vec![args.first().cloned().unwrap_or_default()];
+                self.next_id += 1;
+                self.ids = vec![self.next_id];
                 self.partial = args.get(1).cloned().unwrap_or_default();
                 self.quiet = false;
                 self.send(h);
@@ -296,11 +454,18 @@ impl Service for CaptionsSvc {
                     if !f.is_empty() {
                         self.error.clear();
                         self.fails = 0;
+                        self.next_id += 1;
                         self.lines.push(f.into());
+                        self.ids.push(self.next_id);
                         let n = self.lines.len();
                         // (four kept: the island's card shows the last four, the bar two)
                         if n > 4 {
                             self.lines.drain(..n - 4);
+                            self.ids.drain(..n - 4);
+                        }
+                        if lt::captions_need(h.cfg()) {
+                            self.batch.push(self.next_id, f, tessera_core::util::now_ms());
+                            self.tr_flush(h);
                         }
                     }
                     self.quiet = false;
@@ -334,6 +499,13 @@ impl Service for CaptionsSvc {
             }
             Err(m) => m,
         };
+        let msg = match msg.downcast::<Tr>() {
+            Ok(t) => return self.tr_message(h, *t),
+            Err(m) => m,
+        };
+        if msg.downcast::<Flush>().is_ok() {
+            return self.tr_flush(h);
+        }
         if msg.downcast::<Retry>().is_ok() {
             self.follow(h);
         }
