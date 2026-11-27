@@ -13,11 +13,15 @@ export global Symbols {
 
 export component SymIcon {
     in property <string> text;
+    // the Material Symbol, where the surface's Rust already picked it (its
+    // own glyph structs: Control Center's, the sidebar's, Settings'): drawn
+    // in Material instead of asking Symbols.of
+    in property <string> symbol;
     in property <color> color;
     in property <length> font-size: 15px;
     in property <bool> fill: false;
     in property <bool> bold: false;
-    property <string> sym: Theme.material && root.text != "" ? Symbols.of(root.text) : "";
+    property <string> sym: !Theme.material ? "" : root.symbol != "" ? root.symbol : root.text != "" ? Symbols.of(root.text) : "";
     preferred-width: t.preferred-width;
     preferred-height: t.preferred-height;
     t := Text {

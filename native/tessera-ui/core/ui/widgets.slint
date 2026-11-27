@@ -7,43 +7,87 @@ import { Theme, Ease } from "theme.slint";
 import { SymIcon } from "symbols.slint";
 
 // The kit: one shared set of controls (a surface uses these, not a copy of
-// its own): IconButton, PillButton and TextButton, Switch, Segmented,
-// TextField and SearchField, MenuRow, Spinner and Busy, ScrollIndicator,
-// Keycap and KeyHint, StateShape (the focus ring: focus.slint). Their icons are SymIcon's: a
+// its own): IconButton, PillButton and TextButton, SplitButton, Chip,
+// Switch, Segmented, TextField and SearchField, Dropdown, MenuPanel and
+// MenuRow, Spinner and Busy, ScrollIndicator, Keycap and KeyHint,
+// StateShape (the focus ring: focus.slint). Their icons are SymIcon's: a
 // Phosphor glyph, or in Material the Material Symbol for it (on a surface
 // whose main.slint exports Symbols and fills Symbols.of; without it the
 // Phosphor glyph stays).
 
-// A ghost icon button (IconButton.qml): transparent, a fill on hover, darker
-// pressed. Material: round, a state layer in the icon's colour, squaring off
-// while pressed. A press squishes it (Glass 0.95) or swells it (Material
-// 1.06, press bounce; ElasticControl.qml); with Reduce motion it jumps.
+// An icon button (IconButton.qml): kind 0 ghost (transparent, a fill on
+// hover, darker pressed; Material round, a state layer in the icon's colour,
+// squaring off while pressed), 1 tonal (Glass the fill, round; Material the
+// secondary container: the sidebar's header buttons, Quick Settings' round
+// buttons), 2 filled (Glass the accent; Material the primary container:
+// Power). `checkable` makes it a toggle and `checked` lights it: kind 1 a
+// white disc with the glyph in `checked-ink` in Glass (the focus timer's
+// round toggles), the accent for the others; Material primary. `round`:
+// round in Glass too. `inked`: on a surface of its own colour (the island,
+// a picture): the hover and press layers are the icon's colour in both
+// looks. `ring`: the keyboard's ring on a surface that moves its own focus
+// (its keys aren't the button's: Control Center, Search). A press squishes
+// it (Glass 0.95) or swells it (Material 1.06, press bounce;
+// ElasticControl.qml); with Reduce motion it jumps. `holdable`: a press
+// held 500 ms still is `long-pressed` (and not a click); a right click is
+// `right-clicked`.
 export component IconButton inherits Rectangle {
     in property <string> icon;
+    // (the Material Symbol, where the surface already picked it: SymIcon's)
+    in property <string> symbol;
     in property <bool> fill;
     in property <bool> bold;
     in property <color> icon-color: Theme.secondary;
     in property <length> icon-size: 16px;
+    in property <angle> turn; // (the icon turned: a refresh spinning)
     in property <string> label;
     // (off: greyed, no hover or press look, not pressable)
     in property <bool> enabled: true;
+    in property <int> kind;
+    in property <bool> round;
+    in property <bool> inked;
+    in property <bool> checkable;
+    in property <bool> checked;
+    in property <color> checked-ink: Theme.accent;
+    in property <bool> ring;
+    in property <bool> holdable;
     out property <bool> hovered: touch.has-hover;
+    out property <bool> pressed: touch.pressed;
     callback clicked();
+    callback right-clicked();
+    callback long-pressed();
+    property <bool> m3: Theme.material;
+    property <bool> lit: checkable && checked;
+    property <float> m3-layer: touch.pressed ? 0.1 : touch.has-hover ? 0.08 : 0;
+    property <color> ink: lit ? (m3 ? Theme.m3-on-primary : kind == 1 ? checked-ink : Theme.on-accent)
+        : kind == 1 ? (m3 ? Theme.m3-on-secondary-container : Theme.label)
+        : kind == 2 ? (m3 ? Theme.m3-on-primary-container : Theme.on-accent)
+        : icon-color;
     width: 28px;
     height: 28px;
     opacity: enabled ? 1 : Theme.disabled-alpha;
-    border-radius: Theme.material ? (touch.pressed ? min(8px, self.height / 2) : self.height / 2) : Theme.radius-control - 2px;
-    background: Theme.material ? (touch.pressed ? Theme.m3-on-surface-variant.with-alpha(0.1) : touch.has-hover ? Theme.m3-on-surface-variant.with-alpha(0.08) : transparent)
+    border-radius: m3 ? (touch.pressed ? min(kind == 0 ? 8px : 12px, self.height / 2) : lit && kind != 1 ? min(8px, self.height / 2) : self.height / 2)
+        : round || kind == 1 ? self.height / 2 : Theme.radius-control - 2px;
+    background: m3 ? (lit ? Theme.m3-primary.mix(ink, 1 - m3-layer)
+            : kind == 1 ? Theme.m3-secondary-container.mix(ink, 1 - m3-layer)
+            : kind == 2 ? Theme.m3-primary-container.mix(ink, 1 - m3-layer)
+            : (inked ? icon-color : Theme.m3-on-surface-variant).with-alpha(m3-layer))
+        : lit ? (kind == 1 ? (touch.pressed ? #e6e6e6 : #ffffff) : touch.pressed ? Theme.accent.darker(0.2) : touch.has-hover ? Theme.accent.darker(0.1) : Theme.accent)
+        : inked ? icon-color.with-alpha(touch.pressed ? 0.2 : touch.has-hover ? 0.12 : 0)
+        : kind == 1 ? (touch.pressed ? Theme.fill-pressed : touch.has-hover ? Theme.fill-hover : Theme.fill)
+        : kind == 2 ? (touch.pressed ? Theme.accent.darker(0.2) : touch.has-hover ? Theme.accent.darker(0.1) : Theme.accent)
         : touch.pressed ? Theme.fill-pressed : touch.has-hover ? Theme.fill : transparent;
     animate background { duration: Theme.hover; }
     animate border-radius { duration: Theme.move-fast; easing: Ease.out-cubic; }
     // (Glass: spring 6 / damping 0.37, 325 ms spring(0.4); Material:
     // springPress 7.5 / 0.3, 290 ms spring(0.57))
-    transform-scale: touch.pressed ? (Theme.material ? (Theme.press-bounce ? 1.06 : 1) : 0.95) : 1;
-    animate transform-scale { duration: Theme.motion(Theme.material ? 290ms : 325ms); easing: Theme.material ? spring(0.57) : spring(0.4); }
+    transform-scale: touch.pressed ? (m3 ? (Theme.press-bounce ? 1.06 : 1) : 0.95) : 1;
+    animate transform-scale { duration: Theme.motion(m3 ? 290ms : 325ms); easing: m3 ? spring(0.57) : spring(0.4); }
     accessible-role: button;
     accessible-label: label;
     accessible-enabled: enabled;
+    accessible-checkable: checkable;
+    accessible-checked: lit;
     accessible-action-default => { if enabled { clicked(); } }
     // (Tab reaches it, Enter or Space presses it; off: a list whose own keys
     // reach the button, so Tab doesn't stop on every row's)
@@ -67,30 +111,67 @@ export component IconButton inherits Rectangle {
     }
     SymIcon {
         text: icon;
+        symbol: root.symbol;
         fill: root.fill;
         bold: root.bold;
-        color: icon-color;
+        color: root.ink;
         font-size: icon-size;
+        transform-rotation: root.turn;
+    }
+    property <bool> held;
+    hold := Timer {
+        interval: 500ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.held = true;
+            root.long-pressed();
+        }
     }
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => {
             keys.keyed = false;
-            root.clicked();
+            if !root.held {
+                root.clicked();
+            }
+            root.held = false;
+        }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                root.right-clicked();
+            }
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                root.held = false;
+                hold.running = root.holdable;
+            }
+            if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                hold.running = false;
+            }
+        }
+        moved => {
+            if abs(self.mouse-x - self.pressed-x) > 8px || abs(self.mouse-y - self.pressed-y) > 8px {
+                hold.running = false;
+            }
         }
     }
-    FocusRing { shown: keys.has-focus && keys.keyed; radius: root.border-radius; }
+    FocusRing { shown: (keys.has-focus && keys.keyed) || root.ring; radius: root.border-radius; }
 }
 
 // A search field: magnifier, the text, a placeholder, and (clearable) a
 // clear button. Keys reach `key` first (return true: handled), so a panel
-// can drive its list from the field, as the QML panels do.
-// Material: a pill in surface container high; Glass: a fill, outlined in the
-// accent while focused.
+// can drive its list from the field, as the QML panels do; Enter that `key`
+// leaves is `accepted`.
+// Material: a pill in surface container high (`bar`: the 56 px search bar,
+// the App Store's, larger type), lighter under the pointer; Glass: a fill,
+// the hover fill under the pointer, outlined in the accent while focused.
 export component SearchField inherits Rectangle {
     in property <string> placeholder;
     in property <bool> clearable: true;
+    in property <bool> bar;
+    // (off: the other look's field, never focused)
+    in property <bool> enabled: true;
     in-out property <string> text <=> input.text;
     out property <bool> focused: input.has-focus;
     // the caret and the selection's other end, as byte offsets into `text`
@@ -98,6 +179,7 @@ export component SearchField inherits Rectangle {
     out property <int> anchor: input.anchor-position-byte-offset;
     callback edited(string);
     callback key(KeyEvent) -> bool;
+    callback accepted(string);
 
     public function focus-field() {
         input.focus();
@@ -106,36 +188,50 @@ export component SearchField inherits Rectangle {
         input.text = t;
     }
 
-    height: 36px;
-    border-radius: Theme.material ? self.height / 2 : Theme.radius-control;
-    background: Theme.material ? Theme.m3-surface-container-high : Theme.fill;
-    // (focused: outlined in both looks, Material 2 px primary, Glass 1 px accent)
-    border-width: Theme.material ? (input.has-focus ? 2px : 0) : 1px;
-    border-color: input.has-focus ? (Theme.material ? Theme.m3-primary : Theme.accent) : transparent;
+    property <bool> m3: Theme.material;
+    property <bool> big: m3 && bar;
+    property <bool> over: hover.has-hover && !input.has-focus && enabled;
+    height: big ? 56px : 36px;
+    border-radius: m3 ? self.height / 2 : Theme.radius-control;
+    background: m3 ? (big && input.has-focus ? Theme.m3-surface-container-highest : Theme.m3-surface-container-high.mix(Theme.m3-on-surface, over ? 0.92 : 1))
+        : over ? Theme.fill-hover : Theme.fill;
+    animate background { duration: Theme.hover; }
+    // (focused: outlined in both looks, Material 2 px primary, Glass 1 px accent;
+    // Material's bar is lighter instead)
+    border-width: m3 ? (input.has-focus && !big ? 2px : 0) : 1px;
+    border-color: input.has-focus ? (m3 ? Theme.m3-primary : Theme.accent) : transparent;
 
+    // (a click anywhere on it, the padding too, puts the caret in)
+    hover := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
     SymIcon {
-        x: Theme.material ? 12px : 10px;
-        width: Theme.material ? 20px : 16px;
+        x: big ? 16px : m3 ? 12px : 10px;
+        width: big ? 22px : m3 ? 20px : 16px;
         text: "\u{e30c}";
-        font-size: 16px;
-        color: Theme.tertiary;
+        font-size: big ? 18px : 16px;
+        color: big ? Theme.m3-on-surface-variant : Theme.tertiary;
     }
     Rectangle {
-        x: Theme.material ? 40px : 34px;
-        width: parent.width - self.x - (clear-keys.visible ? 36px : Theme.material ? 16px : 10px);
+        x: big ? 50px : m3 ? 40px : 34px;
+        width: parent.width - self.x - (clear-keys.visible ? (big ? 52px : 36px) : big ? 20px : m3 ? 16px : 10px);
         clip: true;
         input := TextInput {
             width: 100%;
             height: 100%;
-            color: Theme.label;
-            selection-background-color: Theme.material ? Theme.m3-primary.with-alpha(0.3) : Theme.accent.with-alpha(0.4);
-            font-size: Theme.body + 1px;
+            enabled: root.enabled;
+            color: m3 ? Theme.m3-on-surface : Theme.label;
+            selection-background-color: m3 ? Theme.m3-primary.with-alpha(0.3) : Theme.accent.with-alpha(0.4);
+            font-size: big ? 16px : Theme.body + 1px;
             vertical-alignment: center;
             single-line: true;
             input-type: search;
             accessible-label: root.placeholder;
             accessible-placeholder-text: root.placeholder;
             edited => { root.edited(self.text); }
+            accepted => { root.accepted(self.text); }
             key-pressed(e) => {
                 if root.key(e) { return accept; }
                 reject
@@ -147,8 +243,8 @@ export component SearchField inherits Rectangle {
             width: parent.width - 2px;
             height: 100%;
             text: root.placeholder;
-            color: Theme.tertiary;
-            font-size: Theme.body + 1px;
+            color: big ? Theme.m3-on-surface-variant : Theme.tertiary;
+            font-size: big ? 16px : Theme.body + 1px;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
@@ -158,9 +254,9 @@ export component SearchField inherits Rectangle {
     // panel's `key`: Escape, the arrows)
     clear-keys := FocusScope {
         visible: clearable && input.text != "";
-        width: 28px;
-        height: 28px;
-        x: parent.width - self.width - 4px;
+        width: big ? 40px : 28px;
+        height: self.width;
+        x: parent.width - self.width - (big ? 8px : 4px);
         y: (parent.height - self.height) / 2;
         focus-on-click: false;
         focus-on-tab-navigation: false;
@@ -171,8 +267,11 @@ export component SearchField inherits Rectangle {
         clear := IconButton {
             x: 0;
             y: 0;
+            width: parent.width;
+            height: parent.height;
             icon: "\u{e4f8}";
             fill: true;
+            icon-size: big ? 20px : 16px;
             icon-color: Theme.tertiary;
             label: "Clear search";
             clicked => {
@@ -456,79 +555,143 @@ export component Spinner inherits Rectangle {
 // state: hover, pressed, keyboard focus, off. kind: 0 tonal (Glass the fill;
 // Material secondary container), 1 filled (the accent; Material primary),
 // 2 danger (red text, a red tint under the pointer), 3 text (no fill at
-// rest; Material primary text). An optional icon before the text. Glass
-// presses in to 97%; Material's corners tighten while pressed and it swells
-// (press bounce).
+// rest; Material primary text), 4 danger filled (Glass the red; Material
+// error: Stop sharing, Stop recording), 5 outlined (a hairline, no fill;
+// Material's outline), 6 danger tonal (Glass red text on the fill; Material
+// the error container: Remove). An optional icon before the text (after it
+// with `icon-after`); `busy`: a spinner in the icon's place, not pressable.
+// `compact`: Glass 28 high in small type (SettingsButton's, a card's
+// actions); `capsule`: Glass's ends round too. `inked`: on a surface of its
+// own colour (the island): Glass draws the label in `ink-color` and the
+// tonal fill and the outline from it. `ring`: the keyboard's ring on a
+// surface that moves its own focus. Glass presses in to 97%; Material's
+// corners tighten while pressed and it swells (press bounce).
 export component PillButton inherits Rectangle {
     in property <string> text;
     in property <string> icon;
+    // (the Material Symbol, where the surface already picked it: SymIcon's)
+    in property <string> symbol;
+    in property <bool> icon-after;
     in property <int> kind;
     in property <bool> enabled: true;
+    in property <bool> busy;
+    in property <bool> compact;
+    in property <bool> capsule;
+    in property <bool> inked;
+    in property <color> ink-color: #ffffff;
+    in property <bool> ring;
+    // (a button that opens a list: a screen reader hears it open and close)
+    in property <bool> expandable;
+    in property <bool> expanded;
     in property <string> label; // what a screen reader says ("": the text)
     // the widest it grows (a long or translated label is elided)
     in property <length> limit: 320px;
     out property <bool> hovered: touch.has-hover;
     callback clicked();
     property <bool> m3: Theme.material;
+    property <bool> live: enabled && !busy;
     property <bool> down: touch.pressed;
     property <bool> over: touch.has-hover;
+    property <bool> has-glyph: icon != "" || symbol != "" || busy;
+    property <float> m3-layer: down ? 0.1 : over ? 0.08 : 0;
     property <color> ink: kind == 1 ? (m3 ? Theme.m3-on-primary : Theme.on-accent)
         : kind == 2 ? (m3 ? Theme.m3-error : Theme.danger)
         : kind == 3 ? (m3 ? Theme.m3-primary : Theme.accent-ink)
-        : m3 ? Theme.m3-on-secondary-container : Theme.label;
-    property <length> pad: m3 ? (kind >= 2 ? 24px : 48px) : 24px;
+        : kind == 4 ? (m3 ? Theme.m3-on-error : #ffffff)
+        : kind == 5 ? (m3 ? Theme.m3-primary : inked ? ink-color : Theme.label)
+        : kind == 6 ? (m3 ? Theme.m3-on-error-container : Theme.danger)
+        : m3 ? Theme.m3-on-secondary-container : inked ? ink-color : Theme.label;
+    property <length> pad: m3 ? (kind == 2 || kind == 3 ? 24px : 48px) : 24px;
     width: min(limit, row.preferred-width + pad);
-    height: m3 ? 40px : 32px;
+    height: m3 ? 40px : compact ? 28px : 32px;
     opacity: enabled ? 1 : Theme.disabled-alpha;
-    border-radius: m3 ? (down ? 12px : self.height / 2) : Theme.radius-control;
+    border-radius: m3 ? (down ? 12px : self.height / 2) : capsule ? self.height / 2 : Theme.radius-control;
     animate border-radius { duration: Theme.move-spatial; easing: spring(0.4); }
     transform-scale: down ? (m3 ? (Theme.press-bounce ? 1 + min(0.06, 10px / max(1px, self.width)) : 1) : 0.97) : 1;
     animate transform-scale { duration: Theme.motion(m3 ? 290ms : 100ms); easing: m3 ? spring(0.57) : ease-out; }
-    background: kind == 1 ? (m3 ? Theme.m3-primary.mix(ink, down ? 0.9 : over ? 0.92 : 1) : down ? Theme.accent.darker(0.2) : over ? Theme.accent.darker(0.1) : Theme.accent)
-        : kind == 0 ? (m3 ? Theme.m3-secondary-container.mix(ink, down ? 0.9 : over ? 0.92 : 1) : down ? Theme.fill-pressed : over ? Theme.fill-hover : Theme.fill)
-        : kind == 2 && !m3 ? Theme.danger.with-alpha(down ? 0.22 : over ? 0.15 : 0)
-        : m3 ? ink.with-alpha(down ? 0.1 : over ? 0.08 : 0)
+    background: m3 ? (kind == 1 ? Theme.m3-primary.mix(ink, 1 - m3-layer)
+            : kind == 0 ? Theme.m3-secondary-container.mix(ink, 1 - m3-layer)
+            : kind == 4 ? Theme.m3-error.mix(ink, 1 - m3-layer)
+            : kind == 6 ? Theme.m3-error-container.mix(ink, 1 - m3-layer)
+            : ink.with-alpha(m3-layer))
+        : kind == 1 ? (down ? Theme.accent.darker(0.2) : over ? Theme.accent.darker(0.1) : Theme.accent)
+        : kind == 4 ? (down ? Theme.danger.darker(0.2) : over ? Theme.danger.darker(0.1) : Theme.danger)
+        : kind == 0 && inked ? ink-color.with-alpha(down ? 0.3 : over ? 0.24 : 0.16)
+        : kind == 5 && inked ? ink-color.with-alpha(down ? 0.16 : over ? 0.1 : 0)
+        : kind == 0 || kind == 6 ? (down ? Theme.fill-pressed : over ? Theme.fill-hover : Theme.fill)
+        : kind == 2 ? Theme.danger.with-alpha(down ? 0.22 : over ? 0.15 : 0)
         : down ? Theme.fill-pressed : over ? Theme.fill : transparent;
     animate background { duration: Theme.hover; }
+    border-width: kind == 5 ? 1px : 0;
+    border-color: m3 ? Theme.m3-outline : inked ? ink-color.with-alpha(0.2) : Theme.separator;
     accessible-role: button;
     accessible-label: label != "" ? label : text;
-    accessible-enabled: enabled;
-    accessible-action-default => { if enabled { clicked(); } }
+    accessible-enabled: live;
+    accessible-expandable: expandable;
+    accessible-expanded: expanded;
+    accessible-action-default => { if live { clicked(); } }
     forward-focus: keys;
     keys := FocusScope {
         focus-on-click: false;
         enabled: root.enabled;
+        property <bool> keyed;
+        focus-gained(r) => { self.keyed = r == FocusReason.tab-navigation; }
         key-pressed(e) => {
             if !e.repeat && (e.text == " " || e.text == Key.Return) {
-                root.clicked();
+                self.keyed = true;
+                if root.live { root.clicked(); }
                 return accept;
             }
             reject
         }
     }
-    FocusRing { shown: keys.has-focus; radius: root.border-radius; }
+    FocusRing { shown: (keys.has-focus && keys.keyed) || root.ring; radius: root.border-radius; }
     row := HorizontalLayout {
         alignment: center;
-        spacing: 6px;
-        if root.icon != "": SymIcon {
-            text: root.icon;
-            font-size: 16px;
-            color: root.ink;
+        spacing: m3 ? 8px : 6px;
+        if root.has-glyph && !root.icon-after: Rectangle {
+            width: m3 ? 18px : 16px;
+            if !root.busy: SymIcon {
+                text: root.icon;
+                symbol: root.symbol;
+                font-size: m3 ? 18px : compact ? 14px : 16px;
+                color: root.ink;
+            }
+            if root.busy: Spinner {
+                size: m3 ? 18px : 14px;
+                ink: root.ink;
+            }
         }
         Text {
             text: root.text;
             color: root.ink;
-            font-size: m3 ? 14px : Theme.body;
-            font-weight: kind == 1 && !m3 ? 600 : 500;
+            font-size: m3 ? 14px : compact ? Theme.small : Theme.body;
+            font-weight: (kind == 1 || kind == 4) && !m3 ? 600 : 500;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
         }
+        if root.has-glyph && root.icon-after: Rectangle {
+            width: m3 ? 18px : 16px;
+            if !root.busy: SymIcon {
+                text: root.icon;
+                symbol: root.symbol;
+                font-size: m3 ? 18px : compact ? 14px : 16px;
+                color: root.ink;
+            }
+            if root.busy: Spinner {
+                size: m3 ? 18px : 14px;
+                ink: root.ink;
+            }
+        }
     }
     touch := TouchArea {
-        enabled: root.enabled;
+        enabled: root.live;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            keys.keyed = false;
+            root.clicked();
+        }
     }
 }
 
@@ -623,13 +786,33 @@ export component Switch inherits Rectangle {
 // group (2 px apart, round ends, 8 px inside; the chosen one fills and turns
 // round). Each segment fits its label plus 24 px; the room to spare is
 // shared equally (too little shrinks them alike). The arrows step it, Home
-// and End take the first and the last.
+// and End take the first and the last, past any that are `off` (greyed, not
+// choosable: Settings' options that don't apply).
 export component Segmented inherits Rectangle {
     in property <[string]> options;
+    in property <[bool]> off;
     in property <int> current;
     in property <string> label;
     in property <bool> enabled: true;
     callback selected(int);
+    function usable(i: int) -> bool {
+        i >= 0 && i < options.length && !off[i]
+    }
+    // (the next usable option from `at` in direction d; -1 when there's none:
+    // a segmented control has a handful)
+    function next-usable(at: int, d: int) -> int {
+        if usable(at + d) { return at + d; }
+        if usable(at + 2 * d) { return at + 2 * d; }
+        if usable(at + 3 * d) { return at + 3 * d; }
+        if usable(at + 4 * d) { return at + 4 * d; }
+        if usable(at + 5 * d) { return at + 5 * d; }
+        if usable(at + 6 * d) { return at + 6 * d; }
+        if usable(at + 7 * d) { return at + 7 * d; }
+        -1
+    }
+    function go(i: int) {
+        if i >= 0 { selected(i); }
+    }
     property <bool> m3: Theme.material;
     property <length> gap: m3 ? 2px : 0;
     // (Glass: where the chosen segment is, for the sliding pill)
@@ -649,16 +832,10 @@ export component Segmented inherits Rectangle {
         focus-on-click: false;
         enabled: root.enabled;
         key-pressed(e) => {
-            if e.text == Key.LeftArrow || e.text == Key.UpArrow {
-                if current > 0 { selected(current - 1); }
-                return accept;
-            }
-            if e.text == Key.RightArrow || e.text == Key.DownArrow {
-                if current < options.length - 1 { selected(current + 1); }
-                return accept;
-            }
-            if e.text == Key.Home { selected(0); return accept; }
-            if e.text == Key.End { selected(options.length - 1); return accept; }
+            if e.text == Key.LeftArrow || e.text == Key.UpArrow { go(next-usable(current, -1)); return accept; }
+            if e.text == Key.RightArrow || e.text == Key.DownArrow { go(next-usable(current, 1)); return accept; }
+            if e.text == Key.Home { go(next-usable(-1, 1)); return accept; }
+            if e.text == Key.End { go(next-usable(options.length, -1)); return accept; }
             reject
         }
     }
@@ -682,6 +859,7 @@ export component Segmented inherits Rectangle {
         spacing: gap;
         for o[i] in options: Rectangle {
             property <bool> chosen: i == current;
+            property <bool> live: root.enabled && !root.off[i];
             property <length> full: self.height / 2;
             property <length> inner: chosen ? full : touch.pressed ? 4px : 8px;
             min-width: 0;
@@ -717,10 +895,12 @@ export component Segmented inherits Rectangle {
             accessible-role: tab;
             accessible-label: o;
             accessible-checked: chosen;
-            accessible-action-default => { if root.enabled { selected(i); } }
+            accessible-enabled: live;
+            accessible-action-default => { if live { selected(i); } }
             Text {
                 text: o;
                 color: m3 ? (chosen ? Theme.m3-on-primary : Theme.m3-on-surface-variant) : chosen ? Theme.label : Theme.secondary;
+                opacity: root.off[i] ? Theme.disabled-alpha : 1;
                 font-size: m3 ? Theme.body : Theme.small;
                 font-weight: m3 ? 500 : 600;
                 horizontal-alignment: center;
@@ -729,7 +909,7 @@ export component Segmented inherits Rectangle {
                 accessible-role: none;
             }
             touch := TouchArea {
-                enabled: root.enabled;
+                enabled: live;
                 mouse-cursor: pointer;
                 clicked => { root.selected(i); }
             }
@@ -884,4 +1064,363 @@ export component MenuRow inherits Rectangle {
         }
         clicked => { root.activate(); }
     }
+}
+
+// A chip (Chip.qml): a filter chip (`on` or off: Material outlined when
+// off, the secondary container and a tick when on; Glass a pill, when on
+// the accent (`solid`) or its tint and an outline) or, with an `icon`, an
+// assist chip (Material its icon in primary; `busy` a spinner in its place,
+// `on` the tonal fill while it works or is done). `radio`: one of a set
+// (a screen reader hears a radio button, else a check box). Space or Enter
+// presses it.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    // (the Material Symbol, where the surface already picked it: SymIcon's)
+    in property <string> symbol;
+    in property <bool> on;
+    in property <bool> solid;
+    in property <bool> busy;
+    in property <bool> radio;
+    in property <bool> enabled: true;
+    in property <string> label; // what a screen reader says ("": the text)
+    in property <bool> ring;
+    callback clicked();
+    property <bool> m3: Theme.material;
+    property <bool> has-glyph: icon != "" || symbol != "" || busy;
+    property <bool> ticked: m3 && on && !has-glyph;
+    property <float> m3-layer: t.pressed ? 0.1 : t.has-hover ? 0.08 : 0;
+    property <color> ink: m3 ? (on ? Theme.m3-on-secondary-container : Theme.m3-on-surface-variant)
+        : on ? (solid ? Theme.on-accent : Theme.accent-ink) : Theme.label;
+    width: row.preferred-width;
+    height: m3 ? 32px : 28px;
+    horizontal-stretch: 0;
+    opacity: enabled ? 1 : Theme.disabled-alpha;
+    border-radius: m3 ? 8px : self.height / 2;
+    background: m3 ? (on ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, 1 - m3-layer) : Theme.m3-on-surface-variant.with-alpha(m3-layer))
+        : on && solid ? (t.pressed ? Theme.accent.darker(0.2) : t.has-hover ? Theme.accent.darker(0.1) : Theme.accent)
+        : on ? Theme.accent-tint
+        : t.pressed ? Theme.fill-pressed : t.has-hover ? Theme.fill-hover : Theme.fill;
+    animate background { duration: Theme.hover; }
+    border-width: m3 ? (on ? 0 : 1px) : on && !solid ? 1px : 0;
+    border-color: m3 ? Theme.m3-outline-variant : Theme.accent;
+    transform-scale: t.pressed && !m3 ? 0.97 : 1;
+    animate transform-scale { duration: Theme.motion(100ms); easing: ease-out; }
+    accessible-role: radio ? AccessibleRole.radio-button : AccessibleRole.checkbox;
+    accessible-label: label != "" ? label : text;
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+    forward-focus: keys;
+    keys := FocusScope {
+        focus-on-click: false;
+        enabled: root.enabled;
+        property <bool> keyed;
+        focus-gained(r) => { self.keyed = r == FocusReason.tab-navigation; }
+        key-pressed(e) => {
+            if !e.repeat && (e.text == " " || e.text == Key.Return) {
+                self.keyed = true;
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    FocusRing { shown: (keys.has-focus && keys.keyed) || root.ring; radius: root.border-radius; }
+    row := HorizontalLayout {
+        padding-left: root.ticked || root.has-glyph ? (m3 ? 8px : 10px) : m3 ? 16px : 12px;
+        padding-right: m3 ? 16px : 12px;
+        spacing: m3 ? 8px : 6px;
+        if root.ticked: SymIcon {
+            width: 18px;
+            text: "\u{e182}"; // check
+            font-size: 15px;
+            color: root.ink;
+        }
+        if root.has-glyph: Rectangle {
+            width: 18px;
+            if !root.busy: SymIcon {
+                text: root.icon;
+                symbol: root.symbol;
+                font-size: 15px;
+                color: m3 && !root.on ? Theme.m3-primary : root.on ? root.ink : Theme.secondary;
+            }
+            if root.busy: Spinner {
+                size: 14px;
+                ink: root.ink;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.ink;
+            font-size: m3 ? 14px : Theme.small;
+            font-weight: 500;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    t := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            keys.keyed = false;
+            root.clicked();
+        }
+    }
+}
+
+// A dropdown's button (Dropdown.qml, Choice.qml): what's chosen and a caret;
+// the list is the host's (a menu, drawn over the card). Glass a fill (the
+// hover fill under the pointer or while open), a caret up and down; Material
+// the filled field (FilledField.qml), outlined in primary while open, its
+// caret turning over. `placeholder`: the text is a prompt (grey). A click
+// or Space/Enter is `clicked` (open it); with `steps`, Up/Down choose the
+// one before or after (`step`) and Alt+Down opens; without, Down opens too.
+// While `open` its keys are the list's.
+export component Dropdown inherits Rectangle {
+    in property <string> text;
+    in property <bool> open;
+    in property <bool> placeholder;
+    in property <bool> steps: true;
+    in property <bool> enabled: true;
+    in property <string> label;
+    in property <bool> ring;
+    callback clicked();
+    callback step(int);
+    property <bool> m3: Theme.material;
+    min-width: max(m3 ? 140px : 96px, said.preferred-width + (m3 ? 52px : 40px));
+    preferred-width: self.min-width;
+    height: m3 ? 40px : 28px;
+    opacity: enabled ? 1 : Theme.disabled-alpha;
+    border-radius: m3 ? min(self.height / 2, 28px) : Theme.radius-control - 2px;
+    background: m3 ? Theme.m3-surface-container-highest.with-alpha(Theme.control-alpha).mix(Theme.m3-on-surface, t.has-hover && !open ? 0.92 : 1)
+        : t.pressed ? Theme.fill-pressed : t.has-hover || open ? Theme.fill-hover : Theme.fill;
+    animate background { duration: Theme.hover; }
+    border-width: m3 && open ? 2px : 0;
+    border-color: Theme.m3-primary;
+    accessible-role: combobox;
+    accessible-label: label;
+    accessible-value: text;
+    accessible-enabled: enabled;
+    accessible-expandable: true;
+    accessible-expanded: open;
+    accessible-action-default => { if enabled { clicked(); } }
+    forward-focus: keys;
+    keys := FocusScope {
+        // (a click goes to what's under it: keys only)
+        focus-on-click: false;
+        enabled: root.enabled;
+        property <bool> keyed;
+        focus-gained(r) => { self.keyed = r == FocusReason.tab-navigation; }
+        key-pressed(e) => {
+            // (its list is open: the keys are the list's, the window passes them on)
+            if root.open { return reject; }
+            if e.repeat && (e.text == " " || e.text == Key.Return) { return reject; }
+            if e.text == " " || e.text == Key.Return || (e.text == Key.DownArrow && (e.modifiers.alt || !root.steps)) {
+                self.keyed = true;
+                root.clicked();
+                return accept;
+            }
+            if root.steps && (e.text == Key.UpArrow || e.text == Key.DownArrow) {
+                self.keyed = true;
+                root.step(e.text == Key.UpArrow ? -1 : 1);
+                return accept;
+            }
+            reject
+        }
+    }
+    said := Text {
+        x: m3 ? 16px : 10px;
+        width: parent.width - self.x - (m3 ? 34px : 25px);
+        text: root.text;
+        color: root.placeholder ? Theme.secondary : Theme.label;
+        font-size: Theme.body;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    SymIcon {
+        x: parent.width - self.width - (m3 ? 12px : 8px);
+        width: self.preferred-width;
+        text: m3 ? "\u{e136}" : "\u{e140}"; // caret-down, caret-up-down
+        bold: true;
+        font-size: m3 ? 12px : 11px;
+        color: Theme.secondary;
+        transform-rotation: m3 && root.open ? 180deg : 0deg;
+        animate transform-rotation { duration: Theme.motion(200ms); easing: Ease.out-cubic; }
+    }
+    t := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            keys.focus();
+            keys.keyed = false;
+            root.clicked();
+        }
+    }
+    FocusRing { shown: (keys.has-focus && keys.keyed) || root.ring; radius: root.border-radius; }
+}
+
+// Material 3 Expressive's split button (SplitButton.qml): the main action
+// and, 2 px apart, a narrow button that opens the rest (`toggle`, with where
+// the menu goes: the window's coordinates of the button's bottom right).
+// Down opens it (`open-menu`), Escape closes it. Glass: the accent, its
+// inner corners squared. `busy`: a spinner in the icon's place, the main
+// part not pressable.
+export component SplitButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> symbol;
+    in property <bool> busy;
+    in property <bool> open;
+    callback clicked();
+    callback toggle(length, length);
+    callback open-menu(length, length);
+    callback close-menu();
+    property <bool> m3: Theme.material;
+    property <color> base: m3 ? Theme.m3-primary : Theme.accent;
+    property <color> ink: m3 ? Theme.m3-on-primary : Theme.on-accent;
+    property <length> full: m3 ? self.height / 2 : Theme.radius-control;
+    height: m3 ? 48px : 32px;
+    width: lead.width + 2px + (m3 ? 40px : 32px);
+    horizontal-stretch: 0;
+    lead := FocusScope {
+        width: row.preferred-width + (m3 ? 32px : 24px);
+        height: parent.height;
+        focus-on-click: false;
+        property <bool> keyed;
+        focus-gained(r) => { self.keyed = r == FocusReason.tab-navigation; }
+        accessible-role: button;
+        accessible-label: root.text;
+        accessible-enabled: !root.busy;
+        accessible-action-default => { if !root.busy { root.clicked(); } }
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                self.keyed = true;
+                if !root.busy { root.clicked(); }
+                return accept;
+            }
+            if e.text == Key.DownArrow {
+                self.keyed = true;
+                root.open-menu(root.absolute-position.x + root.width, root.absolute-position.y + root.height);
+                return accept;
+            }
+            if e.text == Key.Escape && root.open {
+                root.close-menu();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            property <length> inner: lt.pressed ? 8px : 4px;
+            border-top-left-radius: root.full;
+            border-bottom-left-radius: root.full;
+            border-top-right-radius: inner;
+            border-bottom-right-radius: inner;
+            background: m3 ? root.base.mix(root.ink, lt.pressed ? 0.9 : lt.has-hover ? 0.92 : 1)
+                : lt.pressed ? root.base.darker(0.2) : lt.has-hover ? root.base.darker(0.1) : root.base;
+            animate background { duration: Theme.hover; }
+            transform-scale: lt.pressed ? (m3 ? (Theme.press-bounce ? 1 + min(0.06, 10px / max(1px, self.width)) : 1) : 0.97) : 1;
+            animate transform-scale { duration: Theme.motion(m3 ? 290ms : 100ms); easing: m3 ? spring(0.3) : ease-out; }
+            row := HorizontalLayout {
+                alignment: center;
+                spacing: m3 ? 8px : 6px;
+                if (root.icon != "" || root.symbol != "") && !root.busy: SymIcon {
+                    text: root.icon;
+                    symbol: root.symbol;
+                    font-size: m3 ? 18px : 14px;
+                    color: root.ink;
+                }
+                if root.busy: VerticalLayout {
+                    alignment: center;
+                    Spinner { size: m3 ? 20px : 14px; ink: root.ink; }
+                }
+                Text {
+                    text: root.text;
+                    color: root.ink;
+                    font-size: m3 ? 14px : Theme.body;
+                    font-weight: m3 ? 500 : 600;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+            lt := TouchArea {
+                enabled: !root.busy;
+                mouse-cursor: pointer;
+                clicked => {
+                    lead.keyed = false;
+                    root.clicked();
+                }
+            }
+            FocusRing { shown: lead.has-focus && lead.keyed; radius: root.full; }
+        }
+    }
+    trail := FocusScope {
+        x: lead.width + 2px;
+        width: root.width - self.x;
+        height: parent.height;
+        focus-on-click: false;
+        property <bool> keyed;
+        focus-gained(r) => { self.keyed = r == FocusReason.tab-navigation; }
+        accessible-role: button;
+        accessible-label: "More " + root.text.to-lowercase() + " options";
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-default => { root.toggle(root.absolute-position.x + root.width, root.absolute-position.y + root.height); }
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " || e.text == Key.DownArrow {
+                self.keyed = true;
+                root.toggle(root.absolute-position.x + root.width, root.absolute-position.y + root.height);
+                return accept;
+            }
+            if e.text == Key.Escape && root.open {
+                root.close-menu();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            property <length> inner: root.open ? root.full : tt.pressed ? 8px : 4px;
+            border-top-left-radius: inner;
+            border-bottom-left-radius: inner;
+            border-top-right-radius: root.full;
+            border-bottom-right-radius: root.full;
+            animate border-top-left-radius, border-bottom-left-radius { duration: Theme.motion(250ms); easing: spring(0.3); }
+            background: m3 ? root.base.mix(root.ink, tt.pressed ? 0.9 : tt.has-hover ? 0.92 : 1)
+                : tt.pressed ? root.base.darker(0.2) : tt.has-hover ? root.base.darker(0.1) : root.base;
+            animate background { duration: Theme.hover; }
+            transform-scale: tt.pressed ? (m3 ? (Theme.press-bounce ? 1.06 : 1) : 0.97) : 1;
+            animate transform-scale { duration: Theme.motion(m3 ? 290ms : 100ms); easing: m3 ? spring(0.3) : ease-out; }
+            SymIcon {
+                text: "\u{e136}"; // caret-down
+                bold: !m3;
+                font-size: m3 ? 18px : 12px;
+                color: root.ink;
+                transform-rotation: root.open ? 180deg : 0deg;
+                animate transform-rotation { duration: Theme.move-standard; easing: Ease.out-cubic; }
+            }
+            tt := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    trail.keyed = false;
+                    root.toggle(root.absolute-position.x + root.width, root.absolute-position.y + root.height);
+                }
+            }
+            FocusRing { shown: trail.has-focus && trail.keyed; radius: root.full; }
+        }
+    }
+}
+
+// A dropdown or context menu's panel (the rows are MenuRow, or the
+// surface's own): Material its surface container, Glass the menu's colour
+// and a hairline; both a soft shadow and the menus' corner
+export component MenuPanel inherits Rectangle {
+    border-radius: Theme.radius-menu;
+    background: Theme.material ? Theme.m3-surface-container : Theme.dark ? #242429f7 : #fafafcfa;
+    border-width: Theme.material ? 0px : 1px;
+    border-color: Theme.separator;
+    drop-shadow-blur: Theme.material ? 12px : 16px;
+    drop-shadow-offset-y: Theme.material ? 2px : 4px;
+    drop-shadow-color: Theme.material ? (Theme.dark ? #00000066 : #00000029) : #00000030;
 }
