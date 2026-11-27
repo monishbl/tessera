@@ -8,7 +8,7 @@ island-wifi | ipc island demo wifi
 island-battery | ipc island demo battery
 island-download | ipc island demo download; sleep 1
 island-usb | ipc island demo usb
-osd-volume | ipc shortcut volumeUp
+osd-volume | ipc shortcut volumeUp; sleep 1.6; ipc shortcut volumeUp
 panel-controlCenter | ipc panels open controlCenter TESSERA-TEST
 panel-notificationCenter | ipc panels open notificationCenter TESSERA-TEST
 panel-spotlight | ipc panels open spotlight TESSERA-TEST
@@ -117,8 +117,8 @@ island-dictation | qa live; ipc dictation start; sleep 2
 island-notification | ipc island demo notification
 island-connect | ipc island demo connect
 island-parts | ipc island demo parts
-osd-brightness | ipc osd preview brightness
-osd-mic | ipc osd preview mic
+osd-brightness | ipc osd preview brightness; sleep 1.6; ipc osd preview brightness
+osd-mic | ipc osd preview mic; sleep 1.6; ipc osd preview mic
 polkit | ipc polkit preview; sleep 1
 polkit-finger | ipc polkit previewFinger; sleep 1
 lock-typing | ipc lock lock; sleep 1.5; ipc lock demo typing; sleep 1
@@ -137,8 +137,8 @@ overview-search | ipc panels open overview TESSERA-TEST; sleep 1.5; key set; sle
 overview-windows | qa windows 2; sleep 3; ipc panels open overview TESSERA-TEST
 mission-windows | qa windows 3; sleep 3; ipc panels open missionControl TESSERA-TEST
 launchpad-search | ipc panels open launchpad TESSERA-TEST; sleep 1.5; key term; sleep 1
-textactions | wl-copy --primary "Tessera keeps the desktop calm, quick and out of your way, in both of its looks."; sleep 0.3; ipc panels open textActions TESSERA-TEST; sleep 1.5
-textactions-link | wl-copy --primary "https://example.org/field-notes"; sleep 0.3; ipc panels open textActions TESSERA-TEST; sleep 1.5
+textactions | wl-copy "Tessera keeps the desktop calm, quick and out of your way, in both of its looks."; wl-copy --primary "Tessera keeps the desktop calm, quick and out of your way, in both of its looks."; sleep 0.5; ipc panels open textActions TESSERA-TEST; sleep 1.5
+textactions-link | wl-copy "https://example.org/field-notes"; wl-copy --primary "https://example.org/field-notes"; sleep 0.5; ipc panels open textActions TESSERA-TEST; sleep 1.5
 clipboard-items | wl-copy "Lunch at 1?"; sleep 0.4; wl-copy "https://example.org/field-notes"; sleep 0.4; wl-copy "A longer note to check how the clipboard history elides text that runs past the edge of its row."; sleep 0.6; ipc panels open clipboard TESSERA-TEST
 shot-toolbar | qa live; ipc recorder toolbar; sleep 1.5
 shot-editor | ipc shotEditor edit "$(qa shotfile)"; sleep 3

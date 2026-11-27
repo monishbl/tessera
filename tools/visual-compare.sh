@@ -17,6 +17,8 @@
 #              Nth screen: QML in 2..5, Rust in 6..9 (never 1, yours)
 #   --rust-arenas A,B…  the Rust side's arenas instead of 6..9 (one per set;
 #              several people capturing at once each take their own)
+#   --modes    dark,light: each look in these modes too (shots named
+#              LOOK-MODE-NAME.png); default: your config's mode, LOOK-NAME.png
 #   --only     only the screens whose name matches (e.g. 'settings-*')
 #   --env K=V  run the Rust side with this variable set (repeatable), e.g.
 #              TESSERA_TEXT_GAMMA=1.4
@@ -31,13 +33,14 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="" LOOKS="material,glass" REF="$HOME/tessera-verify/qml-ref" SETS=4 SHARD="0/1" ARENA="" ONLY="*"
-OUT="$HOME/tessera-verify/visual-$(date +%m%d-%H%M)" SIDE="" REUSE="" ENVS=() FILL="" RUST_ARENAS=""
+MODES="" OUT="$HOME/tessera-verify/visual-$(date +%m%d-%H%M)" SIDE="" REUSE="" ENVS=() FILL="" RUST_ARENAS=""
 USERCFG="$HOME/tessera/.sandbox/home/.config/tessera/config.json"
 WALL=""
 while (($#)); do
     case "$1" in
         --bin) BIN=$2; shift ;;
         --looks) LOOKS=$2; shift ;;
+        --modes) MODES=$2; shift ;;
         --qml-ref) REF=$2; shift ;;
         --sets) SETS=$2; shift ;;
         --shard) SHARD=$2; shift ;;   # (internal)
@@ -68,12 +71,14 @@ if [[ -n $SIDE ]]; then
     mkdir -p "$OUT/$SIDE"
     log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >>"$LOG"; }
     trap 'dev down >/dev/null 2>&1' EXIT
-    use_config() { # look
-        python3 -I - "$USERCFG" "$CFG" "$1" "$SIDE" "$OUT/wall.jpg" <<'PY'
+    use_config() { # look [mode]
+        python3 -I - "$USERCFG" "$CFG" "$1" "$SIDE" "$OUT/wall.jpg" "${2:-}" <<'PY'
 import json, sys
-src, dst, look, side, wall = sys.argv[1:]
+src, dst, look, side, wall, mode = sys.argv[1:]
 c = json.load(open(src))
 c.setdefault("appearance", {})["look"] = look
+if mode:
+    c["appearance"]["mode"] = mode
 w = c.setdefault("wallpaper", {})
 w.update(path=wall, darkPath=wall, lightPath=wall, dynamic="off", live="")
 r = c.setdefault("rust", {})
@@ -85,7 +90,9 @@ json.dump(c, open(dst, "w"), indent=4)
 PY
     }
     reset() {
-        inbox 'ipc panels close; ipc lock demo off; ipc lock unlock; ipc emoji close; ipc shotEditor close; ipc island dismissNewest; ipc island dismissNewest; wtype -k Escape; wtype -k Escape
+        # (a scene's fixtures gone first: its helpers stopped, its settings back)
+        [[ -x $CODE/tools/visual-fixtures/qa.sh ]] && inbox 'qa restore' </dev/null >/dev/null 2>&1
+        inbox 'ipc panels close; ipc panels close keyboard; ipc lock demo off; ipc lock unlock; ipc emoji close; ipc shotEditor close; ipc island dismissNewest; ipc island dismissNewest; wtype -k Escape; wtype -k Escape
             for a in $(hyprctl clients -j | jq -r ".[].address"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" >/dev/null; done; true' </dev/null >/dev/null 2>&1
         dev pointer -o TESSERA-TEST move 1500 700 </dev/null >/dev/null 2>&1
         sleep 1
@@ -106,9 +113,19 @@ PY
     # (a file in the Trash on both sides: with no Trash folder the QML's
     # FolderListModel lists the working folder and shows a full trash)
     mkdir -p "$HOMEDIR/.local/share/Trash/files" && echo test >"$HOMEDIR/.local/share/Trash/files/tessera-test.txt"
-    for look in ${LOOKS//,/ }; do
-        log "[$look] starting the shell"
-        use_config "$look"
+    combos=()
+    for lk in ${LOOKS//,/ }; do
+        if [[ -n $MODES ]]; then
+            for md in ${MODES//,/ }; do combos+=("$lk:$md"); done
+        else
+            combos+=("$lk:")
+        fi
+    done
+    for combo in "${combos[@]}"; do
+        look=${combo%%:*} mode=${combo#*:}
+        tag=$look${mode:+-$mode}
+        log "[$tag] starting the shell"
+        use_config "$look" "$mode"
         if [[ $SIDE == rust ]]; then
             if ((${#ENVS[@]})); then
                 # (a wrapper that sets them and becomes the binary: still "tessera-ui")
@@ -121,6 +138,8 @@ PY
             else
                 install -D -m 755 "$BIN" "$HOMEDIR/.local/share/tessera/bin/tessera-ui"
             fi
+            # (the quick-look browser, when it was built beside it)
+            [[ -x "$(dirname "$BIN")/tessera-web" ]] && install -D -m 755 "$(dirname "$BIN")/tessera-web" "$HOMEDIR/.local/share/tessera/bin/tessera-web"
             rm -f "$HOMEDIR/.local/state/tessera/standalone-starts"
         fi
         dev reload </dev/null >/dev/null 2>&1
@@ -132,7 +151,7 @@ PY
             [[ -z $name || $name == \#* ]] && continue
             k=$((k + 1))
             (( k % ${SHARD#*/} == ${SHARD%/*} )) || continue
-            [[ -n $FILL && -s "$OUT/$SIDE/$look-$name.png" ]] && continue
+            [[ -n $FILL && -s "$OUT/$SIDE/$tag-$name.png" ]] && continue
             # shellcheck disable=SC2053
             [[ $name == $ONLY ]] || continue
             cmds=$(echo "$cmds" | sed 's/^ *//')
@@ -147,7 +166,7 @@ PY
                 done
                 cmds=$(echo "$sel" | sed 's/^ *//')
             fi
-            log "[$look] $name"
+            log "[$tag] $name"
             if [[ $cmds == ptr\ * ]]; then
                 # (the pointer: bar menus and island popovers open from clicks and hovers)
                 # shellcheck disable=SC2086
@@ -156,11 +175,11 @@ PY
                 inbox "$cmds" </dev/null >/dev/null 2>&1
             fi
             sleep 2.5
-            dev shot "$OUT/$SIDE/$look-$name.png" </dev/null >/dev/null 2>&1
-            if [[ ! -s "$OUT/$SIDE/$look-$name.png" ]]; then
+            dev shot "$OUT/$SIDE/$tag-$name.png" </dev/null >/dev/null 2>&1
+            if [[ ! -s "$OUT/$SIDE/$tag-$name.png" ]]; then
                 sleep 1
-                dev shot "$OUT/$SIDE/$look-$name.png" </dev/null >/dev/null 2>&1
-                [[ -s "$OUT/$SIDE/$look-$name.png" ]] || log "[$look] $name: NO SHOT (twice)"
+                dev shot "$OUT/$SIDE/$tag-$name.png" </dev/null >/dev/null 2>&1
+                [[ -s "$OUT/$SIDE/$tag-$name.png" ]] || log "[$tag] $name: NO SHOT (twice)"
             fi
             reset
         done <"$SCENES"
@@ -181,7 +200,7 @@ fi
 [[ -f $WALL ]] || WALL="$ROOT/site/film/tessera/capture/seed/photos/wall-sunset-lake.jpg"
 cp "$WALL" "$OUT/wall.jpg"
 echo "$SETS sets: QML (342a6ac) in arenas 2..$((1 + SETS)), Rust ($BIN) in 6..$((5 + SETS)); looks $LOOKS; out $OUT"
-args=(--bin "$BIN" --looks "$LOOKS" --qml-ref "$REF" --out "$OUT" --only "$ONLY")
+args=(--bin "$BIN" --looks "$LOOKS" --modes "$MODES" --qml-ref "$REF" --out "$OUT" --only "$ONLY")
 for e in "${ENVS[@]}"; do args+=(--env "$e"); done
 [[ -n $FILL ]] && args+=(--fill)
 if [[ -n $REUSE ]]; then
