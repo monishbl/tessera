@@ -119,6 +119,15 @@ window.tessera-web .root.entering {{ opacity: 0; }}
 popover.menu contents, popover contents {{ background-color: {menu}; color: {text}; }}
 popover modelbutton:hover {{ background-color: {selected}; color: {on_selected}; }}
 .page {{ background-color: {page}; }}
+.tabs {{ background-color: {bar}; color: {text}; padding: 0 {pad_x}px 6px {pad_x}px; font-family: "{font}", "Inter", sans-serif; font-size: 12px; }}
+.tabs scrollbar {{ opacity: 0; min-height: 0; }}
+.tab {{ border-radius: {tab_radius}px; min-height: 28px; padding: 0 3px 0 10px; color: {dim}; }}
+.tab:hover {{ background-color: {hover}; }}
+.tab.current {{ background-color: {field}; color: {text}; }}
+.tab .favicon {{ color: {dim}; }}
+.tab button.close {{ background: none; border: none; box-shadow: none; outline: none; min-width: 22px; min-height: 22px; padding: 0; border-radius: 999px; color: {text}; opacity: 0; }}
+.tab:hover button.close {{ opacity: 0.8; }}
+.tab button.close:hover {{ background-color: {hover}; opacity: 1; }}
 "#,
         bar = k(p.bar),
         text = k(p.text),
@@ -138,6 +147,7 @@ popover modelbutton:hover {{ background-color: {selected}; color: {on_selected};
         pill_pad = bar::PILL_PAD,
         thumb = bar::THUMB,
         thumb_radius = bar::THUMB_RADIUS,
+        tab_radius = if p.material { 14 } else { 999 },
     )
 }
 
@@ -225,6 +235,9 @@ mod tests {
         assert!(s.contains("border-radius: 999px; min-height: 34px"));
         let m = css(&pal(json!({"appearance": {"look": "material", "mode": "light"}})));
         assert!(m.contains("border-radius: 28px; min-height: 34px"));
+        // (the tab strip is the bar's glass, or Material's surface, under it)
+        assert!(s.contains(".tabs { background-color: rgba("));
+        assert!(s.contains(".tab { border-radius: 999px;") && m.contains(".tab { border-radius: 14px;"));
         // (the bar's numbers, tessera_core::weblink::bar: Circle to Search's
         // picture lands at x 130, y 14, 22 × 22, its corners 6 px)
         assert!(s.contains("padding: 8px 10px;"));

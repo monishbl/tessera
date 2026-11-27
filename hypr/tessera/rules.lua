@@ -48,6 +48,17 @@ hl.window_rule({
     opacity = "1.0 override 1.0 override"
 })
 
+-- A kept tessera-web window (its pin, Ctrl+K) is an app's window, not a
+-- quick look: it maps again under the class tessera-web-kept (web/src/main.rs,
+-- set_kept), which the rule above (^tessera-web$) doesn't match, so it is
+-- never floated, centred or sized by it; it tiles or floats like any app and
+-- shows in Alt-Tab and the dock. Its pages stay opaque.
+hl.window_rule({
+    name = "tessera-web-kept",
+    match = { class = "^tessera-web-kept$" },
+    opacity = "1.0 override 1.0 override"
+})
+
 -- tessera-web --render (Search's live web results, desktop web clips) draws
 -- pages out of sight in a window that is never shown, so it never maps one.
 -- Should one ever be mapped, it goes straight to a hidden workspace: no

@@ -75,6 +75,11 @@ pub fn move_lua(pid: u32, r: &Rect) -> String {
     )
 }
 
+/// This process's window brought to the front (a link handed to a kept window)
+pub fn focus_lua(pid: u32) -> String {
+    format!("hl.dispatch(hl.dsp.focus({{ window = \"pid:{pid}\" }}))\n")
+}
+
 /// In a Hyprland session?
 pub fn in_hyprland() -> bool {
     tessera_core::services::hypr::dir().is_some()
@@ -135,5 +140,6 @@ mod tests {
         assert!(mv.contains("hl.dsp.window.resize({ x = 300, y = 400, window = \"pid:42\" })"));
         assert!(mv.contains("hl.dsp.window.move({ x = 10, y = 20, window = \"pid:42\" })"));
         assert!(rule_off_lua().contains("set_enabled(false)"));
+        assert_eq!(focus_lua(7), "hl.dispatch(hl.dsp.focus({ window = \"pid:7\" }))\n");
     }
 }
