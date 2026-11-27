@@ -110,6 +110,8 @@ pub fn settings_act(h: &mut Host, ctx: &mut Ctx, group: &str, what: &str, a: &[V
             "removeMode" => h.ask("focus.removeMode", json!([s(0)])),
             "restoreMode" => h.ask("focus.restoreMode", json!([a.get(0).cloned().unwrap_or(Value::Null)])),
             "installHyprbars" => h.ask("decorations.installPlugin", json!([])),
+            // Settings → Windows → Layouts: forget which apps were used together
+            "clearLayoutLearning" => h.ask("tiling.clearLearning", json!([])),
             other => eprintln!("tessera-ui: host: settings (notify): no act {other}"),
         }
         return;

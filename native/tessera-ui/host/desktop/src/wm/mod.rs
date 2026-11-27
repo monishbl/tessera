@@ -9,6 +9,7 @@
 //!   Spaces.qml, SpaceMap.js  spaces.rs, spacemap.rs
 //!   StageManager.qml    stage.rs
 //!   Tiling.qml          tiling.rs
+//!   (Rust only)         layouts.rs     saved layouts, arrange by kind, suggestions
 //!   Decorations.qml     decorations.rs
 //!   Focus.qml           focusmodes.rs  (the Focus modes)
 //!   FocusDecision.js, FocusHistory.qml  focushist.rs
@@ -35,6 +36,7 @@ mod findptr;
 mod focushist;
 mod focusmodes;
 pub mod hx;
+mod layouts;
 mod reopen;
 mod rules;
 mod screentime;
@@ -149,6 +151,7 @@ pub struct Wm {
     spaces: spaces::Spaces,
     stage: stage::Stage,
     tiling: tiling::Tiling,
+    layouts: layouts::Layouts,
     hist: focushist::FocusHistory,
     apps: apps::AppsSvc,
     desk: desk::Desk,
@@ -184,6 +187,7 @@ impl Wm {
             spaces: Default::default(),
             stage: stage::Stage::new(),
             tiling: Default::default(),
+            layouts: Default::default(),
             hist: Default::default(),
             apps: Default::default(),
             desk: Default::default(),
@@ -206,6 +210,7 @@ impl Wm {
         self.hist.event(name, data);
         self.desk.event(name);
         self.tiling.event(&mut self.io, name, data);
+        self.layouts.event(h, &mut self.io, name, data);
         self.stage.event(h, &mut self.io, name, data);
         self.spaces.event(&mut self.io, name);
         spaceswitch::event(&self.spaces, h, name, data); // (the cue on the display you moved to)
@@ -231,6 +236,7 @@ impl Wm {
             "spaces.shown" => self.spaces.tick_shown(io),
             "spaces.tidy" => self.spaces.tick_tidy(io),
             "stage.start" => self.stage.tick_start(h, io),
+            "layouts.check" => layouts::Layouts::tick_check(io),
             "stage.refresh" => self.stage.tick_refresh(h),
             "apps.recent" => self.apps.note_active(h),
             "rules.sync" => self.rules.tick_sync(h, io),
@@ -303,6 +309,10 @@ impl Wm {
 
     // ── the `wm` call (RustWindows.qml) and the rest of this module's calls ──
     fn wm_call(&mut self, h: &mut Host, name: &str, a: &[Value]) {
+        // saved layouts, arrange by kind, the suggestions (layouts.rs)
+        if layouts::call(self, h, name, a) {
+            return;
+        }
         let s = |i: usize| a.get(i).and_then(|v| v.as_str()).unwrap_or("").to_string();
         let n = |i: usize| a.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32;
         match name {
@@ -493,6 +503,12 @@ impl Service for Wm {
 
     fn ipc(&mut self, h: &mut Host, target: &str, func: &str, args: &[String]) -> Option<String> {
         match target {
+            // (saveLayout [name], restoreLayout <name>, arrange smart: layouts.rs)
+            "tiling" if matches!(func, "saveLayout" | "restoreLayout" | "deleteLayout" | "clearLearning") || (func == "arrange" && args.first().map(String::as_str) == Some("smart")) => {
+                let a: Vec<Value> = args.iter().map(|x| json!(x)).collect();
+                layouts::call(self, h, &format!("tiling.{func}"), &a);
+                None
+            }
             "tiling" => self.tiling.ipc(&mut self.io, func, args),
             "focus" => {
                 let mut io = self.io.take();

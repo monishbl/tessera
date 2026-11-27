@@ -75,6 +75,32 @@ pub fn note_title(name: &str) -> String {
     }
 }
 
+/// The saved-layout actions for a query (as the cast actions are: title,
+/// glyph, keywords), only while its words ask for layouts ("lay…",
+/// "arra…"): "save layout Work" names the layout (as typed); each saved
+/// one restores. Titles keep what follows their colon as typed (rank::shown).
+pub fn layout_actions(raw: &str, names: impl FnOnce() -> Vec<String>) -> Vec<Value> {
+    let q = raw.trim().to_lowercase();
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let asks = words.iter().any(|w| (w.len() >= 3 && "layouts".starts_with(w)) || w.starts_with("layout") || (w.len() >= 4 && "arrange".starts_with(w)));
+    if !asks {
+        return Vec::new();
+    }
+    let a = |title: String, keywords: String| json!({"title": title, "glyph": "layout", "keywords": keywords});
+    let mut out = Vec::new();
+    // ("save layout Work": the name as typed, after those two words)
+    if words.len() > 2 && words[0] == "save" && words[1].starts_with("layout") {
+        let name: Vec<&str> = raw.split_whitespace().skip(2).collect();
+        out.push(a(format!("Save Layout As: {}", name.join(" ")), q.clone()));
+    }
+    out.push(a("Save Layout".into(), "save layout space windows arrangement".into()));
+    out.push(a("Arrange Windows by App".into(), "arrange layout by app side by side tile".into()));
+    for n in names().into_iter().take(8) {
+        out.push(a(format!("Restore Layout: {n}"), format!("restore layout {}", n.to_lowercase())));
+    }
+    out
+}
+
 #[derive(Default)]
 pub struct SearchSvc {
     runs: HashMap<String, Run>,
@@ -162,6 +188,11 @@ impl SearchSvc {
         self.runs.clear();
         let mut n = 0usize;
         let mut out = json!({"q": raw, "ai": Self::ai_meta(h), "cast": [], "intents": [], "reminder": [], "store": [], "calendar": [], "contacts": [], "notes": [], "shots": [], "clipboard": [], "closed": []});
+        // Saved window layouts (wm/layouts.rs), as actions while the words ask for them
+        let acts = layout_actions(raw, tessera_core::wm::layouts::names);
+        if let Some(c) = out["cast"].as_array_mut() {
+            c.extend(acts);
+        }
         if let Some(rest) = raw.strip_prefix(';') {
             let rows = h.st.shell.get::<cb::History>().map(|hist| cb::filtered(hist, rest, cb::Filter::All, tessera_core::util::now_ms())).unwrap_or_default();
             let list = rows
@@ -334,6 +365,11 @@ impl SearchSvc {
             "Software" => h.ask("panels.openAppStore", json!([])),
             "App Drawer" => h.ask("panels.show", json!(["launchpad"])),
             "All Windows" => h.ask("panels.show", json!(["missionControl"])),
+            // saved window layouts (layout_actions)
+            "Save Layout" => h.ask("tiling.saveLayout", json!(["", 0])),
+            "Arrange Windows by App" => h.ask("tiling.arrange", json!(["smart"])),
+            t if t.starts_with("Save Layout As: ") => h.ask("tiling.saveLayout", json!([&t["Save Layout As: ".len()..], 0])),
+            t if t.starts_with("Restore Layout: ") => h.ask("tiling.restoreLayout", json!([&t["Restore Layout: ".len()..]])),
             _ => {}
         }
     }
@@ -426,6 +462,17 @@ mod tests {
         assert!(ids("fi").is_empty());
         assert!(ids("zebra").is_empty());
         assert!(closed_matches(&json!(null), "recently closed").is_empty());
+    }
+
+    #[test]
+    fn layout_actions_only_when_asked_and_named_as_typed() {
+        let none = || -> Vec<String> { panic!("read only when asked") };
+        assert!(layout_actions("fire", none).is_empty());
+        assert!(layout_actions("la", none).is_empty());
+        let titles = |q: &str| layout_actions(q, || vec!["Work".to_string()]).iter().map(|a| a["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(titles("lay"), vec!["Save Layout", "Arrange Windows by App", "Restore Layout: Work"]);
+        assert_eq!(titles("save layout Deep Work")[0], "Save Layout As: Deep Work");
+        assert_eq!(titles("arra")[1], "Arrange Windows by App");
     }
 
     #[test]

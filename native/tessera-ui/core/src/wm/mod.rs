@@ -11,6 +11,7 @@
 //! surfaces what they show from the shell: the spaces' blocks and names,
 //! whether the screen is locked, Stage Manager's waiting stages.
 
+pub mod layouts; // (saved window layouts: layouts.json)
 pub mod spaces;
 
 use crate::appicon::{self, Style};

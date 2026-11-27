@@ -194,6 +194,9 @@ pub fn window(win: &Client, style: &str, base: i32) -> Vec<Row> {
         item("Left & right", Action::Ipc(vec!["tiling".into(), "arrange".into(), "leftRight".into()])),
         item("Top & bottom", Action::Ipc(vec!["tiling".into(), "arrange".into(), "topBottom".into()])),
         item("Quarters", Action::Ipc(vec!["tiling".into(), "arrange".into(), "quarters".into()])),
+        // (Rust only: editor large on the left, browser right, terminal bottom right; layouts.rs)
+        item("By app", Action::Ipc(vec!["tiling".into(), "arrange".into(), "smart".into()])),
+        en(item("Save layout of this space", Action::Ipc(vec!["tiling".into(), "saveLayout".into()])), has),
         sep(),
         en(item("Zoom", act("fullscreen", "mode = \"maximized\", action = \"toggle\"")), has),
         en(item("Enter full screen", act("fullscreen", "mode = \"fullscreen\", action = \"toggle\"")), has),
@@ -407,7 +410,7 @@ mod tests {
         // no window: only Arrange still works
         let v = window(&Client::default(), "linux", 0);
         let on: Vec<&str> = v.iter().filter(|r| r.enabled && !r.separator && !r.header && r.tiles.is_empty()).map(|r| r.text.as_str()).collect();
-        assert_eq!(on, vec!["Left & right", "Top & bottom", "Quarters"]);
+        assert_eq!(on, vec!["Left & right", "Top & bottom", "Quarters", "By app"]);
         // in tabs: take it out
         let g = Client { grouped: vec!["a".into(), "b".into()], ..w.clone() };
         assert_eq!(window(&g, "linux", 0)[3].text, "Move tab to new window");

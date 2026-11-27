@@ -320,6 +320,7 @@ impl Notif {
                     detached(&["sh", &s.to_string_lossy()]);
                 }
             }
+            "clearLayoutLearning" => h.ask("tiling.clearLearning", json!([])),
             other => eprintln!("tessera-ui: host: no notify call {other}"),
         }
     }
