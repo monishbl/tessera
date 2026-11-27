@@ -882,6 +882,7 @@ component WebResults inherits Rectangle {
     in property <length> answer-h;
     in property <length> answer-size: 20px;
     in property <length> answer-line: 26px;
+    in property <int> answer-lines: 3; // the most (the shimmer's bars)
     in property <length> chips-h;
     in property <length> card-w: 128px;
     in property <length> card-pic-h: 152px;
@@ -1057,19 +1058,17 @@ component WebResults inherits Rectangle {
             }
             if waiting: Rectangle {
                 x: 0;
-                y: round((answer-line - 14px) / 2 / 1px) * 1px;
-                width: parent.width * 0.86;
-                height: 14px;
-                border-radius: 7px;
-                background: bar;
-            }
-            if waiting: Rectangle {
-                x: 0;
-                y: answer-line + round((answer-line - 14px) / 2 / 1px) * 1px;
-                width: parent.width * 0.55;
-                height: 14px;
-                border-radius: 7px;
-                background: bar;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                for i in answer-lines: Rectangle {
+                    x: 0;
+                    y: i * answer-line + round((answer-line - 14px) / 2 / 1px) * 1px;
+                    width: parent.width * (i == answer-lines - 1 ? 0.55 : 0.9 - i * 0.04);
+                    height: 14px;
+                    border-radius: 7px;
+                    background: bar;
+                }
             }
         }
         if answer-h > 0: Rectangle {
@@ -1563,22 +1562,26 @@ export component SearchView inherits Rectangle {
         accessible-role: none;
     }
     property <bool> web-waiting: web-loading && web-cards.length == 0;
-    property <length> web-answer-h: web-waiting ? 2 * web-answer-line : web-answer == "" ? 0 : min(max(web-answer-line, web-measure.preferred-height), 3 * web-answer-line);
     property <length> web-chips-h: web-waiting || web-chips.length > 0 ? 32px : 0;
     property <length> web-shelf-pad: 10px;
     property <length> web-card-title-h: Theme.material ? 36px : 34px;
     property <length> web-caption-h: 18px;
     property <length> web-card-w-full: root.height < 820px ? 108px : Theme.material ? 136px : 128px;
     property <length> web-card-pic-full: root.height < 820px ? 128px : Theme.material ? 160px : 152px;
-    // (all of the panel but the cards' pictures)
-    property <length> web-fixed: 40px + web-answer-h + (web-answer-h > 0 ? 12px : 0) + web-chips-h + (web-chips-h > 0 ? 12px : 0) + web-shelf-pad + 8px + web-card-title-h + 4px + web-caption-h + (web-notice ? 30px : 0) + 6px;
     // (the most the panel may be: the screen under the field and a few of
     // the results, 24 px from the bottom)
     property <length> web-most: Theme.material
         ? root.height - m-top - 56px - min(content-h, 120px) - 32px - 24px
         : root.height - round(root.height * 0.2 / 1px) * 1px - 64px - (rows.length > 0 ? min(content-h, 120px) + 24px : 0) - 20px - 24px;
-    property <length> web-card-pic-h: round(max(72px, min(web-card-pic-full, web-most - web-fixed)) / 1px) * 1px;
-    property <length> web-card-w: round(web-card-w-full * web-card-pic-h / web-card-pic-full / 1px) * 1px;
+    // (all of the panel but the answer and the cards' pictures)
+    property <length> web-fixed-rest: 40px + web-chips-h + (web-chips-h > 0 ? 12px : 0) + web-shelf-pad + 8px + web-card-title-h + 4px + web-caption-h + (web-notice ? 30px : 0) + 6px;
+    // (the answer's most lines: three, fewer on a short screen so the
+    // cards keep 104 px of picture; the shimmer shows as many)
+    property <int> web-answer-lines: web-most - web-fixed-rest - 3 * web-answer-line - 12px >= 104px ? 3 : web-most - web-fixed-rest - 2 * web-answer-line - 12px >= 96px ? 2 : 1;
+    property <length> web-answer-h: web-waiting ? web-answer-lines * web-answer-line : web-answer == "" ? 0 : min(max(web-answer-line, web-measure.preferred-height), web-answer-lines * web-answer-line);
+    property <length> web-fixed: web-fixed-rest + web-answer-h + (web-answer-h > 0 ? 12px : 0);
+    property <length> web-card-pic-h: round(max(88px, min(web-card-pic-full, web-most - web-fixed)) / 1px) * 1px;
+    property <length> web-card-w: round(max(84px, web-card-w-full * web-card-pic-h / web-card-pic-full) / 1px) * 1px;
     property <length> web-shelf-h: web-shelf-pad + web-card-pic-h + 8px + web-card-title-h + 4px;
     property <length> web-rows-h: web-answer-h + (web-answer-h > 0 ? 12px : 0) + web-chips-h + (web-chips-h > 0 ? 12px : 0) + web-shelf-h + web-caption-h;
     // (how many cards the shelf shows at once)
@@ -1823,6 +1826,7 @@ export component SearchView inherits Rectangle {
                 answer-h: web-answer-h;
                 answer-size: web-answer-size;
                 answer-line: web-answer-line;
+                answer-lines: web-answer-lines;
                 chips-h: web-chips-h;
                 card-w: web-card-w;
                 card-pic-h: web-card-pic-h;
@@ -1951,6 +1955,7 @@ export component SearchView inherits Rectangle {
                     answer-h: web-answer-h;
                     answer-size: web-answer-size;
                     answer-line: web-answer-line;
+                    answer-lines: web-answer-lines;
                     chips-h: web-chips-h;
                     card-w: web-card-w;
                     card-pic-h: web-card-pic-h;
