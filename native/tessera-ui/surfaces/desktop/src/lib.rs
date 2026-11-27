@@ -1160,7 +1160,10 @@ impl Desktop {
             }
             "screenTime" => {
                 let t = &f.screen_time;
-                r.t1 = if t.total > 0 { view::duration(t.total).into() } else { "—".into() };
+                // (off: nothing is recorded; "Turn on" opens Settings → Screen time)
+                r.on = t.enabled;
+                r.t2 = "Turn on".into();
+                r.t1 = if !t.enabled { "Off".into() } else if t.total > 0 { view::duration(t.total).into() } else { "—".into() };
                 let max = t.week.iter().map(|d| d.seconds).max().unwrap_or(0).max(1);
                 let bars: Vec<ui::DBar> = t.week.iter().enumerate().map(|(i, d)| ui::DBar { label: s(&d.label), frac: d.seconds as f32 / max as f32, today: i == 6 }).collect();
                 r.bars = keep!(bars, bars);
@@ -1174,7 +1177,7 @@ impl Desktop {
                     })
                     .collect();
                 r.apps = keep!(apps, rows);
-                r.t3 = "Nothing yet today".into();
+                r.t3 = if t.enabled { "Nothing yet today" } else { "Screen time is off" }.into();
             }
             "batteryHistory" => {
                 let p = &f.power;
@@ -1417,6 +1420,7 @@ impl Desktop {
                 self.cal_day.insert(key, if cur == pick && pick != today { today } else { pick });
             }
             "calendar" => ask("calendar", vec![]),
+            "screentimeOn" => shell::ask("panels.openSettings", json!(["screentime"])),
             "today" => ask("today", vec![json!(false)]),
             "tick" => {
                 // (ticked at once here; the shell's list follows)

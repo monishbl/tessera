@@ -22,7 +22,7 @@ pub struct Feed {
     edit_screen: String,
     sent: String,
     last_gen: Value,
-    /// ScreenTime.qml's figures (screentime.rs), set before each send
+    /// The Screen Time widget's figures (screentime.rs: Screen time's record, read), set before each send
     pub screen_time: Value,
 }
 
@@ -158,7 +158,7 @@ impl Feed {
             "busy": busy.into_iter().collect::<Vec<_>>(),
             "upcoming": upcoming,
             "todos": list.iter().map(|t| json!({"key": t.key, "text": t.text, "done": t.done, "due": t.due, "dueLabel": due_label(t.due, t.all_day, now, clock24), "overdue": t.due != 0 && !t.done && t.due < now})).collect::<Vec<_>>(),
-            "screenTime": if self.screen_time.is_object() { self.screen_time.clone() } else { json!({"total": 0, "week": [], "apps": []}) },
+            "screenTime": if self.screen_time.is_object() { self.screen_time.clone() } else { json!({"enabled": false, "total": 0, "week": [], "apps": []}) },
             "media": {"has": player.is_some(), "playing": player.as_ref().is_some_and(|p| p.playing), "title": player.as_ref().map(|p| p.track.title.clone()).unwrap_or_default(), "artist": player.as_ref().map(|p| p.track.artist.clone()).unwrap_or_default(), "art": player.as_ref().map(|p| p.track.art_url.clone()).unwrap_or_default()},
             "batteries": batteries,
             "power": {"has": bat.present, "level": if bat.present { level } else { 1.0 }, "charging": bat.charging, "onBattery": bat.present && !bat.charging},

@@ -1097,9 +1097,11 @@ component ShortcutsW inherits Rectangle {
     if w.buttons.length == 0: T { width: root.width; height: root.height; vertical-alignment: center; horizontal-alignment: center; wrap: word-wrap; text: w.t1; color: Theme.secondary; }
 }
 
-// Screen Time: t1 the total, bars the week (medium), apps, t3 the empty line
+// Screen Time: t1 the total, bars the week (medium), apps, t3 the empty
+// line; on Screen time is on (off: t3 says so, t2 the link to turn it on)
 component ScreenTimeW inherits Rectangle {
     in property <DeskWidget> w;
+    callback act(string, string);
     Header { x: 0; y: 0; width: root.width; glyph: "\u{e2b8}"; title: "Screen Time"; }
     VerticalLayout {
         x: 0;
@@ -1133,7 +1135,16 @@ component ScreenTimeW inherits Rectangle {
         width: root.width - self.x;
         height: self.preferred-height;
         spacing: 6px;
-        if w.apps.length == 0: T { text: w.t3; color: Theme.secondary; }
+        if w.apps.length == 0: T { text: w.t3; color: Theme.secondary; wrap: word-wrap; }
+        if !w.on: TouchArea {
+            height: link.preferred-height;
+            mouse-cursor: pointer;
+            accessible-role: AccessibleRole.button;
+            accessible-label: "Turn on Screen time";
+            accessible-action-default => { root.act("screentimeOn", ""); }
+            clicked => { root.act("screentimeOn", ""); }
+            link := T { x: 0; text: w.t2; color: Theme.accent; font-weight: 600; }
+        }
         for a in w.apps: HorizontalLayout {
             spacing: 6px;
             Rectangle {
@@ -1276,7 +1287,7 @@ component Content inherits Rectangle {
     if w.kind == "photos": PhotosW { w: w; act(a, b) => { root.act(a, b); } drag-by(x, y, on) => { root.drag-by(x, y, on); } menu-at(x, y) => { root.menu-at(x, y); } }
     if w.kind == "notes": NotesW { w: w; act(a, b) => { root.act(a, b); } }
     if w.kind == "shortcuts": ShortcutsW { w: w; act(a, b) => { root.act(a, b); } drag-by(x, y, on) => { root.drag-by(x, y, on); } menu-at(x, y) => { root.menu-at(x, y); } }
-    if w.kind == "screenTime": ScreenTimeW { w: w; }
+    if w.kind == "screenTime": ScreenTimeW { w: w; act(a, b) => { root.act(a, b); } }
     if w.kind == "batteryHistory": BatteryHistoryW { w: w; }
     if w.kind == "stocks": StocksW { w: w; }
     if w.kind == "webClip": WebClipW { w: w; act(a, b) => { root.act(a, b); } drag-by(x, y, on) => { root.drag-by(x, y, on); } menu-at(x, y) => { root.menu-at(x, y); } }

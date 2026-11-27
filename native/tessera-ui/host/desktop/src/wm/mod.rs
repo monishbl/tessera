@@ -251,7 +251,7 @@ impl Wm {
             "reopen.look" => self.reopen.look(io),
             "reopen.timeout" => self.reopen.rule_off(io),
             "feed.send" => {
-                self.screentime.tick(h);
+                // (read from Screen time's record; nothing counted here)
                 self.feed.screen_time = self.screentime.feed(h);
                 self.feed.send(h, false);
             }

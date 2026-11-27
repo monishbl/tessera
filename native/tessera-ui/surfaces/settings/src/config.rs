@@ -310,6 +310,8 @@ mod tests {
         assert_eq!(d["appearance"]["glass"], json!("frosted"));
         assert_eq!(d["menubar"]["utilButtons"], json!(["screenshot"]));
         assert_eq!(d["ai"]["ollamaUrl"], json!("http://localhost:11434"));
+        // (one list for every AI feature: translate, text actions, the digest, the assistant)
+        assert_eq!(d["ai"]["privateApps"], json!([]));
         assert_eq!(d["rust"]["surfaces"], json!([]));
         assert_eq!(d["defaultsVersion"], json!(0));
         assert_eq!(d["lock"]["clockWeight"], json!(640));

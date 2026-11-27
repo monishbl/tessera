@@ -79,12 +79,21 @@ pub struct AppTime {
     pub seconds: i64,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ScreenTime {
+    /// Screen time (Settings → Screen time) is on: off, the widget offers
+    /// to turn it on (a feed without it, as the QML's: on)
+    pub enabled: bool,
     pub total: i64,
     pub week: Vec<Day>,
     pub apps: Vec<AppTime>,
+}
+
+impl Default for ScreenTime {
+    fn default() -> Self {
+        Self { enabled: true, total: 0, week: Vec::new(), apps: Vec::new() }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -227,6 +236,16 @@ mod tests {
         assert_eq!(f.notes[""], "first");
         assert!(f.media.title.is_empty() && f.batteries.is_empty());
         assert!(Feed::from(&json!("nope")).is_none());
+    }
+
+    #[test]
+    fn screen_time_off_only_when_the_host_says_so() {
+        let off = Feed::from(&json!({"screenTime": {"enabled": false, "total": 0}})).unwrap();
+        assert!(!off.screen_time.enabled);
+        let on = Feed::from(&json!({"screenTime": {"enabled": true, "total": 60}})).unwrap();
+        assert!(on.screen_time.enabled && on.screen_time.total == 60);
+        // (the QML's feed has no `enabled`: its own recorder's figures, shown)
+        assert!(Feed::from(&json!({"screenTime": {"total": 5}})).unwrap().screen_time.enabled);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //!   login_screen       services/LoginScreen.qml
 //!   boot_splash        services/BootSplash.qml
 //!   boot_snapshots     services/BootSnapshots.qml
-//!   screen_time        services/ScreenTime.qml
+//!   (services/ScreenTime.qml: gone; host-desktop screentime.rs records, off by default)
 //!   cloud_drives       services/CloudDrives.qml
 //!   cloud_accounts     services/CloudAccounts.qml
 //!   google             services/Google.qml
@@ -27,7 +27,6 @@ pub mod face;
 pub mod fingerprint;
 pub mod google;
 pub mod login_screen;
-pub mod screen_time;
 
 /// This group's services
 pub fn services() -> Vec<Box<dyn Service>> {
@@ -38,7 +37,6 @@ pub fn services() -> Vec<Box<dyn Service>> {
         Box::new(login_screen::LoginScreen::default()),
         Box::new(boot_splash::BootSplash::default()),
         Box::new(boot_snapshots::BootSnapshots::default()),
-        Box::new(screen_time::ScreenTime::default()),
         Box::new(cloud_drives::CloudDrives::default()),
         Box::new(cloud_accounts::CloudAccounts::default()),
         Box::new(google::Google::default()),
