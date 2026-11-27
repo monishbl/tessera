@@ -137,6 +137,8 @@
  "update.channel": "",
  "update.includeAur": false,
  "update.removeDropped": true,
+ "voice.ai": true,
+ "voice.wakeWord": false,
  "wallpaper.livePauseOnBattery": false,
  "wallpaper.path": "",
  "weather.enabled": true,

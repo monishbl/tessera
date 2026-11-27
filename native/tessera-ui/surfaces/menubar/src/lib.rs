@@ -1003,7 +1003,9 @@ impl Menubar {
         let playing = players.chosen().is_some_and(|p| self.shown_playing(p));
         // dictation (dictation.rs): its card follows the host's stage, opens
         // by itself as it starts (and again to write), shrinks after 3 s of speech
-        let dc = shell.get("dictation").clone();
+        // (a voice command uses the same card: host/desktop voice.rs's state)
+        let vc = shell.get("voice");
+        let dc = if vc["stage"].as_str().is_some_and(|s| !s.is_empty()) { vc.clone() } else { shell.get("dictation").clone() };
         let dict_stage = dc["stage"].as_str().unwrap_or("").to_string();
         self.dict.follow(&dict_stage, dc["session"].as_i64().unwrap_or(0));
         if dict_stage != "listening" && !self.dict_wave.is_empty() {
@@ -1025,9 +1027,22 @@ impl Menubar {
         let asst_still = spring::still(&st.shell.cfg, tessera_core::saver::on());
         {
             let t = st.shell.sender(NAME);
-            self.asst_light.follow(st, if asst_open { &asst_stage } else { "" }, &snapshot.focused, asst_still, move || t(Box::new(M::AsstLightEnd)));
+            // (a voice command lights it too: listening, then working out the words)
+            let light_stage = if asst_open {
+                asst_stage.clone()
+            } else {
+                match shell.get("voice")["phase"].as_str().unwrap_or("") {
+                    "listening" => "listening".to_string(),
+                    "hearing" => "thinking".to_string(),
+                    // (done: it fades)
+                    "pending" | "confirm" | "said" => "answer".to_string(),
+                    _ => String::new(),
+                }
+            };
+            self.asst_light.follow(st, &light_stage, &snapshot.focused, asst_still, move || t(Box::new(M::AsstLightEnd)));
         }
         let asst_glow = self.asst_light.island_glow(&st.shell.cfg, asst_still);
+        let lit = self.asst_light.phase != tessera_core::edgefx::assist::Phase::Off;
         let mut bars = std::mem::take(&mut self.bars);
         let mut any_expanded = false;
         for b in &mut bars {
@@ -1101,7 +1116,7 @@ impl Menubar {
             let view = island::view(&self.island, b.hover_open || dict_open || asst_open, pinned, over_fs, &fs_mode, b.fs_open, b.alerts_below, centred_here);
             ui.set_asst(assistant::view(&asst, b.output == snapshot.focused || snapshot.focused.is_empty()));
             ui.set_asst_glow_blur(asst_glow.0);
-            ui.set_asst_glow_alpha(if asst_open { asst_glow.1 } else { 0.0 });
+            ui.set_asst_glow_alpha(if lit { asst_glow.1 } else { 0.0 });
             ui.set_dict(dict_view.clone());
             ui.set_alerts_below(b.alerts_below && showing);
             any_expanded |= view.mode == Mode::Expanded;
@@ -2247,7 +2262,9 @@ impl Menubar {
         let elapsed = if started > 0.0 { ((now_ms - started) / 1000.0).max(0.0) } else { 0.0 };
         // (no words while you speak: only the typed ones, once it's done,
         // revealed one after another, the top line first)
-        let said = if stage == "done" { s("typed") } else { String::new() };
+        // (a voice command: the words as recognised, as soon as they are)
+        let voice = dc["voice"].as_bool() == Some(true);
+        let said = if stage == "done" || voice { s("typed") } else { String::new() };
         if said.is_empty() {
             self.dict_words.clear();
         } else {
@@ -2276,6 +2293,22 @@ impl Menubar {
         }
         let secs = self.dict_secs;
         let time = format!("{}:{:02}", secs / 60, secs % 60);
+        if voice {
+            // the big line: the time while it listens, then what it'll do
+            // ("I'll open Firefox", "Close Firefox?"); under it, what's happening
+            let title = s("title");
+            let big = if title.is_empty() { time } else { title };
+            let status = s("status");
+            return ui::DictView {
+                stage: stage.as_str().into(),
+                elapsed_shape: zeros(&big).into(),
+                elapsed: big.into(),
+                status: if status.is_empty() { dictation::status(&stage, left.as_deref()) } else { status }.into(),
+                warn: left.is_some(),
+                said: said.into(),
+                hint: s("hint").into(),
+            };
+        }
         ui::DictView {
             stage: stage.as_str().into(),
             elapsed_shape: zeros(&time).into(),

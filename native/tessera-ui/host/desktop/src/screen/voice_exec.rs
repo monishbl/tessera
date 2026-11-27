@@ -1,18 +1,124 @@
-//! The one executor of the shared action schema (tessera_core::services::ai::
-//! tools::Action): what each allowed action does, through the shell's own
-//! services (timers, apps, spaces, sound, Focus…). No shell commands. The
-//! policy (what asks first) is decided before this runs (tools::decide).
+//! The one executor for voice_intent's allow-listed actions (voice
+//! commands' and the island assistant's: one schema, one executor): each
+//! Action becomes the host call the shell already has for it (the same ones
+//! Spotlight's intents, the keys and Control Center use). Nothing here runs
+//! a command line made from words: an app is started from its desktop entry,
+//! a web search opens the search engine's page for the words.
 //!
-//! Most answer at once (`Out::Now`); the web's two (a search, a page read)
-//! run tessera-web --render out of sight on a thread and answer later.
+//! Callers decide when: `voice_intent::needs_confirm` first (one click or a
+//! "yes"; the assistant also reads the clipboard only when you said so),
+//! then `run` (voice) or `answer` (the assistant's model, which reads what
+//! an action gives back).
+//!
+//!   resolve(h, &action)  the app named in it, as its desktop entry's name and
+//!                        id (Err: no such app; the words may go to the assistant)
+//!   run(h, &action)      do it (Err: why it couldn't)
+//!   answer(h, &action, done)  the same for the model, with what it gives
+//!                        back: a search's results, a page's words, the
+//!                        weather, the calendar (the web's on a thread,
+//!                        tessera-web --render out of sight: `done` hears it)
 
+use super::voice_intent::{describe, find_app, sentence, site, Action};
 use serde_json::{json, Value};
 use std::io::BufRead;
 use std::time::{Duration, Instant};
 use tessera_core::host::Host;
-use tessera_core::services::ai::tools::{site, Action, Day, Volume, When};
+use tessera_core::services::apps::Apps;
 
-/// What a tool gave: the text the model reads, the links the card shows
+/// Names that mean Tessera's own Settings, not an app
+fn is_settings(app: &str) -> bool {
+    matches!(app.trim().to_lowercase().as_str(), "settings" | "system settings" | "tessera settings" | "preferences" | "system preferences")
+}
+
+/// An app's name as said → (its shown name, its entry id); Settings is ("Settings", "")
+pub fn app_entry(h: &Host, said: &str) -> Option<(String, String)> {
+    if is_settings(said) {
+        return Some(("Settings".into(), String::new()));
+    }
+    let apps = h.st.shell.get::<Apps>()?;
+    find_app(&apps.entries, said).map(|e| (e.name.clone(), e.id.clone()))
+}
+
+/// The action with its app's real name in it ("firefox" → "Firefox"), or
+/// Err(the name as said) when there's no such app
+pub fn resolve(h: &Host, a: &Action) -> Result<Action, String> {
+    let named = |app: &str, f: fn(String) -> Action| -> Result<Action, String> { app_entry(h, app).map(|(name, _)| f(name)).ok_or_else(|| app.to_string()) };
+    match a {
+        Action::OpenApp { app } => named(app, |app| Action::OpenApp { app }),
+        Action::SwitchApp { app } => named(app, |app| Action::SwitchApp { app }),
+        Action::QuitApp { app } => named(app, |app| Action::QuitApp { app }),
+        Action::CloseApp { app } if !app.is_empty() => named(app, |app| Action::CloseApp { app }),
+        other => Ok(other.clone()),
+    }
+}
+
+/// Do it now
+pub fn run(h: &mut Host, a: &Action) -> Result<(), String> {
+    let shortcut = |h: &mut Host, name: &str| h.ask("shortcut", json!([name]));
+    let entry = |h: &Host, app: &str| app_entry(h, app).ok_or_else(|| format!("Couldn't find {app}"));
+    match a {
+        Action::OpenApp { app } | Action::SwitchApp { app } => {
+            let (_, id) = entry(h, app)?;
+            if id.is_empty() {
+                h.ask("panels.openSettings", json!([]));
+            } else {
+                h.ask("apps.activateOrLaunch", json!([id]));
+            }
+        }
+        Action::CloseApp { app } if app.is_empty() => tessera_core::services::hypr::dispatch("hl.dsp.window.close()"),
+        Action::CloseApp { app } | Action::QuitApp { app } => {
+            let (_, id) = entry(h, app)?;
+            if id.is_empty() {
+                h.ask("panels.closeOpen", json!([]));
+            } else {
+                h.ask("apps.quit", json!([id]));
+            }
+        }
+        Action::GoSpace { n } => h.ask("spaces.key", json!(["focus", n.to_string()])),
+        Action::MoveWindow { n } => h.ask("spaces.key", json!(["move", n.to_string()])),
+        Action::Timer { secs, label } => h.ask("alarms.addTimer", json!([secs, label])),
+        Action::Dnd { on: true, minutes } => h.ask("focus.activate", json!(["dnd", *minutes as i64 * 60_000, false])),
+        Action::Dnd { on: false, .. } => h.ask("focus.deactivate", json!([])),
+        Action::Wifi { on } => h.ask("network.setWifi", json!([on])),
+        Action::Bluetooth { on } => h.ask("devices.setBluetooth", json!([on])),
+        Action::Volume { level } => h.ask("audio.setVolume", json!([*level as f64 / 100.0])),
+        Action::VolumeStep { up } => shortcut(h, if *up { "volumeUp" } else { "volumeDown" }),
+        Action::Mute { on } => h.ask("audio.setMuted", json!([on])),
+        Action::Brightness { level } => h.ask("brightness.set", json!([*level as f64 / 100.0])),
+        Action::BrightnessStep { up } => shortcut(h, if *up { "brightnessUp" } else { "brightnessDown" }),
+        Action::WebSearch { query } => {
+            let cfg = h.cfg().clone();
+            let q = query.clone();
+            std::thread::spawn(move || {
+                let url = tessera_core::weblink::search::url(&cfg, &q);
+                tessera_core::weblink::open_with(&cfg, &url);
+            });
+        }
+        Action::Lock => shortcut(h, "lock"),
+        Action::Screenshot { area } => shortcut(h, if *area { "screenshotRegion" } else { "screenshotScreen" }),
+        Action::Appearance { dark } => h.ask("system.setAppearance", json!([if *dark { "dark" } else { "light" }])),
+        Action::Reminder { text, at, in_minutes } => {
+            let when = reminder_at(*at, *in_minutes, tessera_core::util::now_ms());
+            h.ask("alarms.addAlarm", json!([when, text]));
+        }
+        Action::CancelTimer => {
+            let next = h.state("alarms")["next"].clone();
+            match next["id"].as_str() {
+                Some(id) if !id.is_empty() => h.ask("alarms.cancel", json!([id])),
+                _ => return Err("There's no timer or reminder to cancel".into()),
+            }
+        }
+        Action::KeepAwake { on } => h.ask("system.setKeepAwake", json!([on, 0])),
+        Action::NightLight { on } => h.ask("system.set", json!(["nightLight", on])),
+        // (what only reads: the assistant asks these through `answer`)
+        Action::ReadPage { url } => tessera_core::weblink::open_quick(url),
+        Action::Weather | Action::Calendar { .. } | Action::ReadClipboard => return Err("Ask the assistant".into()),
+    }
+    Ok(())
+}
+
+
+/// What an action gave the model: the text it reads, the links the card shows
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Got {
     pub text: String,
@@ -31,7 +137,7 @@ impl Got {
 
 pub enum Out {
     Now(Got),
-    /// a thread answers (Inner::ToolDone with this request's number)
+    /// `done` hears it from a thread
     Later,
 }
 
@@ -42,8 +148,10 @@ pub const RESULTS: usize = 5;
 /// A web render that hasn't answered by then is given up on
 const WEB_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// Run `a` (allowed already). `done` takes a later answer.
-pub fn run(h: &mut Host, a: &Action, done: impl FnOnce(Got) + Send + 'static) -> Out {
+/// Run `a` for the assistant's model (allowed already: needs_confirm and
+/// the clipboard's rule were asked): what reads gives its text back; what
+/// does, `run`'s, said in a few words
+pub fn answer(h: &mut Host, a: &Action, done: impl FnOnce(Got) + Send + 'static) -> Out {
     match a {
         Action::WebSearch { query } => {
             let cfg = h.cfg().clone();
@@ -57,62 +165,6 @@ pub fn run(h: &mut Host, a: &Action, done: impl FnOnce(Got) + Send + 'static) ->
             std::thread::spawn(move || done(read_page(&url)));
             Out::Later
         }
-        Action::Timer { seconds, label } => {
-            h.ask("alarms.addTimer", json!([seconds, label]));
-            Out::Now(Got::ok(format!("A {} timer is running.", human_secs(*seconds))))
-        }
-        Action::Reminder { text, when } => {
-            let now = tessera_core::util::now_ms();
-            let at = reminder_at(*when, now);
-            h.ask("alarms.addAlarm", json!([at, text]));
-            let t = tessera_core::services::calendar::local(at);
-            let day = if tessera_core::services::calendar::day_bounds(now).1 <= at { " tomorrow" } else { "" };
-            Out::Now(Got::ok(format!("Reminder set for {}:{:02}{day}: {text}", t.h, t.mi)))
-        }
-        Action::OpenApp { name } => match find_app(h, name) {
-            Some((id, label)) => {
-                h.ask("apps.launch", json!([id]));
-                Out::Now(Got::ok(format!("Opened {label}.")))
-            }
-            None => Out::Now(Got::fail(format!("There's no app called {name} on this computer."))),
-        },
-        Action::CloseApp { name } => match find_app(h, name) {
-            Some((id, label)) => {
-                h.ask("apps.quit", json!([id]));
-                Out::Now(Got::ok(format!("Closed {label}.")))
-            }
-            None => Out::Now(Got::fail(format!("There's no app called {name} open."))),
-        },
-        // (the dynamic spaces' planner: what Super+N and Super+Shift+N do)
-        Action::GoToSpace { number } => {
-            h.ask("wm", json!(["spaces.key", "focus", number.to_string()]));
-            Out::Now(Got::ok(format!("On space {number}.")))
-        }
-        Action::MoveWindow { space } => {
-            h.ask("wm", json!(["spaces.key", "move", space.to_string()]));
-            Out::Now(Got::ok(format!("Moved the front window to space {space}.")))
-        }
-        Action::SetVolume(v) => Out::Now(volume(h, *v)),
-        Action::SetBrightness { percent } => {
-            let present = h.st.shell.get::<tessera_core::services::brightness::Backlight>().is_some_and(|b| b.present);
-            if !present {
-                return Out::Now(Got::fail("This screen's brightness can't be changed here."));
-            }
-            tessera_core::services::brightness::set(*percent as f64 / 100.0);
-            h.tell("osd", json!({"key": "brightness"}));
-            Out::Now(Got::ok(format!("Brightness is {percent}%.")))
-        }
-        Action::DoNotDisturb { on, minutes } => {
-            if *on {
-                h.ask("focus.activate", json!(["dnd", minutes, false]));
-                Out::Now(Got::ok(if *minutes > 0 { format!("Do Not Disturb is on for {minutes} min.") } else { "Do Not Disturb is on.".into() }))
-            } else {
-                h.ask("focus.deactivate", json!([]));
-                Out::Now(Got::ok("Do Not Disturb is off."))
-            }
-        }
-        Action::Weather => Out::Now(weather(h)),
-        Action::Calendar(day) => Out::Now(calendar(h, day)),
         Action::ReadClipboard => {
             std::thread::spawn(move || {
                 let got = match tessera_core::paste::read_text(Instant::now() + Duration::from_secs(2)) {
@@ -123,39 +175,30 @@ pub fn run(h: &mut Host, a: &Action, done: impl FnOnce(Got) + Send + 'static) ->
             });
             Out::Later
         }
-        Action::Setting { which, on } => Out::Now(setting(h, which, *on)),
-        Action::CancelTimer => {
-            let next = h.state("alarms")["next"].clone();
-            match next["id"].as_str() {
-                Some(id) if !id.is_empty() => {
-                    h.ask("alarms.cancel", json!([id]));
-                    let label = next["label"].as_str().unwrap_or("");
-                    Out::Now(Got::ok(if label.is_empty() { "Cancelled the next timer.".to_string() } else { format!("Cancelled: {label}.") }))
-                }
-                _ => Out::Now(Got::fail("There's no timer or reminder to cancel.")),
-            }
+        Action::Weather => Out::Now(weather(h)),
+        Action::Calendar { day } => Out::Now(calendar(h, day)),
+        // (a screenshot would have the island in it; voice takes it after the island goes)
+        Action::Screenshot { .. } => Out::Now(Got::fail("Screenshots are taken with Print or by voice.")),
+        other => {
+            let a = match resolve(h, other) {
+                Ok(a) => a,
+                Err(name) => return Out::Now(Got::fail(format!("There's no app called {name} on this computer."))),
+            };
+            Out::Now(match run(h, &a) {
+                Ok(()) => Got::ok(format!("Done: {}.", sentence(&describe(&a)))),
+                Err(e) => Got::fail(e),
+            })
         }
     }
 }
 
-fn human_secs(s: i64) -> String {
-    if s >= 3600 && s % 3600 == 0 {
-        format!("{}-hour", s / 3600)
-    } else if s >= 60 && s % 60 == 0 {
-        format!("{}-minute", s / 60)
-    } else if s < 60 {
-        format!("{s}-second")
-    } else {
-        format!("{}:{:02}", s / 60, s % 60)
-    }
-}
-
-/// When a reminder goes off, in ms: at h:m today, or tomorrow once that's past
-pub fn reminder_at(when: When, now: i64) -> i64 {
+/// When a reminder goes off, in ms: at h:m today (tomorrow once that's
+/// past), else in some minutes
+pub fn reminder_at(at: Option<(u32, u32)>, in_minutes: u32, now: i64) -> i64 {
     use tessera_core::services::calendar::{local, make};
-    match when {
-        When::InMinutes(m) => now + m * 60_000,
-        When::At(hh, mm) => {
+    match at {
+        None => now + in_minutes as i64 * 60_000,
+        Some((hh, mm)) => {
             let t = local(now);
             let today = make(t.y, t.mo, t.d, hh as i32, mm as i32, 0);
             if today > now {
@@ -165,61 +208,6 @@ pub fn reminder_at(when: When, now: i64) -> i64 {
             }
         }
     }
-}
-
-/// An app by what you called it: (its desktop id, its name)
-fn find_app(h: &Host, name: &str) -> Option<(String, String)> {
-    let apps = h.st.shell.get::<tessera_core::services::apps::Apps>()?;
-    let list: Vec<(&str, &str, &str)> = apps.entries.iter().filter(|e| !e.no_display).map(|e| (e.id.as_str(), e.name.as_str(), e.generic_name.as_str())).collect();
-    pick_app(&list, name).map(|(id, n)| (id.to_string(), n.to_string()))
-}
-
-/// The best match: the name exactly, then a name starting with it, then
-/// one containing it, then the id or the generic name containing it
-pub fn pick_app<'a>(list: &[(&'a str, &'a str, &'a str)], want: &str) -> Option<(&'a str, &'a str)> {
-    let w = want.trim().to_lowercase();
-    if w.is_empty() {
-        return None;
-    }
-    let by = |f: &dyn Fn(&(&str, &str, &str)) -> bool| list.iter().find(|e| f(e)).map(|e| (e.0, e.1));
-    by(&|e| e.1.to_lowercase() == w)
-        .or_else(|| by(&|e| e.1.to_lowercase().starts_with(&w)))
-        .or_else(|| by(&|e| e.1.to_lowercase().contains(&w)))
-        .or_else(|| by(&|e| e.0.to_lowercase().contains(&w.replace(' ', ""))))
-        .or_else(|| by(&|e| !e.2.is_empty() && e.2.to_lowercase().contains(&w)))
-}
-
-fn volume(h: &mut Host, v: Volume) -> Got {
-    use tessera_core::services::audio::{send, Cmd, Sound};
-    let Some(dev) = h.st.shell.get::<Sound>().and_then(|s| s.sink().cloned()) else { return Got::fail("There's no sound output.") };
-    let ch = dev.channels.max(1);
-    let set = |vol: f64| {
-        if dev.muted {
-            send(Cmd::SinkMute { index: dev.index, muted: false });
-        }
-        send(Cmd::SinkVolume { index: dev.index, channels: ch, volume: vol.clamp(0.0, 1.0) });
-    };
-    let said = match v {
-        Volume::Set(p) => {
-            set(p as f64 / 100.0);
-            format!("The volume is {p}%.")
-        }
-        Volume::Up | Volume::Down => {
-            let to = (dev.volume + if v == Volume::Up { 0.1 } else { -0.1 }).clamp(0.0, 1.0);
-            set(to);
-            format!("The volume is {}%.", (to * 100.0).round())
-        }
-        Volume::Mute => {
-            send(Cmd::SinkMute { index: dev.index, muted: true });
-            "The sound is muted.".into()
-        }
-        Volume::Unmute => {
-            send(Cmd::SinkMute { index: dev.index, muted: false });
-            "The sound is on.".into()
-        }
-    };
-    h.tell("osd", json!({"key": "volume"}));
-    Got::ok(said)
 }
 
 fn weather(h: &Host) -> Got {
@@ -238,16 +226,17 @@ fn weather(h: &Host) -> Got {
     Got::ok(s)
 }
 
-fn calendar(h: &Host, day: &Day) -> Got {
+fn calendar(h: &Host, day: &str) -> Got {
     use tessera_core::services::calendar::{day_bounds, local, make, Calendar};
     let now = tessera_core::util::now_ms();
-    let at = match day {
-        Day::Today => now,
-        Day::Tomorrow => {
+    let p: Vec<i32> = day.split('-').filter_map(|x| x.parse().ok()).collect();
+    let at = match (day, p.as_slice()) {
+        ("tomorrow", _) => {
             let t = local(now);
             make(t.y, t.mo, t.d + 1, 12, 0, 0)
         }
-        Day::Date(y, m, d) => make(*y, m - 1, *d, 12, 0, 0),
+        (_, [y, m, d]) => make(*y, m - 1, *d, 12, 0, 0),
+        _ => now,
     };
     let (from, to) = day_bounds(at);
     let Some(c) = h.st.shell.get::<Calendar>() else { return Got::fail("The calendar isn't available right now.") };
@@ -271,36 +260,6 @@ fn calendar(h: &Host, day: &Day) -> Got {
         })
         .collect();
     Got::ok(format!("{head}:\n{}", rows.join("\n")))
-}
-
-fn setting(h: &mut Host, which: &str, on: bool) -> Got {
-    use tessera_core::services::radio::{toggle, Radio};
-    let name = match which {
-        "dark_mode" => {
-            if h.st.shell.look.dark != on {
-                h.ask("system.toggleDarkMode", json!([]));
-            }
-            "Dark mode"
-        }
-        "wifi" => {
-            toggle(Radio::Wifi, on);
-            "Wi-Fi"
-        }
-        "bluetooth" => {
-            toggle(Radio::Bluetooth, on);
-            "Bluetooth"
-        }
-        "keep_awake" => {
-            h.ask("system.setKeepAwake", json!([on, 0]));
-            "Keep awake"
-        }
-        "night_light" => {
-            h.ask("system.set", json!(["nightLight", on]));
-            "Night light"
-        }
-        _ => return Got::fail("That setting can't be changed from here."),
-    };
-    Got::ok(format!("{name} is {}.", if on { "on" } else { "off" }))
 }
 
 /// Text cut to `most` characters, on a word where it can
@@ -423,7 +382,7 @@ pub fn results(links_json: &str) -> Vec<(String, String, String)> {
         .filter(|x| x["result"].as_bool() == Some(true))
         .filter_map(|x| {
             let url = x["url"].as_str().or_else(|| x["href"].as_str())?.to_string();
-            if !tessera_core::services::ai::tools::web_link(&url) || !seen.insert(url.clone()) {
+            if !super::voice_intent::web_link(&url) || !seen.insert(url.clone()) {
                 return None;
             }
             Some((x["title"].as_str().unwrap_or("").to_string(), url, x["snippet"].as_str().unwrap_or("").to_string()))
@@ -478,24 +437,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn apps_by_what_you_call_them() {
-        let l = [("org.mozilla.firefox", "Firefox", "Web Browser"), ("org.kde.dolphin", "Dolphin", "File Manager"), ("kitty", "kitty", "Terminal"), ("org.gnome.Calculator", "Calculator", "")];
-        assert_eq!(pick_app(&l, "firefox"), Some(("org.mozilla.firefox", "Firefox")));
-        assert_eq!(pick_app(&l, "Calc"), Some(("org.gnome.Calculator", "Calculator")));
-        assert_eq!(pick_app(&l, "file manager"), Some(("org.kde.dolphin", "Dolphin")));
-        assert_eq!(pick_app(&l, "terminal"), Some(("kitty", "kitty")));
-        assert_eq!(pick_app(&l, "photoshop"), None);
-        assert_eq!(pick_app(&l, "  "), None);
+    fn settings_by_its_names() {
+        for s in ["Settings", "system settings", " preferences "] {
+            assert!(is_settings(s), "{s}");
+        }
+        assert!(!is_settings("firefox"));
     }
 
     #[test]
     fn reminders_go_off_later_never_before() {
         let now = tessera_core::services::calendar::make(2026, 10, 27, 18, 0, 0);
-        assert_eq!(reminder_at(When::InMinutes(5), now), now + 300_000);
-        let at = reminder_at(When::At(19, 30), now);
-        assert_eq!(at - now, 90 * 60_000);
+        assert_eq!(reminder_at(None, 5, now), now + 300_000);
+        assert_eq!(reminder_at(Some((19, 30)), 0, now) - now, 90 * 60_000);
         // (past already today: tomorrow)
-        let at = reminder_at(When::At(9, 0), now);
+        let at = reminder_at(Some((9, 0)), 0, now);
         assert!(at > now && at - now <= 24 * 3600_000);
         assert_eq!(tessera_core::services::calendar::local(at).h, 9);
     }

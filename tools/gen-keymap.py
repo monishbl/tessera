@@ -91,8 +91,12 @@ b("lens", "$MOD + SHIFT + A", "Screen", "Search an area with Google Lens", shell
 b("search-selection", "$MOD + SHIFT + G", "Screen", "Search the web for the selected text", shell("searchSelection"))
 # (held down, Dictation listens until the key is let go: keybinds.lua binds the release too)
 b("dictate", "$MOD + H", "Shell", "Dictation (tap to start and stop, or hold while you speak)", {"shell": "dictate", "release": "dictateRelease"})
-# (the assistant: its field opens in the island; pressed again, it closes)
-b("assistant", "$MOD + J", "Shell", "Ask the assistant", shell("assistant"))
+# (voice commands: held down, it listens until the key is let go, as Dictation;
+# Super+V is the clipboard, so Super+J, beside Dictation's H)
+b("voice", "$MOD + J", "Shell", "Voice commands (hold while you speak, or tap to start and stop)", {"shell": "voice", "release": "voiceRelease"})
+# (the assistant, typed: its field opens in the island, pressed again it
+# closes; Super+J held is the same assistant by voice)
+b("assistant", "$MOD + SHIFT + J", "Shell", "Ask the assistant (type)", shell("assistant"))
 b("captions", "$MOD + CTRL + L", "Shell", "Live captions on or off", shell("captions"))
 b("shelf", "$MOD + ALT + D", "Shell", "Drop shelf", shell("shelf"))
 b("ocr", "$MOD + SHIFT + X", "Screen", "Copy text from the screen", shell("ocr"))

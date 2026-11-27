@@ -16,9 +16,11 @@
 //! dialog: never a script from the web), then the model through Ollama's
 //! own API (/api/pull), its progress in the island and in Settings.
 //!
-//! Tools: tessera_core::services::ai::tools, one allow-list and its policy;
-//! exec.rs runs them (one executor: voice commands' rules hand their
-//! actions to `assistant.run`). At most `assistant.maxSteps` (1–10, 5) tool
+//! Tools: voice commands' actions (screen/voice_intent.rs: one allow-list,
+//! one schema) and their one executor (screen/voice_exec.rs); tools.rs
+//! offers them to the model and keeps the policy. What voice's rules know
+//! runs at once without a model (voice.rs); the rest of what's said comes
+//! here (`assistant.heard`). At most `assistant.maxSteps` (1–10, 5) tool
 //! calls a request (turn.rs); then one turn without tools for the answer.
 //!
 //! Privacy: the conversation lives only while the island shows it; closed,
@@ -31,13 +33,12 @@
 //!   assistant.ask [text, source]  a request (typed, or heard)
 //!   assistant.listen [source] / assistant.heard [text] / assistant.level [0..1]
 //!                              voice: listening (the light follows the level), then the words
-//!   assistant.run [action]     one action of the shared schema (voice's rules), the policy kept
 //!   assistant.stop | close | followUp | copy | sidebar | openLink [url]
 //!   assistant.confirm [yes]    a changing tool's question answered
 //!   assistant.consent [yes, always]  "Send to <model>?" answered
 //!   assistant.setup | pull [model] | cancelPull | refresh | useModel [model] | installDone [ok]
 
-mod exec;
+mod tools;
 mod turn;
 
 use serde_json::{json, Value};
@@ -49,7 +50,9 @@ use tessera_core::host::{Host, Service};
 use tessera_core::services::ai::keys::{self, Keys};
 use tessera_core::services::ai::models::{self, Opts, Settings};
 use tessera_core::services::ai::ollama::{self, Call, Reply};
-use tessera_core::services::ai::tools::{self, Action, Decision};
+use crate::screen::voice_exec as exec;
+use crate::screen::voice_intent::{site, web_link, Action};
+use tools::Decision;
 use tessera_core::services::ai::{prompt, stream, Event};
 
 const NAME: &str = "Assistant";
@@ -155,6 +158,12 @@ fn choose(models: &[String], pref: &str) -> Option<String> {
     models.iter().find(|m| *m == ollama::DEFAULT_MODEL).or(models.first()).cloned()
 }
 
+/// What only reads (a search, a page, the weather…): the model says it in
+/// words, so a typed one goes to the model, not straight to its result
+fn reads(a: &Action) -> bool {
+    matches!(a, Action::WebSearch { .. } | Action::ReadPage { .. } | Action::Weather | Action::Calendar { .. } | Action::ReadClipboard)
+}
+
 /// A model name Ollama could have ("qwen2.5:3b", "library/llama3.2:latest")
 fn model_name_ok(n: &str) -> bool {
     !n.is_empty() && n.len() <= 120 && !n.starts_with(['-', '/', '.']) && !n.contains("..") && n.chars().all(|c| c.is_ascii_alphanumeric() || "._:-/".contains(c))
@@ -204,7 +213,7 @@ pub struct Assistant {
     backend: &'static str,
     model_name: String,
     clipboard_ok: bool,
-    /// an action handed over whole (`assistant.run`): its own words are the answer, no model turn
+    /// a typed command voice's rules know (voice_intent::parse): run at once, its own words the answer, no model
     direct: bool,
     // setting it up
     info: Info,
@@ -339,8 +348,32 @@ impl Assistant {
         }
         self.turn_start = self.messages.len();
         self.messages.push(json!({"role": "user", "content": text}));
-        self.waiting = text;
+        self.waiting = text.clone();
         self.stage = Stage::Thinking;
+        // (typed: a command voice's rules know runs at once, without a model;
+        // what was said went through them already in voice.rs)
+        if source != "voice" {
+            if let Some(a) = crate::screen::voice_intent::parse(&text).filter(|a| !reads(a)) {
+                if let Ok(a) = exec::resolve(h, &a) {
+                    self.direct = true;
+                    let name = tools::tool_name(crate::screen::voice_intent::to_json(&a)["action"].as_str().unwrap_or(""));
+                    return match tools::decide(&a, &self.request) {
+                        Decision::Run => self.exec(h, a, name),
+                        Decision::Ask(q, yes) => {
+                            self.steps.push(Step { icon: tools::icon(&a), text: tools::chip(&a), state: "ask" });
+                            self.confirm = Some((a, name, q, yes.to_string()));
+                            self.stage = Stage::Confirm;
+                            self.publish(h)
+                        }
+                        Decision::Refuse(_) => {
+                            self.direct = false;
+                            self.local(h, true);
+                            self.publish(h)
+                        }
+                    };
+                }
+            }
+        }
         self.local(h, true);
         self.publish(h);
     }
@@ -476,13 +509,13 @@ impl Assistant {
             match tools::decide(&action, &self.request) {
                 Decision::Run => return self.exec(h, action, c.name),
                 Decision::Ask(q, yes) => {
-                    self.steps.push(Step { icon: action.icon(), text: action.chip(), state: "ask" });
+                    self.steps.push(Step { icon: tools::icon(&action), text: tools::chip(&action), state: "ask" });
                     self.confirm = Some((action, c.name, q, yes.to_string()));
                     self.stage = Stage::Confirm;
                     return self.publish(h);
                 }
                 Decision::Refuse(why) => {
-                    self.steps.push(Step { icon: action.icon(), text: action.chip(), state: "no" });
+                    self.steps.push(Step { icon: tools::icon(&action), text: tools::chip(&action), state: "no" });
                     self.messages.push(turn::tool_turn(&c.name, &why));
                 }
             }
@@ -499,11 +532,11 @@ impl Assistant {
 
     fn exec(&mut self, h: &mut Host, action: Action, name: String) {
         self.stage = Stage::Thinking;
-        self.steps.push(Step { icon: action.icon(), text: action.chip(), state: "run" });
+        self.steps.push(Step { icon: tools::icon(&action), text: tools::chip(&action), state: "run" });
         self.current = Some((name, self.steps.len() - 1));
         let gen = self.gen;
         let send = h.sender(NAME);
-        match exec::run(h, &action, move |got| send(Box::new(Inner::ToolDone { gen, got }))) {
+        match exec::answer(h, &action, move |got| send(Box::new(Inner::ToolDone { gen, got }))) {
             exec::Out::Now(got) => self.tool_done(h, got),
             exec::Out::Later => self.publish(h),
         }
@@ -520,8 +553,8 @@ impl Assistant {
             }
         }
         if std::mem::take(&mut self.direct) {
-            // (an action handed over whole: its own words are the answer, no model asked)
-            return self.done_direct(h, got.text);
+            // (a command run at once: its own words are the answer, no model asked)
+            return self.finish(h, got.text);
         }
         self.messages.push(turn::tool_turn(&name, if got.text.is_empty() { "(nothing)" } else { &got.text }));
         self.run_next(h);
@@ -539,22 +572,13 @@ impl Assistant {
         if yes {
             self.exec(h, action, name);
         } else {
-            self.steps.push(Step { icon: action.icon(), text: action.chip(), state: "no" });
+            self.steps.push(Step { icon: tools::icon(&action), text: tools::chip(&action), state: "no" });
             if std::mem::take(&mut self.direct) {
-                return self.done_direct(h, "Not done.".into());
+                return self.finish(h, "Not done.".into());
             }
             self.messages.push(turn::tool_turn(&name, "The user said no. Don't do it, and don't ask again."));
             self.run_next(h);
         }
-    }
-
-    /// An action handed over whole is done: the card shows its words (the
-    /// model's conversation is left as it was)
-    fn done_direct(&mut self, h: &mut Host, text: String) {
-        self.exchanges.push((self.request.clone(), text.clone()));
-        self.answer = text;
-        self.stage = Stage::Answer;
-        self.publish(h);
     }
 
     /// The answer
@@ -564,7 +588,7 @@ impl Assistant {
         self.messages.push(turn::assistant_turn(&text, &[]));
         for u in turn::links_in(&text) {
             if !self.links.iter().any(|x| x.1 == u) {
-                self.links.push((tools::site(&u), u));
+                self.links.push((site(&u), u));
             }
         }
         self.exchanges.push((self.request.clone(), text.clone()));
@@ -752,13 +776,6 @@ impl Assistant {
                 let v = arg(0).parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0);
                 h.tell("menubar", json!({"assistantLevel": v}));
             }
-            "run" => {
-                // (one action of the shared schema, the policy kept: a changing one asks in the island)
-                let v: Value = serde_json::from_str(&arg(0)).unwrap_or(Value::Null);
-                if let Ok(action) = Action::from_json(&v) {
-                    self.run_action(h, action, &arg(1));
-                }
-            }
             "stop" => self.stop(h),
             "close" | "notNow" => self.close(h),
             "followUp" => {
@@ -775,7 +792,7 @@ impl Assistant {
             "sidebar" => self.sidebar(h),
             "openLink" => {
                 let u = arg(0);
-                if tools::web_link(&u) {
+                if web_link(&u) {
                     tessera_core::weblink::open_quick(&u);
                 }
             }
@@ -793,43 +810,6 @@ impl Assistant {
             }
             "installDone" => self.install_done(h, a.first().map(|s| s == "ok" || s == "true").unwrap_or(true)),
             other => eprintln!("tessera-ui: host: no assistant call {other}"),
-        }
-    }
-
-    /// An action handed over whole (voice's rules): run under the same policy,
-    /// shown in the island as a one-step request
-    fn run_action(&mut self, h: &mut Host, action: Action, said: &str) {
-        if matches!(self.stage, Stage::Thinking | Stage::Confirm) {
-            self.stop(h);
-        }
-        if self.stage == Stage::Idle {
-            self.fresh("voice");
-        }
-        self.request = if said.trim().is_empty() { action.chip() } else { said.trim().chars().take(MOST).collect() };
-        self.steps.clear();
-        self.answer.clear();
-        self.links.clear();
-        self.error.clear();
-        self.gen += 1;
-        self.budget = turn::Budget::new(1);
-        // (finishing: no model turn after it; the step's own words are the answer)
-        self.budget.finishing = true;
-        self.turn_start = self.messages.len();
-        self.direct = true;
-        match tools::decide(&action, &self.request) {
-            Decision::Run => self.exec(h, action.clone(), action.name().to_string()),
-            Decision::Ask(q, yes) => {
-                self.steps.push(Step { icon: action.icon(), text: action.chip(), state: "ask" });
-                self.confirm = Some((action.clone(), action.name().to_string(), q, yes.to_string()));
-                self.stage = Stage::Confirm;
-                self.publish(h);
-            }
-            Decision::Refuse(why) => {
-                self.direct = false;
-                self.error = why;
-                self.stage = Stage::Error;
-                self.publish(h);
-            }
         }
     }
 }

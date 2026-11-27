@@ -50,7 +50,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     let set_up = cx.on(|cx, _| cx.ask(G, "setup", json!([])));
     let stop = cx.on(|cx, _| cx.ask(G, "cancelPull", json!([])));
     let g = p.group("");
-    g.footer("Press Super+J and type, or press Ask in the island (or hold the island). It answers in the island and can use a few safe tools: web search, timers, apps, spaces, volume and more. Closing an app or changing a setting asks first. Nothing you ask is kept once the island closes, unless you continue in the sidebar.");
+    g.footer("Hold Super+J and speak, or press Super+Shift+J and type, or press Ask in the island (or hold the island). Simple commands run at once; anything else goes to the assistant, which answers in the island and can use a few safe tools: web search, timers, apps, spaces, volume and more. Closing an app or changing a setting asks first. Nothing you ask is kept once the island closes, unless you continue in the sidebar.");
     g.row(Row::new("Model on this computer")
         .visible(!has || list.is_empty())
         .detail(if !error.is_empty() {
