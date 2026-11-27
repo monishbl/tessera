@@ -67,7 +67,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
         .tone(if error.is_empty() { 0 } else { 2 })
         .buttons(
             vec![if pulling.is_empty() { btn(if installing { "Installing…" } else if has { "Download" } else { "Set up" }).icon("download-simple").primary().on(installing) } else { btn("Stop") }],
-            if pulling.is_empty() { set_up } else { stop },
+            if pulling.is_empty() { set_up } else { stop.clone() },
         ));
     if has && !list.is_empty() {
         let names: Vec<String> = list.clone();

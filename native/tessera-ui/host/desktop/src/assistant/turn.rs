@@ -102,7 +102,7 @@ pub fn links_in(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in text.split(|c: char| c.is_whitespace() || c == '<' || c == '>' || c == '"' || c == '(' || c == ')' || c == '[' || c == ']') {
         let w = w.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*']);
-        if tessera_core::services::ai::tools::web_link(w) && !out.iter().any(|x| x == w) {
+        if crate::screen::voice_intent::web_link(w) && !out.iter().any(|x| x == w) {
             out.push(w.to_string());
         }
     }
