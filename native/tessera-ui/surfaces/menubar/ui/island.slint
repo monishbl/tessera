@@ -10,7 +10,7 @@ import { Theme } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { Symbols, SymIcon } from "@tessera/symbols.slint";
 import { ScrollIndicator } from "@tessera/widgets.slint";
-import { AsstCard, AsstView, AsstStep, AsstLink } from "assistant.slint";
+import { AsstBar, AsstPanel, AsstView, AsstStep, AsstRow } from "assistant.slint";
 
 // The drawn battery (BatteryGlyph): a capsule, its fill, the nub; a bolt or
 // plug when on power; the number inside when asked
@@ -2687,9 +2687,10 @@ export component Island inherits Rectangle {
     in property <[RecentRow]> recent;
     in property <int> recent-n;
     // the island has the keyboard (an alert was clicked): Esc dismisses the newest
-    out property <bool> wants-keys: (hovering && event-inside) || wants-typing;
+    // (the assistant open here: Esc, the arrows and Enter once it's clicked, OnDemand)
+    out property <bool> wants-keys: (hovering && event-inside) || wants-typing || (asst-mode && asst.here);
     // the assistant's field shows on this screen's island: it takes the keyboard (Exclusive: menubar lib.rs)
-    out property <bool> wants-typing: card-on && card.kind == "assistant" && asst.stage == "typing" && asst.here && expanded;
+    out property <bool> wants-typing: asst-mode && asst.stage == "typing" && asst.here;
     in property <int> live-index;
     in property <[AlertRow]> alerts;
     in property <string> pill-text; // over a fullscreen app (compact)
@@ -2736,16 +2737,34 @@ export component Island inherits Rectangle {
     in property <[float]> dict-bars;
     in property <[DictWord]> dict-top;
     in property <[DictWord]> dict-bottom;
-    // the assistant (menubar assistant.rs): its card, its steps and links,
-    // and its light as the island's own glow ("Island only"); `ask` is
-    // "Ask" (its button in the open island, a long press on the island)
+    // the assistant (menubar assistant.rs): the island grown into its bar,
+    // its results panel under it (rows, the one chosen with the keys), the
+    // hint after the typed words, and its light as the island's own glow
+    // ("Island only"); `ask` is "Ask" (its button in the open island, a
+    // long press on the island)
     in property <AsstView> asst;
     in property <[AsstStep]> asst-steps;
-    in property <[AsstLink]> asst-links;
+    in property <[AsstRow]> asst-rows;
+    in property <int> asst-sel: -1;
+    in property <styled-text> asst-hint;
     in property <float> asst-glow-alpha;
     in property <length> asst-glow-blur;
     callback asst-act(string, string);
+    callback asst-key(string);
+    callback asst-pick(int);
+    callback asst-edited(string);
     callback ask();
+    // the assistant open: the island is its bar (as wide as the room allows, 620 px at most)
+    property <bool> asst-mode: card-on && card.kind == "assistant" && expanded && !event-inside;
+    property <length> asst-w: min(620px, root.width - 32px);
+    // the panel and the bar: where (for the glass and the input region), and
+    // the window's height they need (menubar lib.rs grows the surface)
+    out property <length> apanel-x: apanel.x;
+    out property <length> apanel-y: apanel.y;
+    out property <length> apanel-w: apanel.width;
+    out property <length> apanel-h: apanel.height;
+    out property <float> apanel-o: apanel.opacity;
+    out property <length> asst-need-h: asst-mode || apanel.opacity > 0.01 ? shape.y + abar.want-h + 10px + apanel.content-h + 24px : 0px;
     property <bool> long-pressed;
     Timer {
         interval: 550ms;
@@ -2807,7 +2826,7 @@ export component Island inherits Rectangle {
     property <length> side: max(lead-w, trail-w);
     property <length> area: max(dots-w, trail-w + 26px);
     property <length> compact-w: layout == "split" ? 2 * pad + 2 * side + 24px + dots-w : layout == "beside" ? 2 * pad + dots-w + 21px + area : pad + lead-w + 12px + trail-w + pad;
-    property <length> target-w: mode == 3 ? min(420px, pill-row.preferred-width + 28px) : expanded && event-inside ? (has-card ? 440px : 392px) : expanded ? 392px : compact ? compact-w : dots-w + 14px;
+    property <length> target-w: asst-mode ? asst-w : mode == 3 ? min(420px, pill-row.preferred-width + 28px) : expanded && event-inside ? (has-card ? 440px : 392px) : expanded ? 392px : compact ? compact-w : dots-w + 14px;
     // the size it's going to, and the size it is now on its spring (Rust's;
     // below zero: none yet, the target itself)
     out property <length> want-w: target-w;
@@ -2818,7 +2837,7 @@ export component Island inherits Rectangle {
     in property <length> spring-h: -1px;
     // (never past its window: the surface is a fixed height, and the glass
     // was asked for more than shows; what doesn't fit is "+N more", #363)
-    property <length> target-h: expanded ? min(root.height - 8px, max(body.y + body.preferred-height + (event-inside ? 16px : 14px), recent-over && !event-inside ? recent-hold-h : 0)) : mode == 3 ? 30px : 26px;
+    property <length> target-h: asst-mode ? abar.want-h : expanded ? min(root.height - 8px, max(body.y + body.preferred-height + (event-inside ? 16px : 14px), recent-over && !event-inside ? recent-hold-h : 0)) : mode == 3 ? 30px : 26px;
     property <length> radius: min(Theme.radius-tile, shape.height / 2);
     property <length> group-left: shape.width / 2 - compact-w / 2 + pad;
     property <length> lead-x: layout == "split" ? shape.width / 2 - dots-w / 2 - 12px - lead-w : layout == "beside" ? group-left + dots-w + 21px : group-left;
@@ -2997,7 +3016,7 @@ export component Island inherits Rectangle {
                 if long-pressed { long-pressed = false; } else if mode == 3 { root.open-pill(); } else if compact { hover-open = true; root.hover(true); }
             }
             scroll-event(e) => {
-                if compact || (expanded && !event-inside) {
+                if (compact || (expanded && !event-inside)) && !asst-mode {
                     root.cycle(e.delta-x, e.delta-y);
                     return accept;
                 }
@@ -3033,7 +3052,7 @@ export component Island inherits Rectangle {
                     right-hot: root.right-hot;
                     x: !compact || layout != "beside" ? (shape.width - self.width) / 2 : group-left;
                     y: expanded ? 7px : 2px;
-                    opacity: event-inside || mode == 3 || mode == 4 || (compact && layout == "replace") ? 0 : 1;
+                    opacity: event-inside || asst-mode || mode == 3 || mode == 4 || (compact && layout == "replace") ? 0 : 1;
                     animate opacity { duration: Theme.hover; }
                     animate y { duration: Theme.motion(400ms); easing: spring(0.25); }
                     go(id) => { root.go(id); }
@@ -3131,7 +3150,7 @@ export component Island inherits Rectangle {
                     alignment: start;
                     spacing: 10px;
                     opacity: expanded ? content-in : 0;
-                    visible: shape.height > 30px;
+                    visible: shape.height > 30px && !asst-mode;
                     if event-inside: VerticalLayout {
                         spacing: 10px;
                         for a[i] in alerts: AlertView {
@@ -3312,16 +3331,7 @@ export component Island inherits Rectangle {
                             }
                         }
                         // Dictation: one slim row and two lines of words (DictCard)
-                        // The assistant: the request, its steps, the answer (AsstCard)
-                        if card.kind == "assistant": AsstCard {
-                            a: root.asst;
-                            steps: root.asst-steps;
-                            links: root.asst-links;
-                            reduce-motion: root.reduce-motion;
-                            ink: root.ink;
-                            ink2: root.ink2;
-                            act(w, x) => { root.asst-act(w, x); }
-                        }
+                        // (the assistant: the island is its bar, AsstBar below)
                         if card.kind == "dictation": DictCard {
                             card: root.card;
                             dict: root.dict;
@@ -3745,6 +3755,27 @@ export component Island inherits Rectangle {
                         clear => { root.recent-clear(); }
                     }
                 }
+
+                // The assistant: the island is its bar (the words, large; the
+                // field while typing). Always made (its height is the island's
+                // while it's open), shown only then.
+                abar := AsstBar {
+                    x: (shape.width - asst-w) / 2;
+                    y: 0;
+                    width: asst-w;
+                    height: max(shape.height, self.want-h);
+                    visible: asst-mode;
+                    opacity: content-in;
+                    active: asst-mode;
+                    a: root.asst;
+                    hint: root.asst-hint;
+                    reduce-motion: root.reduce-motion;
+                    ink: root.ink;
+                    ink2: root.ink2;
+                    key(k) => { root.asst-key(k); }
+                    edited(t) => { root.asst-edited(t); }
+                    act(w, x) => { root.asst-act(w, x); }
+                }
             }
         }
 
@@ -3754,7 +3785,7 @@ export component Island inherits Rectangle {
             y: 3px;
             width: 26px;
             height: 26px;
-            visible: !event-inside && !pinned-rest && live-count > 0 && recent-n > 0 && expanded && shape.height > 40px;
+            visible: !event-inside && !asst-mode && !pinned-rest && live-count > 0 && recent-n > 0 && expanded && shape.height > 40px;
             opacity: content-in;
             icon: "\u{e1a0}"; // clock-counter-clockwise
             fill: recent-open;
@@ -3785,7 +3816,7 @@ export component Island inherits Rectangle {
             y: 3px;
             width: 26px;
             height: 26px;
-            visible: !event-inside && expanded && shape.height > 40px;
+            visible: !event-inside && !asst-mode && expanded && shape.height > 40px;
             opacity: content-in;
             icon: pinned ? "\u{e3e4}" : "\u{e3e2}"; // push-pin-slash | push-pin
             fill: pinned;
@@ -3796,13 +3827,38 @@ export component Island inherits Rectangle {
         }
     }
 
+    // The assistant's results panel: under the bar, as wide, its own glass
+    // (Rust adds its shape to the plugin's); on this screen's island only.
+    // It drops in (OutCubic, 8 px) and fades; Reduce motion: at once
+    apanel := AsstPanel {
+        property <bool> on: asst-mode && asst.here && asst-rows.length > 0;
+        x: (root.width - self.width) / 2;
+        y: shape.y + shape.height + 10px + (on ? 0 : -8px);
+        animate y { duration: reduce-motion ? 0ms : Theme.motion(300ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+        width: asst-w;
+        max-h: max(0px, root.height - (shape.y + shape.height + 10px) - 14px);
+        opacity: on ? 1 : 0;
+        animate opacity { duration: reduce-motion ? 0ms : on ? 260ms : 150ms; }
+        visible: self.opacity > 0.01;
+        rows: root.asst-rows;
+        sel: root.asst-sel;
+        a: root.asst;
+        steps: root.asst-steps;
+        reduce-motion: root.reduce-motion;
+        ink: Theme.material ? Theme.m3-on-surface : #F5F5F7;
+        ink2: Theme.material ? Theme.m3-on-surface-variant : #ffffff8c;
+        pick(i) => { root.asst-pick(i); }
+        act(w, x) => { root.asst-act(w, x); }
+    }
+
     // IslandAlertStack: the newest alert in a card under the open island, the
     // ones before it peeking out under it, "+N waiting"; it drops in (300 ms
     // OutCubic, 8 px) and holds the alerts while pointed at
     below := Rectangle {
         property <bool> on: alerts-below && alerts.length > 0;
         x: (root.width - self.width) / 2;
-        y: shape.y + shape.height + 8px + (on ? 0 : -8px);
+        // (under the assistant's panel while it shows)
+        y: (apanel.visible ? apanel.y + apanel.height : shape.y + shape.height) + 8px + (on ? 0 : -8px);
         animate y { duration: Theme.motion(300ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
         width: 392px;
         height: on ? bl.preferred-height + 28px + (alerts.length > 1 ? 10px : 0) : 0;

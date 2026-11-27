@@ -885,6 +885,11 @@ export component SettingsWindow inherits Window {
     public function clear-search() {
         search-input.text = "";
     }
+    // (the assistant's "Search Settings": these words in the field)
+    public function set-search(t: string) {
+        search-input.text = t;
+        search-input.focus();
+    }
 
     preferred-width: win-w;
     preferred-height: win-h;

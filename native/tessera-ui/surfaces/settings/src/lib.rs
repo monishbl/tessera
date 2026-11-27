@@ -1027,6 +1027,17 @@ impl Part for Settings {
         match c.cmd.as_str() {
             "open" => self.open(st, c.screen.as_deref(), &s("page"), &s("target")),
             "close" => self.close(st, false),
+            // the assistant's "Search Settings": open (if it isn't) with these words searched
+            "search" => {
+                if !self.open {
+                    self.open(st, c.screen.as_deref(), "", "");
+                }
+                let q = s("query");
+                if let Some(w) = &self.win {
+                    w.ui.invoke_set_search(q.as_str().into());
+                }
+                self.search(st, &q);
+            }
             "page" => {
                 let (page, target) = resolve(&s("page"), &s("target"));
                 if page != self.page || !target.is_empty() {

@@ -215,6 +215,8 @@ pub struct Sidebar {
     picking: bool,
     /// a drag over it carries files (its Enter said text/uri-list)
     drag_files: bool,
+    /// the assistant's "Ask in sidebar": words for the chat's box once it's open (not sent)
+    draft: Option<String>,
 }
 
 impl Default for Sidebar {
@@ -246,6 +248,7 @@ impl Default for Sidebar {
             tr_timer: Default::default(),
             picking: false,
             drag_files: false,
+            draft: None,
         }
     }
 }
@@ -804,6 +807,17 @@ impl Sidebar {
         if self.history_open {
             w.ui.invoke_enter_history();
         }
+        self.put_draft();
+    }
+
+    /// The assistant's words in the chat's box (on the chat tab), once it's open
+    fn put_draft(&mut self) {
+        if !self.shown || self.tab != 0 || self.history_open {
+            return;
+        }
+        if let (Some(t), Some(w)) = (self.draft.take(), &self.win) {
+            w.ui.invoke_set_composer(t.into());
+        }
     }
 
     /// `say`: closed here (Escape, a click outside), so the shell is told
@@ -1135,6 +1149,7 @@ impl Part for Sidebar {
                 self.tab = cmd["tab"].as_i64().unwrap_or(0).clamp(0, settings::tabs(self.anime.enabled).len() as i64 - 1) as i32;
                 self.booru_follow(st);
                 self.sync_state();
+                self.put_draft();
             }
             // A screenshot (lens: circled) for the chat, from the shell's screen tools
             "attach" => {
@@ -1147,6 +1162,12 @@ impl Part for Sidebar {
                         to(M::Attached(Picture { path, data: base64(&bytes), media_type: "image/jpeg".into(), lens }));
                     }
                 });
+            }
+            // the assistant's "Ask in sidebar": the words in the box, for you to send
+            "draft" => {
+                self.draft = cmd["text"].as_str().filter(|t| !t.trim().is_empty()).map(String::from);
+                self.history_open = false;
+                self.put_draft();
             }
             "continue" => {
                 let n = self.chat.rows.len();

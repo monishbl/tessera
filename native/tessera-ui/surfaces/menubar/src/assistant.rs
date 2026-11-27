@@ -1,6 +1,13 @@
 //! The assistant in the island (host-desktop assistant/ says what's
-//! happening: the shell's state `assistant`): its card (ui/assistant.slint's
-//! AsstCard, open by itself while it's on, as dictation's) and its light.
+//! happening: the shell's state `assistant`), drawn as the new Siri: the
+//! island grows into a wide bar with the words in it (ui/assistant.slint's
+//! AsstBar), and a results panel sits under it (AsstPanel): its rows are
+//! `panel`'s (the Tessera row: the answer, what it's doing, its questions;
+//! the suggestions and "Search in apps" the host makes as you type), moved
+//! through with `nav` and run with `run_call`. Both are drawn in the
+//! island's own window, grown for them (`window_h`): one surface, one
+//! keyboard focus (the bar's field), the island's springs, the screen the
+//! island is on (the focused one). And its light.
 //!
 //! The light is Circle to Search's edge light (tessera_core::edgefx, the
 //! style chosen in Settings → Appearance → Circle to Search → Edge light):
@@ -103,9 +110,218 @@ pub fn steps(a: &Value) -> Vec<ui::AsstStep> {
         .unwrap_or_default()
 }
 
-/// Its links (at most three)
-pub fn links(a: &Value) -> Vec<ui::AsstLink> {
-    a["links"].as_array().map(|l| l.iter().take(3).map(|x| ui::AsstLink { title: s(x, "title").into(), url: s(x, "url").into() }).collect()).unwrap_or_default()
+// ── The results panel ───────────────────────────────────────────────────
+
+pub const TESSERA: &str = "Tessera";
+pub const SUGGESTIONS: &str = "Suggestions";
+pub const IN_APPS: &str = "Search in apps";
+
+/// One row of the panel, before it's drawn (its icon still a name)
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelRow {
+    /// ask | working | answer | error | confirm | consent | setup | link | apps | suggest
+    pub kind: &'static str,
+    /// what it runs: a link's address, a suggestion's id (the host's `pick`)
+    pub id: String,
+    pub section: &'static str,
+    pub title: String,
+    pub subtitle: String,
+    /// an app's icon (a theme name or a path); "" none
+    pub icon: String,
+    /// a Phosphor name, with no icon
+    pub glyph: String,
+    pub tessera: bool,
+    pub busy: bool,
+}
+
+impl PanelRow {
+    fn new(kind: &'static str, section: &'static str, title: impl Into<String>, subtitle: impl Into<String>) -> Self {
+        PanelRow { kind, id: String::new(), section, title: title.into(), subtitle: subtitle.into(), icon: String::new(), glyph: String::new(), tessera: section == TESSERA && kind != "link", busy: false }
+    }
+
+    /// Enter (or a click) does something with it (the working row only shows)
+    pub fn selectable(&self) -> bool {
+        self.kind != "working" && !(self.kind == "answer" && self.busy)
+    }
+}
+
+/// The panel's rows for the host's state and the words in the bar: the
+/// Tessera row (what to ask, what it's doing, the answer, a question for
+/// you), the answer's links, then (typing) the suggestions and "Search in
+/// apps". Nothing while it's closed, listening, or with nothing typed yet.
+pub fn panel(a: &Value, draft: &str) -> Vec<PanelRow> {
+    let stage = a["stage"].as_str().unwrap_or("");
+    let mut rows = Vec::new();
+    match stage {
+        "typing" => {
+            let d = draft.trim();
+            if d.is_empty() {
+                return rows;
+            }
+            rows.push(PanelRow::new("ask", TESSERA, "Ask Tessera", d));
+            for x in a["suggest"].as_array().into_iter().flatten() {
+                let section = match x["section"].as_str() {
+                    Some("suggest") => SUGGESTIONS,
+                    Some("apps") => IN_APPS,
+                    _ => continue,
+                };
+                let mut r = PanelRow::new(if section == SUGGESTIONS { "suggest" } else { "apps" }, section, s(x, "title"), s(x, "subtitle"));
+                r.id = s(x, "id");
+                r.icon = s(x, "icon");
+                r.glyph = s(x, "glyph");
+                r.tessera = x["tessera"].as_bool().unwrap_or(false);
+                if !r.id.is_empty() && !r.title.is_empty() {
+                    rows.push(r);
+                }
+            }
+            // (the suggestions under the Tessera row, then the searches)
+            rows.sort_by_key(|r| match r.section {
+                TESSERA => 0,
+                SUGGESTIONS => 1,
+                _ => 2,
+            });
+        }
+        "thinking" => {
+            if a["answer"].as_str().is_some_and(|t| !t.is_empty()) {
+                // (a cloud model's answer, as it comes)
+                let mut r = PanelRow::new("answer", TESSERA, TESSERA, "");
+                r.busy = true;
+                rows.push(r);
+            } else {
+                rows.push(PanelRow::new("working", TESSERA, TESSERA, ""));
+            }
+        }
+        "confirm" => rows.push(PanelRow::new("confirm", TESSERA, s(a, "confirm"), "")),
+        "consent" => rows.push(PanelRow::new("consent", TESSERA, format!("Send to {}?", s(a, "consent")), "There's no model on this computer.")),
+        "setup" => {
+            let title = if a["setup"]["hasOllama"].as_bool().unwrap_or(false) { "Download a model to answer here" } else { "Set up the assistant" };
+            rows.push(PanelRow::new("setup", TESSERA, title, ""));
+        }
+        "answer" => {
+            rows.push(PanelRow::new("answer", TESSERA, TESSERA, ""));
+            for l in a["links"].as_array().into_iter().flatten().take(4) {
+                let url = s(l, "url");
+                if url.is_empty() {
+                    continue;
+                }
+                let title = s(l, "title");
+                let mut r = PanelRow::new("link", TESSERA, if title.is_empty() { url.clone() } else { title }, site(&url));
+                r.glyph = "arrow-square-out".into();
+                r.id = url;
+                rows.push(r);
+            }
+        }
+        "error" => rows.push(PanelRow::new("error", TESSERA, "Couldn't answer", s(a, "error"))),
+        _ => {}
+    }
+    rows
+}
+
+/// A link's site ("en.wikipedia.org")
+fn site(url: &str) -> String {
+    let r = url.trim().strip_prefix("https://").or_else(|| url.trim().strip_prefix("http://")).unwrap_or(url);
+    let h = r.split(['/', '?', '#']).next().unwrap_or("");
+    h.strip_prefix("www.").unwrap_or(h).to_string()
+}
+
+/// What a key does in the bar
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nav {
+    /// the row chosen now (-1: none, the field)
+    Move(i32),
+    /// run this row
+    Run(usize),
+    /// ask what's typed (Enter with no row chosen)
+    Ask,
+    Close,
+    None,
+}
+
+/// A key over the panel's rows (`selectable` per row): Down/Up move
+/// through them (Up from the first goes back to the field), Tab moves into
+/// the panel and round again to the field, Shift+Tab back; Enter runs the
+/// row chosen, or asks; Esc closes
+pub fn nav(selectable: &[bool], sel: i32, key: &str) -> Nav {
+    let n = selectable.len() as i32;
+    let sel = if sel >= n { -1 } else { sel };
+    let next = |from: i32| (from + 1..n).find(|&i| selectable[i as usize]);
+    let prev = |from: i32| (0..from.min(n)).rev().find(|&i| selectable[i as usize]);
+    match key {
+        "down" => Nav::Move(next(sel).unwrap_or(sel)),
+        "up" => Nav::Move(prev(sel).unwrap_or(-1)),
+        "tab" => Nav::Move(next(sel).unwrap_or(-1)),
+        "backtab" => Nav::Move(if sel < 0 { prev(n).unwrap_or(-1) } else { prev(sel).unwrap_or(-1) }),
+        "enter" => {
+            if sel >= 0 && selectable.get(sel as usize).copied().unwrap_or(false) {
+                Nav::Run(sel as usize)
+            } else {
+                Nav::Ask
+            }
+        }
+        "escape" => Nav::Close,
+        _ => Nav::None,
+    }
+}
+
+/// A row run (Enter on it, or a click), as the host's call; None: nothing to do
+pub fn run_call(r: &PanelRow, draft: &str, setup_busy: bool) -> Option<(String, Value)> {
+    use serde_json::json;
+    let call = |w: &str, args: Value| Some((format!("assistant.{w}"), args));
+    match r.kind {
+        "ask" if !draft.trim().is_empty() => call("ask", json!([draft.trim(), "island"])),
+        "apps" | "suggest" if !r.id.is_empty() => call("pick", json!([r.id, draft.trim()])),
+        "link" if !r.id.is_empty() => call("openLink", json!([r.id])),
+        "answer" if !r.busy => call("followUp", json!([])),
+        "error" => call("followUp", json!([])),
+        "confirm" => call("confirm", json!([true])),
+        "consent" => call("consent", json!([true, false])),
+        "setup" if !setup_busy => call("setup", json!([])),
+        _ => None,
+    }
+}
+
+/// The island's window while the assistant is open: tall enough for the
+/// bar and the panel (`need`, as laid out), in steps of 40 px so typing
+/// doesn't resize it at every letter, never shorter than the island's own
+/// (`base`) nor taller than the screen less a margin; and, open, it doesn't
+/// shrink back (`now`) until the assistant closes (`need` 0)
+pub fn window_h(base: u32, need: f32, screen_h: f32, now: u32) -> u32 {
+    if !(need > 0.0) {
+        return base;
+    }
+    let most = (screen_h - 24.0).max(base as f32) as u32;
+    let stepped = ((need / 40.0).ceil() * 40.0) as u32;
+    stepped.max(base).max(if now > base { now } else { 0 }).min(most)
+}
+
+/// The words as markdown laid out as the field lays them out, then the
+/// hint: the words invisible (the field draws them), the hint in `dim`
+/// ("#rrggbbaa"); bold, as the field's type. Every ASCII punctuation mark
+/// escaped (no markdown in what's typed), leading spaces kept.
+pub fn hint_markdown(words: &str, dim: &str) -> String {
+    let mut out = String::with_capacity(words.len() * 2 + 64);
+    let mut leading = true;
+    for c in words.chars() {
+        if leading && c == ' ' {
+            out.push('\u{a0}');
+            continue;
+        }
+        leading = false;
+        if c == '\n' || c == '\r' || c == '\t' {
+            out.push(' ');
+        } else if c.is_ascii_punctuation() {
+            out.push('\\');
+            out.push(c);
+        } else {
+            out.push(c);
+        }
+    }
+    format!("**<font color=\"#00000000\">{out}</font><font color=\"{dim}\"> — Ask Tessera</font>**")
+}
+
+/// A colour as "#rrggbbaa"
+pub fn hex(c: slint::Color) -> String {
+    format!("#{:02x}{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue(), c.alpha())
 }
 
 /// A press in the card, as the host's call: (call, args)
@@ -407,8 +623,153 @@ mod tests {
         assert_eq!(st.len(), 2);
         assert_eq!(st[0].mark, glyph("check"));
         assert_eq!(st[1].mark, glyph("warning"));
-        assert_eq!(links(&a).len(), 3);
+        // (the links are rows under the answer now, four at most)
+        let p = panel(&a, "");
+        assert_eq!(p.iter().filter(|r| r.kind == "link").count(), 4);
+        assert_eq!(p[1].subtitle, "a");
         assert_eq!(view(&json!({"backend": "cloud", "model": "Claude"}), false).footer, "Sent to Claude");
         assert!(steps(&json!({})).is_empty());
+    }
+
+    fn typing(suggest: Value) -> Value {
+        json!({"stage": "typing", "suggest": suggest})
+    }
+
+    fn kinds(rows: &[PanelRow]) -> Vec<&'static str> {
+        rows.iter().map(|r| r.kind).collect()
+    }
+
+    #[test]
+    fn nothing_typed_no_panel() {
+        assert!(panel(&typing(json!([])), "").is_empty());
+        assert!(panel(&typing(json!([])), "   ").is_empty());
+        assert!(panel(&json!({}), "hello").is_empty());
+        assert!(panel(&json!({"stage": "listening", "request": "what"}), "").is_empty());
+    }
+
+    #[test]
+    fn typing_the_tessera_row_then_suggestions_then_searches() {
+        let s = json!([
+            {"id": "web", "section": "apps", "title": "Search the web", "icon": "web-browser", "glyph": "globe"},
+            {"id": "say:open Firefox", "section": "suggest", "title": "Open Firefox", "icon": "firefox", "glyph": "app-window"},
+            {"id": "sidebar", "section": "apps", "title": "Ask in sidebar", "tessera": true, "glyph": "sidebar-simple"},
+            {"id": "", "section": "apps", "title": "no id: left out"},
+            {"id": "x", "section": "elsewhere", "title": "unknown section: left out"},
+        ]);
+        let rows = panel(&typing(s), "fire");
+        assert_eq!(kinds(&rows), ["ask", "suggest", "apps", "apps"]);
+        assert_eq!(rows[0].title, "Ask Tessera");
+        assert_eq!(rows[0].subtitle, "fire");
+        assert!(rows[0].tessera);
+        assert_eq!(rows[1].section, SUGGESTIONS);
+        assert_eq!(rows[1].icon, "firefox");
+        assert_eq!(rows[2].section, IN_APPS);
+        assert_eq!(rows[2].title, "Search the web");
+        assert!(rows[3].tessera);
+    }
+
+    #[test]
+    fn the_tessera_row_through_a_request() {
+        let w = panel(&json!({"stage": "thinking", "steps": [{"icon": "globe", "text": "Reading x.org", "state": "run"}]}), "");
+        assert_eq!(kinds(&w), ["working"]);
+        assert!(!w[0].selectable());
+        let w = panel(&json!({"stage": "thinking", "answer": "Partly"}), "");
+        assert_eq!(kinds(&w), ["answer"]);
+        assert!(w[0].busy && !w[0].selectable());
+        let c = panel(&json!({"stage": "confirm", "confirm": "Close Firefox?", "yes": "Close"}), "");
+        assert_eq!(c[0].title, "Close Firefox?");
+        let c = panel(&json!({"stage": "consent", "consent": "Claude"}), "");
+        assert_eq!(c[0].title, "Send to Claude?");
+        assert_eq!(kinds(&panel(&json!({"stage": "setup", "setup": {}}), "")), ["setup"]);
+        let e = panel(&json!({"stage": "error", "error": "Ollama didn't start."}), "");
+        assert_eq!(e[0].subtitle, "Ollama didn't start.");
+        let a = panel(&json!({"stage": "answer", "answer": "Sunny.", "links": [{"title": "", "url": "https://www.met.ie/x"}]}), "");
+        assert_eq!(kinds(&a), ["answer", "link"]);
+        assert_eq!(a[1].title, "https://www.met.ie/x");
+        assert_eq!(a[1].subtitle, "met.ie");
+        assert!(!a[1].tessera);
+    }
+
+    #[test]
+    fn keys_move_through_the_rows() {
+        // the field (-1), then rows 0..4; row 1 only shows
+        let sel = [true, false, true, true];
+        assert_eq!(nav(&sel, -1, "down"), Nav::Move(0));
+        assert_eq!(nav(&sel, 0, "down"), Nav::Move(2));
+        assert_eq!(nav(&sel, 3, "down"), Nav::Move(3));
+        assert_eq!(nav(&sel, 2, "up"), Nav::Move(0));
+        assert_eq!(nav(&sel, 0, "up"), Nav::Move(-1));
+        assert_eq!(nav(&sel, -1, "up"), Nav::Move(-1));
+        // Tab: into the panel, and round to the field
+        assert_eq!(nav(&sel, -1, "tab"), Nav::Move(0));
+        assert_eq!(nav(&sel, 3, "tab"), Nav::Move(-1));
+        assert_eq!(nav(&sel, -1, "backtab"), Nav::Move(3));
+        assert_eq!(nav(&sel, 0, "backtab"), Nav::Move(-1));
+        // Enter: the row, else ask; Esc closes
+        assert_eq!(nav(&sel, 2, "enter"), Nav::Run(2));
+        assert_eq!(nav(&sel, -1, "enter"), Nav::Ask);
+        assert_eq!(nav(&sel, 1, "enter"), Nav::Ask);
+        assert_eq!(nav(&sel, 0, "escape"), Nav::Close);
+        assert_eq!(nav(&sel, 0, "x"), Nav::None);
+        // (rows gone from under the choice: back to the field)
+        assert_eq!(nav(&sel, 9, "down"), Nav::Move(0));
+        assert_eq!(nav(&[], -1, "down"), Nav::Move(-1));
+        assert_eq!(nav(&[], -1, "tab"), Nav::Move(-1));
+        assert_eq!(nav(&[false], -1, "down"), Nav::Move(-1));
+    }
+
+    #[test]
+    fn rows_run_as_the_hosts_calls() {
+        let s = json!([{"id": "web", "section": "apps", "title": "Search the web"}, {"id": "say:open Firefox", "section": "suggest", "title": "Open Firefox"}]);
+        let rows = panel(&typing(s), " fire ");
+        assert_eq!(run_call(&rows[0], " fire ", false), Some(("assistant.ask".into(), json!(["fire", "island"]))));
+        assert_eq!(run_call(&rows[1], "fire", false), Some(("assistant.pick".into(), json!(["say:open Firefox", "fire"]))));
+        assert_eq!(run_call(&rows[2], "fire", false), Some(("assistant.pick".into(), json!(["web", "fire"]))));
+        assert_eq!(run_call(&rows[0], "", false), None);
+        let a = panel(&json!({"stage": "answer", "answer": "x", "links": [{"title": "t", "url": "https://a.org"}]}), "");
+        assert_eq!(run_call(&a[0], "", false).unwrap().0, "assistant.followUp");
+        assert_eq!(run_call(&a[1], "", false), Some(("assistant.openLink".into(), json!(["https://a.org"]))));
+        let c = panel(&json!({"stage": "confirm", "confirm": "Quit?"}), "");
+        assert_eq!(run_call(&c[0], "", false), Some(("assistant.confirm".into(), json!([true]))));
+        let c = panel(&json!({"stage": "consent", "consent": "Claude"}), "");
+        assert_eq!(run_call(&c[0], "", false), Some(("assistant.consent".into(), json!([true, false]))));
+        let st = panel(&json!({"stage": "setup"}), "");
+        assert_eq!(run_call(&st[0], "", false).unwrap().0, "assistant.setup");
+        assert_eq!(run_call(&st[0], "", true), None);
+        let w = panel(&json!({"stage": "thinking"}), "");
+        assert_eq!(run_call(&w[0], "", false), None);
+    }
+
+    #[test]
+    fn the_window_grows_for_the_bar_and_panel() {
+        // closed: the island's own height
+        assert_eq!(window_h(420, 0.0, 1080.0, 760), 420);
+        assert_eq!(window_h(420, f32::NAN, 1080.0, 420), 420);
+        // a small panel fits the island's window
+        assert_eq!(window_h(420, 300.0, 1080.0, 420), 420);
+        // a taller one: in steps of 40 px
+        assert_eq!(window_h(420, 433.0, 1080.0, 420), 440);
+        assert_eq!(window_h(420, 601.0, 1080.0, 420), 640);
+        // never past the screen (less 24 px)
+        assert_eq!(window_h(420, 2000.0, 1080.0, 420), 1056);
+        // a small screen: at least the island's
+        assert_eq!(window_h(420, 900.0, 400.0, 420), 420);
+        // open, it doesn't shrink as the panel does
+        assert_eq!(window_h(420, 500.0, 1080.0, 720), 720);
+        assert_eq!(window_h(420, 800.0, 1080.0, 720), 800);
+    }
+
+    #[test]
+    fn the_hint_after_the_words() {
+        let md = hint_markdown("hi *there* [x](y) #1", "#ffffff66");
+        assert!(md.starts_with("**<font color=\"#00000000\">"));
+        assert!(md.contains("hi \\*there\\* \\[x\\]\\(y\\) \\#1"));
+        assert!(md.ends_with("<font color=\"#ffffff66\"> — Ask Tessera</font>**"));
+        // (leading spaces kept, as the field shows them)
+        assert!(hint_markdown("  a", "#fff").contains("\u{a0}\u{a0}a"));
+        // (it parses, and its plain text is the words and the hint)
+        let st = slint::StyledText::from_markdown(&hint_markdown("a <b> & c_d", "#ffffff66")).expect("markdown");
+        let _ = st;
+        assert_eq!(hex(slint::Color::from_argb_u8(0x66, 0xff, 0x00, 0x10)), "#ff001066");
     }
 }

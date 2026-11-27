@@ -152,8 +152,12 @@ enum M {
     IslandEscape,
     /// the assistant's light has faded (its window goes)
     AsstLightEnd,
-    /// a press in the assistant's card (assistant::call_for), "Ask"
+    /// a press in the assistant's panel (assistant::call_for), "Ask"
     AsstAct(String, String),
+    /// a key in its bar (assistant::nav), a row clicked, the words typed
+    AsstKey(String),
+    AsstPick(i32),
+    AsstDraft(String),
     Ask,
     IslandFocusAt(i32),
     /// the HUD list: an app's icon (mutes it)
@@ -332,9 +336,19 @@ pub struct Menubar {
     dict_bars: Rows<f32>,
     dict_top: Rows<ui::DictWord>,
     dict_bottom: Rows<ui::DictWord>,
-    /// the assistant's chips and links (shared by the bars), its light (assistant.rs)
+    /// the assistant's steps and its panel's rows (shared by the bars; only
+    /// the focused screen's island shows them), the row chosen with the keys
+    /// (-1: the field), the words in its bar, the stage they were typed in,
+    /// app icons by name; its light (assistant.rs)
     asst_steps: Rows<ui::AsstStep>,
-    asst_links: Rows<ui::AsstLink>,
+    asst_rows: Rows<ui::AsstRow>,
+    asst_panel: Vec<assistant::PanelRow>,
+    asst_sel: i32,
+    asst_draft: String,
+    asst_stage: String,
+    /// the screen it opened on ("" closed: the focused one)
+    asst_output: String,
+    asst_icons: HashMap<String, Option<slint::Image>>,
     asst_light: assistant::Light,
     /// the music card: where the song was (bus, seconds, when read) and the
     /// player's volume (None: it has none, the system's is used), read each
@@ -434,6 +448,12 @@ impl Menubar {
                 st.set_input_region(&b.surface, Some(&r));
                 b.region_sent = key;
             }
+            // (the assistant's bar and panel laid out: the window grows for them, or back)
+            let height = Self::bar_height(st, b, &cfg);
+            if height != b.height {
+                b.height = height;
+                b.surface.show(0, height);
+            }
         }
         let kbd = st.keyboard_surface();
         for b in &mut self.bars {
@@ -479,6 +499,11 @@ impl Menubar {
             if cfg.island && fade > 0.01 && ui.get_revealed() {
                 shapes.push(theme::shadow_margin(theme::glass_shape(&look, ui.get_isl_x(), ui.get_isl_y(), ui.get_isl_w(), ui.get_isl_h(), ui.get_isl_r(), fade, 1.0), 16.0));
             }
+            // the assistant's results panel: its own glass, as the bar's
+            let po = ui.get_apanel_o();
+            if cfg.island && po > 0.01 && ui.get_apanel_h() > 0.5 && ui.get_revealed() {
+                shapes.push(theme::shadow_margin(theme::glass_shape(&look, ui.get_apanel_x(), ui.get_apanel_y(), ui.get_apanel_w(), ui.get_apanel_h(), 26.0, po, 1.0), 16.0));
+            }
             // the hover tip
             let o = ui.get_tip_o();
             if o > 0.01 {
@@ -508,6 +533,16 @@ impl Menubar {
                 m.glass_sent = key;
             }
         }
+    }
+
+    /// The bar's window height: the island's room (taller while the
+    /// assistant's bar and panel need it: assistant::window_h), or the tip's
+    fn bar_height(st: &State, b: &BarEntry, cfg: &settings::Bar) -> u32 {
+        if !cfg.island {
+            return TIP_H;
+        }
+        let screen_h = crate::surfaces::kit::screen_named(st, &b.output).map_or(1080.0, |s| s.1);
+        assistant::window_h(ISLAND_H, b.ui.get_asst_need_h(), screen_h, b.height)
     }
 
     fn spec<'a>(output: &'a WlOutput, name: &'a str, height: u32, exclusive: i32, layer: Layer) -> Spec<'a> {
@@ -1107,7 +1142,21 @@ impl Menubar {
         let asst_stage = asst["stage"].as_str().unwrap_or("").to_string();
         let asst_open = !asst_stage.is_empty() && self.island.activities.iter().any(|a| a.kind == "assistant");
         self.asst_steps.set(assistant::steps(&asst));
-        self.asst_links.set(assistant::links(&asst));
+        // (a new stage: the words typed and the choice start over)
+        if asst_stage != self.asst_stage {
+            if asst_stage != "typing" {
+                self.asst_draft.clear();
+            }
+            // (it stays on the screen it opened on, the focused one then, as
+            // the pointer or the focus moves on while you type)
+            if self.asst_stage.is_empty() || asst_stage.is_empty() {
+                self.asst_output = if asst_stage.is_empty() { String::new() } else { snapshot.focused.clone() };
+            }
+            self.asst_sel = -1;
+            self.asst_stage = asst_stage.clone();
+            self.asst_hint();
+        }
+        self.asst_panel_rows(&asst);
         let asst_still = spring::still(&st.shell.cfg, tessera_core::saver::on());
         {
             let t = st.shell.sender(NAME);
@@ -1123,7 +1172,8 @@ impl Menubar {
                     _ => String::new(),
                 }
             };
-            self.asst_light.follow(st, &light_stage, &snapshot.focused, asst_still, move || t(Box::new(M::AsstLightEnd)));
+            let on = if self.asst_output.is_empty() { snapshot.focused.clone() } else { self.asst_output.clone() };
+            self.asst_light.follow(st, &light_stage, &on, asst_still, move || t(Box::new(M::AsstLightEnd)));
         }
         let asst_glow = self.asst_light.island_glow(&st.shell.cfg, asst_still);
         let lit = self.asst_light.phase != tessera_core::edgefx::assist::Phase::Off;
@@ -1188,17 +1238,21 @@ impl Menubar {
             // island rests as its pill under it (#148, #169, #177)
             let centred_here = panel_here && island::centred_panel(shell.str("open"));
             let showing = event.is_some();
+            // (the assistant opens on its screen only: the focused one when it opened)
+            let asst_here = b.output == self.asst_output || self.asst_output.is_empty();
+            let asst_open_here = asst_open && asst_here;
             if showing && !b.had_event {
                 // (pinned but not hovered, an alert opens it as unpinned and
                 // goes: a card held under the pinned island stayed for good)
-                b.alerts_below = (b.hover_open || asst_open) && !over_fs && !centred_here;
+                b.alerts_below = (b.hover_open || asst_open_here) && !over_fs && !centred_here;
             } else if !showing {
                 b.alerts_below = false;
             }
             b.had_event = showing;
             // (dictation's card open by itself counts as the pointer resting on it)
-            let view = island::view(&self.island, b.hover_open || dict_open || asst_open, pinned, over_fs, &fs_mode, b.fs_open, b.alerts_below, centred_here);
-            ui.set_asst(assistant::view(&asst, b.output == snapshot.focused || snapshot.focused.is_empty()));
+            let view = island::view(&self.island, b.hover_open || dict_open || asst_open_here, pinned, over_fs, &fs_mode, b.fs_open, b.alerts_below, centred_here);
+            ui.set_asst(assistant::view(&asst, asst_here));
+            ui.set_asst_sel(self.asst_sel);
             ui.set_asst_glow_blur(asst_glow.0);
             ui.set_asst_glow_alpha(if lit { asst_glow.1 } else { 0.0 });
             ui.set_dict(dict_view.clone());
@@ -1426,7 +1480,7 @@ impl Menubar {
             let lifted = cfg.island && over_fs && matches!(view.mode, Mode::Expanded | Mode::Pill);
             let layer = if cfg.auto_hide || lifted { Layer::Overlay } else { Layer::Top };
             let exclusive = if cfg.auto_hide { 0 } else { BAR_H as i32 };
-            let height = if cfg.island { ISLAND_H } else { TIP_H };
+            let height = Self::bar_height(st, b, &cfg);
             if layer != b.layer {
                 b.surface.layer.set_layer(layer);
                 b.layer = layer;
@@ -2322,6 +2376,65 @@ impl Menubar {
         }
     }
 
+    /// The assistant's panel: its rows for the host's state and the words
+    /// typed (assistant::panel), drawn (an app's icon looked up once by name)
+    fn asst_panel_rows(&mut self, asst: &serde_json::Value) {
+        let rows = assistant::panel(asst, &self.asst_draft);
+        let mut drawn = Vec::with_capacity(rows.len());
+        let mut last_section = "";
+        for r in &rows {
+            let img = if r.icon.is_empty() {
+                None
+            } else {
+                self.asst_icons.entry(r.icon.clone()).or_insert_with(|| crate::icon_theme::find(&r.icon, None).and_then(|p| load(&p))).clone()
+            };
+            let head = r.section != last_section;
+            drawn.push(ui::AsstRow {
+                kind: r.kind.into(),
+                head: if head { r.section.into() } else { SharedString::new() },
+                sep: !head,
+                title: r.title.as_str().into(),
+                subtitle: r.subtitle.as_str().into(),
+                glyph: crate::icons::glyph_or(&r.glyph, "sparkle").into(),
+                has_img: img.is_some(),
+                img: img.unwrap_or_default(),
+                tessera: r.tessera,
+                busy: r.busy,
+            });
+            last_section = r.section;
+        }
+        if self.asst_sel >= rows.len() as i32 {
+            self.asst_sel = -1;
+        }
+        self.asst_panel = rows;
+        self.asst_rows.set(drawn);
+        for b in &self.bars {
+            b.ui.set_asst_sel(self.asst_sel);
+        }
+    }
+
+    /// "— Ask Tessera" after the typed words (assistant::hint_markdown), in each bar's dim ink
+    fn asst_hint(&self) {
+        for b in &self.bars {
+            let th = b.ui.global::<ui::Theme>();
+            let dim = if th.get_material() { th.get_m3_on_surface_variant() } else { slint::Color::from_argb_u8(0x73, 0xff, 0xff, 0xff) };
+            let md = assistant::hint_markdown(&self.asst_draft, &assistant::hex(dim));
+            b.ui.set_asst_hint(slint::StyledText::from_markdown(&md).unwrap_or_default());
+        }
+    }
+
+    /// A row of the assistant's panel run (Enter on it, or a click)
+    fn asst_run(&mut self, st: &State, i: usize) {
+        let Some(r) = self.asst_panel.get(i) else { return };
+        let busy = st.shell.get::<ShellState>().is_some_and(|s| {
+            let setup = &s.get("assistant")["setup"];
+            setup["installing"].as_bool().unwrap_or(false) || setup["pulling"].as_str().is_some_and(|p| !p.is_empty())
+        });
+        if let Some((call, args)) = assistant::run_call(r, &self.asst_draft, busy) {
+            tessera_core::shell::ask(&call, args);
+        }
+    }
+
     fn dict_level(&mut self, st: &mut State, raw: f32) {
         if self.dict.stage != "listening" {
             return;
@@ -2767,6 +2880,46 @@ impl Menubar {
                 let (call, args) = assistant::call_for(&w, &x);
                 tessera_core::shell::ask(&call, args);
             }
+            M::AsstDraft(text) => {
+                if text != self.asst_draft {
+                    self.asst_draft = text.clone();
+                    self.asst_sel = -1;
+                    // (the Tessera row and the hint now; the host's suggestions a moment later)
+                    let asst = st.shell.get::<ShellState>().map(|s| s.get("assistant").clone()).unwrap_or_default();
+                    self.asst_panel_rows(&asst);
+                    self.asst_hint();
+                    for b in &self.bars {
+                        b.ui.set_asst_sel(-1);
+                    }
+                    self.island_size(st);
+                    tessera_core::shell::ask("assistant.draft", serde_json::json!([text]));
+                }
+            }
+            M::AsstKey(k) => {
+                let selectable: Vec<bool> = self.asst_panel.iter().map(|r| r.selectable()).collect();
+                match assistant::nav(&selectable, self.asst_sel, &k) {
+                    assistant::Nav::Move(i) => {
+                        self.asst_sel = i;
+                        for b in &self.bars {
+                            b.ui.set_asst_sel(i);
+                        }
+                    }
+                    assistant::Nav::Run(i) => self.asst_run(st, i),
+                    assistant::Nav::Ask => {
+                        // (Enter with no row chosen: what's typed is asked)
+                        if self.asst_stage == "typing" && !self.asst_draft.trim().is_empty() {
+                            tessera_core::shell::ask("assistant.ask", serde_json::json!([self.asst_draft.trim(), "island"]));
+                        }
+                    }
+                    assistant::Nav::Close => tessera_core::shell::ask("assistant.close", serde_json::json!([])),
+                    assistant::Nav::None => {}
+                }
+            }
+            M::AsstPick(i) => {
+                if let Ok(i) = usize::try_from(i) {
+                    self.asst_run(st, i);
+                }
+            }
             M::Ask => tessera_core::shell::ask("assistant.open", serde_json::json!(["island"])),
             M::ResPopover(o, key, open, x, y) => {
                 let v = if open { serde_json::json!({"open": true, "key": key, "x": x, "y": y, "screen": o}) } else { serde_json::json!({"open": false, "key": key, "screen": o}) };
@@ -2809,6 +2962,10 @@ impl Menubar {
         }
         if cfg.island && revealed && ui.get_below_o() > 0.01 {
             r.push((ui.get_below_x().floor() as i32, ui.get_below_y().floor() as i32, ui.get_below_w().ceil() as i32, ui.get_below_h().ceil() as i32));
+        }
+        // the assistant's results panel
+        if cfg.island && revealed && ui.get_apanel_o() > 0.01 && ui.get_apanel_h() > 0.5 {
+            r.push((ui.get_apanel_x().floor() as i32, ui.get_apanel_y().floor() as i32, ui.get_apanel_w().ceil() as i32, ui.get_apanel_h().ceil() as i32));
         }
         if cfg.island && revealed && ui.get_island_mode() != 4 {
             r.push((ui.get_isl_x().floor() as i32 - 4, 0, ui.get_isl_w().ceil() as i32 + 8, (ui.get_isl_y() + ui.get_isl_h()).ceil() as i32 + 4));
@@ -3216,6 +3373,12 @@ impl Part for Menubar {
             let t = to.clone();
             ui.on_asst_act(move |w, x| t(Box::new(M::AsstAct(w.to_string(), x.to_string()))));
             let t = to.clone();
+            ui.on_asst_key(move |k| t(Box::new(M::AsstKey(k.to_string()))));
+            let t = to.clone();
+            ui.on_asst_pick(move |i| t(Box::new(M::AsstPick(i))));
+            let t = to.clone();
+            ui.on_asst_edited(move |w| t(Box::new(M::AsstDraft(w.to_string()))));
+            let t = to.clone();
             ui.on_ask(move || t(Box::new(M::Ask)));
         }
         {
@@ -3243,7 +3406,7 @@ impl Part for Menubar {
         ui.set_dict_top(self.dict_top.model());
         ui.set_dict_bottom(self.dict_bottom.model());
         ui.set_asst_steps(self.asst_steps.model());
-        ui.set_asst_links(self.asst_links.model());
+        ui.set_asst_rows(self.asst_rows.model());
         ui.show().expect("show bar");
         // (files dragged over the bar can be dropped on the shelf item)
         st.accept_drops(&surface, true);
