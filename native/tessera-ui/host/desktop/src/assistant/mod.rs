@@ -757,7 +757,7 @@ impl Assistant {
         }
         let text: String = text.chars().filter(|c| !c.is_control()).take(MOST).collect();
         // (from an app marked private: no sidebar row, as nothing goes to the cloud)
-        let private = self.private || tessera_core::services::ai::translate::private_app(h.cfg(), &self.front);
+        let private = self.private || tessera_core::services::ai::private::is_private(h.cfg(), &self.front);
         let apps = h.st.shell.get::<tessera_core::services::apps::Apps>().map(|a| a.entries.clone()).unwrap_or_default();
         self.suggest = suggest::build(&text, &apps, private, &self.icons);
         self.draft = text;
@@ -794,7 +794,7 @@ impl Assistant {
                 h.command("search", "settings", None, json!({"query": q}));
             }
             "sidebar" => {
-                let private = self.private || tessera_core::services::ai::translate::private_app(h.cfg(), &self.front);
+                let private = self.private || tessera_core::services::ai::private::is_private(h.cfg(), &self.front);
                 if private {
                     return;
                 }
