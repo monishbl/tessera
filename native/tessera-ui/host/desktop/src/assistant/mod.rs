@@ -37,7 +37,11 @@
 //!   assistant.confirm [yes]    a changing tool's question answered
 //!   assistant.consent [yes, always]  "Send to <model>?" answered
 //!   assistant.setup | pull [model] | cancelPull | refresh | useModel [model] | installDone [ok]
+//!   assistant.draft [text]     the words in the bar as you type: the panel's
+//!                              suggestions (suggest.rs) for them, in the state
+//!   assistant.pick [id, text]  a suggestion or a "Search in apps" row picked
 
+mod suggest;
 mod tools;
 mod turn;
 
@@ -117,6 +121,8 @@ enum Inner {
     Status(Info),
     Pull { name: String, fraction: f32, words: String },
     PullDone { name: String, r: Result<(), String> },
+    /// the file manager's desktop id (its icon for "Search files")
+    FileManager(String),
 }
 
 /// `ollama serve` is started once a minute at most (this computer's own, for this user)
@@ -229,6 +235,10 @@ pub struct Assistant {
     setup_error: String,
     pull_stop: Arc<AtomicBool>,
     cloud_cancel: Arc<AtomicU64>,
+    /// the words in the bar as you type, and what the panel offers for them
+    draft: String,
+    suggest: Vec<suggest::Row>,
+    icons: suggest::Icons,
 }
 
 pub fn services() -> Vec<Box<dyn Service>> {
@@ -257,6 +267,8 @@ impl Assistant {
                 "backend": self.backend,
                 "model": self.model_name,
                 "followUps": self.exchanges.len(),
+                "draft": self.draft,
+                "suggest": self.suggest.iter().map(suggest::Row::to_json).collect::<Vec<_>>(),
                 "private": self.private,
                 "setup": {
                     "hasOllama": self.info.has_binary, "running": self.info.running, "models": self.info.models,
@@ -290,6 +302,8 @@ impl Assistant {
         self.backend = "";
         self.model_name.clear();
         self.private = false;
+        self.draft.clear();
+        self.suggest.clear();
     }
 
     /// The window in front, noted (Tessera's own, as the island, don't count)
@@ -337,6 +351,8 @@ impl Assistant {
             self.source = source.to_string();
         }
         self.request = text.clone();
+        self.draft.clear();
+        self.suggest.clear();
         self.steps.clear();
         self.answer.clear();
         self.links.clear();
@@ -673,6 +689,66 @@ impl Assistant {
         self.close(h);
     }
 
+    // ── The panel's suggestions ─────────────────────────────────────────
+
+    /// The words in the bar changed: what the panel offers for them
+    fn draft(&mut self, h: &mut Host, text: &str) {
+        if self.stage != Stage::Typing {
+            return;
+        }
+        let text: String = text.chars().filter(|c| !c.is_control()).take(MOST).collect();
+        // (from an app marked private: no sidebar row, as nothing goes to the cloud)
+        let private = self.private || tessera_core::services::ai::translate::private_app(h.cfg(), &self.front);
+        let apps = h.st.shell.get::<tessera_core::services::apps::Apps>().map(|a| a.entries.clone()).unwrap_or_default();
+        self.suggest = suggest::build(&text, &apps, private, &self.icons);
+        self.draft = text;
+        self.publish(h);
+    }
+
+    /// A row picked: a suggestion is asked as if typed (voice's rules, the
+    /// same confirmations); a search opens where it searches, and the
+    /// assistant closes
+    fn pick(&mut self, h: &mut Host, id: &str, words: &str) {
+        if let Some(say) = id.strip_prefix("say:") {
+            return self.ask(h, say, "island");
+        }
+        let q: String = words.trim().chars().filter(|c| !c.is_control()).take(MOST).collect();
+        if q.is_empty() {
+            return;
+        }
+        match id {
+            "web" => {
+                // ("search the web for cats": cats)
+                let q = match crate::screen::voice_intent::parse(&q) {
+                    Some(Action::WebSearch { query }) if !query.is_empty() => query,
+                    _ => q,
+                };
+                tessera_core::weblink::open_quick(&tessera_core::weblink::search::url(h.cfg(), &q));
+            }
+            "files" => h.ask("panels.search", json!([q])),
+            "store" => {
+                h.ask("panels.openAppStore", json!([null]));
+                h.tell("appstore", json!({"search": suggest::store_words(&q)}));
+            }
+            "settings" => {
+                h.ask("panels.openSettings", json!([]));
+                h.command("search", "settings", None, json!({"query": q}));
+            }
+            "sidebar" => {
+                let private = self.private || tessera_core::services::ai::translate::private_app(h.cfg(), &self.front);
+                if private {
+                    return;
+                }
+                // (in the sidebar's box, not sent: you send it there)
+                h.command("draft", "sidebar", None, json!({"text": q}));
+                h.ask("sidebar.tab", json!([0]));
+                h.ask("panels.show", json!(["sidebar", ""]));
+            }
+            _ => return,
+        }
+        self.close(h);
+    }
+
     // ── Setting it up ───────────────────────────────────────────────────
 
     fn refresh(&mut self, h: &mut Host) {
@@ -840,6 +916,8 @@ impl Assistant {
                 }
             }
             "installDone" => self.install_done(h, a.first().map(|s| s == "ok" || s == "true").unwrap_or(true)),
+            "draft" => self.draft(h, &arg(0)),
+            "pick" => self.pick(h, &arg(0), &arg(1)),
             other => eprintln!("tessera-ui: host: no assistant call {other}"),
         }
     }
@@ -863,6 +941,17 @@ impl Service for Assistant {
         h.st.shell.want("brightness");
         h.st.shell.want("calendar");
         h.st.shell.want("clients");
+        // (the file manager's icon for "Search files")
+        let send = h.sender(NAME);
+        std::thread::spawn(move || {
+            let out = std::process::Command::new("xdg-mime").args(["query", "default", "inode/directory"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+            if let Ok(o) = out {
+                let id = String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(".desktop").to_string();
+                if !id.is_empty() {
+                    send(Box::new(Inner::FileManager(id)));
+                }
+            }
+        });
         self.publish(h);
     }
     fn call(&mut self, h: &mut Host, call: &str, args: &Value) {
@@ -943,6 +1032,12 @@ impl Service for Assistant {
                 }
             }
             Inner::PullDone { name, r } => self.pull_done(h, name, r),
+            Inner::FileManager(id) => {
+                let icon = h.st.shell.get::<tessera_core::services::apps::Apps>().and_then(|a| a.entries.iter().find(|e| e.id == id).map(|e| e.icon.clone()));
+                if let Some(i) = icon.filter(|i| !i.is_empty()) {
+                    self.icons.files = i;
+                }
+            }
         }
     }
 }

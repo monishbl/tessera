@@ -1993,6 +1993,11 @@ export component Sidebar inherits Window {
     public function focus-composer() {
         composer.focus();
     }
+    // (the assistant's "Ask in sidebar": its words in the box, not sent)
+    public function set-composer(t: string) {
+        composer.text = t;
+        composer.focus();
+    }
     public function paste-text() {
         composer.paste();
     }

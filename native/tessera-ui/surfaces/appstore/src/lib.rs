@@ -114,6 +114,8 @@ struct Win {
 #[derive(Default)]
 pub struct AppStore {
     win: Option<Win>,
+    /// the assistant's "Search App Store": words to search for once the window is open
+    pending_search: Option<String>,
     feed: Feed,
     view: String,
     category: String,
@@ -274,6 +276,25 @@ impl AppStore {
             if let Some(w) = &self.win {
                 w.ui.invoke_focus_search();
             }
+        }
+        if let Some(q) = self.pending_search.take() {
+            self.search_for(st, &q);
+        }
+    }
+
+    /// These words searched (the assistant's "Search App Store")
+    fn search_for(&mut self, st: &mut State, q: &str) {
+        self.detail = None;
+        self.set_field(q);
+        self.query = q.to_string();
+        if logic::is_aur_query(&self.query) {
+            self.filter = "aur".into();
+        }
+        self.debounce.stop();
+        if self.long_enough() {
+            self.go(st, "search", "");
+        } else {
+            self.push(st);
         }
     }
 
@@ -617,6 +638,14 @@ impl AppStore {
     // ── The feed ─────────────────────────────────────────────────────────
 
     fn said(&mut self, st: &mut State, v: Value) {
+        // (the assistant's "Search App Store": now if it's open, else once it opens)
+        if let Some(q) = v.get("search").and_then(Value::as_str) {
+            if self.win.is_some() {
+                self.search_for(st, q);
+            } else {
+                self.pending_search = Some(q.to_string());
+            }
+        }
         if let Some(s) = v.get("state") {
             let was = self.feed.open;
             self.feed.open = s["open"].as_bool().unwrap_or(false);
