@@ -5,7 +5,7 @@
 //! and autoClose 5000), shell/glass/Popover.qml, shell/modules/controlcenter/
 //! {DetailPage,WifiPage,WifiList,ListRow,ServiceNotice}.qml and
 //! shell/modules/network/SpeedTestCard.qml (the card is ui/network.slint's
-//! SpeedTestCard, exported for other Rust surfaces).
+//! SpeedTestCard, drawn inside WifiMenu).
 //!
 //! It opens as the QML one did, through Panels ("wifiMenu", RustUi.qml maps
 //! it to this surface): the menu bar's Wi-Fi item, IPC. What it shows is the

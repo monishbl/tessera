@@ -3,12 +3,12 @@
 // shell/modules/controlcenter/{DetailPage,WifiPage,WifiList,ListRow}.qml and
 // shell/modules/network/SpeedTestCard.qml: a popover under the bar with the
 // Wi-Fi switch, the networks, and the speed test. src/surfaces/network owns
-// the state; this draws it. SpeedTestCard is exported for other surfaces.
+// the state; this draws it. SpeedTestCard stays out of ui/main.slint (Slint makes Rust types only of windows).
 // (Slint draws no underline, sets no font features (tabular figures) and has
 // no shaders: the wavy bar is a path slid sideways, as WavyProgress.qml.)
 //
 // For ui/main.slint:
-// export { WifiMenu, SpeedTestCard, SpeedCard, SpeedStat, NetRow, NetMenuItem, NetGlyphs } from "network.slint";
+// export { WifiMenu, SpeedCard, SpeedStat, NetRow, NetMenuItem, NetGlyphs } from "network.slint";
 
 import { Theme } from "@tessera/theme.slint";
 import { SymIcon } from "@tessera/symbols.slint";

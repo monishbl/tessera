@@ -160,7 +160,7 @@ export component ShelfCard inherits Window {
 
     callback share();
     callback clear();
-    callback close();
+    callback close-shelf();  // (not "close": Window has its own)
     callback remove(int);
     callback drag-out(int);
     callback hover-changed(bool);
@@ -240,7 +240,7 @@ export component ShelfCard inherits Window {
             IconButton {
                 icon: g-x;
                 label: "Close";
-                clicked => { root.close(); }
+                clicked => { root.close-shelf(); }
             }
         }
 
@@ -353,7 +353,7 @@ export component ShelfCard inherits Window {
             }
             if count > 6: Rectangle {
                 x: parent.width + 4px;
-                y: (parent.height - self.height) * clamp(-shelf-list.viewport-y / max(1px, count * row-h - parent.height), 0, 1);
+                y: (parent.height - self.height) * clamp(-shelf-list.content-y / max(1px, count * row-h - parent.height), 0, 1);
                 width: 3px;
                 height: max(16px, parent.height * parent.height / max(1px, count * row-h));
                 border-radius: 1.5px;

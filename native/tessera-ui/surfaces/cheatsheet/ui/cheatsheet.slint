@@ -295,7 +295,7 @@ export component Cheatsheet inherits Window {
                         width: parent.width;
                         height: flow.preferred-height <= parent.height ? parent.height : min(parent.height, whole);
                         content-height: flow.preferred-height;
-                        viewport-y <=> root.list-y;
+                        content-y <=> root.list-y;
                         flow := VerticalLayout {
                             width: parent.width;
                             spacing: 24px;

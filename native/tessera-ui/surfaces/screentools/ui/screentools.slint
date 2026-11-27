@@ -1325,7 +1325,7 @@ export component TranslationCard inherits Window {
             // (a long translation scrolls: the card stays on screen)
             Flickable {
                 height: min(said.preferred-height, max(80px, root.height - 220px));
-                viewport-height: said.preferred-height;
+                content-height: said.preferred-height;
                 said := Text {
                     width: parent.width;
                     text: busy ? "Translating…" : error != "" ? error : root.text;

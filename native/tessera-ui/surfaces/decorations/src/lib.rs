@@ -187,7 +187,7 @@ impl Decorations {
                     let maximized = st.shell.get::<Windows>().and_then(|ws| ws.clients.iter().find(|c| c.address == addr)).is_some_and(|c| c.fullscreen == 1);
                     if maximized != w.maximized {
                         w.maximized = maximized;
-                        w.ui.set_maximized(maximized);
+                        w.ui.set_is_maximized(maximized);
                         let (zoom, max) = if maximized { ("arrows-in-simple", "arrows-in-simple") } else { ("arrows-out-simple", "square") };
                         w.ui.set_zoom_icon(gl(zoom));
                         w.ui.set_max_icon(gl(max));

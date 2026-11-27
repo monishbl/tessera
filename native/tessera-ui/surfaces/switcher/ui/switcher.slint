@@ -99,7 +99,7 @@ export component SwitcherStrip inherits Window {
             height: parent.height - 24px;
             content-height: ceil(tiles.length / max(1, per-row)) * (cell-h + 8px) - 8px;
             content-y <=> scroll-y;
-            interactive: self.viewport-height > self.height;
+            interactive: self.content-height > self.height;
             for t[i] in tiles: tile := Rectangle {
                 property <bool> current: i == selected;
                 x: mod(i, per-row) * (cell-w + 8px);

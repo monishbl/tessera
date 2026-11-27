@@ -214,7 +214,7 @@ impl Shelf {
         }
         on!(on_share, | | M::Share);
         on!(on_clear, | | M::Clear);
-        on!(on_close, | | M::Close);
+        on!(on_close_shelf, | | M::Close);
         on!(on_remove, |i| M::Remove(i));
         on!(on_drag_out, |i| M::DragOut(i));
         on!(on_hover_changed, |h| M::Hover(h));

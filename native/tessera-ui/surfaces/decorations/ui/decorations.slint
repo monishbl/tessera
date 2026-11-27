@@ -85,7 +85,8 @@ export component WindowControls inherits Window {
     in property <Gl> zoom-icon;
     in property <Gl> max-icon;
     // the window is maximized: the zoom button restores it
-    in property <bool> maximized;
+    // (not "maximized": Window has its own, which this would shadow)
+    in property <bool> is-maximized;
     // the window's rect inside the surface (the pill and its shadow's room)
     out property <float> win-x: (root.width - qw) / 1px / 2;
     out property <float> win-w: qw / 1px;
@@ -197,7 +198,7 @@ export component WindowControls inherits Window {
             zoom := Light {
                 tint: #28C840;
                 icon: zoom-icon;
-                label: maximized ? "Restore" : "Zoom";
+                label: is-maximized ? "Restore" : "Zoom";
                 clicked => { act("maximize"); }
                 changed hovered => { tile-delay.running = self.hovered; }
             }
@@ -223,7 +224,7 @@ export component WindowControls inherits Window {
                 height: 24px;
                 icon: max-icon.p;
                 icon-color: Theme.m3-on-surface-variant;
-                label: maximized ? "Restore" : "Maximize";
+                label: is-maximized ? "Restore" : "Maximize";
                 clicked => { act("maximize"); }
                 changed hovered => { tile-delay.running = self.hovered; }
             }
