@@ -197,15 +197,16 @@ component CapsuleSlider {
             height: vertical ? self.len : root.height;
             border-radius: thick / 2;
             background: Theme.dark ? #ffffffeb : #ffffff;
-            // the level's mark: a short grey bar inset at the fill's end, so a
-            // full slider still reads as a level, not a blank white pill (#230)
-            if v > 0.02: Rectangle {
-                property <length> mark-l: max(8px, round(thick * 0.36 / 1px) * 1px);
-                x: vertical ? (parent.width - self.width) / 2 : parent.width - 9px - self.width;
-                y: vertical ? 9px : (parent.height - self.height) / 2;
-                width: vertical ? mark-l : 3px;
-                height: vertical ? 3px : mark-l;
-                border-radius: 1.5px;
+            // the level's mark at 100%: a small grey dot inset at the end, so
+            // a full slider still reads as a level, not a blank white pill
+            // (#230). Only when full: at every level a standing bar there
+            // read as Material's slider handle in Glass
+            if v >= 0.98: Rectangle {
+                x: vertical ? (parent.width - self.width) / 2 : parent.width - 10px - self.width;
+                y: vertical ? 10px : (parent.height - self.height) / 2;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
                 background: #000000.with-alpha(Theme.dark ? 0.3 : 0.2);
             }
         }
@@ -1511,13 +1512,15 @@ export component Block inherits VerticalLayout {
             height: parent.height;
             border-radius: 13px;
             background: Theme.dark ? #ffffffeb : #ffffff;
-            // (the level's mark at the fill's end: full still reads as a level, #230)
-            if b.value > 0.02: Rectangle {
-                x: parent.width - 8px - self.width;
+            // (the level's mark at 100%: a small dot inset at the end, full still
+            // reads as a level, #230; not at every level, where it read as
+            // Material's handle)
+            if b.value >= 0.98: Rectangle {
+                x: parent.width - 10px - self.width;
                 y: (parent.height - self.height) / 2;
-                width: 3px;
-                height: 10px;
-                border-radius: 1.5px;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
                 background: #000000.with-alpha(Theme.dark ? 0.3 : 0.2);
             }
         }
