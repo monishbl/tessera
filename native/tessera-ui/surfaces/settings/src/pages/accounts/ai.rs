@@ -410,6 +410,8 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
         .row(Row::new("Delete chats older than").detail("Pinned chats are always kept").choice(&["Never".to_string(), "30 days".into(), "90 days".into()], dcur, dp).width(200.0))
         .row(Row::new("Saved chats").detail(detail).buttons(opts, del));
 
+    live_translate(cx, p);
+
     // ── More options ──
     p.more(cx);
     let st = cx.b("ai.showThinking");
@@ -421,6 +423,35 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
 }
 
 /// "Saved chats"' line, and its question while it asks (ai.qml)
+/// Live Translate's choices: "" (the system's language), then each language
+pub fn translate_targets(system: &str) -> Vec<(String, String)> {
+    use tessera_core::services::ai::translate::{language_name, LANGUAGES};
+    let mut v = vec![(String::new(), format!("Same as the system ({})", language_name(system)))];
+    v.extend(LANGUAGES.iter().map(|(c, n)| (c.to_string(), n.to_string())));
+    v
+}
+
+/// Live Translate (Circle to Search's Translate, Translate captions): the
+/// language, and whether each asks before the text goes to a cloud model
+fn live_translate(cx: &mut Ctx, p: &mut Page) {
+    let langs = translate_targets(&tessera_core::locale::system_language());
+    let cur = cx.s("translate.target");
+    let labels: Vec<String> = langs.iter().map(|l| l.1.clone()).collect();
+    let index = langs.iter().position(|l| l.0 == cur).map_or(-1, |i| i as i32);
+    let lid = cx.pick_values("translate.target", langs.iter().map(|l| Value::from(l.0.clone())).collect());
+    let mut lang = Row::new("Translate to").detail("For Circle to Search's Translate and translated live captions").choice(&labels, index, lid).width(240.0);
+    if index < 0 {
+        lang = lang.placeholder(cur);
+    }
+    let (circle, captions) = (!cx.b("translate.noAskCircle"), !cx.b("translate.noAskCaptions"));
+    let (ci, ca) = (cx.toggle("translate.noAskCircle"), cx.toggle("translate.noAskCaptions"));
+    p.group("Live Translate")
+        .footer("Text is translated on this computer when Ollama has a model. Otherwise it goes to your AI model, or to Google Translate with translate-shell, and you're asked first. Text from apps marked private never leaves this computer.")
+        .row(lang)
+        .row(Row::new("Ask before sending from Circle to Search").detail("Each time you translate").switch(circle, ci))
+        .row(Row::new("Ask before sending live captions").detail("Once until you log out").switch(captions, ca));
+}
+
 pub fn saved_chats(count: i64, pinned: i64, confirming: bool) -> String {
     if !confirming {
         return match count {

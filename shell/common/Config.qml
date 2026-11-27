@@ -641,6 +641,15 @@ Singleton {
                 property string language: "auto" // "auto", or a code ("en")
                 property real barX: -1 // the floating bar's place on its display (-1: centred above the Dock)
                 property real barY: -1
+                property bool translate: false // (Rust shell) translate each line into translate.target as it comes (Live Translate)
+            }
+            property JsonObject translate: JsonObject {
+                // (Rust shell) Live Translate: Circle to Search's Translate and
+                // Translate captions. A model on this computer first (Ollama),
+                // else the AI model or translate-shell after asking
+                property string target: "" // a language code ("fr"), or "" for the system's language
+                property bool noAskCircle: false // Circle to Search sends to a cloud model without asking
+                property bool noAskCaptions: false // Live captions send to a cloud model without asking
             }
             property JsonObject findPointer: JsonObject {
                 // Shake the mouse: the pointer grows for a moment, with a ring

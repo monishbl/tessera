@@ -18,6 +18,7 @@ pub mod keys;
 pub mod models;
 pub mod prompt;
 pub mod sse;
+pub mod translate;
 
 use chats::{Entry, Index, Row, Session, Store};
 use models::{Model, Opts, Request};

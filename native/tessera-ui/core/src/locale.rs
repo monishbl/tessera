@@ -235,10 +235,52 @@ pub fn column(weekday: u32, start: u32) -> u32 {
     (weekday % 7 + 7 - start % 7) % 7
 }
 
+/// The language messages are in (LANGUAGE's first, LC_ALL, LC_MESSAGES,
+/// LANG): "fr" for fr_FR.UTF-8, "zh-TW" for Taiwan's and Hong Kong's
+/// Chinese, "pt" for any Portuguese; "en" when none is set (C, POSIX).
+/// Live Translate's default target (translate.target "").
+pub fn system_language() -> String {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let language = var("LANGUAGE").and_then(|l| l.split(':').next().map(str::to_string));
+    language_of(&[language, var("LC_ALL"), var("LC_MESSAGES"), var("LANG")])
+}
+
+/// The first named locale of these, as a language code (system_language)
+pub fn language_of(names: &[Option<String>]) -> String {
+    for n in names.iter().flatten() {
+        if !is_named(n) {
+            continue;
+        }
+        let base = n.split(['.', '@']).next().unwrap_or("");
+        let mut parts = base.split(['_', '-']);
+        let lang = parts.next().unwrap_or("").to_lowercase();
+        let region = parts.next().unwrap_or("").to_uppercase();
+        if lang.is_empty() || !lang.chars().all(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        if lang == "zh" && (region == "TW" || region == "HK" || region == "MO") {
+            return "zh-TW".into();
+        }
+        return lang;
+    }
+    "en".into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_language_messages_are_in() {
+        let o = |s: &str| Some(s.to_string());
+        assert_eq!(language_of(&[None, o("fr_FR.UTF-8")]), "fr");
+        assert_eq!(language_of(&[o("C.UTF-8"), o("de_DE@euro")]), "de");
+        assert_eq!(language_of(&[o("zh_TW.UTF-8")]), "zh-TW");
+        assert_eq!(language_of(&[o("zh_CN.UTF-8")]), "zh");
+        assert_eq!(language_of(&[o("POSIX"), None]), "en");
+        assert_eq!(language_of(&[]), "en");
+    }
 
     #[test]
     fn week_start_from_glibc() {

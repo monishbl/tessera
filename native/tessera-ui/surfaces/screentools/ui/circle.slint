@@ -22,6 +22,19 @@ import { Theme } from "@tessera/theme.slint";
 import { ScrollIndicator } from "@tessera/widgets.slint";
 import { StIc, StIcon, StSpin } from "screentools.slint";
 
+// Translate: a paragraph's translation where it was in the circled area
+// (from its top-left), on the colour that was behind it (circle.rs, translate.rs)
+export struct CsTrBlock {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    size: length,
+    text: string,
+    bg: color,
+    fg: color,
+}
+
 export struct CsChip {
     label: string,
     icon: StIc,
@@ -282,6 +295,13 @@ export component CircleSearch inherits Window {
     in property <string> status;
     in property <bool> status-error;
     in property <string> status-action;
+    in property <string> status-action2; // a second choice ("Not now" beside Send)
+    // Translate: the paragraphs laid over the circled area, shown (else the
+    // original), the row under the chips (tr-on) and what it says
+    in property <[CsTrBlock]> tr-blocks;
+    in property <bool> tr-show;
+    in property <bool> tr-on;
+    in property <string> tr-note;
     // the answer card
     in property <bool> card;
     in property <string> card-question;
@@ -304,6 +324,9 @@ export component CircleSearch inherits Window {
     callback chip(int);
     callback ask(string);
     callback status-act();
+    callback status-act2();
+    callback tr-toggle();
+    callback tr-copy();
     callback answer-act();
     callback copy-answer();
     callback continue-sidebar();
@@ -622,6 +645,34 @@ export component CircleSearch inherits Window {
                 source-clip-y: frozen.height > 0 ? round(sel-y / root.height * frozen.height) : 0;
                 source-clip-width: frozen.width > 0 ? max(1, round(sel-w / root.width * frozen.width)) : 0;
                 source-clip-height: frozen.height > 0 ? max(1, round(sel-h / root.height * frozen.height)) : 0;
+            }
+            // Translate: the translation over the text it replaces (the
+            // original under it when it's switched off)
+            if tr-blocks.length > 0: Rectangle {
+                opacity: tr-show ? 1 : 0;
+                animate opacity { duration: Theme.motion(180ms); easing: ease-out; }
+                accessible-role: groupbox;
+                accessible-label: "Translation";
+                for b in tr-blocks: Rectangle {
+                    x: b.x;
+                    y: b.y;
+                    width: b.w;
+                    height: b.h;
+                    border-radius: 3px;
+                    background: b.bg;
+                    Text {
+                        x: 2px;
+                        width: parent.width - 4px;
+                        height: parent.height;
+                        text: b.text;
+                        color: b.fg;
+                        font-size: b.size;
+                        font-weight: 500;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
             }
             // while the AI works: a shimmer across it, again and again
             if busy && !reduce-motion: Rectangle {
@@ -1000,7 +1051,36 @@ export component CircleSearch inherits Window {
                     if status-action != "": CsButton {
                         horizontal-stretch: 0;
                         label: status-action;
+                        primary: status-action2 != "";
                         clicked => { root.status-act(); }
+                    }
+                    if status-action2 != "": CsButton {
+                        horizontal-stretch: 0;
+                        label: status-action2;
+                        clicked => { root.status-act2(); }
+                    }
+                }
+                // Translate: switch between the translation and the original; copy
+                if tr-on: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: tr-note;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        font-size: 13px;
+                        color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
+                    }
+                    CsButton {
+                        horizontal-stretch: 0;
+                        label: tr-show ? "Show original" : "Show translation";
+                        clicked => { root.tr-toggle(); }
+                    }
+                    CsButton {
+                        horizontal-stretch: 0;
+                        label: "Copy";
+                        icon: ic-copy;
+                        clicked => { root.tr-copy(); }
                     }
                 }
             }
