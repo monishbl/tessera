@@ -283,12 +283,6 @@ pub fn attention(checks: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The link to System health, saying what its checks found
-fn services_row(needs: &[String], act: String) -> Row {
-    let label = if needs.is_empty() { "System health".to_string() } else { count(needs.len(), "thing needs attention", "things need attention") };
-    let detail = if needs.is_empty() { "Whether the services Tessera uses are working".to_string() } else { format!("{}: open System health to fix", needs.join(", ")) };
-    Row::link(label, "about/health").icon(if needs.is_empty() { "heartbeat" } else { "warning-circle" }).detail(detail).id(act)
-}
 
 /// What one event was, for people: (title, explanation, what to offer)
 pub enum Offer {
@@ -510,7 +504,8 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     // runs them when this page opens too)
     let feed = cx.feed;
     let needs = attention(&feed["about"]["health"]["checks"]);
-    let services_link = cx.link("about/health", "");
+    // (no link row to "System health": it is this page, its services just
+    // below; the link opened the page it was on, and repeated the top line)
     if samples.is_empty() && events.is_empty() {
         let (label, detail) = if v["recording"] == true {
             ("No history yet", "Tessera notes its memory, processor time and slow moments every 5 minutes, and any crash or restart as it happens. Check back in a few minutes.")
@@ -518,7 +513,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
             ("Not recorded here", "Tessera keeps this record when it runs as the whole shell. Started beside the basic shell, it doesn't.")
         };
         let (label, detail, ok) = with_services((label.to_string(), detail.to_string(), true), &needs);
-        p.group("").footer(footer).row(Row::new(label).detail(detail).icon(if ok { "heartbeat" } else { "warning-circle" })).row(services_row(&needs, services_link.clone()));
+        p.group("").footer(footer).row(Row::new(label).detail(detail).icon(if ok { "heartbeat" } else { "warning-circle" }));
         setup_steps(cx, p);
         services(cx, p);
         return;
@@ -543,8 +538,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
         .row(match top.open {
             Some(open) => open_button(cx, row, open),
             None => row,
-        })
-        .row(services_row(&needs, services_link));
+        });
     setup_steps(cx, p);
 
     // ── The services ──
