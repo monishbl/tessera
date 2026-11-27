@@ -503,7 +503,7 @@ impl Service for CaptionsSvc {
             Ok(t) => return self.tr_message(h, *t),
             Err(m) => m,
         };
-        if msg.downcast::<Flush>().is_ok() {
+        if msg.is::<Flush>() {
             return self.tr_flush(h);
         }
         if msg.downcast::<Retry>().is_ok() {
