@@ -28,10 +28,13 @@ pub fn schema(clipboard: bool) -> Value {
             .filter(|(name, _, _)| !NOT_TOOLS.contains(name) && (clipboard || *name != "clipboard.read"))
             .map(|(name, fields, about)| {
                 let mut props = Map::new();
+                // (short: every word here is read by the model before it
+                // answers, at some 15 words a second on a computer without
+                // a graphics card; lengths are checked on the way back)
                 for (k, kind, _) in fields.iter() {
                     let v = match kind {
-                        Kind::Str(n) => json!({"type": "string", "description": format!("up to {n} characters")}),
-                        Kind::Int(lo, hi) => json!({"type": "integer", "description": format!("{lo} to {hi}")}),
+                        Kind::Str(_) => json!({"type": "string"}),
+                        Kind::Int(lo, hi) => json!({"type": "integer", "description": format!("{lo}-{hi}")}),
                         Kind::Bool => json!({"type": "boolean"}),
                     };
                     props.insert(k.to_string(), v);
@@ -97,6 +100,82 @@ pub fn schema_for(clipboard: bool, private: bool) -> Value {
         return all;
     }
     Value::Array(all.as_array().cloned().unwrap_or_default().into_iter().filter(|t| t["function"]["name"] != "web_read").collect())
+}
+
+/// Words that call for each tool (lower case; a word, or the start of one).
+/// The model is offered only the tools a request's words call for: the
+/// whole set is some 1,200 words the model reads before every answer
+/// (minutes on a computer without a graphics card: "It kept thinking" for
+/// "Hello."), and small talk needs none.
+const CALLED_BY: &[(&str, &[&str])] = &[
+    ("app.open", &["open", "launch", "start", "run ", "switch to", "bring up", "show me"]),
+    ("app.close", &["close"]),
+    ("app.quit", &["quit", "exit", "kill"]),
+    ("space.go", &["space", "workspace", "desktop "]),
+    ("window.toSpace", &["space", "workspace", "move "]),
+    ("timer.start", &["timer", "countdown", "count down", "minutes", "seconds", "an hour", "hours"]),
+    ("timer.cancel", &["timer", "cancel", "reminder"]),
+    ("reminder.set", &["remind", "reminder", "alarm", "don't forget", "dont forget"]),
+    ("dnd.set", &["disturb", "dnd", "notification", "focus"]),
+    ("wifi.set", &["wifi", "wi-fi", "wireless", "internet"]),
+    ("bluetooth.set", &["bluetooth"]),
+    ("volume.set", &["volume", "sound"]),
+    ("volume.step", &["volume", "louder", "quieter", "softer", "turn it up", "turn it down"]),
+    ("volume.mute", &["mute", "unmute", "silence"]),
+    ("brightness.set", &["bright", "dim"]),
+    ("brightness.step", &["bright", "dim", "darker", "lighter"]),
+    ("web.search", &["search", "look up", "lookup", "google", "online", "on the web", "the internet", "news", "latest", "price of", "score", "who won"]),
+    ("web.read", &["http", "www.", "web page", "webpage", "website", "this page", "article", "link"]),
+    ("screen.lock", &["lock"]),
+    ("appearance.set", &["dark mode", "light mode", "dark theme", "light theme", "appearance", "go dark", "go light"]),
+    ("weather.get", &["weather", "rain", "temperature", "forecast", "sunny", "umbrella", "snow", "windy", "cold out", "hot out", "degrees"]),
+    ("calendar.get", &["calendar", "meeting", "event", "schedule", "agenda", "appointment", "busy", "free today", "free tomorrow"]),
+    ("clipboard.read", &["clipboard"]),
+    ("keepAwake.set", &["awake", "caffeine", "don't sleep", "dont sleep", "stay on"]),
+    ("nightLight.set", &["night light", "night shift", "blue light", "warm screen", "warmer"]),
+];
+
+/// The tools a request's words call for (action names, in ACTIONS' order);
+/// none: small talk or something the model knows, answered without tools
+pub fn called_for(request: &str) -> Vec<&'static str> {
+    // (full stops and colons stay: "https://", "www."; a word's end is any non-letter)
+    let r = format!(" {} ", request.to_lowercase().replace(['?', '!', ',', ';'], " "));
+    let hit = |w: &str| {
+        // (a word, or the start of one: "remind" in "reminder"; never inside one: "open" in "reopen" doesn't count)
+        r.match_indices(w).any(|(i, _)| {
+            let before = r[..i].chars().last().unwrap_or(' ');
+            !before.is_alphanumeric() || w.starts_with(' ')
+        })
+    };
+    ACTIONS
+        .iter()
+        .map(|(n, _, _)| *n)
+        .filter(|n| !NOT_TOOLS.contains(n))
+        .filter(|n| CALLED_BY.iter().any(|(a, words)| a == n && words.iter().any(|w| hit(w))))
+        .collect()
+}
+
+/// The tools offered for this request (the ones its words call for, or the
+/// ones the conversation used just before for a short follow-up such as
+/// "and the other one too"); `[]`: none at all
+pub fn for_request(request: &str, before: &[&'static str], clipboard: bool, private: bool) -> (Value, Vec<&'static str>) {
+    let mut names = called_for(request);
+    if names.is_empty() && request.split_whitespace().count() <= 6 {
+        names = before.to_vec();
+    }
+    schema_named(&names, clipboard, private)
+}
+
+/// These tools' schema (of the ones that may be offered), and their names left
+pub fn schema_named(names: &[&'static str], clipboard: bool, private: bool) -> (Value, Vec<&'static str>) {
+    if names.is_empty() {
+        return (json!([]), Vec::new());
+    }
+    let all = schema_for(clipboard, private);
+    let wanted: Vec<String> = names.iter().map(|n| tool_name(n)).collect();
+    let list: Vec<Value> = all.as_array().cloned().unwrap_or_default().into_iter().filter(|t| t["function"]["name"].as_str().is_some_and(|n| wanted.iter().any(|w| w == n))).collect();
+    let names = names.iter().copied().filter(|n| list.iter().any(|t| t["function"]["name"] == tool_name(n).as_str())).collect();
+    (Value::Array(list), names)
 }
 
 /// The policy, in a session started from an app marked private: the
@@ -259,6 +338,39 @@ mod tests {
         for (name, _, _) in ACTIONS {
             let _ = name;
         }
+    }
+
+    #[test]
+    fn small_talk_gets_no_tools() {
+        // ("It kept thinking" for "Hello.": every tool's schema went with
+        // every request, ~1,340 prompt tokens, 105-115 s of reading on the
+        // laptop's CPU before the first word; "Hello." needs none)
+        for r in ["Hello.", "hi", "Thanks!", "What's the capital of France?", "Tell me a joke", "How are you?", "Explain recursion briefly"] {
+            assert!(called_for(r).is_empty(), "{r}: {:?}", called_for(r));
+            assert_eq!(for_request(r, &[], false, false).0, json!([]), "{r}");
+        }
+        // (what does need one gets only the few its words call for)
+        assert_eq!(called_for("Set a timer for 10 minutes"), ["timer.start", "timer.cancel"]);
+        assert!(called_for("what's the weather like?").contains(&"weather.get"));
+        assert!(called_for("open Firefox").contains(&"app.open"));
+        assert!(!called_for("reopen it").contains(&"app.open"));
+        assert!(called_for("remind me to call mum at 5").contains(&"reminder.set"));
+        assert!(called_for("turn the volume down").contains(&"volume.step"));
+        assert!(called_for("read https://example.com/a").contains(&"web.read"));
+        let (s, names) = for_request("what's the weather tomorrow", &[], false, false);
+        assert_eq!(names, ["weather.get"]);
+        assert_eq!(s.as_array().unwrap().len(), 1);
+        // (the request with its tools stays small: a few hundred bytes, not ~6 KB)
+        assert!(serde_json::to_string(&s).unwrap().len() < 400);
+        // (a short follow-up keeps the tools used just before)
+        assert_eq!(for_request("and the other one too", &["app.close"], false, false).1, ["app.close"]);
+        assert!(for_request("why is the sky blue and the sea too?", &["app.close"], false, false).1.is_empty());
+        // (never what isn't offered: the clipboard unless you said so; a page from a private app)
+        assert!(for_request("what's on the clipboard", &[], false, false).1.is_empty());
+        assert_eq!(for_request("summarise it, use clipboard", &[], true, false).1, ["clipboard.read"]);
+        assert!(for_request("read https://a.org", &[], false, true).1.is_empty());
+        // (the whole set, compact: no per-field words beyond a number's range)
+        assert!(serde_json::to_string(&schema(true)).unwrap().len() < 5400);
     }
 
     #[test]

@@ -545,11 +545,15 @@ fn perimeter(x: f32, y: f32, w: f32, h: f32, per: f32) -> f32 {
 
 // ── The assistant's light ───────────────────────────────────────────────
 //
-// The same light as Circle to Search (the style chosen in Settings →
-// Appearance → Circle to Search → Edge light), its strength following the
-// assistant: while it listens, your voice (the dictation meter's level,
-// 0..1); while it thinks, a steady flow; done, it fades. Battery saver and
-// Reduce motion: a still, faint frame, gone at once when done.
+// Exactly Circle to Search's light (the style chosen in Settings →
+// Appearance → Circle to Search → Edge light): the same pictures from
+// `Fx` at Circle to Search's spread (`SPREAD`), its origin (the bottom
+// centre, as when it opens from a key), its clock (twice as fast while the
+// AI works), three quarters strong; the bands the same bands. The one thing
+// the assistant changes is the whole light's opacity: while it listens,
+// your voice (smoothed) between QUIET and 1; while it thinks, a gentle
+// breathe; done, a fade. Never its shape or how far in it reaches.
+// Battery saver and Reduce motion: one still frame, gone at once when done.
 
 pub mod assist {
     /// What the assistant is doing, as the light shows it
@@ -574,41 +578,58 @@ pub mod assist {
         }
     }
 
-    /// How far in the light reaches (of its full spread), how bright it is
-    /// (the picture's opacity) and how fast its time runs
-    #[derive(Clone, Copy, Debug, PartialEq, Default)]
-    pub struct Strength {
-        pub spread: f32,
-        pub opacity: f32,
-        pub speed: f32,
-    }
-
     /// Done: it fades over this long
     pub const FADE_S: f32 = 0.6;
-    /// Still (Reduce motion, battery saver): this faint, this far in
-    pub const STILL_OPACITY: f32 = 0.4;
-    pub const STILL_SPREAD: f32 = 0.18;
+    /// It comes in over this long
+    pub const IN_S: f32 = 0.25;
+    /// Listening and silent: this much of the light; speaking, up to all of it
+    pub const QUIET: f32 = 0.35;
+    /// Thinking: a gentle breathe round this, this far either way, this often
+    pub const THINK: f32 = 0.82;
+    pub const THINK_SWING: f32 = 0.13;
+    pub const THINK_PERIOD_S: f32 = 2.4;
+    /// Still (Reduce motion, battery saver): this much, not moving
+    pub const STILL_OPACITY: f32 = 0.8;
 
-    /// The light now: `level` the voice (0..1), `since` seconds in this phase
-    pub fn strength(phase: Phase, level: f32, since: f32, still: bool) -> Strength {
-        let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
+    fn clamp01(v: f32) -> f32 {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// The voice's level, smoothed: `now` eased towards `target` over `dt`
+    /// seconds (quick to rise, slower to fall, so it doesn't flicker)
+    pub fn smooth(now: f32, target: f32, dt: f32) -> f32 {
+        let (now, target) = (clamp01(now), clamp01(target));
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        let tau = if target > now { 0.08 } else { 0.25 };
+        now + (target - now) * (1.0 - (-dt / tau).exp())
+    }
+
+    /// The whole light's opacity now: `level` the smoothed voice (0..1),
+    /// `since` seconds in this phase, `shown` seconds since the light came,
+    /// `from` its opacity when Done began
+    pub fn opacity(phase: Phase, level: f32, since: f32, shown: f32, from: f32, still: bool) -> f32 {
         let since = if since.is_finite() { since.max(0.0) } else { 0.0 };
         if still {
             return match phase {
-                Phase::Listening | Phase::Thinking => Strength { spread: STILL_SPREAD, opacity: STILL_OPACITY, speed: 0.0 },
-                Phase::Off | Phase::Done => Strength::default(),
+                Phase::Listening | Phase::Thinking => STILL_OPACITY,
+                Phase::Off | Phase::Done => 0.0,
             };
         }
-        match phase {
-            Phase::Off => Strength::default(),
-            // (quiet, a thin line at the edge; speaking, it reaches in and brightens)
-            Phase::Listening => Strength { spread: 0.16 + 0.44 * level, opacity: 0.5 + 0.5 * level, speed: 1.0 + level },
-            Phase::Thinking => Strength { spread: 0.32, opacity: 0.85, speed: 1.6 },
+        let come = clamp01(if shown.is_finite() { shown / IN_S } else { 1.0 });
+        let o = match phase {
+            Phase::Off => 0.0,
+            Phase::Listening => QUIET + (1.0 - QUIET) * clamp01(level),
+            Phase::Thinking => THINK + THINK_SWING * (std::f32::consts::TAU * since / THINK_PERIOD_S).sin(),
             Phase::Done => {
-                let left = (1.0 - since / FADE_S).clamp(0.0, 1.0);
-                Strength { spread: 0.32 * (0.5 + 0.5 * left), opacity: 0.85 * left * left, speed: 1.0 }
+                let left = clamp01(1.0 - since / FADE_S);
+                return clamp01(from) * left * left;
             }
-        }
+        };
+        clamp01(o * come)
     }
 
     /// Nothing left to draw: its window can go
@@ -620,9 +641,10 @@ pub mod assist {
         }
     }
 
-    /// Island only: the glow round the island (its blur in px, its alpha)
-    pub fn island_glow(s: Strength) -> (f32, f32) {
-        (6.0 + 30.0 * s.spread, (s.opacity * 0.9).clamp(0.0, 1.0))
+    /// Island only: the glow round the island (its blur in px, its alpha):
+    /// the same size always, only its opacity follows
+    pub fn island_glow(opacity: f32) -> (f32, f32) {
+        (18.0, (clamp01(opacity) * 0.9).clamp(0.0, 1.0))
     }
 }
 
@@ -639,32 +661,40 @@ mod tests {
         assert_eq!(Phase::from_stage("answer"), Phase::Done);
         assert_eq!(Phase::from_stage(""), Phase::Off);
         assert_eq!(Phase::from_stage("typing"), Phase::Off);
-        // (your voice: louder reaches further in and is brighter)
-        let quiet = strength(Phase::Listening, 0.0, 1.0, false);
-        let loud = strength(Phase::Listening, 1.0, 1.0, false);
-        assert!(loud.spread > quiet.spread && loud.opacity > quiet.opacity);
-        assert!(loud.spread <= 1.0 && loud.opacity <= 1.0);
-        // (out of range, not a number: silence, and as loud as it goes)
-        assert_eq!(strength(Phase::Listening, f32::NAN, 0.0, false), quiet);
-        assert_eq!(strength(Phase::Listening, 7.0, 0.0, false), loud);
-        // (thinking: steady, whatever the voice and the time)
-        assert_eq!(strength(Phase::Thinking, 0.0, 0.1, false), strength(Phase::Thinking, 1.0, 9.0, false));
-        // (done: fades to nothing, then its window goes)
-        let a = strength(Phase::Done, 0.0, 0.0, false);
-        let b = strength(Phase::Done, 0.0, FADE_S / 2.0, false);
-        assert!(a.opacity > b.opacity && b.opacity > 0.0);
-        assert_eq!(strength(Phase::Done, 0.0, FADE_S, false).opacity, 0.0);
+        // (your voice: only the opacity, between QUIET and 1)
+        let quiet = opacity(Phase::Listening, 0.0, 1.0, 9.0, 0.0, false);
+        let loud = opacity(Phase::Listening, 1.0, 1.0, 9.0, 0.0, false);
+        assert!((quiet - QUIET).abs() < 1e-6 && (loud - 1.0).abs() < 1e-6);
+        assert_eq!(opacity(Phase::Listening, f32::NAN, 0.0, 9.0, 0.0, false), quiet);
+        assert_eq!(opacity(Phase::Listening, 7.0, 0.0, 9.0, 0.0, false), loud);
+        // (it comes in, not at once)
+        assert!(opacity(Phase::Listening, 1.0, 0.0, 0.0, 0.0, false) < 0.05);
+        // (thinking: a gentle breathe, never off, never past 1)
+        for i in 0..50 {
+            let o = opacity(Phase::Thinking, 0.0, i as f32 * 0.1, 9.0, 0.0, false);
+            assert!((THINK - THINK_SWING - 1e-4..=THINK + THINK_SWING + 1e-4).contains(&o), "{o}");
+        }
+        // (done: fades from where it was to nothing, then its window goes)
+        let a = opacity(Phase::Done, 0.0, 0.0, 9.0, 0.9, false);
+        let b = opacity(Phase::Done, 0.0, FADE_S / 2.0, 9.0, 0.9, false);
+        assert!((a - 0.9).abs() < 1e-6 && a > b && b > 0.0);
+        assert_eq!(opacity(Phase::Done, 0.0, FADE_S, 9.0, 0.9, false), 0.0);
         assert!(!gone(Phase::Done, 0.1, false) && gone(Phase::Done, FADE_S, false));
         assert!(gone(Phase::Off, 0.0, false) && !gone(Phase::Thinking, 99.0, false));
-        // (still: one faint frame that doesn't move, gone at once when done)
-        let s = strength(Phase::Listening, 1.0, 0.0, true);
-        assert_eq!(s, strength(Phase::Thinking, 0.0, 5.0, true));
-        assert_eq!(s.speed, 0.0);
-        assert!(s.opacity < quiet.opacity);
+        // (still: one frame that doesn't move, gone at once when done)
+        assert_eq!(opacity(Phase::Listening, 1.0, 0.0, 0.0, 0.0, true), STILL_OPACITY);
+        assert_eq!(opacity(Phase::Thinking, 0.0, 5.0, 0.0, 0.0, true), STILL_OPACITY);
         assert!(gone(Phase::Done, 0.0, true));
-        // (island only: a stronger light, a bigger glow)
-        assert!(island_glow(loud).0 > island_glow(quiet).0);
-        assert_eq!(island_glow(Strength::default()).1, 0.0);
+        // (the voice smoothed: it rises quickly, falls slower, never jumps)
+        let up = smooth(0.0, 1.0, 0.033);
+        let down = smooth(1.0, 0.0, 0.033);
+        assert!(up > 0.2 && up < 1.0 && (1.0 - down) < up);
+        assert_eq!(smooth(0.5, 0.5, 0.1), 0.5);
+        assert_eq!(smooth(f32::NAN, 1.0, 0.0), 0.0);
+        // (island only: the same glow, only its alpha follows)
+        assert_eq!(island_glow(1.0).0, island_glow(0.2).0);
+        assert!(island_glow(1.0).1 > island_glow(0.2).1);
+        assert_eq!(island_glow(0.0).1, 0.0);
     }
 
     #[test]

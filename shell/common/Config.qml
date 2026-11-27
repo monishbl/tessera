@@ -643,6 +643,7 @@ Singleton {
                 property string model: "" // an Ollama model ("": the small default once downloaded, else any)
                 property int maxSteps: 5 // tool calls one request may make, 1 to 10
                 property string light: "full" // its light while it listens and thinks: full (round the screen) | island
+                property string show: "island" // where it shows: island (the island at the top) | centre (where Search opens; Super+Space held turns Search into it)
                 property bool cloudNoAsk: false // no local model: send to the AI sidebar's model without asking each time
             }
             property JsonObject keyboard: JsonObject {

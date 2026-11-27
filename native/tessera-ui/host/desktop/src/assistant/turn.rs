@@ -116,20 +116,45 @@ pub fn is_long(answer: &str) -> bool {
     answer.chars().count() > LONG || answer.lines().count() > 8
 }
 
-/// The system prompt: what it is, what it may do, how it answers
-pub fn system_prompt(now: &str, clipboard: bool) -> String {
+/// The system prompt: what it is, what it may do, how it answers. The same
+/// all day (`today`: the date, no time): Ollama keeps what it has read of a
+/// prompt, so an unchanged start is read once, not before every answer
+/// (with the minute in it, the whole prompt and every tool were read again
+/// at each new minute). The time goes in a short note with the request
+/// (`time_note`).
+pub fn system_prompt(today: &str, clipboard: bool) -> String {
     let mut s = String::from(
-        "You are Tessera's assistant, in the island at the top of the screen of a Linux desktop. \
+        "You are Tessera's assistant on a Linux desktop. \
          Answer briefly: one to three short sentences, plain text, no markdown headings or tables. \
          Use a tool only when it's needed to do what was asked or to answer with facts you don't know; \
          for small talk or general knowledge, just answer. After using tools, say in a few words what you did. \
          Never make up tool results. If something can't be done with your tools, say so.",
     );
-    s += &format!(" It is now {now}.");
+    s += &format!(" Today is {today}.");
     if !clipboard {
         s += " You can't read the clipboard unless the user says \"use clipboard\".";
     }
     s
+}
+
+/// The time, said just before a request (after the cached start)
+pub fn time_note(clock: &str) -> Value {
+    json!({"role": "system", "content": format!("The time is {clock}.")})
+}
+
+/// How long a turn of the model on this computer may take before it's
+/// given up, with an error row instead of "Thinking…" for ever
+pub const TURN_LIMIT_S: u64 = 90;
+
+/// A turn's watch went off: it's given up only if it's still that turn
+/// (the same request and the same turn of it) and still waiting
+pub fn timed_out(waiting: bool, gen: u64, turn: u64, watch_gen: u64, watch_turn: u64) -> bool {
+    waiting && gen == watch_gen && turn == watch_turn
+}
+
+/// What the error row says when it's given up
+pub fn too_slow(model: &str) -> String {
+    format!("{model} took more than {TURN_LIMIT_S} s to answer, so it was stopped. Try again, or choose a smaller model in Settings → AI & Sidebar → Models.")
 }
 
 #[cfg(test)]
@@ -193,7 +218,31 @@ mod tests {
         assert_eq!(links_in("See https://a.org/x. And (http://b.com) or ftp://c, https://a.org/x"), vec!["https://a.org/x", "http://b.com"]);
         assert!(!is_long("short"));
         assert!(is_long(&"word ".repeat(200)));
-        assert!(system_prompt("Friday 18:00", false).contains("use clipboard"));
-        assert!(!system_prompt("Friday 18:00", true).contains("use clipboard"));
+        assert!(system_prompt("Friday 28 November 2026", false).contains("use clipboard"));
+        assert!(!system_prompt("Friday 28 November 2026", true).contains("use clipboard"));
+    }
+
+    #[test]
+    fn the_prompts_start_stays_the_same() {
+        // (the start of every request is the same all day, so Ollama reads
+        // it once: the clock goes in a note after it)
+        assert_eq!(system_prompt("Friday 28 November 2026", false), system_prompt("Friday 28 November 2026", false));
+        let p = system_prompt("Friday 28 November 2026", false);
+        assert!(!p.chars().zip(p.chars().skip(1)).any(|(a, b)| a.is_ascii_digit() && b == ':'), "no clock in it");
+        assert_eq!(time_note("18:05")["content"], "The time is 18:05.");
+        assert_eq!(time_note("18:05")["role"], "system");
+        // (and it's short: a few hundred characters)
+        assert!(system_prompt("Friday 28 November 2026", false).len() < 700);
+    }
+
+    #[test]
+    fn a_turn_that_never_answers_is_given_up() {
+        // (the watch of turn 3 of request 7: given up while that turn still waits)
+        assert!(timed_out(true, 7, 3, 7, 3));
+        // (a later turn, a new request, or an answer already in: nothing)
+        assert!(!timed_out(true, 7, 4, 7, 3));
+        assert!(!timed_out(true, 8, 1, 7, 3));
+        assert!(!timed_out(false, 7, 3, 7, 3));
+        assert!(too_slow("qwen2.5:3b").contains("qwen2.5:3b") && too_slow("x").contains("90 s"));
     }
 }

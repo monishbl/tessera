@@ -499,11 +499,8 @@ impl Menubar {
             if cfg.island && fade > 0.01 && ui.get_revealed() {
                 shapes.push(theme::shadow_margin(theme::glass_shape(&look, ui.get_isl_x(), ui.get_isl_y(), ui.get_isl_w(), ui.get_isl_h(), ui.get_isl_r(), fade, 1.0), 16.0));
             }
-            // the assistant's results panel: its own glass, as the bar's
-            let po = ui.get_apanel_o();
-            if cfg.island && po > 0.01 && ui.get_apanel_h() > 0.5 && ui.get_revealed() {
-                shapes.push(theme::shadow_margin(theme::glass_shape(&look, ui.get_apanel_x(), ui.get_apanel_y(), ui.get_apanel_w(), ui.get_apanel_h(), 26.0, po, 1.0), 16.0));
-            }
+            // (the assistant's results are inside the island's shape: its
+            // glass is the island's, one shape, not a second panel's)
             // the hover tip
             let o = ui.get_tip_o();
             if o > 0.01 {
@@ -1140,7 +1137,9 @@ impl Menubar {
         // (every mode, over dictation's), its chips and links, its light
         let asst = shell.get("assistant").clone();
         let asst_stage = asst["stage"].as_str().unwrap_or("").to_string();
-        let asst_open = !asst_stage.is_empty() && self.island.activities.iter().any(|a| a.kind == "assistant");
+        // (shown in the centre, Spotlight's window draws it: the island stays as it is)
+        let asst_centre = assistant::mode_of(&asst) == "centre";
+        let asst_open = !asst_stage.is_empty() && !asst_centre && self.island.activities.iter().any(|a| a.kind == "assistant");
         self.asst_steps.set(assistant::steps(&asst));
         // (a new stage: the words typed and the choice start over)
         if asst_stage != self.asst_stage {
@@ -1161,7 +1160,7 @@ impl Menubar {
         {
             let t = st.shell.sender(NAME);
             // (a voice command lights it too: listening, then working out the words)
-            let light_stage = if asst_open {
+            let light_stage = if asst_open || (asst_centre && !asst_stage.is_empty()) {
                 asst_stage.clone()
             } else {
                 match shell.get("voice")["phase"].as_str().unwrap_or("") {
@@ -2950,11 +2949,16 @@ impl Menubar {
 
     /// The input region: the bar strip (or its 2 px edge while hidden), the island
     fn region(b: &BarEntry, cfg: &settings::Bar) -> Vec<(i32, i32, i32, i32)> {
-        let (w, _) = b.surface.logical_size();
+        let (w, h) = b.surface.logical_size();
         let ui = &b.ui;
         let mut r = Vec::new();
         let chrome = ui.get_chrome();
         let revealed = ui.get_revealed();
+        // (the assistant open in this island: the whole window, which covers
+        // the screen meanwhile, so a press outside the island closes it)
+        if cfg.island && revealed && ui.get_island_typing() {
+            return vec![(0, 0, w as i32, h as i32)];
+        }
         if revealed && chrome {
             r.push((0, 0, w as i32, BAR_H as i32));
         } else if cfg.auto_hide {

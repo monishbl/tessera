@@ -1154,6 +1154,8 @@ export global SearchState {
     in property <string> ask-label: "Set up AI";
     // Glass: Tab's focus on the field's buttons (0 the field, 1 Clear, 2 Ask)
     in property <int> button-focus;
+    // Super+Space held down: the hold indicator fills (450 ms), then the assistant (spotlight lib.rs)
+    in property <bool> holding;
     // The inline AI answer
     in property <bool> answering;
     in property <bool> quick-busy;
@@ -1411,6 +1413,9 @@ export component SearchView inherits Rectangle {
     animate m-view-h { duration: reveal >= 1 ? Theme.motion(322ms) : 0ms; easing: spring(0.2); }
     property <duration> intro-t0;
     property <bool> has-text: field.text != "";
+    // Super+Space held (SearchState.holding): 0..1 over 450 ms, gone at once when let go
+    property <float> hold-p: SearchState.holding ? 1 : 0;
+    animate hold-p { duration: SearchState.holding ? 450ms : 100ms; easing: linear; }
 
     public function open() {
         field.text = "";
@@ -1956,7 +1961,8 @@ export component SearchView inherits Rectangle {
                 SButton {
                     width: parent.b;
                     height: parent.b;
-                    glyph: answering ? g-ask-on : g-ask;
+                    // (Super+Space held: it lights up as the hold fills)
+                    glyph: answering || hold-p > 0.5 ? g-ask-on : g-ask;
                     icon-size: Theme.material ? 22px : 18px;
                     ink: answering ? (Theme.material ? Theme.m3-primary : accent-ink) : Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
                     ink-hot: answering ? self.ink : Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
@@ -1964,6 +1970,22 @@ export component SearchView inherits Rectangle {
                     label: ask-label;
                     clicked => { root.ask(); }
                 }
+            }
+            // Super+Space held: a thin line of light fills along the field's
+            // bottom edge over 450 ms, between its round ends; full, Search
+            // becomes the assistant (let go before: Search stays)
+            if hold-p > 0.001: Rectangle {
+                x: 28px;
+                y: parent.height - 3px;
+                width: max(0px, (parent.width - 56px) * hold-p);
+                height: 2px;
+                border-radius: 1px;
+                background: Theme.material
+                    ? @linear-gradient(90deg, Theme.m3-primary 0%, Theme.m3-tertiary 100%)
+                    : @linear-gradient(90deg, #5ac8fa 0%, #bf5af2 60%, #ff5aa8 100%);
+                accessible-role: progress-indicator;
+                accessible-label: "Hold for the assistant";
+                accessible-value: round(hold-p * 100) + "%";
             }
         }
     }
