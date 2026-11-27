@@ -174,6 +174,27 @@ pub fn parse_results(v: &Value) -> Page {
     Page { hits, answer: s(v, "answer"), chips }
 }
 
+/// A later picture's index (tessera-web's: of the page's results, or
+/// KNOWLEDGE for the knowledge panel's) as a card's: the knowledge
+/// panel's card comes first, so the results' are one further on
+pub const KNOWLEDGE: usize = usize::MAX - 1;
+pub fn card_index(hits: &[Hit], i: usize) -> usize {
+    let k = hits.first().is_some_and(|h| h.knowledge);
+    match i {
+        KNOWLEDGE if k => 0,
+        KNOWLEDGE => usize::MAX,
+        i => i.saturating_add(k as usize),
+    }
+}
+
+/// The letter a card's tile shows when it has no picture and no favicon:
+/// a knowledge panel's title's first, else its site's (or host's), else its
+/// title's; upper case
+pub fn badge(h: &Hit) -> String {
+    let from = if h.knowledge { h.title.as_str() } else if !h.site.is_empty() { h.site.as_str() } else if !h.host.is_empty() { h.host.as_str() } else { h.title.as_str() };
+    from.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default()
+}
+
 /// The answer line when the page has none of its own: where the top
 /// results are from ("Top results for “water lily” from Wikipedia,
 /// Britannica and RHS"); "" without results
@@ -496,6 +517,27 @@ mod tests {
         assert_eq!(fallback_answer("water lily", &p.hits), "Top results for “water lily” from Wikipedia, britannica.com and RHS");
         assert_eq!(fallback_answer("x", &p.hits[..1]), "Top results for “x” from Wikipedia");
         assert_eq!(fallback_answer("x", &[]), "");
+    }
+
+    #[test]
+    fn late_pictures_find_their_cards() {
+        let p = parse_results(&json!({
+            "results": [{"url": "https://a.example/", "title": "A", "site": "Wikipedia"}, {"url": "https://b.example/", "title": "B", "host": "britannica.com"}],
+            "knowledge": {"title": "Water lilies", "subtitle": "Plant", "description": "", "url": "", "image": ""}
+        }));
+        // (the knowledge panel's card first: the results' one further on)
+        assert_eq!(card_index(&p.hits, 0), 1);
+        assert_eq!(card_index(&p.hits, 1), 2);
+        assert_eq!(card_index(&p.hits, KNOWLEDGE), 0);
+        let plain = &p.hits[1..];
+        assert_eq!(card_index(plain, 0), 0);
+        assert!(card_index(plain, KNOWLEDGE) >= plain.len());
+        assert!(card_index(plain, usize::MAX) >= plain.len());
+        assert_eq!(badge(&p.hits[0]), "W");
+        assert_eq!(badge(&p.hits[1]), "W");
+        assert_eq!(badge(&p.hits[2]), "B");
+        assert_eq!(badge(&Hit { title: "«élan»".into(), ..Default::default() }), "É");
+        assert_eq!(badge(&Hit::default()), "");
     }
 
     #[test]

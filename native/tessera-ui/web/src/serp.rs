@@ -531,7 +531,7 @@ pub fn extract(html: &str, page: &str) -> Serp {
     out.extend(pages[lead..].iter().cloned());
     out.truncate(MOST);
     let knowledge = knowledge(&d, page);
-    let answer = answer_of(&d).or_else(|| knowledge.as_ref().map(|k| k.description.clone()).filter(|t| !t.is_empty())).unwrap_or_default();
+    let answer = answer_of(&d).or_else(|| knowledge.as_ref().and_then(|k| clean_answer(&k.description))).unwrap_or_default();
     Serp { results: out, knowledge, answer: clip(&answer, 300), chips: chips_of(&d, page) }
 }
 
@@ -542,26 +542,103 @@ pub fn query_of(page: &str) -> String {
     q.split('&').find_map(|p| p.strip_prefix("q=")).map(|v| collapse(&crate::nav::decode(&v.replace('+', " ")))).unwrap_or_default()
 }
 
-/// Google's own answer: its featured snippet, or its AI Overview's first words
+/// Google's own answer, the first there of: its featured snippet; its AI
+/// Overview's first paragraph (only that, none of its labels); never
+/// Google's AI Mode or any conversation ("You said …", "AI Mode replied
+/// …": `chatty`). The knowledge panel's description comes after these
+/// (`extract`), Search's own "Top results for …" line last
 fn answer_of(d: &Doc) -> Option<String> {
-    let snippet = d.first(0, |d, n| d.has_class(n, "hgKElc") || d.attr(n, "data-attrid").is_some_and(|a| a.starts_with("wa:/description")));
-    if let Some(n) = snippet {
-        let t = d.text(n);
-        if t.chars().count() >= 30 {
+    for n in d.find(0, |d, n| d.has_class(n, "hgKElc") || d.attr(n, "data-attrid").is_some_and(|a| a.starts_with("wa:/description"))) {
+        if in_ai_mode(d, n) {
+            continue;
+        }
+        if let Some(t) = clean_answer(&d.text(n)).filter(|t| t.chars().count() >= 30) {
             return Some(sentences(&t, 260));
         }
     }
-    // (the AI Overview: the words round its heading)
-    let label = d.first(0, |d, n| matches!(d.tag(n), "h1" | "h2" | "div" | "span") && d.nodes[n].children.iter().all(|c| !d.is_element(*c) || d.tag(*c) == "span") && d.text(n) == "AI Overview")?;
-    let mut c = label;
-    for _ in 0..8 {
-        let p = d.parent(c)?;
-        let t = d.text(p);
-        if t.chars().count() > 160 {
-            let t = t.replacen("AI Overview", "", 1);
-            return Some(sentences(t.trim(), 260));
+    // (the AI Overview: its heading, then the first paragraph after it in
+    // the block round both)
+    let labels = d.find(0, |d, n| matches!(d.tag(n), "h1" | "h2" | "h3" | "div" | "span") && d.nodes[n].children.iter().all(|c| !d.is_element(*c) || d.tag(*c) == "span") && d.text(n) == "AI Overview");
+    for label in labels {
+        if in_ai_mode(d, label) {
+            continue;
         }
-        c = p;
+        let mut c = label;
+        let mut block = None;
+        for _ in 0..8 {
+            let Some(p) = d.parent(c) else { break };
+            if d.text(p).chars().count() > 160 {
+                block = Some(p);
+                break;
+            }
+            c = p;
+        }
+        let Some(block) = block else { continue };
+        if chatty(&d.text(block)) {
+            continue;
+        }
+        if let Some(t) = first_paragraph(d, block, label) {
+            return Some(sentences(&t, 260));
+        }
+    }
+    None
+}
+
+/// Google's AI Mode (its widget, its conversation): never an answer
+fn in_ai_mode(d: &Doc, n: usize) -> bool {
+    std::iter::once(n).chain(d.ancestors(n)).any(|a| {
+        d.attr(a, "aria-label").is_some_and(|l| l.contains("AI Mode") || l.contains("Conversation"))
+            || d.attr(a, "data-attrid").is_some_and(|x| x.to_ascii_lowercase().contains("aimode"))
+            || d.attr(a, "data-subtree").is_some_and(|x| x.contains("aimc"))
+    })
+}
+
+/// A conversation's words, or AI Mode's
+fn chatty(t: &str) -> bool {
+    let l = t.to_lowercase();
+    l.contains("you said") || l.contains(" replied") || l.starts_with("replied") || l.contains("ai mode")
+}
+
+/// Words that are the page's controls and notes, not the answer
+const UI_WORDS: &[&str] = &["AI responses may include mistakes.", "AI responses may include mistakes", "Learn more", "Show more", "Show all", "Generating…", "Generating..."];
+
+/// An answer's words without the page's labels; None when it's AI Mode's
+/// or a conversation's, or nothing is left
+fn clean_answer(t: &str) -> Option<String> {
+    if chatty(t) {
+        return None;
+    }
+    let mut t = collapse(t);
+    for w in UI_WORDS {
+        t = t.replace(w, " ");
+    }
+    let t = collapse(t.trim().trim_start_matches("AI Overview"));
+    (!t.is_empty()).then_some(t)
+}
+
+/// A block's first paragraph after `label`: the first element (not the
+/// label, not a control) with 60 characters or more of words that isn't
+/// only a wrapper (a child with most of its words) and holds no block of
+/// 60 or more (it is one paragraph, not several); cleaned
+fn first_paragraph(d: &Doc, block: usize, label: usize) -> Option<String> {
+    const BLOCKS: &[&str] = &["div", "p", "ul", "ol", "li", "section", "table", "h1", "h2", "h3", "h4"];
+    let len = |n: usize| d.text(n).chars().count();
+    let control = |n: usize| matches!(d.tag(n), "button" | "a" | "h1" | "h2" | "h3" | "h4") || d.attr(n, "role") == Some("button");
+    for n in d.find(block, |_, _| true) {
+        if d.within(n, label) || d.within(label, n) || control(n) || d.ancestors(n).iter().any(|a| control(*a)) {
+            continue;
+        }
+        let l = len(n);
+        if l < 60 {
+            continue;
+        }
+        let wrapper = d.nodes[n].children.iter().any(|c| d.is_element(*c) && (len(*c) * 10 >= l * 8 || (BLOCKS.contains(&d.tag(*c)) && len(*c) >= 60)));
+        if wrapper {
+            continue;
+        }
+        if let Some(t) = clean_answer(&d.text(n)).filter(|t| t.chars().count() >= 40) {
+            return Some(t);
+        }
     }
     None
 }
@@ -791,6 +868,19 @@ mod tests {
         let d = Doc::parse(r#"<div><div><h2>AI Overview</h2><div>Water lilies (Nymphaea) are rooted aquatic plants with floating leaves and showy flowers that open by day. They need still water, full sun and rich soil to bloom well through the summer.</div></div></div>"#);
         assert!(answer_of(&d).unwrap().starts_with("Water lilies (Nymphaea) are rooted"));
         assert_eq!(answer_of(&Doc::parse("<p>nothing</p>")), None);
+        // (Google's AI Mode, the user's page on 28 Nov: never the answer)
+        let d = Doc::parse(r#"<div><div><h2>AI Overview</h2><div>AI Mode Conversation <span>You said: water lillies</span> <span>AI Mode replied: Water lilies (Nymphaea) are rooted aquatic plants with floating leaves and showy flowers.</span></div></div></div>"#);
+        assert_eq!(answer_of(&d), None);
+        let d = Doc::parse(r#"<div aria-label="AI Mode"><span class="hgKElc">Water lilies (Nymphaea) are rooted aquatic plants with floating leaves.</span></div>"#);
+        assert_eq!(answer_of(&d), None);
+        // (the AI Overview's first paragraph only, without its labels)
+        let d = Doc::parse(r#"<div><div><div><span>AI Overview</span></div><div><div><div>Water lilies (Nymphaea) are rooted aquatic plants with <b>floating</b> leaves and showy flowers that open by day.</div><div>They need still water, full sun and rich soil to bloom well through the summer months.</div></div><div role="button">Show more</div><div>AI responses may include mistakes. Learn more</div></div></div></div>"#);
+        assert_eq!(answer_of(&d).unwrap(), "Water lilies (Nymphaea) are rooted aquatic plants with floating leaves and showy flowers that open by day.");
+        // (a featured snippet first, then the AI Overview)
+        let d = Doc::parse(r#"<div><span class="hgKElc">The featured snippet says water lilies are aquatic plants.</span><div><h2>AI Overview</h2><div>Water lilies (Nymphaea) are rooted aquatic plants with floating leaves and showy flowers that open by day, all summer.</div></div></div>"#);
+        assert!(answer_of(&d).unwrap().starts_with("The featured snippet"));
+        assert_eq!(clean_answer("AI Overview Water lilies float. Show more"), Some("Water lilies float.".into()));
+        assert_eq!(clean_answer("You said: hi"), None);
         assert_eq!(cite_link("https://www.rhs.org.uk › plants › waterlilies"), "https://www.rhs.org.uk/plants/waterlilies");
         assert_eq!(cite_link("https://www.britannica.com › ... › Food"), "");
         assert_eq!(cite_link("YouTube · The Channel"), "");

@@ -109,6 +109,8 @@ pub struct WebCardView {
     pub knowledge: bool,
     /// a video or a post
     pub media: bool,
+    /// the letter its tile shows when it has no picture and no favicon
+    pub badge: SharedString,
 }
 
 /// What follows the look and settings
@@ -280,7 +282,7 @@ macro_rules! search_view {
             }
 
             fn web_card(r: &WebCardView) -> $ui::SWebCard {
-                $ui::SWebCard { title: r.title.clone(), site: r.site.clone(), picture: r.picture.clone(), has_picture: r.has_picture, icon: r.icon.clone(), has_icon: r.has_icon, tint: r.tint, knowledge: r.knowledge, media: r.media }
+                $ui::SWebCard { title: r.title.clone(), site: r.site.clone(), picture: r.picture.clone(), has_picture: r.has_picture, icon: r.icon.clone(), has_icon: r.has_icon, tint: r.tint, knowledge: r.knowledge, media: r.media, badge: r.badge.clone() }
             }
 
             impl $crate::search::View for SearchUi {
@@ -1684,6 +1686,7 @@ impl Search {
                         tint: wv.hit_tints.get(i).copied().unwrap_or(Color::from_rgb_u8(0x4a, 0x4f, 0x5a)),
                         knowledge: h.knowledge,
                         media: h.media,
+                        badge: web::badge(h).into(),
                     }
                 })
                 .collect()
@@ -1829,9 +1832,10 @@ impl Search {
                         to(Box::new(Msg::WebRows(gen, page, icons, thumbs)));
                         to(Box::new(Msg::WebShot(gen, px, links)));
                     }
-                    Some(e @ ("icon" | "thumb")) => {
+                    Some(e @ ("icon" | "thumb" | "knowledge")) => {
                         let px = load_px(v["path"].as_str().unwrap_or(""));
-                        let i = v["index"].as_u64().unwrap_or(u64::MAX) as usize;
+                        // (the knowledge panel's picture: web::KNOWLEDGE, its card's)
+                        let i = if e == "knowledge" { web::KNOWLEDGE } else { v["index"].as_u64().unwrap_or(u64::MAX) as usize };
                         to(Box::new(if e == "icon" { Msg::WebIcon(gen, i, px) } else { Msg::WebThumb(gen, i, px) }));
                     }
                     Some("shown") => to(Box::new(Msg::WebShown(gen))),
@@ -2433,6 +2437,7 @@ impl Search {
                 }
             }
             Msg::WebThumb(gen, i, px) => {
+                let i = web::card_index(&self.web.hits, i);
                 if gen == self.web.gen && i < self.web.hits.len() {
                     if let Some(px) = px {
                         self.web.hit_thumbs.resize(self.web.hits.len(), None);
@@ -2447,6 +2452,7 @@ impl Search {
                 }
             }
             Msg::WebIcon(gen, i, px) => {
+                let i = web::card_index(&self.web.hits, i);
                 if gen == self.web.gen && i < self.web.hits.len() {
                     if let Some(px) = px {
                         if self.web.hit_icons.len() < self.web.hits.len() {

@@ -518,43 +518,7 @@ impl R {
     /// results.json's value, its favicons written (or found in the cache);
     /// the sites that had none, to ask for (their row's index, their host)
     fn results(&self, serp: &crate::serp::Serp) -> (Value, Vec<Fetch>) {
-        let cache = crate::cache_dir().join("favicons");
-        let _ = std::fs::create_dir_all(&cache);
-        let mut fetch = Vec::new();
-        let mut rows = Vec::new();
-        for (i, h) in serp.results.iter().enumerate() {
-            // (the favicon: the site's, from the cite line's host; one per site)
-            let host = icon_host(&format!("https://{}/", h.host));
-            let mut icon = String::new();
-            if !host.is_empty() {
-                let file = cache.join(format!("{host}.png"));
-                let from_page = data_url_bytes(&h.icon).is_some_and(|b| save_png(&b, &file));
-                if from_page || file.is_file() {
-                    icon = file.to_string_lossy().into_owned();
-                } else {
-                    fetch.push(Fetch { event: "icon", index: i, url: icon_service(&host), file });
-                }
-            }
-            // (its own picture: written now, or asked for through the session)
-            let file = self.cfg.out.join(format!("thumb-{i}.png"));
-            let _ = std::fs::remove_file(&file);
-            let mut thumb = String::new();
-            if let Some(b) = data_url_bytes(&h.thumb) {
-                if save_png(&b, &file) {
-                    thumb = file.to_string_lossy().into_owned();
-                }
-            } else if h.thumb.starts_with("https://") {
-                fetch.push(Fetch { event: "thumb", index: i, url: h.thumb.clone(), file });
-            }
-            rows.push(json!({"url": h.url, "link": h.link, "host": h.host, "title": h.title, "site": h.site, "crumb": h.crumb, "snippet": h.snippet, "icon": icon, "thumb": thumb, "media": h.media}));
-        }
-        let knowledge = serp.knowledge.as_ref().map(|k| {
-            let file = self.cfg.out.join("knowledge.png");
-            let _ = std::fs::remove_file(&file);
-            let image = if data_url_bytes(&k.image).is_some_and(|b| save_png(&b, &file)) { file.to_string_lossy().into_owned() } else { String::new() };
-            json!({"title": k.title, "subtitle": k.subtitle, "description": k.description, "url": k.url, "image": image})
-        });
-        (json!({"results": rows, "knowledge": knowledge, "answer": serp.answer, "chips": serp.chips}), fetch)
+        results_value(serp, &self.cfg.out, &crate::cache_dir().join("favicons"))
     }
 
     /// The pictures a results page didn't have in it, asked for through this
@@ -723,8 +687,108 @@ impl R {
     }
 }
 
+/// results.json's value for a page's results: the pictures written into
+/// `out` (thumb-N.png, knowledge.png), the favicons into `cache` (one per
+/// site, kept); the ones the page didn't have, to ask for afterwards
+fn results_value(serp: &crate::serp::Serp, out: &Path, cache: &Path) -> (Value, Vec<Fetch>) {
+    let _ = std::fs::create_dir_all(cache);
+    let mut fetch = Vec::new();
+    let mut rows = Vec::new();
+    for (i, h) in serp.results.iter().enumerate() {
+        // (the favicon: the site's, from the cite line's host; one per site)
+        let host = icon_host(&format!("https://{}/", h.host));
+        let mut icon = String::new();
+        if !host.is_empty() {
+            let file = cache.join(format!("{host}.png"));
+            let from_page = data_url_bytes(&h.icon).is_some_and(|b| save_png(&b, &file));
+            if from_page || file.is_file() {
+                icon = file.to_string_lossy().into_owned();
+            } else {
+                fetch.push(Fetch { event: "icon", index: i, url: icon_service(&host), file });
+            }
+        }
+        // (its own picture: written now, or asked for through the session)
+        let file = out.join(format!("thumb-{i}.png"));
+        let _ = std::fs::remove_file(&file);
+        let mut thumb = String::new();
+        if let Some(b) = data_url_bytes(&h.thumb) {
+            if save_png(&b, &file) {
+                thumb = file.to_string_lossy().into_owned();
+            }
+        } else if h.thumb.starts_with("https://") {
+            fetch.push(Fetch { event: "thumb", index: i, url: h.thumb.clone(), file });
+        }
+        rows.push(json!({"url": h.url, "link": h.link, "host": h.host, "title": h.title, "site": h.site, "crumb": h.crumb, "snippet": h.snippet, "icon": icon, "thumb": thumb, "media": h.media}));
+    }
+    let knowledge = serp.knowledge.as_ref().map(|k| {
+        let file = out.join("knowledge.png");
+        let _ = std::fs::remove_file(&file);
+        let mut image = String::new();
+        if data_url_bytes(&k.image).is_some_and(|b| save_png(&b, &file)) {
+            image = file.to_string_lossy().into_owned();
+        } else if k.image.starts_with("https://") {
+            // (on Google's image server: asked for too, told as "knowledge")
+            fetch.push(Fetch { event: "knowledge", index: 0, url: k.image.clone(), file });
+        }
+        json!({"title": k.title, "subtitle": k.subtitle, "description": k.description, "url": k.url, "image": image})
+    });
+    (json!({"results": rows, "knowledge": knowledge, "answer": serp.answer, "chips": serp.chips}), fetch)
+}
+
+/// TESSERA_WEB_FIXTURE=DIR (the sandbox's screenshots, tests: never the
+/// network): --render loads nothing and serves DIR/results.json (made
+/// first from DIR/page.html, a saved results page, when it isn't there:
+/// serp.rs's extraction, its pictures written into DIR) after
+/// TESSERA_WEB_FIXTURE_MS (1500 by default, to see the shimmer), then
+/// with --keep waits for its stdin to close or a "show" (it ends)
+pub fn fixture_dir() -> Option<PathBuf> {
+    std::env::var_os("TESSERA_WEB_FIXTURE").filter(|d| !d.is_empty()).map(PathBuf::from)
+}
+
+/// Make DIR/results.json from DIR/page.html (DIR/url: the page's address,
+/// else `url`); its path
+pub fn fixture_results(dir: &Path, url: &str) -> Result<PathBuf, String> {
+    let results = dir.join("results.json");
+    if results.is_file() {
+        return Ok(results);
+    }
+    let html = std::fs::read_to_string(dir.join("page.html")).map_err(|e| format!("{}: {e}", dir.join("page.html").display()))?;
+    let page = std::fs::read_to_string(dir.join("url")).ok().map(|u| u.trim().to_string()).filter(|u| !u.is_empty()).unwrap_or_else(|| url.to_string());
+    let (v, _) = results_value(&crate::serp::extract(&html, &page), dir, &dir.join("icons"));
+    write_whole(&results, v.to_string().as_bytes()).map_err(|e| format!("{}: {e}", results.display()))?;
+    Ok(results)
+}
+
+fn fixture(cfg: &Render, dir: &Path) -> i32 {
+    let results = match fixture_results(dir, &cfg.url) {
+        Ok(r) => r,
+        Err(e) => {
+            crate::emit(json!({"event": "error", "message": e, "url": cfg.url}));
+            return 1;
+        }
+    };
+    let ms = std::env::var("TESSERA_WEB_FIXTURE_MS").ok().and_then(|m| m.trim().parse::<u64>().ok()).unwrap_or(1500);
+    std::thread::sleep(Duration::from_millis(ms.min(600_000)));
+    let shot = dir.join("shot.png");
+    let png = if shot.is_file() { shot.to_string_lossy().into_owned() } else { String::new() };
+    crate::emit(json!({"event": "rendered", "png": png, "links": dir.join("links.json"), "text": "", "results": results, "width": 0, "height": 0, "scale": 1.0, "url": cfg.url}));
+    if cfg.keep {
+        use std::io::BufRead;
+        for line in std::io::stdin().lock().lines() {
+            let Ok(l) = line else { break };
+            if show_line(&l).is_some() {
+                break;
+            }
+        }
+    }
+    0
+}
+
 /// --render: 0 rendered, 1 it couldn't (the error is on stdout)
 pub fn run(cfg: Render) -> i32 {
+    if let Some(dir) = fixture_dir() {
+        return fixture(&cfg, &dir);
+    }
     let palette = crate::theme::current();
     if let Some(s) = gtk::Settings::default() {
         // (a page that follows the system's light or dark: the shell's)
@@ -884,6 +948,28 @@ fn save_png(bytes: &[u8], path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fixture_instead_of_the_network() {
+        // (TESSERA_WEB_FIXTURE: results.json made from a saved page, once)
+        let dir = std::env::temp_dir().join(format!("tessera-web-fixture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("page.html"), include_str!("fixtures/google-real-2026-11.html")).unwrap();
+        std::fs::write(dir.join("url"), "https://www.google.com/search?q=water+lily&hl=en\n").unwrap();
+        let r = fixture_results(&dir, "https://www.google.com/search?q=other").unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&r).unwrap()).unwrap();
+        assert_eq!(v["results"][0]["title"], "Nymphaeaceae");
+        assert_eq!(v["knowledge"]["title"], "Water lilies");
+        assert!(v["answer"].as_str().unwrap().starts_with("Nymphaeaceae is a family"));
+        assert_eq!(v["chips"][1], "Water lily vs lotus");
+        // (there already: served as it is)
+        std::fs::write(&r, "{\"results\": []}").unwrap();
+        assert_eq!(fixture_results(&dir, "x").unwrap(), r);
+        assert_eq!(std::fs::read_to_string(&r).unwrap(), "{\"results\": []}");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(fixture_results(Path::new("/nonexistent/tessera"), "x").is_err());
+    }
 
     #[test]
     fn the_area_in_the_picture() {
