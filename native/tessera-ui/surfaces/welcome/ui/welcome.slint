@@ -8,6 +8,7 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { Gl, GIcon } from "@tessera/small-icons.slint";
+import { PillButton } from "@tessera/widgets.slint";
 
 export struct WWall {
     name: string,
@@ -44,45 +45,6 @@ component Ring inherits Rectangle {
     border-width: Theme.material ? 3px : 2px;
     border-color: Theme.material ? Theme.m3-secondary : Theme.accent;
     background: transparent;
-}
-
-// 44 px buttons: primary (the accent), secondary (a fill), text
-component WButton inherits Rectangle {
-    in property <string> text;
-    in property <int> kind; // 0 primary, 1 secondary, 2 text
-    callback clicked();
-    width: max(88px, label.preferred-width + (kind == 2 ? 24px : 40px));
-    height: 44px;
-    border-radius: Theme.material ? self.height / 2 : Theme.radius-control + 2px;
-    background: kind == 0 ? (t.pressed ? WTone.accent.darker(0.15) : t.has-hover ? WTone.accent.darker(0.07) : WTone.accent)
-        : kind == 1 ? (t.pressed ? Theme.fill-pressed : t.has-hover ? Theme.fill-hover : Theme.fill)
-        : (t.pressed ? Theme.fill-pressed : t.has-hover ? Theme.fill : transparent);
-    animate background { duration: Theme.hover; }
-    transform-scale: t.pressed ? 0.97 : 1;
-    animate transform-scale { duration: Theme.motion(100ms); }
-    accessible-role: button;
-    accessible-label: text;
-    accessible-action-default => { clicked(); }
-    fs := FocusScope {
-        // (a click goes to what's under it: keys only; it covered link rows and choices, which then took two clicks or none)
-        focus-on-click: false;
-        key-pressed(e) => {
-            if (e.text == " " || e.text == Key.Return) && !e.repeat { root.clicked(); return accept; }
-            reject
-        }
-    }
-    label := Text {
-        text: root.text;
-        color: kind == 0 ? WTone.on-accent : kind == 2 ? (Theme.material ? Theme.m3-primary : Theme.accent-ink) : Theme.label;
-        font-size: 14px;
-        font-weight: 600;
-        accessible-role: none;
-    }
-    t := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-    if fs.has-focus: Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: root.border-radius + 4px; }
 }
 
 // A picture to choose (a mode, a wallpaper): its frame, the ring when it's
@@ -878,9 +840,11 @@ export component Welcome inherits Window {
                 // Set up later · Back · Continue
                 Rectangle {
                     height: 44px;
-                    if step < 3: WButton {
+                    // (the kit's pill buttons, 44 px here: the welcome's big buttons)
+                    if step < 3: PillButton {
                         x: 0;
-                        kind: 2;
+                        height: 44px;
+                        kind: 3;
                         text: "Set up later";
                         clicked => { root.later(); }
                     }
@@ -888,13 +852,15 @@ export component Welcome inherits Window {
                         x: parent.width - self.preferred-width;
                         height: 44px;
                         spacing: 12px;
-                        if step > 0: WButton {
-                            kind: 1;
+                        if step > 0: PillButton {
+                            height: 44px;
+                            kind: 0;
                             text: "Back";
                             clicked => { root.back(); }
                         }
-                        WButton {
-                            kind: 0;
+                        PillButton {
+                            height: 44px;
+                            kind: 1;
                             text: step == 3 ? "Start using Tessera" : "Continue";
                             clicked => { root.next(); }
                         }
