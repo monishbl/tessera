@@ -51,7 +51,7 @@ pub enum Action {
 // ── The schema ──────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug)]
-enum Kind {
+pub enum Kind {
     /// a string up to this many characters
     Str(usize),
     Int(i64, i64),
@@ -59,7 +59,7 @@ enum Kind {
 }
 
 /// (field, kind, required)
-type Field = (&'static str, Kind, bool);
+pub type Field = (&'static str, Kind, bool);
 
 const APP: Field = ("app", Kind::Str(64), true);
 const ON: Field = ("on", Kind::Bool, true);
