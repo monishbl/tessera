@@ -63,6 +63,17 @@ pub fn web_dirs() -> [std::path::PathBuf; 2] {
     [crate::util::xdg("XDG_DATA_HOME", ".local/share").join("tessera/web"), crate::util::xdg("XDG_CACHE_HOME", ".cache").join("tessera/web")]
 }
 
+/// Settings → Automations: the rules run at all (`automations.enabled`)
+pub fn automations_on(cfg: &Value) -> bool {
+    cfg["automations"]["enabled"].as_bool().unwrap_or(true)
+}
+
+/// Automations may run shell commands (`automations.allowCommands`,
+/// advanced, off): each command still only once you allowed it
+pub fn automation_commands(cfg: &Value) -> bool {
+    cfg["automations"]["allowCommands"].as_bool().unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

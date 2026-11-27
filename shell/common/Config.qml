@@ -756,6 +756,13 @@ Singleton {
                 property bool startAtLogin: true // off: no XDG autostart app starts with the session
             }
 
+            // Settings → Automations (the Rust shell's only; the rules are
+            // automations.json beside this file: tessera_core::automations)
+            property JsonObject automations: JsonObject {
+                property bool enabled: true // the rules run when their triggers happen
+                property bool allowCommands: false // advanced: a rule may run a shell command (each one allowed once)
+            }
+
             property JsonObject stageManager: JsonObject {
                 property bool enabled: false
                 property bool strip: true // show waiting stages on the left

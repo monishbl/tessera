@@ -18,9 +18,11 @@
 //!   intents     Intents
 //!   probes      Backends, Needs, ShellPriority, Conflicts, Health, Keybinds, HyprlandLink, BugReport
 //!   shortcuts   the GlobalShortcut lists, by name
+//!   automations Shortcuts automations: the engine (the rules are tessera_core::automations)
 //!   ipc         the socket and the client
 
 pub mod appearance;
+pub mod automations;
 pub mod bridges;
 pub mod common;
 pub mod events;
@@ -53,5 +55,6 @@ pub fn services() -> Vec<Box<dyn Service>> {
         Box::new(intents::Intents),
         Box::new(probes::Probes::default()),
         Box::new(shortcuts::Shortcuts::default()),
+        Box::new(automations::Automations::default()),
     ]
 }

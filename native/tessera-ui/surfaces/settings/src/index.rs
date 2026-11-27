@@ -21,7 +21,7 @@ pub const PAGE_IDS: &[&str] = &[
     "displays", "sound", "network", "phone",
     "mouse", "mouse/gestures", "shortcuts",
     "accounts", "calendar", "ai", "defaultapps",
-    "security", "biometrics", "power", "power/cooldown", "accessibility", "health", "screentime",
+    "security", "biometrics", "power", "power/cooldown", "accessibility", "automations", "health", "screentime",
     "update", "update/options", "update/back", "about", "about/backup", "about/bugreport", "about/loginitems",
 ];
 
@@ -343,6 +343,7 @@ const RUST_PAGES: &[(&str, &str, &[(&str, &str)])] = &[
     ("power", include_str!("pages/system/power.rs"), &[("cooldown", "power/cooldown")]),
     ("accessibility", include_str!("pages/system/access.rs"), &[]),
     ("health", include_str!("pages/system/health.rs"), &[]),
+    ("automations", include_str!("pages/system/automations.rs"), &[]),
     ("screentime", include_str!("pages/system/screentime.rs"), &[]),
     // about
     ("update", include_str!("pages/about/update.rs"), &[("options", "update/options"), ("back", "update/back")]),

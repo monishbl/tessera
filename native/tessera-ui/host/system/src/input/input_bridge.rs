@@ -142,6 +142,10 @@ pub struct Input {
     temp_sent: Option<i64>,
     /// Resources sampled for it while Settings is open (resources.use "desktop")
     res_used: bool,
+    /// Automations' hotkeys (keymap.setAutomations), kept until the
+    /// shortcuts file has been read: written into a half-loaded keymap,
+    /// they would have replaced your own
+    auto_keys: Option<Vec<Value>>,
 }
 
 impl Input {
@@ -218,6 +222,18 @@ impl Input {
     fn after_change(&mut self, h: &Host) {
         if self.km.dirty {
             self.save(h);
+        }
+    }
+
+    /// Automations' hotkeys into keybinds.json, once it has been read
+    fn apply_auto_keys(&mut self, h: &Host) {
+        if !self.km.ready() {
+            return;
+        }
+        if let Some(list) = self.auto_keys.take() {
+            if self.km.set_automation_keys(&list) {
+                self.after_change(h);
+            }
         }
     }
 
@@ -609,6 +625,9 @@ impl Service for Input {
         if self.poll_started && n % if self.live { 2 } else { 30 } == 0 {
             self.message(h, Box::new(M::Poll));
         }
+        if self.auto_keys.is_some() {
+            self.apply_auto_keys(h);
+        }
     }
     fn call(&mut self, h: &mut Host, call: &str, args: &Value) {
         let list: Vec<Value> = args.as_array().cloned().unwrap_or_else(|| if args.is_null() { vec![] } else { vec![args.clone()] });
@@ -622,6 +641,11 @@ impl Service for Input {
                 "setKeys" => {
                     self.km.set_keys(&arg_str(&list, 0), &arg_str(&list, 1));
                     self.after_change(h);
+                }
+                // [[{id, keys, label}…]]: automations' hotkeys (host-shell's automations.rs)
+                "setAutomations" => {
+                    self.auto_keys = Some(list.first().and_then(Value::as_array).cloned().unwrap_or_default());
+                    self.apply_auto_keys(h);
                 }
                 // Settings -> About's backup (host-system's About): {path, sections, reply} …
                 "exportTo" => {
