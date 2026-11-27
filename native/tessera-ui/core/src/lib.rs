@@ -48,6 +48,7 @@ pub mod pacing; // (the display's refresh, frames on screen, frame timers, the i
 pub mod perf; // (debug: loop stalls and list/window reloads, TESSERA_DEBUG: perf.rs)
 pub mod rows; // (lists changed in place, not handed a new model: rows.rs)
 pub mod search_route; // (the shell's answers for Search reach the part that asked: Search or the Overview)
+pub mod screentime; // (Settings → Screen time: the private record of app use, off by default: screentime.rs)
 pub mod saver; // (battery saver: 60 Hz, reduced motion, slower background refreshes)
 pub mod runloop;
 pub mod seed;
