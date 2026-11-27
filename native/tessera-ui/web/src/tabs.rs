@@ -25,6 +25,7 @@ impl Tabs {
         self.order.len()
     }
 
+    #[allow(dead_code)] // (the tests', and len's pair)
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
