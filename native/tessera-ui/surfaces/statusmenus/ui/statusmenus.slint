@@ -8,6 +8,7 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { SymIcon } from "@tessera/symbols.slint";
+import { PillButton } from "@tessera/widgets.slint";
 import { PageView, Block, QsSlider, CcBlock, CcGlyphs, CcMenuItem } from "../../controlcenter/ui/controlcenter.slint";
 
 // Someone using the camera, microphone, location or screen
@@ -65,36 +66,6 @@ export struct SmGlyphs {
     next: string,
     play: string,
     pause: string,
-}
-
-// A text button in either look (Stop sharing): Material's filled error pill,
-// Glass's red capsule
-component DangerButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> busy;
-    callback clicked();
-    property <bool> m3: Theme.material;
-    width: l.preferred-width + (m3 ? 32px : 28px);
-    height: m3 ? 40px : 28px;
-    border-radius: self.height / 2;
-    background: m3 ? Theme.m3-error.mix(Theme.m3-on-error, t.pressed ? 0.9 : t.has-hover ? 0.92 : 1) : t.pressed ? Theme.danger.darker(0.15) : Theme.danger;
-    animate background { duration: Theme.hover; }
-    opacity: busy ? 0.6 : 1;
-    accessible-role: button;
-    accessible-label: text;
-    accessible-action-default => { if !busy { clicked(); } }
-    l := Text {
-        text: root.text;
-        color: m3 ? Theme.m3-on-error : #ffffff;
-        font-size: m3 ? 14px : Theme.small;
-        font-weight: m3 ? 500 : 600;
-        accessible-role: none;
-    }
-    t := TouchArea {
-        enabled: !busy;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
 }
 
 // A section's heading inside a menu (Battery health, Energy mode)
@@ -524,8 +495,12 @@ export component StatusMenus inherits Window {
                         // Stop sharing (every shared screen at once)
                         if sharing: HorizontalLayout {
                             alignment: start;
-                            DangerButton {
+                            // (Material's filled error pill, Glass's red capsule)
+                            PillButton {
                                 text: stopping ? "Stopping…" : "Stop sharing";
+                                kind: 4;
+                                compact: true;
+                                capsule: true;
                                 busy: stopping;
                                 clicked => { stop-sharing(); }
                             }
