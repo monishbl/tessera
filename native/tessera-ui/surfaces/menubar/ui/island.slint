@@ -1554,27 +1554,20 @@ component WavySeek inherits Rectangle {
             background: wave;
         }
     }
-    Rectangle {
-        width: end;
-        clip: true;
-        Path {
-            x: amp > 0.01 ? -(40px - Math.mod(animation-tick() / 1000ms, 1) * 40px) : 0;
-            width: 520px;
-            height: 10px;
-            viewbox-width: 520;
-            viewbox-height: 10;
-            commands: "M 0 5.00 L 2 5.93 L 4 6.76 L 6 7.43 L 8 7.85 L 10 8.00 L 12 7.85 L 14 7.43 L 16 6.76 L 18 5.93 L 20 5.00 L 22 4.07 L 24 3.24 L 26 2.57 L 28 2.15 L 30 2.00 L 32 2.15 L 34 2.57 L 36 3.24 L 38 4.07 L 40 5.00 L 42 5.93 L 44 6.76 L 46 7.43 L 48 7.85 L 50 8.00 L 52 7.85 L 54 7.43 L 56 6.76 L 58 5.93 L 60 5.00 L 62 4.07 L 64 3.24 L 66 2.57 L 68 2.15 L 70 2.00 L 72 2.15 L 74 2.57 L 76 3.24 L 78 4.07 L 80 5.00 L 82 5.93 L 84 6.76 L 86 7.43 L 88 7.85 L 90 8.00 L 92 7.85 L 94 7.43 L 96 6.76 L 98 5.93 L 100 5.00 L 102 4.07 L 104 3.24 L 106 2.57 L 108 2.15 L 110 2.00 L 112 2.15 L 114 2.57 L 116 3.24 L 118 4.07 L 120 5.00 L 122 5.93 L 124 6.76 L 126 7.43 L 128 7.85 L 130 8.00 L 132 7.85 L 134 7.43 L 136 6.76 L 138 5.93 L 140 5.00 L 142 4.07 L 144 3.24 L 146 2.57 L 148 2.15 L 150 2.00 L 152 2.15 L 154 2.57 L 156 3.24 L 158 4.07 L 160 5.00 L 162 5.93 L 164 6.76 L 166 7.43 L 168 7.85 L 170 8.00 L 172 7.85 L 174 7.43 L 176 6.76 L 178 5.93 L 180 5.00 L 182 4.07 L 184 3.24 L 186 2.57 L 188 2.15 L 190 2.00 L 192 2.15 L 194 2.57 L 196 3.24 L 198 4.07 L 200 5.00 L 202 5.93 L 204 6.76 L 206 7.43 L 208 7.85 L 210 8.00 L 212 7.85 L 214 7.43 L 216 6.76 L 218 5.93 L 220 5.00 L 222 4.07 L 224 3.24 L 226 2.57 L 228 2.15 L 230 2.00 L 232 2.15 L 234 2.57 L 236 3.24 L 238 4.07 L 240 5.00 L 242 5.93 L 244 6.76 L 246 7.43 L 248 7.85 L 250 8.00 L 252 7.85 L 254 7.43 L 256 6.76 L 258 5.93 L 260 5.00 L 262 4.07 L 264 3.24 L 266 2.57 L 268 2.15 L 270 2.00 L 272 2.15 L 274 2.57 L 276 3.24 L 278 4.07 L 280 5.00 L 282 5.93 L 284 6.76 L 286 7.43 L 288 7.85 L 290 8.00 L 292 7.85 L 294 7.43 L 296 6.76 L 298 5.93 L 300 5.00 L 302 4.07 L 304 3.24 L 306 2.57 L 308 2.15 L 310 2.00 L 312 2.15 L 314 2.57 L 316 3.24 L 318 4.07 L 320 5.00 L 322 5.93 L 324 6.76 L 326 7.43 L 328 7.85 L 330 8.00 L 332 7.85 L 334 7.43 L 336 6.76 L 338 5.93 L 340 5.00 L 342 4.07 L 344 3.24 L 346 2.57 L 348 2.15 L 350 2.00 L 352 2.15 L 354 2.57 L 356 3.24 L 358 4.07 L 360 5.00 L 362 5.93 L 364 6.76 L 366 7.43 L 368 7.85 L 370 8.00 L 372 7.85 L 374 7.43 L 376 6.76 L 378 5.93 L 380 5.00 L 382 4.07 L 384 3.24 L 386 2.57 L 388 2.15 L 390 2.00 L 392 2.15 L 394 2.57 L 396 3.24 L 398 4.07 L 400 5.00 L 402 5.93 L 404 6.76 L 406 7.43 L 408 7.85 L 410 8.00 L 412 7.85 L 414 7.43 L 416 6.76 L 418 5.93 L 420 5.00 L 422 4.07 L 424 3.24 L 426 2.57 L 428 2.15 L 430 2.00 L 432 2.15 L 434 2.57 L 436 3.24 L 438 4.07 L 440 5.00 L 442 5.93 L 444 6.76 L 446 7.43 L 448 7.85 L 450 8.00 L 452 7.85 L 454 7.43 L 456 6.76 L 458 5.93 L 460 5.00 L 462 4.07 L 464 3.24 L 466 2.57 L 468 2.15 L 470 2.00 L 472 2.15 L 474 2.57 L 476 3.24 L 478 4.07 L 480 5.00 L 482 5.93 L 484 6.76 L 486 7.43 L 488 7.85 L 490 8.00 L 492 7.85 L 494 7.43 L 496 6.76 L 498 5.93 L 500 5.00 L 502 4.07 L 504 3.24 L 506 2.57 L 508 2.15 L 510 2.00 L 512 2.15 L 514 2.57 L 516 3.24 L 518 4.07 L 520 5.00";
-            stroke: wave;
-            stroke-width: 4px;
-            opacity: amp;
-        }
-        Rectangle {
-            y: 3px;
-            height: 4px;
-            border-radius: 2px;
-            background: wave;
-            opacity: 1 - amp;
-        }
+    // the played part: a row of 4 px dots along the wave, from the bar's
+    // left end (no Path: the clipped 520 px Path, its box centred by
+    // default, drew nothing on the card at all, #10 of the QA sweep; the
+    // dots are Settings' wavy bar's way, SWavy)
+    property <float> phase: amp > 0.01 ? Math.mod(animation-tick() / 1000ms, 1) : 0;
+    for i in max(1, ceil(root.width / 2px)): Rectangle {
+        property <length> at: i * 2px;
+        visible: at <= root.end - 2px || (i == 0 && root.end > 1px);
+        x: at;
+        y: root.height / 2 - 2px + root.amp * 3 * sin((at / 40px - root.phase) * 360deg) * 1px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: root.wave;
     }
 }
 
