@@ -47,6 +47,7 @@ pub mod readlist; // (the reading list: share sheet "Read later", Search and Tod
 pub mod pacing; // (the display's refresh, frames on screen, frame timers, the idle timer grid)
 pub mod perf; // (debug: loop stalls and list/window reloads, TESSERA_DEBUG: perf.rs)
 pub mod rows; // (lists changed in place, not handed a new model: rows.rs)
+pub mod selection; // (the text selected anywhere: Super+Shift+G's search, text actions)
 pub mod search_route; // (the shell's answers for Search reach the part that asked: Search or the Overview)
 pub mod saver; // (battery saver: 60 Hz, reduced motion, slower background refreshes)
 pub mod runloop;

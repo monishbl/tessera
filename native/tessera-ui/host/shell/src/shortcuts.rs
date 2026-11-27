@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use tessera_core::host::{Host, Service};
 
 /// Panels a shortcut name toggles on the focused display
-const PANELS: &[&str] = &["spotlight", "controlCenter", "notificationCenter", "missionControl", "sidebar", "wallpaper", "session", "cheatsheet", "overlay", "keyboard", "clipboard", "launchpad", "quickNote", "screenTools", "overview", "emoji"];
+const PANELS: &[&str] = &["spotlight", "controlCenter", "notificationCenter", "missionControl", "sidebar", "wallpaper", "session", "cheatsheet", "overlay", "keyboard", "clipboard", "launchpad", "quickNote", "screenTools", "overview", "emoji", "textActions"];
 
 /// The layouts Tiling names (`snap-<layout>`)
 const SNAPS: &[&str] = &["left", "right", "top", "bottom", "fill", "center"];
@@ -70,40 +70,22 @@ pub fn names() -> Vec<String> {
 /// selected anywhere), else the clipboard's text when nothing is selected;
 /// the words run together, at most 400 characters ("": nothing to search)
 pub fn selection_words(primary: &str, clipboard: &str) -> String {
-    let w = tessera_core::weblink::search::words(primary, 400);
+    let w = tessera_core::selection::search_words(primary);
     if !w.is_empty() {
         return w;
     }
-    tessera_core::weblink::search::words(clipboard, 400)
-}
-
-/// A selection's text from wl-paste (`--primary` for the selection), ""
-/// when there's none or it isn't text; never waits long
-fn paste_text(primary: bool) -> String {
-    let mut c = std::process::Command::new("timeout");
-    c.args(["2", "wl-paste", "--no-newline", "--type", "text"]);
-    if primary {
-        c.arg("--primary");
-    }
-    c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    match c.output() {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-        _ => String::new(),
-    }
+    tessera_core::selection::search_words(clipboard)
 }
 
 /// Search the web for the selected text (Super+Shift+G): the chosen
 /// engine's results (Google unless Settings chose another), where links
-/// from Tessera open (the quick-look browser unless Settings chose yours)
+/// from Tessera open (the quick-look browser unless Settings chose yours);
+/// tessera_core::selection, which the text actions' Search uses too
 fn search_selection(cfg: &Value) {
-    let primary = paste_text(true);
-    let words = selection_words(&primary, &if primary.trim().is_empty() { paste_text(false) } else { String::new() });
-    if words.is_empty() {
+    let text = tessera_core::selection::read();
+    if !tessera_core::selection::search(cfg, &text) {
         tessera_core::util::notify("Tessera", "edit-find", "low", "Nothing to search for", "Select some text, then press Super+Shift+G.");
-        return;
     }
-    let url = tessera_core::weblink::search::url(cfg, &words);
-    tessera_core::weblink::open_with(cfg, &url);
 }
 
 #[derive(Default)]

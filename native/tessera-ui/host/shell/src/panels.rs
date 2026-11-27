@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use tessera_core::host::{Host, Service};
 
 /// Panels whose name isn't the surface's (RustUi.panelNames; surface names are lowercase)
-const PANEL_NAMES: &[(&str, &str)] = &[("controlcenter", "controlCenter"), ("screentools", "screenTools"), ("missioncontrol", "missionControl"), ("osk", "keyboard"), ("notes", "quickNote"), ("network", "wifiMenu"), ("widgetoptions", "widgetOptions")];
+const PANEL_NAMES: &[(&str, &str)] = &[("controlcenter", "controlCenter"), ("screentools", "screenTools"), ("missioncontrol", "missionControl"), ("osk", "keyboard"), ("notes", "quickNote"), ("network", "wifiMenu"), ("widgetoptions", "widgetOptions"), ("textactions", "textActions")];
 
 /// The menu bar's status menus: one surface draws them all, told which with
 /// its `open` command (RustUi.statusPanels; tessera-statusmenus)

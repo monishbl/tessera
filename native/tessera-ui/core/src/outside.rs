@@ -48,6 +48,7 @@ pub const PANELS: &[&str] = &[
     "systemMenu",
     "windowMenu",
     "widgetOptions",
+    "textActions",
 ];
 
 /// The owner name of Panels' open panel among the popovers

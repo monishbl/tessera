@@ -1,5 +1,6 @@
 {
  "ai.model": "",
+ "ai.ollamaUrl": "http://localhost:11434",
  "appearance.appTheme": "off",
  "appearance.cursor": "bibata",
  "appearance.decorations": "none",
@@ -128,6 +129,8 @@
  "sounds.volume": 0.7,
  "stageManager.enabled": false,
  "switcher.enabled": true,
+ "textActions.dontAskCloud": false,
+ "textActions.translateTo": "",
  "today.name": "",
  "update.channel": "",
  "update.includeAur": false,

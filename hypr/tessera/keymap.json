@@ -294,6 +294,15 @@
   }
  },
  {
+  "id": "text-actions",
+  "keys": "$MOD + ALT + G",
+  "group": "Screen",
+  "label": "Text actions on the selection",
+  "action": {
+   "shell": "textActions"
+  }
+ },
+ {
   "id": "dictate",
   "keys": "$MOD + H",
   "group": "Shell",

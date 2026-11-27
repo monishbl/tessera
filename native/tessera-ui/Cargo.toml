@@ -134,6 +134,8 @@ tessera-settings = { path = "surfaces/settings" }
 # (wave 4b: the overlays that had no Rust version: corners, find-pointer ring, space-switch cue,
 # display connect, identify and confirm, shelf probes; all standalone only)
 tessera-screenfx = { path = "surfaces/screenfx" }
+# (text actions on a selection: Search, Define, Translate, Summarise, Rewrite…)
+tessera-textactions = { path = "surfaces/textactions" }
 
 [patch.crates-io]
 # (vendor/femtovg: femtovg 0.27.0 with one change, SCREEN_CLIP in
