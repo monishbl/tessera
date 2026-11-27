@@ -19,6 +19,8 @@ LISBON = ("**A weekend in Lisbon**\n\n"
           "1. **Saturday:** Tram 28 through Alfama, lunch at a *tasca*, sunset at Senhora do Monte\n"
           "2. **Sunday:** pastries in Belém, the riverside walk, LX Factory\n\n"
           "```text\npack: walking shoes · light jacket · camera\n```")
+DIGEST = ("[1,2] Maya asks if lunch at 1 still works and booked a window table.\n"
+          "[3] Your earbuds ship today and arrive on Thursday.")
 DEFAULT = "Here's a short answer, with **the key point** first."
 
 
@@ -28,6 +30,8 @@ def answer(messages):
     if isinstance(content, list):  # (a picture: circle to search)
         return TRAM
     text = content or ""
+    if text.startswith("Notifications, newest first:"):  # (the notification digest)
+        return DIGEST
     if "lisbon" in text.lower() or "weekend" in text.lower():
         return LISBON
     return DEFAULT

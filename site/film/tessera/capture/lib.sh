@@ -17,7 +17,8 @@ printf -v PRELUDE '
 ipc() { QS=qs %q call "$@" >/dev/null 2>&1; }
 P() { %q -o TESSERA-TEST "$@" >/dev/null 2>&1; }
 key() { wtype "$@" 2>/dev/null; }
-' "$ROOT/shell/assets/scripts/shell-ipc.sh" "$ROOT/.sandbox/bin/vptr"
+qa() { %q "$@"; }
+' "$ROOT/shell/assets/scripts/shell-ipc.sh" "$ROOT/.sandbox/bin/vptr" "$ROOT/tools/visual-fixtures/qa.sh"
 inbox() { dev run bash -c "$PRELUDE$1"; }
 
 # setup <glass|material> [wallpaper] [scale 2|1]: the look, seeded, reloaded,

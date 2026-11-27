@@ -255,7 +255,7 @@ impl Service for Hub {
     }
 
     fn ipc_targets(&self) -> &'static [&'static str] {
-        &["today", "timer", "calendar", "calls"]
+        &["today", "timer", "calendar", "calls", "digest"]
     }
 
     fn start(&mut self, h: &mut Host) {
@@ -335,6 +335,12 @@ impl Service for Hub {
             }
             "calendar" => calendar::ipc(func, args),
             "calls" => self.calls.ipc(h, func, args),
+            // `digest run|send|cancel|never|read|close|state`: Summarise and the card's buttons, for scripts and tests
+            "digest" if func == "state" => Some(self.digest.state_name().to_string()),
+            "digest" => {
+                self.digest.act(h, &mut self.notif, func);
+                None
+            }
             _ => None,
         }
     }

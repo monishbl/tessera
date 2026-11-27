@@ -86,3 +86,75 @@ menu-wifi | glass> ptr move 1500 400 glide 1727 12 250 sleep 300 click ^ materia
 menu-clock | glass> ptr move 1500 400 glide 1845 12 250 sleep 300 click ^ material> ptr move 1500 400 glide 1780 12 250 sleep 300 click
 hover-island | ptr move 960 400 glide 960 14 300 sleep 900
 hover-island-stats | ptr move 960 400 glide 960 14 300 sleep 900 glide 1010 60 300 sleep 900
+# ── QA sweep (28 Nov): states the newer features need, from
+# tools/visual-fixtures/qa.sh (qa …: fixtures; reset runs `qa restore`)
+settings-ai-models | ipc panels settings ai/models; sleep 2
+settings-ai-assistant | ipc panels settings ai/assistant; sleep 2
+settings-ai-privacy | ipc panels settings ai/privacy; sleep 2
+settings-ai-writing | ipc panels settings ai/writing; sleep 2
+settings-ai-circle | ipc panels settings ai/circle; sleep 2
+settings-automations | ipc panels settings automations; sleep 2
+settings-screentime | ipc panels settings screentime; sleep 2
+settings-notifications-digest | ipc panels settings notifications/digest; sleep 2
+settings-health | ipc panels settings health; sleep 2
+settings-update-options | ipc panels settings update/options; sleep 2
+settings-update-back | ipc panels settings update/back; sleep 2
+settings-about-backup | ipc panels settings about/backup; sleep 2
+cc-sound-apps | qa streams; sleep 1.5; ipc panels open controlCenter TESSERA-TEST; sleep 1; ipc panels page sound; sleep 1
+cc-focus | ipc panels open controlCenter TESSERA-TEST; sleep 1; ipc panels page focus; sleep 1
+cc-sharing | ipc panels open controlCenter TESSERA-TEST; sleep 1; ipc panels page sharing; sleep 1
+cc-mirroring | ipc panels open controlCenter TESSERA-TEST; sleep 1; ipc panels page mirroring; sleep 1
+cc-caffeine | ipc panels open controlCenter TESSERA-TEST; sleep 1; ipc panels page caffeine; sleep 1
+cc-mic | ipc panels open controlCenter TESSERA-TEST; sleep 1; ipc panels page mic; sleep 1
+cc-resources | ipc panels open controlCenter TESSERA-TEST; sleep 1; ipc panels page resources; sleep 1
+island-music | qa player; sleep 3
+island-music-open | qa player; qa streams; sleep 3; P move 960 400 glide 960 14 300 sleep 700 click; sleep 1.5
+island-music-hover | qa player; sleep 3; P move 960 400 glide 960 14 300 sleep 900
+island-timer | qa live; ipc timer toggle; sleep 2
+island-stopwatch | qa live; ipc timer stopwatch; sleep 3
+island-captions | ipc captions demo "and that is why the lake stays cold all year" "even in Aug"; sleep 1
+island-dictation | qa live; ipc dictation start; sleep 2
+island-notification | ipc island demo notification
+island-connect | ipc island demo connect
+island-parts | ipc island demo parts
+osd-brightness | ipc osd preview brightness
+osd-mic | ipc osd preview mic
+polkit | ipc polkit preview; sleep 1
+polkit-finger | ipc polkit previewFinger; sleep 1
+lock-typing | ipc lock lock; sleep 1.5; ipc lock demo typing; sleep 1
+lock-wrong | ipc lock lock; sleep 1.5; ipc lock demo wrong; sleep 0.5
+lock-face | ipc lock lock; sleep 1.5; ipc lock demo face-reading; sleep 1
+greeter-users | TESSERA_GREETER_MOCK=1 qa run timeout 12 "$HOME/.local/share/tessera/bin/tessera-ui" --greeter --demo users; sleep 5
+greeter-typing | TESSERA_GREETER_MOCK=1 qa run timeout 12 "$HOME/.local/share/tessera/bin/tessera-ui" --greeter --demo typing; sleep 5
+greeter-wrong | TESSERA_GREETER_MOCK=1 qa run timeout 12 "$HOME/.local/share/tessera/bin/tessera-ui" --greeter --demo wrong; sleep 5
+greeter-power | TESSERA_GREETER_MOCK=1 qa run timeout 12 "$HOME/.local/share/tessera/bin/tessera-ui" --greeter --demo power; sleep 5
+spotlight-apps | ipc panels search "set" TESSERA-TEST; sleep 2
+spotlight-calc | ipc panels search "12*7+5" TESSERA-TEST; sleep 2
+spotlight-files | ipc panels search "wall" TESSERA-TEST; sleep 2
+spotlight-none | ipc panels search "zzqxvj" TESSERA-TEST; sleep 2
+spotlight-down | ipc panels search "s" TESSERA-TEST; sleep 2; key -k Down -k Down; sleep 0.5
+overview-search | ipc panels open overview TESSERA-TEST; sleep 1.5; key set; sleep 1
+overview-windows | qa windows 2; sleep 3; ipc panels open overview TESSERA-TEST
+mission-windows | qa windows 3; sleep 3; ipc panels open missionControl TESSERA-TEST
+launchpad-search | ipc panels open launchpad TESSERA-TEST; sleep 1.5; key term; sleep 1
+textactions | wl-copy --primary "Tessera keeps the desktop calm, quick and out of your way, in both of its looks."; sleep 0.3; ipc panels open textActions TESSERA-TEST; sleep 1.5
+textactions-link | wl-copy --primary "https://example.org/field-notes"; sleep 0.3; ipc panels open textActions TESSERA-TEST; sleep 1.5
+clipboard-items | wl-copy "Lunch at 1?"; sleep 0.4; wl-copy "https://example.org/field-notes"; sleep 0.4; wl-copy "A longer note to check how the clipboard history elides text that runs past the edge of its row."; sleep 0.6; ipc panels open clipboard TESSERA-TEST
+shot-toolbar | qa live; ipc recorder toolbar; sleep 1.5
+shot-editor | ipc shotEditor edit "$(qa shotfile)"; sleep 3
+circle | ipc screen circle; sleep 2; P move 700 350 down glide 1100 350 250 glide 1100 650 250 glide 700 650 250 glide 700 360 250 up; sleep 3
+welcome | ipc welcome open; sleep 2
+share | ipc panels share "$(qa shotfile)"; sleep 2
+windowcontrols | qa cfg 'appearance.decorations="controls"'; sleep 1; qa windows 1; sleep 3
+browser | qa serve; sleep 1; ipc panels quickLook http://127.0.0.1:47392/index.html; sleep 5
+browser-tabs | qa serve; sleep 1; ipc panels quickLook http://127.0.0.1:47392/index.html; sleep 4; key -M ctrl k -m ctrl; sleep 1; ipc panels quicklook http://127.0.0.1:47392/second.html; sleep 4
+browser-reader | qa serve; sleep 1; qa run "$HOME/.local/share/tessera/bin/tessera-web" --reader http://127.0.0.1:47392/index.html; sleep 5
+desktop-widgets | qa serve; qa cfg 'screentime.enabled=true' 'desktop.widgets=["clock:m:0:0","screenTime:m:2:0","stack:m:0:2:qa1","webClip:m:2:2:clip1","nowPlaying:s:4:0"]' 'desktop.webClips=["{\"id\":\"clip1\",\"url\":\"http://127.0.0.1:47392/index.html\",\"region\":\"selector\",\"selector\":\"#price\",\"every\":900}"]'; sleep 6
+desktop-webclip-page | qa serve; qa cfg 'desktop.widgets=["webClip:l:0:0:clip2"]' 'desktop.webClips=["{\"id\":\"clip2\",\"url\":\"http://127.0.0.1:47392/index.html\",\"region\":\"page\",\"every\":900}"]'; sleep 6
+desktop-stacks | qa cfg 'desktop.icons=true' 'desktop.useStacks=true'; sleep 3
+# (notifications last: they stay in the list for the scenes after)
+banner | qa notes; sleep 0.3
+nc-notes | qa notes; sleep 1; ipc panels open notificationCenter TESSERA-TEST
+digest-ask | qa live; qa notes; qa ai; qa cfg 'digest.enabled=true' 'digest.apps=["messages","parcel"]'; sleep 2; ipc digest run; sleep 3
+digest-card | qa live; qa notes; qa ai; qa cfg 'digest.enabled=true' 'digest.apps=["messages","parcel"]' 'digest.dontAsk=true'; sleep 2; ipc digest run; sleep 4
+digest-nc | qa live; qa notes; qa ai; qa cfg 'digest.enabled=true' 'digest.apps=["messages","parcel"]' 'digest.dontAsk=true'; sleep 2; ipc panels open notificationCenter TESSERA-TEST; sleep 1; ipc digest run; sleep 4
