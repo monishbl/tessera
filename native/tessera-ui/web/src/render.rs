@@ -544,7 +544,7 @@ impl R {
         for (i, host) in missing.into_iter().take(ASK_ICONS) {
             let file = cache.join(format!("{host}.png"));
             let part = cache.join(format!("{host}.download"));
-            let d = self.session.download_uri(&icon_service(&host));
+            let Some(d) = self.session.download_uri(&icon_service(&host)) else { continue };
             d.set_allow_overwrite(true);
             let to = part.to_string_lossy().into_owned();
             d.connect_decide_destination(move |d, _| {

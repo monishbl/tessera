@@ -911,7 +911,7 @@ component WebResults inherits Rectangle {
     in property <length> rows-h;
     in property <string> cookie9;
     in property <color> surface-bright;
-    callback row(int);
+    callback pick(int);
     callback click(float, float); // where, as fractions of the picture
     callback expand();
     callback browser();
@@ -1040,7 +1040,7 @@ component WebResults inherits Rectangle {
                 r: r;
                 selected: i == sel;
                 globe: glyph;
-                activate => { root.row(i); }
+                activate => { root.pick(i); }
             }
             if Theme.material: MWebRow {
                 r: r;
@@ -1050,7 +1050,7 @@ component WebResults inherits Rectangle {
                 cookie9: cookie9;
                 surface-bright: surface-bright;
                 globe: glyph;
-                activate => { root.row(i); }
+                activate => { root.pick(i); }
             }
         }
         // (on their way: rows of shimmer, shaped as the rows are)
@@ -1610,7 +1610,7 @@ export component SearchView inherits Rectangle {
                 rows-h: web-rows-h;
                 cookie9: cookie9;
                 surface-bright: surface-bright;
-                row(i) => { root.web-row(i); }
+                pick(i) => { root.web-row(i); }
                 click(x, y) => { root.web-click(x, y); }
                 expand => { root.web-expand(); }
                 browser => { root.web-browser(); }
@@ -1727,7 +1727,7 @@ export component SearchView inherits Rectangle {
                     rows-h: web-rows-h;
                     cookie9: cookie9;
                     surface-bright: surface-bright;
-                    row(i) => { root.web-row(i); }
+                    pick(i) => { root.web-row(i); }
                     click(x, y) => { root.web-click(x, y); }
                     expand => { root.web-expand(); }
                     browser => { root.web-browser(); }
