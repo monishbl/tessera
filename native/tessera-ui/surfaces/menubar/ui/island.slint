@@ -794,16 +794,20 @@ component MixRows inherits VerticalLayout {
     for l in rows: Rectangle {
         height: l.kind == "mixhead" ? 30px : l.kind == "mixapp" ? 34px : l.kind == "mixout" ? 30px : 20px;
         property <bool> pickable: l.kind == "mixhead" || l.kind == "mixout";
-        border-radius: 10px;
-        background: Theme.material && l.kind == "mixout" && l.on ? Theme.m3-tertiary-container : pickable && rt.pressed ? ink.with-alpha(Theme.material ? 0.1 : 0.14) : pickable && rt.has-hover ? ink.with-alpha(0.08) : transparent;
-        animate background { duration: Theme.hover; }
-        accessible-role: pickable ? AccessibleRole.button : AccessibleRole.none;
-        accessible-label: l.kind == "mixhead" ? (l.on ? "Hide apps" : "Apps, " + l.sub) : l.kind == "mixout" ? "Play on " + l.title : l.title;
-        accessible-action-default => { if pickable { root.pick(l.id); } }
-        rt := TouchArea {
-            enabled: pickable;
-            mouse-cursor: pointer;
-            clicked => { root.pick(l.id); }
+        // (the header and an output: the whole line is a button)
+        if pickable: Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: 10px;
+            background: Theme.material && l.kind == "mixout" && l.on ? Theme.m3-tertiary-container : rt.pressed ? ink.with-alpha(Theme.material ? 0.1 : 0.14) : rt.has-hover ? ink.with-alpha(0.08) : transparent;
+            animate background { duration: Theme.hover; }
+            accessible-role: button;
+            accessible-label: l.kind == "mixhead" ? (l.on ? "Hide apps" : "Apps, " + l.sub) : "Play on " + l.title;
+            accessible-action-default => { root.pick(l.id); }
+            rt := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.pick(l.id); }
+            }
         }
         // the header: "Apps · 2 playing", a caret
         if l.kind == "mixhead": HorizontalLayout {

@@ -2048,7 +2048,7 @@ export component Block inherits VerticalLayout {
             width: out-w;
             height: 28px;
             border-radius: m3 ? 14px : 6px;
-            background: b.hl ? Theme.fill-pressed : ot.pressed ? Theme.fill-pressed : ot.has-hover ? Theme.fill : transparent;
+            background: b.hl ? Theme.fill-pressed : mixot.pressed ? Theme.fill-pressed : mixot.has-hover ? Theme.fill : transparent;
             animate background { duration: Theme.hover; }
             accessible-role: button;
             accessible-label: "Output for " + b.title + (b.status != "" ? ": " + b.status : "");
@@ -2070,7 +2070,7 @@ export component Block inherits VerticalLayout {
                 size: 15px;
                 color: Theme.secondary;
             }
-            ot := TouchArea {
+            mixot := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { do("action", ""); }
             }
