@@ -8,7 +8,7 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { KeyStop, FocusRing } from "@tessera/focus.slint";
-import { Switch, Segmented } from "@tessera/widgets.slint";
+import { Switch, Segmented, IconButton } from "@tessera/widgets.slint";
 
 // An icon: Phosphor, or in Material the matching Material Symbols glyph (s)
 export struct StIc {
@@ -536,35 +536,6 @@ component SegmentRow inherits Rectangle {
     }
 }
 
-// A small round icon button (IconButton.qml's look)
-component SmallButton inherits Rectangle {
-    in property <StIc> icon;
-    in property <string> label;
-    callback clicked();
-    width: 32px;
-    height: 32px;
-    border-radius: Theme.material ? (touch.pressed ? 8px : self.height / 2) : Theme.radius-control - 2px;
-    background: Theme.material ? (touch.pressed ? Theme.m3-on-surface-variant.with-alpha(0.1) : touch.has-hover ? Theme.m3-on-surface-variant.with-alpha(0.08) : transparent)
-        : touch.pressed ? Theme.fill-pressed : touch.has-hover ? Theme.fill : transparent;
-    animate background { duration: Theme.hover; }
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { clicked(); }
-    StIcon {
-        icon: root.icon;
-        size: 16px;
-        color: Theme.secondary;
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-    KeyStop {
-        radius: root.border-radius;
-        activated => { root.clicked(); }
-    }
-}
-
 // One of the toolbar's buttons (or a separator). Laid out with no spacing:
 // each carries its own 2 px each side, so one left out of a row (width 0)
 // leaves no gap. Icons only while `compact` (a narrow screen, #1071).
@@ -907,18 +878,27 @@ export component ScreenToolbar inherits Window {
                             x: parent.width - self.preferred-width;
                             spacing: 2px;
                             alignment: end;
-                            if custom-folder: SmallButton {
-                                icon: ic-reset;
+                            if custom-folder: IconButton {
+                                width: 32px;
+                                height: 32px;
+                                icon: ic-reset.t;
+                                symbol: ic-reset.s ? ic-reset.t : "";
                                 label: "Save to Screen Recordings again";
                                 clicked => { root.folder-reset(); }
                             }
-                            SmallButton {
-                                icon: ic-pencil;
+                            IconButton {
+                                width: 32px;
+                                height: 32px;
+                                icon: ic-pencil.t;
+                                symbol: ic-pencil.s ? ic-pencil.t : "";
                                 label: "Choose the folder";
                                 clicked => { root.folder-pick(); }
                             }
-                            SmallButton {
-                                icon: ic-folder;
+                            IconButton {
+                                width: 32px;
+                                height: 32px;
+                                icon: ic-folder.t;
+                                symbol: ic-folder.s ? ic-folder.t : "";
                                 label: "Open the folder";
                                 clicked => { root.folder-open(); }
                             }
