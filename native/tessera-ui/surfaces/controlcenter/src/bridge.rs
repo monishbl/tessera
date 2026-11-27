@@ -14,6 +14,7 @@
 //!   {"to":"controlcenter","ccPage":"focus"}      the page Panels.ccPage asks for
 //!   {"to":"controlcenter","editing":true}        Panels.ccEditing
 
+use crate::services::appmix;
 use crate::services::audio::{self, Sound};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -435,9 +436,15 @@ fn mic_blocks(snd: &Sound, out: &mut Vec<Block>, title: bool) {
 }
 
 /// Control Center → Sound (SoundPage.qml): the outputs, the apps playing
-/// (each: its icon mutes, its volume), and the microphone when Settings
-/// says (`controlCenter.micInSound`)
-pub fn sound_page(snd: &Sound, profiles: &[Profile], mic_in_sound: bool) -> Page {
+/// (each: its icon mutes, its volume, its output; `pick`: the app whose
+/// outputs are listed under it, to move it), and the microphone when
+/// Settings says (`controlCenter.micInSound`)
+pub fn sound_page(snd: &Sound, profiles: &[Profile], mic_in_sound: bool, pick: &str) -> Page {
+    sound_page_with(snd, profiles, mic_in_sound, pick, &|class| crate::icon_theme::for_class(class).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
+}
+
+/// The same with the apps' icons found by `icon` (a file, "" none)
+pub fn sound_page_with(snd: &Sound, profiles: &[Profile], mic_in_sound: bool, pick: &str, icon: &dyn Fn(&str) -> String) -> Page {
     let mut blocks = vec![head("Output", 0.0)];
     for d in &snd.sinks {
         blocks.push(Block { kind: BlockKind::Row, id: format!("out:{}", d.name), icon: device_icon(d, false).into(), picture: device_picture(d), title: audio::list_name(d), highlighted: d.name == snd.default_sink, ..Default::default() });
@@ -450,19 +457,34 @@ pub fn sound_page(snd: &Sound, profiles: &[Profile], mic_in_sound: bool) -> Page
         };
         blocks.push(Block { kind: BlockKind::Row, id: format!("prof:{}", p.id), icon: icon.into(), title: p.name.clone(), busy: p.busy, ..Default::default() });
     }
-    let streams: Vec<&audio::Stream> = snd.streams.iter().filter(|s| !audio::EVENT_PLAYERS.contains(&s.binary.as_str())).collect();
-    if !streams.is_empty() {
+    let apps = appmix::apps(snd, false);
+    if !apps.is_empty() {
         blocks.push(head("Applications", 1.0));
     }
-    for s in streams {
-        blocks.push(Block { kind: BlockKind::App, id: format!("app:{}", s.index), icon: "app-window".into(), title: s.name.clone(), flag: s.muted, ..Default::default() });
-        blocks.push(Block { kind: BlockKind::Slider, id: format!("app:{}", s.index), icon: if s.muted { "speaker-x" } else { "speaker-high" }.into(), value: if s.muted { 0.0 } else { s.volume.min(1.0) }, ..Default::default() });
+    for a in &apps {
+        let id = format!("app:{}", a.key);
+        // (its output: a small button that lists the outputs under it; one output only: nothing to pick)
+        let action = if snd.sinks.len() > 1 { appmix::app_output_icon(a, snd).to_string() } else { String::new() };
+        blocks.push(Block { kind: BlockKind::App, id: id.clone(), icon: "app-window".into(), picture: icon(&a.icon), title: a.name.clone(), status: appmix::output_label(a, snd), action, flag: a.muted, highlighted: pick == a.key, ..Default::default() });
+        if pick == a.key && snd.sinks.len() > 1 {
+            let on = a.sink();
+            for d in &snd.sinks {
+                let here = on == Some(d.index);
+                blocks.push(Block { kind: BlockKind::Row, id: format!("mixto:{}\u{1f}{}", a.key, d.name), icon: appmix::output_icon(appmix::output_kind(d)).into(), title: audio::list_name(d), highlighted: here, trailing: if here { "check".into() } else { String::new() }, ..Default::default() });
+            }
+        }
+        blocks.push(Block { kind: BlockKind::Slider, id, icon: if a.muted { "speaker-x" } else { "speaker-high" }.into(), value: if a.muted { 0.0 } else { a.volume.min(1.0) }, ..Default::default() });
     }
     if mic_in_sound {
         mic_blocks(snd, &mut blocks, true);
     }
     settings_row(&mut blocks);
     Page { name: "sound".into(), title: "Sound".into(), blocks, ..Default::default() }
+}
+
+/// A Sound page row's app and output ("mixto:<app>\u{1f}<output>")
+pub fn mix_target(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix("mixto:")?.split_once('\u{1f}')
 }
 
 /// Every tile's page ends with a row to its settings, as the shell's pages
@@ -552,7 +574,7 @@ mod tests {
             sources: vec![dev("m", "Built-in mic")],
             streams: vec![audio::Stream { index: 7, name: "Music".into(), volume: 0.4, ..Default::default() }, audio::Stream { index: 8, name: "click".into(), binary: "pw-play".into(), ..Default::default() }],
         };
-        let p = sound_page(&snd, &[], false);
+        let p = sound_page_with(&snd, &[], false, "", &|_| String::new());
         let kinds: Vec<BlockKind> = p.blocks.iter().map(|b| b.kind).collect();
         use BlockKind::*;
         // (and every page's last row: its settings)
@@ -561,11 +583,20 @@ mod tests {
         assert!(p.blocks[1].highlighted && !p.blocks[2].highlighted);
         assert_eq!(p.blocks[2].icon, "monitor");
         assert_eq!(p.blocks[5].value, 0.4);
-        let p = sound_page(&snd, &[], true);
+        // (the app by its key; its output button, two outputs to pick from)
+        assert_eq!((p.blocks[4].id.as_str(), p.blocks[4].action.as_str()), ("app:music", "speaker-high"));
+        let p = sound_page_with(&snd, &[], true, "", &|_| String::new());
         assert_eq!(p.blocks.iter().filter(|b| b.kind == Slider).count(), 2);
         assert!(p.blocks[p.blocks.len() - 3].highlighted);
+        // its outputs listed under it, to move it
+        let p = sound_page_with(&snd, &[], false, "music", &|c| format!("/icons/{c}.png"));
+        let kinds: Vec<BlockKind> = p.blocks.iter().map(|b| b.kind).collect();
+        assert_eq!(kinds, vec![Head, Row, Row, Head, App, Row, Row, Slider, Gap, Row]);
+        assert_eq!(p.blocks[4].picture, "/icons/.png");
+        assert_eq!(mix_target(&p.blocks[6].id), Some(("music", "hdmi-b")));
+        assert_eq!(mix_target("out:a"), None);
         let prof = [Profile { name: "Monitor speakers".into(), kind: "display".into(), busy: true, id: "card\u{1f}hdmi".into() }];
-        let p = sound_page(&snd, &prof, false);
+        let p = sound_page_with(&snd, &prof, false, "", &|_| String::new());
         assert_eq!((p.blocks[3].id.as_str(), p.blocks[3].icon.as_str(), p.blocks[3].busy), ("prof:card\u{1f}hdmi", "monitor", true));
         assert!(p.blocks[1].picture.ends_with("laptop.svg"));
         assert_eq!(p.blocks[2].picture, "");

@@ -758,3 +758,30 @@ mod tests {
         assert!(centred_panel("spotlight") && centred_panel("missionControl") && !centred_panel("soundMenu") && !centred_panel(""));
     }
 }
+
+/// How tall the music card's Apps row is in the island (island.slint's
+/// MixRows: the header 30 px, an app 34, an output 30, "+N more" 20, with
+/// the card's 8 px spacing above), by its lines' kinds
+pub fn mix_height<'a>(kinds: impl IntoIterator<Item = &'a str>) -> f32 {
+    let h: f32 = kinds.into_iter().map(|k| match k {
+        "mixhead" => 30.0,
+        "mixapp" => 34.0,
+        "mixout" => 30.0,
+        "mixmore" => 20.0,
+        _ => 0.0,
+    }).sum();
+    if h > 0.0 { h + 8.0 } else { 0.0 }
+}
+
+#[cfg(test)]
+mod mix_tests {
+    use super::mix_height;
+
+    #[test]
+    fn the_apps_row_grows_with_its_lines() {
+        assert_eq!(mix_height([]), 0.0);
+        assert_eq!(mix_height(["mixhead"]), 38.0);
+        assert_eq!(mix_height(["mixhead", "mixapp", "mixout", "mixout"]), 30.0 + 34.0 + 60.0 + 8.0);
+        assert_eq!(mix_height(["mixhead", "mixapp", "mixapp", "mixapp", "mixmore"]), 30.0 + 102.0 + 20.0 + 8.0);
+    }
+}

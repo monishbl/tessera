@@ -32,6 +32,7 @@ pub const SET_SOURCE_MUTE: u32 = 40;
 pub const SET_DEFAULT_SINK: u32 = 44;
 pub const SET_DEFAULT_SOURCE: u32 = 45;
 pub const SUBSCRIBE_EVENT: u32 = 66;
+pub const MOVE_SINK_INPUT: u32 = 67;
 pub const SET_SINK_INPUT_MUTE: u32 = 69;
 pub const INVALID: u32 = u32::MAX;
 /// 100% (PA_VOLUME_NORM): volumes are on the cubic scale pactl, wpctl and

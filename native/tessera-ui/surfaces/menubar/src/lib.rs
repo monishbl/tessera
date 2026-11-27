@@ -75,6 +75,9 @@ const ISLAND_EPSILON: f64 = 0.5;
 const BAR_H: u32 = 30;
 /// with the island: room for it to open below the bar (MenuBar.qml's 420)
 const ISLAND_H: u32 = 420;
+/// the music card's Apps row: at most this many apps at once (the rest: in
+/// the Control Center's Sound page)
+const MIX_APPS: usize = 3;
 /// without: room for the hover tips
 const TIP_H: u32 = 100; // (a hover tip of up to three lines under the bar)
 /// MenuPopover's autoClose: the pointer away from the menu for 5 s
@@ -300,6 +303,13 @@ pub struct Menubar {
     /// its page: "" the list, "apps" App volumes
     levels_page: String,
     levels: Rows<ui::LevelRow>,
+    /// the music card's Apps row (each app playing: its level, mute and
+    /// output): open, the app whose outputs are listed ("" none), its lines
+    /// and what they were made from
+    mix_open: bool,
+    mix_pick: String,
+    mix: Rows<ui::LevelRow>,
+    mix_key: String,
     /// the Recent list's lines (by hid)
     recent_rows: Rows<ui::RecentRow>,
     /// dictation's row (open by itself), its levels and its words (dictation.rs)
@@ -904,8 +914,82 @@ impl Menubar {
             .collect()
     }
 
+    /// What the music card's Apps row is made from (a change: made again)
+    fn mix_source_key(&self, st: &State) -> String {
+        let snd = st.shell.get::<tessera_core::services::audio::Sound>().cloned().unwrap_or_default();
+        let sinks: Vec<(u32, &str)> = snd.sinks.iter().map(|d| (d.index, d.name.as_str())).collect();
+        format!("{}{}{:?}{:?}", self.mix_open, self.mix_pick, tessera_core::services::appmix::apps(&snd, true), sinks)
+    }
+
+    /// The music card's Apps row: a header that opens it, then each app
+    /// playing (its icon mutes it, its level, its output button), and
+    /// under the app picked, the outputs to move it to
+    fn mix_rows(&mut self, st: &State) -> Vec<ui::LevelRow> {
+        use tessera_core::services::appmix;
+        let snd = st.shell.get::<tessera_core::services::audio::Sound>().cloned().unwrap_or_default();
+        let apps = appmix::apps(&snd, true);
+        self.mix_key = self.mix_source_key(st);
+        if !apps.iter().any(|a| a.key == self.mix_pick) {
+            self.mix_pick.clear();
+        }
+        if apps.is_empty() {
+            return Vec::new();
+        }
+        let n = apps.len();
+        let mut v = vec![ui::LevelRow {
+            id: "mix:toggle".into(),
+            kind: "mixhead".into(),
+            title: "Apps".into(),
+            sub: if n == 1 { "1 playing".into() } else { format!("{n} playing").into() },
+            icon: glyph("sliders-horizontal").into(),
+            on: self.mix_open,
+            ..Default::default()
+        }];
+        if !self.mix_open {
+            return v;
+        }
+        let pickable = snd.sinks.len() > 1;
+        // (an app picked: it alone, with its outputs; else the first few)
+        let shown: Vec<&appmix::App> = if self.mix_pick.is_empty() { apps.iter().take(MIX_APPS).collect() } else { apps.iter().filter(|a| a.key == self.mix_pick).collect() };
+        for a in shown {
+            let pic = self.app_icon(&a.icon);
+            v.push(ui::LevelRow {
+                id: format!("app:{}", a.key).into(),
+                kind: "mixapp".into(),
+                title: a.name.as_str().into(),
+                icon: glyph("app-window").into(),
+                value: if a.muted { 0.0 } else { a.volume.min(1.0) as f32 },
+                muted: a.muted,
+                on: self.mix_pick == a.key,
+                has_pic: pic.is_some(),
+                pic: pic.unwrap_or_default(),
+                sub: appmix::output_label(a, &snd).into(),
+                sub_icon: if pickable { glyph(appmix::app_output_icon(a, &snd)).into() } else { Default::default() },
+            });
+            if self.mix_pick == a.key && pickable {
+                for d in &snd.sinks {
+                    v.push(ui::LevelRow {
+                        id: format!("mixto:{}\u{1f}{}", a.key, d.name).into(),
+                        kind: "mixout".into(),
+                        title: tessera_core::services::audio::name_of(d).into(),
+                        icon: glyph(appmix::output_icon(appmix::output_kind(d))).into(),
+                        on: a.sink() == Some(d.index),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        if self.mix_pick.is_empty() && n > MIX_APPS {
+            v.push(ui::LevelRow { id: "mix:more".into(), kind: "mixmore".into(), title: format!("+{} more in Control Center", n - MIX_APPS).into(), ..Default::default() });
+        }
+        v
+    }
+
     /// Push the data into every bar
     fn refresh(&mut self, st: &mut State) {
+        let mix = self.mix_rows(st);
+        let mix_h = island::mix_height(mix.iter().map(|l| l.kind.as_str()));
+        self.mix.set_keyed(mix, |l| l.id.clone());
         let snapshot = st.shell.get::<Snapshot>().cloned().unwrap_or_default();
         let bat = st.shell.get::<Battery>().cloned().unwrap_or_default();
         let wifi = st.shell.get::<Wifi>().cloned().unwrap_or_default();
@@ -1207,7 +1291,7 @@ impl Menubar {
             // (only when they changed: a new model redraws and lays out again)
             // (ModelRc compares by identity: keys of what they show instead)
             let all_mode = cfg.activity_mode == "all";
-            let live_key = format!("{material}{all_mode}{:?}{:?}{:?}{}{}", self.island.primary(), self.island.activities, players.chosen(), self.art.0, self.art.1.is_some());
+            let live_key = format!("{material}{all_mode}{:?}{:?}{:?}{}{}{mix_h}", self.island.primary(), self.island.activities, players.chosen(), self.art.0, self.art.1.is_some());
             if live_key != b.live_key {
                 let primary = self.island.primary().cloned();
                 // the open card: dictation's while it's on (every mode: it takes the
@@ -1223,7 +1307,7 @@ impl Menubar {
                 b.ui.set_all_mode(all_mode);
                 let mut rows = if all_mode { self.act_rows(material, &theme) } else { Vec::new() };
                 // (what fits under the card and above the status line; "+N more" for the rest, #363)
-                let card_h = if card.is_some() { (if card.as_ref().is_some_and(|c| c.kind == "music") { 200.0 } else { 120.0 }) + 10.0 } else { 0.0 };
+                let card_h = if card.is_some() { (if card.as_ref().is_some_and(|c| c.kind == "music") { 200.0 + mix_h } else { 120.0 }) + 10.0 } else { 0.0 };
                 let heights: Vec<f32> = rows.iter().map(|r| if r.kind == "captions" && slint::Model::row_count(&r.lines) > 0 { (20.0 + slint::Model::row_count(&r.lines) as f32 * 18.0).max(36.0) } else if r.progress >= 0.0 { 42.0 } else { 36.0 }).collect();
                 let keep = island::fit(&heights, 10.0, island::room(ISLAND_H as f32, false) - card_h - 32.0, 18.0);
                 let more = rows.len().saturating_sub(keep);
@@ -1338,14 +1422,14 @@ impl Menubar {
                 if self.levels_page == "apps" && !mic {
                     // the apps playing, each with its level
                     v.push(row("page:list".into(), "back", "App volumes", "caret-left"));
-                    for a in &snd.streams {
-                        let pic = self.app_icon(if a.icon.is_empty() { &a.binary } else { &a.icon });
+                    for a in tessera_core::services::appmix::apps(&snd, false) {
+                        let pic = self.app_icon(&a.icon);
                         v.push(ui::LevelRow {
                             value: if a.muted { 0.0 } else { a.volume.min(1.0) as f32 },
                             muted: a.muted,
                             has_pic: pic.is_some(),
                             pic: pic.unwrap_or_default(),
-                            ..row(format!("app:{}", a.index), "app", &a.name, "app-window")
+                            ..row(format!("app:{}", a.key), "app", &a.name, "app-window")
                         });
                     }
                 } else {
@@ -1365,7 +1449,7 @@ impl Menubar {
                         let pic = kind.and_then(|k| self.picture(&tessera_core::env::root().join(format!("shell/assets/devices/{k}.svg")).to_string_lossy()));
                         v.push(ui::LevelRow { on: d.name == *def, value: d.volume as f32, has_pic: pic.is_some(), pic: pic.unwrap_or_default(), ..row(format!("{pre}{}", d.name), "choice", &title, icon) });
                     }
-                    if !mic && !snd.streams.is_empty() {
+                    if !mic && !tessera_core::services::appmix::apps(&snd, false).is_empty() {
                         v.push(row("page:apps".into(), "nav", "App volumes", "sliders-horizontal"));
                     }
                     v.push(row("settings".into(), "settings", "Sound settings", "gear"));
@@ -2421,6 +2505,23 @@ impl Menubar {
                     self.levels_open = false;
                     self.island.hold(false, ms_now());
                     self.refresh(st);
+                } else if id == "mix:toggle" {
+                    // the music card's Apps row: open or put away
+                    self.mix_open = !self.mix_open;
+                    self.mix_pick.clear();
+                    self.refresh(st);
+                } else if let Some(k) = id.strip_prefix("mixout:").map(|k| k.strip_prefix("app:").unwrap_or(k)) {
+                    // an app's output button: its outputs listed under it, or put away
+                    self.mix_pick = if self.mix_pick == k { String::new() } else { k.to_string() };
+                    self.refresh(st);
+                } else if let Some((k, sink)) = id.strip_prefix("mixto:").and_then(|t| t.split_once('\u{1f}')) {
+                    use tessera_core::services::appmix;
+                    let snd = st.shell.get::<tessera_core::services::audio::Sound>().cloned().unwrap_or_default();
+                    if let Some(a) = appmix::find(&snd, k) {
+                        appmix::send_all(appmix::move_plan(&a, &snd, sink));
+                    }
+                    self.mix_pick.clear();
+                    self.refresh(st);
                 } else if let Some(n) = id.strip_prefix("sink:") {
                     audio::send(Cmd::DefaultSink(n.to_string()));
                 } else if let Some(n) = id.strip_prefix("source:") {
@@ -2428,15 +2529,12 @@ impl Menubar {
                 }
             }
             M::LevelSet(id, v) => {
-                use tessera_core::services::audio::{self, Cmd, Sound};
-                if let Some(i) = id.strip_prefix("app:").and_then(|i| i.parse::<u32>().ok()) {
-                    let s = st.shell.get::<Sound>().and_then(|s| s.streams.iter().find(|x| x.index == i).map(|x| (x.channels, x.muted)));
-                    let (ch, muted) = s.unwrap_or((2, false));
-                    // (moving its level unmutes it)
-                    if muted {
-                        audio::send(Cmd::StreamMute { index: i, muted: false });
+                use tessera_core::services::{appmix, audio::Sound};
+                if let Some(k) = id.strip_prefix("app:") {
+                    // (every stream of the app; moving its level unmutes it)
+                    if let Some(a) = st.shell.get::<Sound>().and_then(|s| appmix::find(s, k)) {
+                        appmix::send_all(appmix::volume_cmds(&a, v as f64));
                     }
-                    audio::send(Cmd::StreamVolume { index: i, channels: ch, volume: v.clamp(0.0, 1.0) as f64 });
                 } else if let Some(d) = id.strip_prefix("display:") {
                     tessera_core::shell::ask("brightness.setFor", serde_json::json!([d, v.clamp(0.0, 1.0), true]));
                 }
@@ -2466,10 +2564,11 @@ impl Menubar {
                 bridge::call(&["rustui", "act", "page", &format!("cast {output}")]);
             }
             M::LevelMute(id) => {
-                use tessera_core::services::audio::{self, Cmd, Sound};
-                if let Some(i) = id.strip_prefix("app:").and_then(|i| i.parse::<u32>().ok()) {
-                    let muted = st.shell.get::<Sound>().and_then(|s| s.streams.iter().find(|x| x.index == i).map(|x| x.muted)).unwrap_or(false);
-                    audio::send(Cmd::StreamMute { index: i, muted: !muted });
+                use tessera_core::services::{appmix, audio::Sound};
+                if let Some(k) = id.strip_prefix("app:") {
+                    if let Some(a) = st.shell.get::<Sound>().and_then(|s| appmix::find(s, k)) {
+                        appmix::send_all(appmix::mute_cmds(&a));
+                    }
                 }
             }
             M::IslandFocusAt(i) => {
@@ -3034,6 +3133,7 @@ impl Part for Menubar {
         ui.set_act_rows(self.act_rows_model.model());
         ui.set_recent(self.recent_rows.model());
         ui.set_levels(self.levels.model());
+        ui.set_mix_rows(self.mix.model());
         {
             let t = to.clone();
             ui.on_level_pick(move |id| t(Box::new(M::LevelPick(id.to_string()))));
@@ -3259,6 +3359,16 @@ impl Part for Menubar {
         }
         if [TypeId::of::<Snapshot>(), TypeId::of::<Battery>(), TypeId::of::<Wifi>(), TypeId::of::<Bluetooth>(), TypeId::of::<Players>(), TypeId::of::<Tray>(), TypeId::of::<WallTop>()].contains(&what) {
             self.refresh(st);
+            return;
+        }
+        // (the sound server's newest reading: the music card's Apps row and
+        // the HUD's list follow it; only when what they show changed)
+        if what == TypeId::of::<tessera_core::services::audio::Sound>() {
+            let key = self.mix_source_key(st);
+            if key != self.mix_key || (self.levels_open && self.levels_page == "apps") {
+                self.mix_key = key;
+                self.refresh(st);
+            }
         }
     }
 

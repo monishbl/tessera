@@ -51,6 +51,7 @@ pub mod defs;
 pub mod icons;
 pub mod live;
 
+use tessera_core::services::appmix;
 use tessera_core::services::audio::{self, Cmd, Sound};
 use tessera_core::services::bluez::Bluetooth;
 use tessera_core::services::brightness::{self, Backlight};
@@ -266,6 +267,8 @@ pub struct ControlCenter {
     page_hover: bool,
     /// the pointer menu's row the keyboard is on (-1: none)
     menu_kbd: i32,
+    /// Sound: the app whose outputs are listed under it ("" none)
+    mix_pick: String,
 }
 
 impl Default for ControlCenter {
@@ -296,6 +299,7 @@ impl Default for ControlCenter {
             held: live::Held::default(),
             page_hover: false,
             menu_kbd: -1,
+            mix_pick: String::new(),
         }
     }
 }
@@ -828,7 +832,11 @@ impl ControlCenter {
             let snd = st.shell.get::<Sound>().cloned().unwrap_or_default();
             let mic_in = st.shell.cfg["controlCenter"]["micInSound"].as_bool().unwrap_or(true);
             if self.page == "sound" {
-                bridge::sound_page(&snd, &self.said.profiles, mic_in)
+                // (an app that stopped: its outputs' list goes with it)
+                if !self.mix_pick.is_empty() && appmix::find(&snd, &self.mix_pick).is_none() {
+                    self.mix_pick.clear();
+                }
+                bridge::sound_page(&snd, &self.said.profiles, mic_in, &self.mix_pick)
             } else {
                 bridge::mic_page(&snd)
             }
@@ -1087,9 +1095,20 @@ impl ControlCenter {
                 audio::send(Cmd::DefaultSink(name.into()));
             } else if let Some(name) = b.id.strip_prefix("in:") {
                 audio::send(Cmd::DefaultSource(name.into()));
-            } else if let Some(s) = b.id.strip_prefix("app:").and_then(|n| n.parse::<u32>().ok()).and_then(|n| snd.streams.iter().find(|s| s.index == n)) {
+            } else if let Some((key, sink)) = bridge::mix_target(&b.id) {
+                // (this app to that output; the list closes)
+                if let Some(a) = appmix::find(&snd, key) {
+                    appmix::send_all(appmix::move_plan(&a, &snd, sink));
+                }
+                self.mix_pick.clear();
+                self.push_page(st);
+            } else if let Some(a) = b.id.strip_prefix("app:").and_then(|k| appmix::find(&snd, k)) {
                 if what == "mute" {
-                    audio::send(Cmd::StreamMute { index: s.index, muted: !s.muted });
+                    appmix::send_all(appmix::mute_cmds(&a));
+                } else if what == "action" {
+                    // its output button: its outputs listed under it, or put away
+                    self.mix_pick = if self.mix_pick == a.key { String::new() } else { a.key.clone() };
+                    self.push_page(st);
                 }
             }
             return;
@@ -1110,13 +1129,10 @@ impl ControlCenter {
         }
         if b.id == "mic" {
             self.slide(st, "mic", v);
-        } else if let Some(n) = b.id.strip_prefix("app:").and_then(|n| n.parse::<u32>().ok()) {
+        } else if let Some(k) = b.id.strip_prefix("app:") {
             let snd = st.shell.get::<Sound>().cloned().unwrap_or_default();
-            if let Some(s) = snd.streams.iter().find(|s| s.index == n) {
-                if s.muted {
-                    audio::send(Cmd::StreamMute { index: s.index, muted: false });
-                }
-                audio::send(Cmd::StreamVolume { index: s.index, channels: s.channels, volume: v.clamp(0.0, 1.0) as f64 });
+            if let Some(a) = appmix::find(&snd, k) {
+                appmix::send_all(appmix::volume_cmds(&a, v as f64));
             }
         } else {
             shell::ask("cc.block", json!([self.page, b.id, "slide", v]));

@@ -463,6 +463,7 @@ export component Bar inherits Window {
     in property <bool> reduce-motion;
     in property <[LevelRow]> levels;
     in property <bool> levels-open;
+    in property <[LevelRow]> mix-rows;
     in property <float> hud-level;
     in property <bool> alerts-below;
     callback level-pick(string);
@@ -778,6 +779,7 @@ export component Bar inherits Window {
         reduce-motion: root.reduce-motion;
         levels: root.levels;
         levels-open: root.levels-open;
+        mix-rows: root.mix-rows;
         hud-level: root.hud-level;
         alerts-below: root.alerts-below;
         level-pick(id) => { root.level-pick(id); }
