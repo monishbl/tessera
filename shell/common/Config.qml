@@ -274,6 +274,20 @@ Singleton {
                 property bool background: false
             }
 
+            // (Rust shell) Notification digest: quiet messages and mail summed up
+            // by AI in the island and Notification Center (host-desktop today/digest.rs)
+            property JsonObject digest: JsonObject {
+                property bool enabled: true
+                property string schedule: "every" // off (Summarise only) | every | times | both
+                property real everyHours: 2 // every N hours while minUnread or more are unread
+                property int minUnread: 4
+                property list<string> times: [] // "HH:MM" when it sums up by itself
+                property list<string> apps: [] // apps included besides messaging and mail apps (lower case)
+                property list<string> excluded: [] // messaging and mail apps taken out (lower case)
+                property bool dontAsk: false // send to a cloud model without asking each time
+                property string localModel: "" // the Ollama model; "" = the first it has
+            }
+
             property JsonObject sharing: JsonObject {
                 // Nearby devices can send you files (LocalSend), like AirDrop:
                 // off | 10min (everyone, for 10 minutes) | everyone
@@ -417,7 +431,7 @@ Singleton {
                 // off; older ones deleted after this many days (0: never; pinned kept)
                 property bool keepHistory: true
                 property int historyDays: 0
-                // (Rust shell) apps whose text never goes to a cloud model or the web (window classes, any case); password managers always count
+                // (Rust shell) apps whose text never goes to a cloud model or the web (window classes, any case; text actions, Live Translate, the digest, the assistant); password managers always count
                 property list<string> privateApps: []
                 // Legacy user models, imported once into models above.
                 property list<var> extraModels: []

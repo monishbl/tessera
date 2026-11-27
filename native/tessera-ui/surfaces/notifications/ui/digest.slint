@@ -1,0 +1,207 @@
+// The notification digest's card at the top of Notification Center
+// (host-desktop today/digest.rs writes it, core notify/digest.rs has its
+// rules): quiet notifications summed up in a few lines by an AI model.
+// Tapping a line opens its group; Mark all as read clears the ones it covers.
+// Before a model that isn't on this computer is used, it asks (Send, Not
+// now, Don't ask again). Both looks; nothing moves with Reduce motion.
+
+import { Theme, Icon } from "@tessera/theme.slint";
+import { FocusRing } from "@tessera/focus.slint";
+
+export struct DigestLine {
+    text: string,
+    count: int, // how many notifications it covers (0: none of its own)
+}
+
+// A small button: Glass a fill chip (primary: the accent), Material tonal (primary: filled)
+export component DigestButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    callback clicked();
+    property <bool> m: Theme.material;
+    height: m ? 32px : 24px;
+    width: l.preferred-width + (m ? 24px : 18px);
+    border-radius: self.height / 2;
+    background: m
+        ? (primary ? Theme.m3-primary.mix(Theme.m3-on-primary, t.pressed ? 0.88 : t.has-hover ? 0.92 : 1) : Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, t.pressed ? 0.88 : t.has-hover ? 0.92 : 1))
+        : primary ? Theme.accent.mix(#ffffff, t.pressed ? 0.8 : t.has-hover ? 0.9 : 1)
+        : t.pressed ? Theme.fill-pressed : t.has-hover ? Theme.fill-hover : Theme.fill;
+    animate background { duration: Theme.hover; }
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { clicked(); }
+    l := Text {
+        text: root.text;
+        color: m ? (primary ? Theme.m3-on-primary : Theme.m3-on-secondary-container) : primary ? #ffffff : Theme.label;
+        font-size: m ? 14px : Theme.small;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    // (Tab reaches it, Enter or Space presses it)
+    k := FocusScope {
+        focus-on-click: false;
+        property <bool> keyed;
+        focus-gained(why) => { self.keyed = why == FocusReason.tab-navigation; }
+        key-pressed(e) => {
+            if !e.repeat && (e.text == " " || e.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    FocusRing { shown: k.has-focus && k.keyed; radius: parent.border-radius; }
+}
+
+export component DigestCard inherits Rectangle {
+    // 1 summing up, 2 asking, 3 the lines, 4 it didn't work
+    in property <int> state;
+    in property <string> headline;
+    in property <string> detail;
+    in property <[DigestLine]> lines;
+    callback act(string); // digest.send | cancel | never | read | run | close
+    callback open-line(int);
+    property <bool> m: Theme.material;
+    property <color> ink: m ? Theme.m3-on-surface : Theme.label;
+    property <color> ink2: m ? Theme.m3-on-surface-variant : Theme.secondary;
+    height: col.preferred-height;
+    accessible-role: groupbox;
+    accessible-label: "Digest";
+
+    col := VerticalLayout {
+        padding: m ? 16px : 12px;
+        padding-top: m ? 14px : 10px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            height: 22px;
+            Icon {
+                text: "\u{e6a2}"; // sparkle
+                font-size: 15px;
+                color: m ? Theme.m3-primary : Theme.accent;
+            }
+            Text {
+                text: "Digest";
+                color: ink;
+                font-size: Theme.body;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            // Close (not while it sums up)
+            if state != 1: Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                background: x-t.pressed ? Theme.fill-pressed : x-t.has-hover ? Theme.fill-hover : transparent;
+                animate background { duration: Theme.hover; }
+                accessible-role: button;
+                accessible-label: "Close digest";
+                accessible-action-default => { act("digest.close"); }
+                Icon {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "\u{e4f6}"; // x
+                    font-size: 12px;
+                    color: ink2;
+                }
+                x-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { act("digest.close"); }
+                }
+            }
+        }
+        if headline != "": Text {
+            text: headline;
+            color: state == 4 ? ink2 : ink;
+            font-size: Theme.body;
+            font-weight: state == 2 ? 600 : 400;
+            wrap: word-wrap;
+        }
+        if detail != "": Text {
+            text: detail;
+            color: ink2;
+            font-size: Theme.small;
+            wrap: word-wrap;
+        }
+        // The lines: each opens its group
+        if state == 3: VerticalLayout {
+            spacing: 2px;
+            for l[i] in lines: Rectangle {
+                height: lt.preferred-height + 10px;
+                border-radius: 8px;
+                background: l.count > 0 && lta.pressed ? Theme.fill-pressed : l.count > 0 && lta.has-hover ? Theme.fill-hover : transparent;
+                animate background { duration: Theme.hover; }
+                accessible-role: button;
+                accessible-enabled: l.count > 0;
+                accessible-label: l.text;
+                accessible-action-default => { if l.count > 0 { open-line(i); } }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    padding-top: 5px;
+                    padding-bottom: 5px;
+                    spacing: 8px;
+                    Rectangle {
+                        width: 5px;
+                        Rectangle {
+                            y: 6px;
+                            width: 5px;
+                            height: 5px;
+                            border-radius: 2.5px;
+                            background: m ? Theme.m3-primary : Theme.accent;
+                        }
+                    }
+                    lt := Text {
+                        text: l.text;
+                        color: ink;
+                        font-size: Theme.body;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    if l.count > 0: Icon {
+                        text: "\u{e13a}"; // caret-right
+                        font-size: 11px;
+                        color: Theme.tertiary;
+                    }
+                }
+                lta := TouchArea {
+                    enabled: l.count > 0;
+                    mouse-cursor: l.count > 0 ? MouseCursor.pointer : MouseCursor.default;
+                    clicked => { open-line(i); }
+                }
+            }
+        }
+        if state >= 2: HorizontalLayout {
+            alignment: end;
+            spacing: 6px;
+            if state == 2: DigestButton {
+                text: "Don't ask again";
+                clicked => { act("digest.never"); }
+            }
+            if state == 2: DigestButton {
+                text: "Not now";
+                clicked => { act("digest.cancel"); }
+            }
+            if state == 2: DigestButton {
+                text: "Send";
+                primary: true;
+                clicked => { act("digest.send"); }
+            }
+            if state == 3: DigestButton {
+                text: "Mark all as read";
+                primary: true;
+                clicked => { act("digest.read"); }
+            }
+            if state == 4: DigestButton {
+                text: "Try again";
+                clicked => { act("digest.run"); }
+            }
+        }
+    }
+}

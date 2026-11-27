@@ -19,6 +19,12 @@
 //! cal.restore, cal.move); a write the host can't do comes back as
 //! {"do":"calendarError","text":…} and reopens the editor with it.
 //!
+//! The notification digest (host-desktop today/digest.rs) comes as
+//! {"do":"digest","state":…,"offer":…,"model":…,"text":…,"lines":[…]}: its
+//! card above the list (ui/digest.slint) and Summarise in the header; its
+//! buttons go back as acts (digest.run, send, cancel, never, read, close).
+//! A line's tap, and {"do":"digestOpen","app":…}, open that app's group.
+//!
 //! Not like the QML yet: a swipe's fling speed (only how far it went counts), Esc while a field has
 //! the keys (it leaves the field first), and Material's Phosphor icons where
 //! the QML draws Material Symbols.
@@ -77,6 +83,10 @@ pub enum C {
     Minute,
     /// a group's fold is over (its number): it closes
     Folded(u64),
+    /// a digest line tapped (its place)
+    DigestLine(i32),
+    /// scroll to a group just opened (its key), once its rows are laid out
+    ShowGroup(String),
 }
 
 struct Win {
@@ -128,6 +138,11 @@ pub struct Panel {
     day_lines: super::stable::Stable<ui::NcItem>,
     /// the picture under it (bare Glass: the title's ink follows it)
     wall: crate::services::wallpaper::Follow,
+    /// what the host said of the digest ({"do":"digest",…})
+    digest: Value,
+    /// a group to open as it opens (the island's digest line)
+    digest_open: Option<String>,
+    digest_lines: Rows<ui::DigestLine>,
 }
 
 impl Default for Panel {
@@ -155,6 +170,9 @@ impl Default for Panel {
             day_colors: Default::default(),
             day_lines: Default::default(),
             wall: Default::default(),
+            digest: Value::Null,
+            digest_open: None,
+            digest_lines: Rows::new(),
         }
     }
 }
@@ -368,6 +386,7 @@ impl Notifications {
         on!(on_cal_restore, | | C::CalRestore);
         on!(on_focus_mode_set, |i| C::FocusMode(i));
         on!(on_act, |a| C::Act(a.to_string()));
+        on!(on_digest_line, |i| C::DigestLine(i));
         on!(on_card, |i, y, h, w, e, s, o| C::Card(i, [y, h, w, e, s, o]));
         ui.set_outline(crate::surfaces::shapes::outline("cookie9").into());
         let (rows, days, day_items, todos, laps, targets) = (Rows::new(), Rows::new(), Rows::new(), Rows::new(), Rows::new(), Rows::new());
@@ -377,6 +396,7 @@ impl Notifications {
         ui.set_todos(todos.model());
         ui.set_laps(laps.model());
         ui.set_cal_targets(targets.model());
+        ui.set_digest_lines(self.nc.digest_lines.model());
         ui.show().expect("show notification center");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
         // (a new window's rows say their places as they're made)
@@ -407,6 +427,9 @@ impl Notifications {
             self.nc.focus_mode = 0;
             self.nc.week_start = tessera_core::locale::week_start(&st.shell.cfg);
             self.nc_ask_calendar();
+            if let Some(app) = self.nc.digest_open.take() {
+                self.nc_open_group(st, &app);
+            }
         }
         let w = self.nc.win.as_ref().unwrap();
         w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
@@ -623,6 +646,12 @@ impl Notifications {
             win.surface.redraw_all();
         }
         ui.set_anything(anything);
+        let (dstate, doffer, dhead, ddetail, dlines) = self.nc_digest();
+        ui.set_digest_state(dstate);
+        ui.set_digest_offer(doffer);
+        ui.set_digest_headline(dhead.into());
+        ui.set_digest_detail(ddetail.into());
+        self.nc.digest_lines.set(dlines);
         let is_bare = bare(&st.shell.cfg, material, st.shell.look.transparency);
         ui.set_bare(is_bare);
         if is_bare {
@@ -685,6 +714,17 @@ impl Notifications {
                 self.nc.widgets = v.clone();
             }
             "calendar" => self.nc.calendar = v.clone(),
+            "digest" => self.nc.digest = v.clone(),
+            // (the island's line: its group, once the panel opens)
+            "digestOpen" => {
+                let app = s(&v["app"]);
+                if self.nc_open {
+                    self.nc_open_group(st, &app);
+                } else {
+                    self.nc.digest_open = Some(app);
+                    return;
+                }
+            }
             // (a write the host couldn't do: the editor again, saying why)
             "calendarError" => {
                 if let Some(w) = &self.nc.win {
@@ -897,8 +937,51 @@ impl Notifications {
                 self.nc.cards.insert(i, g);
             }
             C::Minute => self.nc_refresh(st),
+            C::DigestLine(i) => {
+                let app = self.nc.digest["lines"][i.max(0) as usize]["app"].as_str().unwrap_or("").to_string();
+                if !app.is_empty() {
+                    self.nc_open_group(st, &app);
+                    self.nc_refresh(st);
+                }
+            }
+            C::ShowGroup(key) => {
+                let Some(w) = &self.nc.win else { return };
+                let rows = w.ui.get_rows();
+                let at = (0..rows.row_count()).find(|&i| rows.row_data(i).is_some_and(|r| r.gkey.as_str() == key.as_str()));
+                if let Some(y) = at.and_then(|i| self.nc.cards.get(&(i as i32))).map(|c| c[0]) {
+                    // (its header's room above the first card)
+                    w.ui.invoke_scroll_list((y - 32.0).max(0.0));
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Open an app's group (fanned out when it's a stack) and scroll to it
+    fn nc_open_group(&mut self, st: &mut State, app: &str) {
+        let groups = center::groups(&self.store.list, &self.nc.alerts);
+        let Some(g) = groups.iter().find(|g| !g.island && g.app == app) else { return };
+        let key = g.key();
+        if g.items.len() > 1 && !self.nc.stacks.is_open(&key) {
+            let still = self.nc.win.as_ref().is_some_and(|w| w.ui.global::<ui::Theme>().get_still());
+            self.nc.stacks.toggle(&key, g.items.len(), still);
+        }
+        let to = st.shell.sender(NAME);
+        slint::Timer::single_shot(Duration::from_millis(80), move || to(Box::new(C::ShowGroup(key))));
+    }
+
+    /// The digest's card, from what the host said: its state (0 none, 1
+    /// summing up, 2 asking, 3 the lines, 4 failed), headline and detail
+    fn nc_digest(&self) -> (i32, bool, String, String, Vec<ui::DigestLine>) {
+        let d = &self.nc.digest;
+        let model = s(&d["model"]);
+        let offer = d["offer"].as_bool().unwrap_or(false);
+        let lines: Vec<ui::DigestLine> = d["lines"]
+            .as_array()
+            .map(|a| a.iter().map(|l| ui::DigestLine { text: s(&l["text"]).into(), count: l["n"].as_i64().unwrap_or(0) as i32 }).collect())
+            .unwrap_or_default();
+        let (state, headline, detail) = digest_text(&s(&d["state"]), &model, &s(&d["text"]));
+        (state, offer, headline, detail, lines)
     }
 
     /// An item of the chosen day, as the host sent it
@@ -1017,6 +1100,17 @@ impl Notifications {
                 } else {
                     shapes.push(theme::glass_shape(look, x, by + pad + 28.0 + 10.0, bw - 2.0 * pad, 84.0, 18.0, o, 1.0));
                 }
+                // the digest's card, and Summarise's chip beside Clear all
+                if ui.get_digest_shown() && ui.get_digest_h() > 0.0 {
+                    shapes.push(theme::glass_shape(look, x, ui.get_col_top() + ui.get_digest_y(), bw - 2.0 * pad, ui.get_digest_h(), 18.0, o, 1.0));
+                }
+                if ui.get_anything() && ui.get_digest_offer() {
+                    let (cy, sw) = (ui.get_clear_top(), ui.get_summ_w());
+                    let fade = ((cy - (by + pad) + 26.0) / 26.0).clamp(0.0, 1.0);
+                    if fade > 0.0 {
+                        shapes.push(theme::glass_shape(look, ui.get_summ_left(), cy, sw, 26.0, 13.0, o * fade, 1.0));
+                    }
+                }
                 // Clear all's chip (fading as the list scrolls it away under the top)
                 if ui.get_anything() {
                     let (cx, cy, cw) = (ui.get_clear_left(), ui.get_clear_top(), ui.get_clear_w());
@@ -1075,6 +1169,19 @@ impl Notifications {
 }
 
 /// A calendar line from the shell: an event or a to-do
+/// The digest card's state number, headline and detail, from the host's
+/// state name, the model's name and what went wrong
+pub(crate) fn digest_text(state: &str, model: &str, note: &str) -> (i32, String, String) {
+    match state {
+        "busy" if model.is_empty() => (1, "Summing up…".into(), String::new()),
+        "busy" => (1, format!("Summing up with {model}…"), String::new()),
+        "ask" => (2, format!("Send to {model}?"), "Only app names, titles and text are sent. Never pictures, buttons or private apps.".into()),
+        "ready" => (3, String::new(), String::new()),
+        "error" => (4, if note.is_empty() { "Couldn't sum up your notifications.".to_string() } else { note.to_string() }, String::new()),
+        _ => (0, String::new(), String::new()),
+    }
+}
+
 fn item(v: &Value) -> ui::NcItem {
     let b = |k: &str| v[k].as_bool().unwrap_or(false);
     ui::NcItem {
@@ -1172,6 +1279,19 @@ mod tests {
         assert_eq!(act_name(&C::ClearAll).as_deref(), Some("clear-all"));
         assert_eq!(act_name(&C::ClearGroup("Ann's app".into())).as_deref(), Some("clear-group"));
         assert!(act_name(&C::Minute).is_none());
+    }
+
+    #[test]
+    fn the_digest_card_says_what_it_does() {
+        assert_eq!(digest_text("idle", "", "").0, 0);
+        assert_eq!(digest_text("busy", "", "").1, "Summing up…");
+        assert_eq!(digest_text("busy", "llama3.2", "").1, "Summing up with llama3.2…");
+        let (n, head, detail) = digest_text("ask", "Claude", "");
+        assert_eq!((n, head.as_str()), (2, "Send to Claude?"));
+        assert!(detail.contains("Never pictures"));
+        assert_eq!(digest_text("ready", "x", "").0, 3);
+        assert_eq!(digest_text("error", "", "Rate limited").1, "Rate limited");
+        assert_eq!(digest_text("error", "", "").1, "Couldn't sum up your notifications.");
     }
 
     #[test]

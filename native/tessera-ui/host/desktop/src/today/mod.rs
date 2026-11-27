@@ -7,7 +7,7 @@
 //!
 //! What it answers (Service::calls): today, todos, todo, todoAdd, notes,
 //! notify, and besides (see PORT-NOTES-today.md, "Unowned/added"): alarms,
-//! notifications, nc, media, badges. Ipc targets: today, timer, calendar,
+//! notifications, nc, media, badges, digest (digest.rs). Ipc targets: today, timer, calendar,
 //! calls.
 //!
 //! Other host modules may use the plain functions: `parse::parse_quick`,
@@ -19,6 +19,7 @@ pub mod badges;
 pub mod calendar;
 pub mod calls;
 pub mod common;
+pub mod digest;
 pub mod media;
 pub mod morning;
 pub mod notes;
@@ -46,6 +47,8 @@ pub enum Msg {
     RingGiveUp,
     NoteSaved(notes::Saved),
     Badge(badges::Update),
+    /// the notification digest's threads
+    Digest(digest::DMsg),
 }
 
 pub struct Hub {
@@ -56,6 +59,7 @@ pub struct Hub {
     timers: timers::Timers,
     cal: calendar::Cal,
     notif: notif::Notif,
+    digest: digest::Digest,
     calls: calls::Calls,
     media: media::Media,
     badges: badges::Badges,
@@ -73,6 +77,7 @@ pub fn services() -> Vec<Box<dyn Service>> {
         timers: timers::Timers::default(),
         cal: calendar::Cal::default(),
         notif: notif::Notif::default(),
+        digest: digest::Digest::default(),
         calls: calls::Calls::default(),
         media: media::Media::default(),
         badges: badges::Badges::default(),
@@ -115,6 +120,7 @@ impl Hub {
         self.notif.center_changed(h, &mut self.timers);
         self.notif.undo_expired(now);
         self.notif.push_widgets(h, &self.timers, now);
+        self.digest.tick(h, &mut self.notif, t);
         self.sync_fine(h);
         if t % 5 == 1 {
             self.weather.publish(h);
@@ -207,6 +213,8 @@ impl Hub {
             "island.forget" => h.ask("island.forget", json!([e["hid"].clone()])),
             "island.clear" => h.ask("island.clear", json!([])),
             "alert.act" => h.ask("island.alertAct", json!([e["hid"].clone()])),
+            // the digest's card and Summarise (digest.rs)
+            a if a.starts_with("digest.") => self.digest.act(h, &mut self.notif, a),
             other => eprintln!("tessera-ui: host: no Notification Center act {other}"),
         }
         self.timers.publish(h, now);
@@ -229,6 +237,10 @@ impl Hub {
             }
             return;
         }
+        if self.digest.owns(uid) {
+            self.digest.island_act(h, &mut self.notif, uid, which);
+            return;
+        }
         self.notif.island_act(h, uid, which);
     }
 }
@@ -239,7 +251,7 @@ impl Service for Hub {
     }
 
     fn calls(&self) -> &'static [&'static str] {
-        &["today", "todos", "todo", "todoAdd", "notes", "notify", "alarms", "notifications", "nc", "media", "badges", "calendar", "calls"]
+        &["today", "todos", "todo", "todoAdd", "notes", "notify", "alarms", "notifications", "nc", "media", "badges", "calendar", "calls", "digest"]
     }
 
     fn ipc_targets(&self) -> &'static [&'static str] {
@@ -256,6 +268,7 @@ impl Service for Hub {
         self.media.start(h);
         self.badges.start(h);
         self.notif.start(h);
+        self.digest.start(h, &self.notif);
         notes::send_folder(h);
         self.morning.start(h);
         self.timers.publish(h, now());
@@ -297,6 +310,8 @@ impl Service for Hub {
                 self.calls.ipc(h, call.strip_prefix("calls.").unwrap_or(""), &a);
             }
             "media" => self.media.call(h, call, args),
+            // digest.run | send | cancel | never | read (digest.rs)
+            "digest" => self.digest.act(h, &mut self.notif, call),
             "badges" => {
                 if self.badges.call(args) {
                     self.badges.publish(h);
@@ -341,6 +356,7 @@ impl Service for Hub {
             Msg::Ring => self.calls.ring_tick(),
             Msg::RingGiveUp => self.calls.missed(h),
             Msg::NoteSaved(s) => notes::saved(h, s),
+            Msg::Digest(d) => self.digest.message(h, &self.notif, d),
             Msg::Badge(u) => {
                 if self.badges.apply(u) {
                     self.badges.publish(h);

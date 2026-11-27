@@ -19,6 +19,7 @@
 //! them too. The list and everything shown is the part's
 //! (surfaces/notifications); it answers through `Bus`.
 
+pub mod digest;
 pub mod live;
 pub mod markup;
 pub mod model;

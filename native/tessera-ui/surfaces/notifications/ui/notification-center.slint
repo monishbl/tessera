@@ -13,6 +13,7 @@ import { IconButton, StateShape, Segmented, ScrollIndicator } from "@tessera/wid
 import { FocusRing, RowRing } from "@tessera/focus.slint";
 import { CalendarTab, TodoTab, NcDay, NcItem, NcTodo, NcTarget, NcDraft } from "@tessera/calendar.slint";
 import { Banner, GlassCard, MaterialCard, Expander, Frost, Sliver } from "notifications.slint";
+import { DigestCard, DigestLine, DigestButton } from "digest.slint";
 
 export struct NcRow {
     kind: int, // 0 a notification, 1 an island alert, 2 an open group's header
@@ -261,6 +262,32 @@ export component Center inherits Window {
         font-weight: 500;
     }
     out property <length> clear-w: clear-measure.preferred-width + 20px;
+    // The digest (digest.slint; host-desktop today/digest.rs): Summarise in
+    // the header while there's something to sum up, and its card above the
+    // list while it sums up, asks, shows or failed (0: none)
+    in property <int> digest-state;
+    in property <bool> digest-offer;
+    in property <string> digest-headline;
+    in property <string> digest-detail;
+    in property <[DigestLine]> digest-lines;
+    callback digest-line(int);
+    summ-measure := Text {
+        visible: false;
+        text: "Summarise";
+        font-size: Theme.small;
+        font-weight: 500;
+    }
+    // bare Glass: Summarise's chip and the card, for their glass
+    out property <length> summ-w: summ-measure.preferred-width + 20px;
+    out property <length> summ-left: clear-left - 6px - summ-w;
+    out property <bool> digest-shown: digest-state != 0 && anything;
+    in-out property <length> digest-y;
+    in-out property <length> digest-h;
+    out property <length> col-top: body.y + pad + outer.content-y;
+    // (a digest line's group, opened: scrolled to, `y` its top in the list)
+    public function scroll-list(y: length) {
+        flick.content-y = -max(0px, min(y, flick.content-height - flick.height));
+    }
     in property <bool> glass-plugin;
     in property <[NcRow]> rows;
     in property <bool> anything;
@@ -514,6 +541,46 @@ export component Center inherits Window {
                             stroke: bare && !title-dark ? #00000033 : transparent;
                             stroke-width: bare && !title-dark ? 0.6px : 0;
                         }
+                        if anything && digest-offer: Rectangle {
+                            y: 1px;
+                            width: root.summ-w;
+                            height: 26px;
+                            border-radius: 13px;
+                            background: bare ? (glass-plugin ? (Theme.dark ? #ffffff12 : #ffffff47) : Frost.tint).mix(Theme.label, summ-t.pressed ? 0.85 : summ-t.has-hover ? 0.9 : 1)
+                                : summ-t.pressed ? Theme.fill-pressed : summ-t.has-hover ? Theme.fill-hover : Theme.fill;
+                            animate background { duration: Theme.hover; }
+                            border-width: bare ? 1px : 0;
+                            border-color: Theme.dark ? #ffffff0f : #ffffff4d;
+                            accessible-role: button;
+                            accessible-label: "Summarise notifications";
+                            accessible-action-default => { act("digest.run"); }
+                            Text {
+                                text: "Summarise";
+                                color: Theme.label;
+                                font-size: Theme.small;
+                                font-weight: 500;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            summ-k := FocusScope {
+                                focus-on-click: false;
+                                property <bool> keyed;
+                                focus-gained(why) => { self.keyed = why == FocusReason.tab-navigation; }
+                                key-pressed(e) => {
+                                    if !e.repeat && (e.text == " " || e.text == Key.Return) {
+                                        act("digest.run");
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                            }
+                            summ-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { act("digest.run"); }
+                            }
+                            FocusRing { shown: summ-k.has-focus && summ-k.keyed; radius: parent.border-radius; }
+                        }
+                        if anything && digest-offer: Rectangle { width: 6px; }
                         if anything: Rectangle {
                             y: 1px;
                             width: root.clear-w;
@@ -556,6 +623,29 @@ export component Center inherits Window {
                                 clicked => { clear-all(); }
                             }
                             FocusRing { shown: clear-k.has-focus && clear-k.keyed; radius: parent.border-radius; }
+                        }
+                    }
+
+                    // The digest
+                    if digest-shown: Platter {
+                        chip: bare;
+                        plugin: glass-plugin;
+                        border-radius: Theme.material ? 24px : 18px;
+                        height: dcard.height;
+                        init => {
+                            root.digest-y = self.y;
+                            root.digest-h = self.height;
+                        }
+                        changed y => { root.digest-y = self.y; }
+                        changed height => { root.digest-h = self.height; }
+                        dcard := DigestCard {
+                            width: parent.width;
+                            state: digest-state;
+                            headline: digest-headline;
+                            detail: digest-detail;
+                            lines: digest-lines;
+                            act(a) => { root.act(a); }
+                            open-line(i) => { root.digest-line(i); }
                         }
                     }
 
@@ -1022,6 +1112,12 @@ export component Center inherits Window {
                                 clicked => { manage(); }
                             }
                             FocusRing { shown: manage-k.has-focus && manage-k.keyed; radius: parent.border-radius; }
+                        }
+                        if anything && digest-offer: DigestButton {
+                            x: manage-btn.width + 4px;
+                            y: 4px;
+                            text: "Summarise";
+                            clicked => { act("digest.run"); }
                         }
                         if anything: Rectangle {
                             x: parent.width - self.width;

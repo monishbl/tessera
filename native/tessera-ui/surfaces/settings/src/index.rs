@@ -17,7 +17,7 @@ use super::model::{BKind, Kind, Page};
 /// list is made from each of them
 pub const PAGE_IDS: &[&str] = &[
     "appearance", "appearance/glass", "wallpaper", "desktop", "menubar", "lock",
-    "notifications", "notifications/island", "notifications/startup", "focus", "windowrules",
+    "notifications", "notifications/island", "notifications/startup", "notifications/digest", "focus", "windowrules",
     "displays", "sound", "network", "phone",
     "mouse", "mouse/gestures", "shortcuts",
     "accounts", "calendar", "ai", "defaultapps",
