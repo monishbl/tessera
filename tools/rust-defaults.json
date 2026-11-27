@@ -1,5 +1,6 @@
 {
  "ai.model": "",
+ "ai.ollamaUrl": "http://localhost:11434",
  "appearance.appTheme": "off",
  "appearance.cursor": "bibata",
  "appearance.decorations": "none",
@@ -29,6 +30,10 @@
  "appearance.windowRadius": 20,
  "appearance.windowTabs": "hyprland",
  "apps.webLinks": "tessera",
+ "assistant.cloudNoAsk": false,
+ "assistant.light": "full",
+ "assistant.maxSteps": 5,
+ "assistant.model": "",
  "captions.barX": -1,
  "captions.barY": -1,
  "captions.enabled": false,

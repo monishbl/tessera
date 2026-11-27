@@ -16,8 +16,10 @@
 pub mod chats;
 pub mod keys;
 pub mod models;
+pub mod ollama;
 pub mod prompt;
 pub mod sse;
+pub mod tools;
 
 use chats::{Entry, Index, Row, Session, Store};
 use models::{Model, Opts, Request};

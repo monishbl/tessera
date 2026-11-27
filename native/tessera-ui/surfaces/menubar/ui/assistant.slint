@@ -1,0 +1,519 @@
+// The assistant in the island (menubar assistant.rs makes these from the
+// host's state `assistant`): the request (typed here, or the words heard),
+// "Thinking…" with each tool as a small chip, then a short answer, its
+// links, Follow-up, Stop, Copy and, for a long one, Continue in sidebar.
+// A changing tool's question and "Send to <model>?" ask in the card; with
+// no model yet, the card offers to set one up (its progress here).
+//
+// And its light: the edge light of Circle to Search (Settings → Appearance
+// → Circle to Search → Edge light), drawn round the screen while it listens
+// and thinks (AsstLight; island only: the island's own glow, island.slint).
+
+import { Theme } from "@tessera/theme.slint";
+import { SymIcon } from "@tessera/symbols.slint";
+
+export struct AsstView {
+    stage: string, // typing | listening | thinking | confirm | consent | answer | error | setup
+    request: string,
+    answer: string,
+    error: string,
+    confirm: string,
+    yes: string,
+    consent: string,
+    long: bool,
+    footer: string, // "On this computer · qwen2.5:3b" | "<model>"
+    here: bool, // this screen's island takes the typing
+    // setting it up
+    setup-title: string,
+    setup-detail: string,
+    busy-setup: bool, // installing or downloading
+    progress: float, // 0..1, below 0: not known
+    words: string,
+    setup-error: string,
+    icon-sparkle: string,
+    icon-send: string,
+    icon-close: string,
+    icon-stop: string,
+    icon-copy: string,
+    icon-sidebar: string,
+    icon-link: string,
+    icon-mic: string,
+    icon-follow: string,
+}
+
+export struct AsstStep {
+    icon: string, // the glyph
+    text: string,
+    state: string, // run | done | fail | ask | no
+    mark: string, // the state's glyph (done, fail, no)
+}
+
+export struct AsstLink {
+    title: string,
+    url: string,
+}
+
+// A small pill button: quiet, or on the accent
+component AsstButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> primary;
+    in property <color> ink;
+    callback clicked();
+    property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
+    property <color> on-accent: Theme.material ? Theme.m3-on-primary : #ffffff;
+    width: row.preferred-width;
+    height: 28px;
+    border-radius: 14px;
+    background: primary ? (t.pressed ? accent.darker(0.15) : t.has-hover ? accent.brighter(0.08) : accent) : ink.with-alpha(t.pressed ? 0.2 : t.has-hover ? 0.15 : 0.09);
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { clicked(); }
+    row := HorizontalLayout {
+        padding-left: icon != "" && text == "" ? 7px : 11px;
+        padding-right: icon != "" && text == "" ? 7px : 12px;
+        spacing: 5px;
+        if icon != "": SymIcon {
+            text: root.icon;
+            font-size: 13px;
+            color: primary ? on-accent : root.ink;
+        }
+        if root.text != "": Text {
+            text: root.text;
+            font-size: Theme.caption;
+            font-weight: 600;
+            color: primary ? on-accent : root.ink;
+            vertical-alignment: center;
+        }
+    }
+    t := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// One tool step: a small chip, its icon, what it does, and how it went
+component AsstChip inherits Rectangle {
+    in property <AsstStep> s;
+    in property <color> ink;
+    in property <color> ink2;
+    in property <bool> reduce-motion;
+    property <color> warn: Theme.material ? Theme.m3-error : Theme.danger;
+    property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
+    property <bool> running: s.state == "run" || s.state == "ask";
+    width: min(row.preferred-width, 340px);
+    height: 22px;
+    border-radius: 11px;
+    background: Theme.material ? Theme.m3-surface-container-highest : ink.with-alpha(0.09);
+    accessible-role: text;
+    accessible-label: s.text;
+    // (it fades and rises in as it's added; Reduce motion: there at once)
+    property <float> shown: 0;
+    init => { shown = 1; }
+    animate shown { duration: reduce-motion ? 0ms : Theme.motion(220ms); easing: ease-out; }
+    opacity: shown;
+    row := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 9px;
+        spacing: 5px;
+        SymIcon {
+            text: s.icon;
+            font-size: 11px;
+            color: s.state == "fail" ? warn : running ? accent : ink2;
+            // (running: it breathes; Reduce motion holds it still)
+            opacity: running && !reduce-motion ? 0.55 + 0.45 * Math.sin(animation-tick() / 900ms * 360deg) : 1;
+        }
+        Text {
+            text: s.text;
+            font-size: Theme.caption;
+            font-weight: 500;
+            color: s.state == "no" ? ink2.with-alpha(0.6) : running ? ink : ink2;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if s.mark != "": SymIcon {
+            text: s.mark;
+            font-size: 10px;
+            bold: true;
+            color: s.state == "fail" ? warn : ink2;
+        }
+    }
+}
+
+export component AsstCard inherits VerticalLayout {
+    in property <AsstView> a;
+    in property <[AsstStep]> steps;
+    in property <[AsstLink]> links;
+    in property <bool> reduce-motion;
+    in property <color> ink;
+    in property <color> ink2;
+    // ("ask" text, "close", "stop", "copy", "sidebar", "followUp", "openLink" url,
+    // "confirm"/"consent" "yes"|"no"|"always", "setup", "cancelPull", "notNow")
+    callback act(string, string);
+    spacing: 8px;
+    property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
+    property <color> warn: Theme.material ? Theme.m3-error : Theme.danger;
+    property <bool> typing: a.stage == "typing";
+    property <bool> listening: a.stage == "listening";
+    property <bool> thinking: a.stage == "thinking";
+    property <bool> settled: a.stage == "answer" || a.stage == "error";
+    // the field takes the keyboard as it shows (this screen's island only)
+    property <bool> wants-field: typing && a.here;
+    changed wants-field => { if wants-field { field.focus(); } }
+    init => { if wants-field { field.focus(); } }
+
+    // the request: a field while typing, else the words asked
+    HorizontalLayout {
+        spacing: 10px;
+        Rectangle {
+            width: 32px;
+            height: 32px;
+            border-radius: 16px;
+            background: Theme.material ? Theme.m3-primary-container : accent.with-alpha(0.22);
+            SymIcon {
+                text: listening ? a.icon-mic : a.icon-sparkle;
+                fill: true;
+                font-size: 16px;
+                color: Theme.material ? Theme.m3-on-primary-container : accent;
+                opacity: (listening || thinking) && !reduce-motion ? 0.6 + 0.4 * Math.sin(animation-tick() / 1200ms * 360deg) : 1;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            // (always there, shown only while typing: the buttons beside it read its text)
+            FocusScope {
+                visible: typing;
+                height: typing ? 30px : 0px;
+                key-pressed(e) => {
+                    if e.text == Key.Escape { root.act("close", ""); return accept; }
+                    reject
+                }
+                Text {
+                    visible: field.text == "";
+                    x: 0;
+                    text: a.here ? (a.request != "" ? "Ask a follow-up…" : "Ask anything…") : "Type on the other screen";
+                    color: ink2;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                    height: 100%;
+                }
+                field := TextInput {
+                    x: 0;
+                    width: 100%;
+                    height: 100%;
+                    enabled: a.here;
+                    font-size: 15px;
+                    color: ink;
+                    selection-background-color: accent.with-alpha(0.4);
+                    vertical-alignment: center;
+                    single-line: true;
+                    accessible-role: text-input;
+                    accessible-label: "Ask the assistant";
+                    accepted => {
+                        if self.text != "" {
+                            root.act("ask", self.text);
+                            self.text = "";
+                        }
+                    }
+                }
+            }
+            if !typing: Text {
+                text: listening && a.request == "" ? "Listening…" : a.request;
+                color: ink;
+                font-size: 15px;
+                font-weight: 600;
+                wrap: word-wrap;
+                max-height: 42px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            if typing && a.here: AsstButton {
+                icon: a.icon-send;
+                primary: true;
+                ink: root.ink;
+                accessible-label: "Ask";
+                clicked => {
+                    if field.text != "" {
+                        root.act("ask", field.text);
+                        field.text = "";
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            AsstButton {
+                icon: thinking || listening ? a.icon-stop : a.icon-close;
+                ink: root.ink;
+                accessible-label: thinking || listening ? "Stop" : "Close";
+                clicked => { root.act(thinking || listening ? "stop" : "close", ""); }
+            }
+        }
+    }
+
+    // what it's doing: "Thinking…", then each tool as a chip (the newest four)
+    if thinking && steps.length == 0: Text {
+        text: "Thinking…";
+        color: ink2;
+        font-size: Theme.body;
+        opacity: reduce-motion ? 1 : 0.6 + 0.4 * Math.sin(animation-tick() / 1200ms * 360deg);
+    }
+    if steps.length > 0: VerticalLayout {
+        spacing: 4px;
+        if thinking: Text {
+            text: "Thinking…";
+            color: ink2;
+            font-size: Theme.caption;
+            opacity: reduce-motion ? 1 : 0.6 + 0.4 * Math.sin(animation-tick() / 1200ms * 360deg);
+        }
+        for s[i] in steps: HorizontalLayout {
+            visible: i >= steps.length - 4;
+            height: self.visible ? 22px : 0;
+            AsstChip {
+                s: s;
+                ink: root.ink;
+                ink2: root.ink2;
+                reduce-motion: root.reduce-motion;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+        }
+    }
+
+    // a changing tool asks first
+    if a.stage == "confirm": HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: a.confirm;
+            color: ink;
+            font-size: Theme.body;
+            font-weight: 600;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        AsstButton {
+            text: "Not now";
+            ink: root.ink;
+            clicked => { root.act("confirm", "no"); }
+        }
+        AsstButton {
+            text: a.yes;
+            primary: true;
+            ink: root.ink;
+            clicked => { root.act("confirm", "yes"); }
+        }
+    }
+
+    // no model on this computer: the sidebar's, asked each time
+    if a.stage == "consent": VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: "There's no model on this computer. Send to " + a.consent + "?";
+            color: ink;
+            font-size: Theme.body;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            AsstButton {
+                text: "Don't ask again";
+                ink: root.ink;
+                clicked => { root.act("consent", "always"); }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            AsstButton {
+                text: "Not now";
+                ink: root.ink;
+                clicked => { root.act("consent", "no"); }
+            }
+            AsstButton {
+                text: "Send";
+                primary: true;
+                ink: root.ink;
+                clicked => { root.act("consent", "yes"); }
+            }
+        }
+    }
+
+    // setting it up: Ollama and a small model, one click
+    if a.stage == "setup": VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: a.setup-title;
+            color: ink;
+            font-size: Theme.body;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            text: a.setup-error != "" ? a.setup-error : a.busy-setup ? a.words : a.setup-detail;
+            color: a.setup-error != "" ? warn : ink2;
+            font-size: Theme.caption;
+            wrap: word-wrap;
+        }
+        if a.busy-setup && a.progress >= 0: Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: ink.with-alpha(0.14);
+            Rectangle {
+                x: 0;
+                width: parent.width * max(0.02, min(1, a.progress));
+                border-radius: 2px;
+                background: accent;
+                animate width { duration: reduce-motion ? 0ms : 240ms; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            AsstButton {
+                text: a.busy-setup ? "Stop" : "Not now";
+                ink: root.ink;
+                clicked => { root.act(a.busy-setup ? "cancelPull" : "notNow", ""); }
+            }
+            if !a.busy-setup: AsstButton {
+                text: "Download";
+                primary: true;
+                ink: root.ink;
+                clicked => { root.act("setup", ""); }
+            }
+        }
+    }
+
+    // the answer (a long one is cut here: Continue in sidebar has it all)
+    if (settled || thinking) && (a.answer != "" || a.error != ""): Text {
+        text: a.error != "" ? a.error : a.answer;
+        color: a.error != "" ? warn : ink;
+        font-size: Theme.material ? 14px : 13px;
+        wrap: word-wrap;
+        max-height: 128px;
+        overflow: elide;
+        accessible-role: text;
+    }
+
+    // its links: open in the quick-look browser
+    for l in links: HorizontalLayout {
+        spacing: 6px;
+        height: 20px;
+        SymIcon {
+            text: a.icon-link;
+            font-size: 11px;
+            color: accent;
+        }
+        Text {
+            text: l.title;
+            color: lt.has-hover ? accent.brighter(0.15) : accent;
+            font-size: Theme.caption;
+            font-weight: 600;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-role: button;
+            accessible-label: "Open " + l.title;
+            accessible-action-default => { root.act("openLink", l.url); }
+            lt := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.act("openLink", l.url); }
+            }
+        }
+    }
+
+    // what to do next
+    if settled: HorizontalLayout {
+        spacing: 6px;
+        AsstButton {
+            icon: a.icon-follow;
+            text: "Follow-up";
+            ink: root.ink;
+            clicked => { root.act("followUp", ""); }
+        }
+        if a.answer != "": AsstButton {
+            icon: a.icon-copy;
+            text: "Copy";
+            ink: root.ink;
+            clicked => { root.act("copy", ""); }
+        }
+        if a.long && a.answer != "": AsstButton {
+            icon: a.icon-sidebar;
+            text: "Continue in sidebar";
+            ink: root.ink;
+            clicked => { root.act("sidebar", ""); }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+    }
+    if a.footer != "" && (settled || thinking): Text {
+        text: a.footer;
+        color: ink2;
+        font-size: 10px;
+        overflow: elide;
+    }
+}
+
+// The light round the screen while the assistant listens and thinks: the
+// edge light's pictures (core/src/edgefx.rs, stretched over the screen), or
+// with the plain bands (a computer that draws on the CPU) four soft edges.
+// Never takes the pointer (its input region is empty).
+export component AsstLight inherits Window {
+    background: transparent;
+    no-frame: true;
+    title: "Assistant light";
+    in property <int> edge-style; // 0 the plain bands; else the pictures
+    in property <image> soft;
+    in property <image> dots;
+    in property <float> strength; // its opacity, 0..1
+    in property <float> spread; // how far in, 0..1
+    in property <color> c1: #3d82ff;
+    in property <color> c2: #a463ff;
+    in property <color> c3: #ff5aa8;
+    property <length> depth: 6px + 90px * spread;
+    if edge-style != 0: Image {
+        width: root.width;
+        height: root.height;
+        source: soft;
+        image-fit: fill;
+        image-rendering: smooth;
+        opacity: strength;
+    }
+    if edge-style == 1: Image {
+        width: root.width;
+        height: root.height;
+        source: dots;
+        image-fit: fill;
+        image-rendering: smooth;
+        opacity: strength;
+    }
+    if edge-style == 0: Rectangle {
+        opacity: strength;
+        Rectangle {
+            y: 0;
+            height: depth;
+            background: @linear-gradient(180deg, c1.with-alpha(0.75) 0%, c2.with-alpha(0) 100%);
+        }
+        Rectangle {
+            y: root.height - depth;
+            height: depth;
+            background: @linear-gradient(0deg, c3.with-alpha(0.75) 0%, c2.with-alpha(0) 100%);
+        }
+        Rectangle {
+            x: 0;
+            width: depth;
+            background: @linear-gradient(90deg, c2.with-alpha(0.75) 0%, c1.with-alpha(0) 100%);
+        }
+        Rectangle {
+            x: root.width - depth;
+            width: depth;
+            background: @linear-gradient(270deg, c3.with-alpha(0.75) 0%, c1.with-alpha(0) 100%);
+        }
+    }
+}

@@ -304,6 +304,15 @@
   }
  },
  {
+  "id": "assistant",
+  "keys": "$MOD + J",
+  "group": "Shell",
+  "label": "Ask the assistant",
+  "action": {
+   "shell": "assistant"
+  }
+ },
+ {
   "id": "captions",
   "keys": "$MOD + CTRL + L",
   "group": "Shell",

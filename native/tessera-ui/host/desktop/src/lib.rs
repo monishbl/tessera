@@ -6,10 +6,12 @@
 //!   screen/  search, files, clipboard, screen tools, recorder, live text, captions
 //!   today/   Today, todos, timers, alarms, weather, calendar, notes, notifications, media, calls, badges
 //!   ai/      the AI chat (Ai.qml and its helpers)
+//!   assistant/  the assistant in the island (local models, the allow-listed tools)
 
 use tessera_core::host::Service;
 
 mod ai;
+mod assistant;
 mod screen;
 mod today;
 mod wm;
@@ -21,5 +23,6 @@ pub fn services() -> Vec<Box<dyn Service>> {
     v.extend(screen::services());
     v.extend(today::services());
     v.extend(ai::services());
+    v.extend(assistant::services());
     v
 }

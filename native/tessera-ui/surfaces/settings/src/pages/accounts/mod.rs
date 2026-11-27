@@ -10,6 +10,7 @@
 
 pub mod accounts;
 pub mod ai;
+pub mod assistant;
 pub mod calendar;
 pub mod defaultapps;
 
@@ -22,6 +23,7 @@ pub fn build(page: &str, cx: &mut Ctx, p: &mut Page) -> bool {
         "accounts" => accounts::page(cx, p),
         "calendar" => calendar::page(cx, p),
         "ai" => ai::page(cx, p),
+        "assistant" => assistant::page(cx, p),
         "defaultapps" => defaultapps::page(cx, p),
         _ => return false,
     }

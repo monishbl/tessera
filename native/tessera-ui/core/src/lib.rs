@@ -20,6 +20,7 @@ pub mod contain; // (a panic in one part never takes the shell down: contain.rs)
 pub mod crash; // (crash reports: crash.rs)
 pub mod damage;
 pub mod dnd;
+pub mod edgefx; // (the screen-edge light: Circle to Search and the assistant)
 #[cfg(feature = "skia")]
 pub mod skia;
 pub mod egl;

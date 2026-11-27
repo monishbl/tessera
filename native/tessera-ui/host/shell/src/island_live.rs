@@ -57,6 +57,39 @@ pub fn derive(h: &Host, now: i64) -> Vec<(&'static str, Option<Value>)> {
     let accent = |n: &str| tessera_core::theme::accent_hex(n, dark);
     let mut out: Vec<(&'static str, Option<Value>)> = Vec::new();
 
+    // ── The assistant (host-desktop assistant/: its card is the menu bar's
+    // own, drawn from the state; this is the pill and its Stop)
+    let a = h.state("assistant");
+    let stage = str_of(a, "stage");
+    out.push((
+        "assistant",
+        (!stage.is_empty()).then(|| {
+            let busy = matches!(stage.as_str(), "thinking" | "confirm" | "consent" | "listening");
+            let title = match stage.as_str() {
+                "listening" => "Listening",
+                "thinking" => "Thinking…",
+                "confirm" | "consent" => "Waiting for you",
+                "setup" => "Set up the assistant",
+                "error" => "Something went wrong",
+                "answer" => "Answer",
+                _ => "Ask",
+            };
+            let controls = if busy {
+                vec![ctl("stop", "stop", true, true, false, "Stop", call("assistant.stop", json!([])))]
+            } else {
+                vec![ctl("stop", "x", false, true, false, "Close the assistant", call("assistant.close", json!([])))]
+            };
+            json!({
+                "icon": "sparkle", "color": "",
+                "title": title,
+                "time": "",
+                "detail": str_of(a, "request"),
+                "progress": -1.0,
+                "controls": controls,
+            })
+        }),
+    ));
+
     // ── Mirroring (sharing: Mirroring.active)
     let m = h.state("mirroring");
     out.push((

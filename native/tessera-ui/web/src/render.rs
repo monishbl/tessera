@@ -17,9 +17,10 @@
 //! Each render writes DIR/shot.png (the area asked for, in the picture's
 //! pixels) and DIR/links.json: [{x, y, w, h, href, title}] for the links in
 //! the picture (its pixels); a Google results page's results also carry
-//! `result: true`, `url` and `snippet`. Both are written whole (a new file
+//! `result: true`, `url` and `snippet`; and DIR/text.txt, the page's words (its
+//! article or main part: the assistant reads pages). All are written whole (a new file
 //! moved over the old), then one line goes out on stdout:
-//! {"event":"rendered","png":…,"links":…,"width":…,"height":…,"scale":…,"url":…}
+//! {"event":"rendered","png":…,"links":…,"text":…,"width":…,"height":…,"scale":…,"url":…}
 //! With --every it stays and loads the page again every SECONDS; without,
 //! it exits after one (0), or after {"event":"error","message":…} (1).
 //! Google's robot check (google.*/sorry, a reCAPTCHA page) is never drawn
@@ -134,7 +135,10 @@ const LINKS_JS: &str = r#"(function (A) {
     if (r) { e.result = true; e.title = r.title; e.url = r.url; e.snippet = r.snippet; }
     out.push(e);
   });
-  return JSON.stringify({ ox: ox, oy: oy, vw: innerWidth, links: out });
+  // the page's words (the assistant reads them): the article or main part, else the body
+  var main = document.querySelector('article, main, [role=main]') || document.body;
+  var words = ((main && main.innerText) || '').slice(0, 40000);
+  return JSON.stringify({ ox: ox, oy: oy, vw: innerWidth, links: out, text: words });
 })"#;
 
 /// The area, from phase one
@@ -217,6 +221,9 @@ struct R {
 impl R {
     fn shot_path(&self) -> PathBuf {
         self.cfg.out.join("shot.png")
+    }
+    fn text_path(&self) -> PathBuf {
+        self.cfg.out.join("text.txt")
     }
     fn links_path(&self) -> PathBuf {
         self.cfg.out.join("links.json")
@@ -406,8 +413,13 @@ impl R {
         if let Err(e) = write_whole(&lp, serde_json::to_string(&links).unwrap_or_else(|_| "[]".into()).as_bytes()) {
             return self.fail(&format!("the links weren't written: {e}"));
         }
+        // (the page's words, for the assistant's page reading; written whole too)
+        let tp = self.text_path();
+        if let Err(e) = write_whole(&tp, got["text"].as_str().unwrap_or("").as_bytes()) {
+            return self.fail(&format!("the text wasn't written: {e}"));
+        }
         let uri = self.view.uri().map(|s| s.to_string()).unwrap_or_default();
-        crate::emit(json!({"event": "rendered", "png": png, "links": lp, "width": cw, "height": ch, "scale": k, "url": uri}));
+        crate::emit(json!({"event": "rendered", "png": png, "links": lp, "text": tp, "width": cw, "height": ch, "scale": k, "url": uri}));
         self.done(true);
     }
 }

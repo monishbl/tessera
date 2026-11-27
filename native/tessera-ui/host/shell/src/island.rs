@@ -43,7 +43,7 @@ const LONG_MS: i64 = 600_000;
 const UNTIL_OVER: i64 = 86_400_000;
 
 /// The order live activities are listed in (Island.activities)
-const LIVE_ORDER: &[&str] = &["mirroring", "casting", "dictation", "captions", "recording", "timer", "music", "stopwatch", "call", "screenShare", "sysupdate", "transfer"];
+const LIVE_ORDER: &[&str] = &["assistant", "mirroring", "casting", "dictation", "captions", "recording", "timer", "music", "stopwatch", "call", "screenShare", "sysupdate", "transfer"];
 
 /// Which pieces of a collapsed live activity are on by default (Island.liveDefaults)
 fn live_defaults(kind: &str) -> Option<&'static [&'static str]> {
@@ -53,6 +53,7 @@ fn live_defaults(kind: &str) -> Option<&'static [&'static str]> {
         "screenShare" => &["icon", "name", "time", "stop"],
         "sysupdate" => &["icon", "name", "time"],
         "dictation" => &["icon", "name", "time", "stop"],
+        "assistant" => &["icon", "name", "stop"],
         "casting" => &["icon", "name", "time", "play", "stop"],
         "mirroring" => &["icon", "name", "stop"],
         "captions" => &["icon", "name", "stop"],

@@ -893,6 +893,8 @@ impl Panels {
                     "devices" | "input" => h.ask(&format!("{group}.act"), json!(std::iter::once(json!(what)).chain(rest).collect::<Vec<_>>())),
                     "accounts" => h.ask("accounts", json!(std::iter::once(json!(what)).chain(rest).collect::<Vec<_>>())),
                     "about" | "system" => h.ask(&format!("{group}.{what}"), Value::Array(rest)),
+                    // Settings → Assistant (host-desktop's assistant: assistant.<what>)
+                    "assistant" => h.ask(&format!("assistant.{what}"), Value::Array(rest)),
                     other => eprintln!("tessera-ui: host: settings: no page group {other}"),
                 }
             }

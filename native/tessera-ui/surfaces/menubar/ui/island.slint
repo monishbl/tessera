@@ -10,6 +10,7 @@ import { Theme } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { Symbols, SymIcon } from "@tessera/symbols.slint";
 import { ScrollIndicator } from "@tessera/widgets.slint";
+import { AsstCard, AsstView, AsstStep, AsstLink } from "assistant.slint";
 
 // The drawn battery (BatteryGlyph): a capsule, its fill, the nub; a bolt or
 // plug when on power; the number inside when asked
@@ -2479,7 +2480,9 @@ export component Island inherits Rectangle {
     in property <[RecentRow]> recent;
     in property <int> recent-n;
     // the island has the keyboard (an alert was clicked): Esc dismisses the newest
-    out property <bool> wants-keys: hovering && event-inside;
+    out property <bool> wants-keys: (hovering && event-inside) || wants-typing;
+    // the assistant's field shows on this screen's island: it takes the keyboard (Exclusive: menubar lib.rs)
+    out property <bool> wants-typing: card-on && card.kind == "assistant" && asst.stage == "typing" && asst.here && expanded;
     in property <int> live-index;
     in property <[AlertRow]> alerts;
     in property <string> pill-text; // over a fullscreen app (compact)
@@ -2526,6 +2529,22 @@ export component Island inherits Rectangle {
     in property <[float]> dict-bars;
     in property <[DictWord]> dict-top;
     in property <[DictWord]> dict-bottom;
+    // the assistant (menubar assistant.rs): its card, its steps and links,
+    // and its light as the island's own glow ("Island only"); `ask` is
+    // "Ask" (its button in the open island, a long press on the island)
+    in property <AsstView> asst;
+    in property <[AsstStep]> asst-steps;
+    in property <[AsstLink]> asst-links;
+    in property <float> asst-glow-alpha;
+    in property <length> asst-glow-blur;
+    callback asst-act(string, string);
+    callback ask();
+    property <bool> long-pressed;
+    Timer {
+        interval: 550ms;
+        running: over.pressed && !long-pressed && !(card-on && card.kind == "assistant");
+        triggered => { long-pressed = true; root.ask(); }
+    }
     // The focus moved (a wheel, a page dot, a new activity): the shown one
     // swaps in, from the side it came from (IslandView's swap, its in half:
     // 260 ms OutBack 1.6; OutCubic with reduce motion)
@@ -2607,7 +2626,7 @@ export component Island inherits Rectangle {
     animate content-in { duration: Theme.motion(expanded ? Theme.hover : 0ms); easing: ease-out; }
 
     // hover opens it (after a moment), leaving closes it
-    property <bool> hovering: over.has-hover || pinb.hovered || recb.hovered;
+    property <bool> hovering: over.has-hover || pinb.hovered || recb.hovered || askb.hovered;
     // (the compact pill's own buttons, stop or pause, don't open it: the
     // island grew under the pointer on the way to them and the click landed
     // on the open island instead; IslandView.overControls)
@@ -2652,6 +2671,26 @@ export component Island inherits Rectangle {
     }
 
     background: transparent;
+
+    // The assistant's light, island only (Settings → Assistant → Light): a
+    // glow round the island, following your voice while it listens, steady
+    // while it thinks, fading when done (Rust's edgefx::assist; Reduce
+    // motion: still and faint, gone at once)
+    property <float> glow-a: asst-glow-alpha;
+    animate glow-a { duration: reduce-motion ? 0ms : (asst-glow-alpha < 0.01 ? 600ms : 120ms); easing: ease-out; }
+    property <length> glow-b: asst-glow-blur;
+    animate glow-b { duration: reduce-motion ? 0ms : 120ms; easing: ease-out; }
+    Rectangle {
+        visible: glow-a > 0.005;
+        x: shape.x;
+        y: shape.y;
+        width: shape.width;
+        height: shape.height;
+        border-radius: radius;
+        background: (Theme.material ? Theme.m3-primary : Theme.accent).with-alpha(0.04);
+        drop-shadow-blur: glow-b;
+        drop-shadow-color: (Theme.material ? Theme.m3-primary : Theme.accent).with-alpha(glow-a);
+    }
 
     shape := Rectangle {
         x: round((root.width - self.width) / 2 / 1px) * 1px;
@@ -2747,7 +2786,8 @@ export component Island inherits Rectangle {
                 if e.kind == PointerEventKind.down && event-inside { clicked-in = true; keys.focus(); }
             }
             clicked => {
-                if mode == 3 { root.open-pill(); } else if compact { hover-open = true; root.hover(true); }
+                // (the press that was held for "Ask" isn't a click too)
+                if long-pressed { long-pressed = false; } else if mode == 3 { root.open-pill(); } else if compact { hover-open = true; root.hover(true); }
             }
             scroll-event(e) => {
                 if compact || (expanded && !event-inside) {
@@ -3065,6 +3105,16 @@ export component Island inherits Rectangle {
                             }
                         }
                         // Dictation: one slim row and two lines of words (DictCard)
+                        // The assistant: the request, its steps, the answer (AsstCard)
+                        if card.kind == "assistant": AsstCard {
+                            a: root.asst;
+                            steps: root.asst-steps;
+                            links: root.asst-links;
+                            reduce-motion: root.reduce-motion;
+                            ink: root.ink;
+                            ink2: root.ink2;
+                            act(w, x) => { root.asst-act(w, x); }
+                        }
                         if card.kind == "dictation": DictCard {
                             card: root.card;
                             dict: root.dict;
@@ -3078,7 +3128,7 @@ export component Island inherits Rectangle {
                         }
                         // Timer, stopwatch, recording (a caption over a big number);
                         // transfer, call, sharing, update (the title over the detail)
-                        if card.kind != "music" && card.kind != "captions" && card.kind != "dictation": Rectangle {
+                        if card.kind != "music" && card.kind != "captions" && card.kind != "dictation" && card.kind != "assistant": Rectangle {
                             height: 80px;
                             property <bool> wordy: card.kind == "transfer" || card.kind == "call" || card.kind == "screenShare" || card.kind == "sysupdate";
                             property <bool> red: card.tint.red > 204 && card.tint.green < 115 && card.tint.blue < 115;
@@ -3456,7 +3506,7 @@ export component Island inherits Rectangle {
                         }
                     }
                     // (not under dictation: its live activity stays clean)
-                    if !event-inside && !(card-on && card.kind == "dictation"): IslandStatus {
+                    if !event-inside && !(card-on && (card.kind == "dictation" || card.kind == "assistant")): IslandStatus {
                         s: stats;
                         shown: expanded;
                         delay: act-n * 45ms;
@@ -3496,6 +3546,21 @@ export component Island inherits Rectangle {
             ink: recent-open ? root.ink : root.ink2;
             label: recent-open ? "Hide recent alerts" : "Recent alerts · " + min(8, recent-n);
             clicked => { recent-hold-h = recent-open ? 0 : shape.height; recent-open = !recent-open; }
+        }
+
+        // Ask: the assistant's field (beside the pin; not while it shows)
+        askb := IconButton {
+            x: parent.width - 2 * self.width - 10px;
+            y: 3px;
+            width: 26px;
+            height: 26px;
+            visible: !event-inside && expanded && shape.height > 40px && !(card-on && card.kind == "assistant");
+            opacity: content-in;
+            icon: "\u{e6a2}"; // sparkle
+            size: 14px;
+            ink: root.ink2;
+            label: "Ask";
+            clicked => { root.ask(); }
         }
 
         // Pin: keep the island open even with nothing happening

@@ -33,6 +33,7 @@ tessera_core::theme_global!(ui);
 #[allow(unused_imports)]
 use tessera_core::*;
 
+pub mod assistant;
 pub mod dictation;
 pub mod island;
 pub mod items;
@@ -146,6 +147,11 @@ enum M {
     Mute,
     OpenPlayer,
     IslandEscape,
+    /// the assistant's light has faded (its window goes)
+    AsstLightEnd,
+    /// a press in the assistant's card (assistant::call_for), "Ask"
+    AsstAct(String, String),
+    Ask,
     IslandFocusAt(i32),
     /// the HUD list: an app's icon (mutes it)
     LevelMute(String),
@@ -201,6 +207,8 @@ struct BarEntry {
     squeeze_from: Option<f32>,
     /// the island has the keyboard (an alert clicked: Esc dismisses the newest)
     keys: bool,
+    /// the assistant's field is open in this island: the keyboard, Exclusive
+    typing: bool,
     /// the island's width and height on Qt's spring (spring.rs), stepped
     /// once a frame by `size_tick` while they move
     size: Option<Rc<std::cell::RefCell<(spring::Spring, spring::Spring)>>>,
@@ -314,6 +322,10 @@ pub struct Menubar {
     dict_bars: Rows<f32>,
     dict_top: Rows<ui::DictWord>,
     dict_bottom: Rows<ui::DictWord>,
+    /// the assistant's chips and links (shared by the bars), its light (assistant.rs)
+    asst_steps: Rows<ui::AsstStep>,
+    asst_links: Rows<ui::AsstLink>,
+    asst_light: assistant::Light,
     /// the music card: where the song was (bus, seconds, when read) and the
     /// player's volume (None: it has none, the system's is used), read each
     /// second while an island is open with music (IslandFocusCard's positionChanged)
@@ -386,11 +398,21 @@ impl Menubar {
         if changed {
             self.refresh(st);
         }
+        self.asst_light.after_frame(st);
         for b in &mut self.bars {
             let keys = b.ui.get_island_keys();
-            if keys != b.keys {
+            // (the assistant's field: the keyboard at once, without a click)
+            let typing = b.ui.get_island_typing();
+            if keys != b.keys || typing != b.typing {
                 b.keys = keys;
-                b.surface.layer.set_keyboard_interactivity(if keys { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::None });
+                b.typing = typing;
+                b.surface.layer.set_keyboard_interactivity(if typing {
+                    KeyboardInteractivity::Exclusive
+                } else if keys {
+                    KeyboardInteractivity::OnDemand
+                } else {
+                    KeyboardInteractivity::None
+                });
                 b.surface.layer.commit();
             }
             if !b.surface.mapped.get() {
@@ -993,6 +1015,19 @@ impl Menubar {
         let dictating = self.island.activities.iter().any(|a| a.kind == "dictation");
         let dict_open = self.dict.open() && dictating;
         let dict_view = self.dict_view(&dc, now_ms);
+        // the assistant (assistant.rs): its card open by itself while it's on
+        // (every mode, over dictation's), its chips and links, its light
+        let asst = shell.get("assistant").clone();
+        let asst_stage = asst["stage"].as_str().unwrap_or("").to_string();
+        let asst_open = !asst_stage.is_empty() && self.island.activities.iter().any(|a| a.kind == "assistant");
+        self.asst_steps.set(assistant::steps(&asst));
+        self.asst_links.set(assistant::links(&asst));
+        let asst_still = spring::still(&st.shell.cfg, tessera_core::saver::on());
+        {
+            let t = st.shell.sender(NAME);
+            self.asst_light.follow(st, if asst_open { &asst_stage } else { "" }, &snapshot.focused, asst_still, move || t(Box::new(M::AsstLightEnd)));
+        }
+        let asst_glow = self.asst_light.island_glow(&st.shell.cfg, asst_still);
         let mut bars = std::mem::take(&mut self.bars);
         let mut any_expanded = false;
         for b in &mut bars {
@@ -1057,13 +1092,16 @@ impl Menubar {
             if showing && !b.had_event {
                 // (pinned but not hovered, an alert opens it as unpinned and
                 // goes: a card held under the pinned island stayed for good)
-                b.alerts_below = b.hover_open && !over_fs && !centred_here;
+                b.alerts_below = (b.hover_open || asst_open) && !over_fs && !centred_here;
             } else if !showing {
                 b.alerts_below = false;
             }
             b.had_event = showing;
             // (dictation's card open by itself counts as the pointer resting on it)
-            let view = island::view(&self.island, b.hover_open || dict_open, pinned, over_fs, &fs_mode, b.fs_open, b.alerts_below, centred_here);
+            let view = island::view(&self.island, b.hover_open || dict_open || asst_open, pinned, over_fs, &fs_mode, b.fs_open, b.alerts_below, centred_here);
+            ui.set_asst(assistant::view(&asst, b.output == snapshot.focused || snapshot.focused.is_empty()));
+            ui.set_asst_glow_blur(asst_glow.0);
+            ui.set_asst_glow_alpha(if asst_open { asst_glow.1 } else { 0.0 });
             ui.set_dict(dict_view.clone());
             ui.set_alerts_below(b.alerts_below && showing);
             any_expanded |= view.mode == Mode::Expanded;
@@ -1213,7 +1251,7 @@ impl Menubar {
                 // the open card: dictation's while it's on (every mode: it takes the
                 // open island over), else the focused one (all at once: the music,
                 // with the others as rows)
-                let dictation = self.island.activities.iter().find(|a| a.kind == "dictation").cloned();
+                let dictation = self.island.activities.iter().find(|a| a.kind == "assistant").or_else(|| self.island.activities.iter().find(|a| a.kind == "dictation")).cloned();
                 let card = if dictation.is_some() { dictation } else if all_mode { self.island.activities.iter().find(|a| a.kind == "music").cloned() } else { primary.clone() };
                 let pill = self.live_struct(st, primary.as_ref(), false, &cfg, material, &theme);
                 b.ui.set_live(pill);
@@ -1223,7 +1261,7 @@ impl Menubar {
                 b.ui.set_all_mode(all_mode);
                 let mut rows = if all_mode { self.act_rows(material, &theme) } else { Vec::new() };
                 // (what fits under the card and above the status line; "+N more" for the rest, #363)
-                let card_h = if card.is_some() { (if card.as_ref().is_some_and(|c| c.kind == "music") { 200.0 } else { 120.0 }) + 10.0 } else { 0.0 };
+                let card_h = if card.is_some() { (if card.as_ref().is_some_and(|c| c.kind == "music" || c.kind == "assistant") { 200.0 } else { 120.0 }) + 10.0 } else { 0.0 };
                 let heights: Vec<f32> = rows.iter().map(|r| if r.kind == "captions" && slint::Model::row_count(&r.lines) > 0 { (20.0 + slint::Model::row_count(&r.lines) as f32 * 18.0).max(36.0) } else if r.progress >= 0.0 { 42.0 } else { 36.0 }).collect();
                 let keep = island::fit(&heights, 10.0, island::room(ISLAND_H as f32, false) - card_h - 32.0, 18.0);
                 let more = rows.len().saturating_sub(keep);
@@ -2170,6 +2208,21 @@ impl Menubar {
 
     /// Dictation's level (host dictation.rs, 20 a second while listening):
     /// the waves move on; 3 s of speech shrink the card to the pill
+    /// The voice's level while the assistant listens: its light follows it
+    /// (round the screen, or the island's glow), no whole refresh
+    fn asst_level(&mut self, st: &mut State, raw: f32) {
+        if self.asst_light.phase != tessera_core::edgefx::assist::Phase::Listening {
+            return;
+        }
+        self.asst_light.level(raw);
+        let still = spring::still(&st.shell.cfg, tessera_core::saver::on());
+        let (blur, alpha) = self.asst_light.island_glow(&st.shell.cfg, still);
+        for b in &self.bars {
+            b.ui.set_asst_glow_blur(blur);
+            b.ui.set_asst_glow_alpha(alpha);
+        }
+    }
+
     fn dict_level(&mut self, st: &mut State, raw: f32) {
         if self.dict.stage != "listening" {
             return;
@@ -2577,6 +2630,12 @@ impl Menubar {
                 }
             }
             M::IslandPin => bridge::call(&["rustui", "act", "islandPin", ""]),
+            M::AsstLightEnd => self.asst_light.ended(st),
+            M::AsstAct(w, x) => {
+                let (call, args) = assistant::call_for(&w, &x);
+                tessera_core::shell::ask(&call, args);
+            }
+            M::Ask => tessera_core::shell::ask("assistant.open", serde_json::json!(["island"])),
             M::ResPopover(o, key, open, x, y) => {
                 let v = if open { serde_json::json!({"open": true, "key": key, "x": x, "y": y, "screen": o}) } else { serde_json::json!({"open": false, "key": key, "screen": o}) };
                 let _ = st.tx.send(crate::Msg::Part("resources", Box::new(v)));
@@ -3022,6 +3081,10 @@ impl Part for Menubar {
             ui.on_open_cast(move || t(Box::new(M::OpenCast)));
             let t = to.clone();
             ui.on_island_escape(move || t(Box::new(M::IslandEscape)));
+            let t = to.clone();
+            ui.on_asst_act(move |w, x| t(Box::new(M::AsstAct(w.to_string(), x.to_string()))));
+            let t = to.clone();
+            ui.on_ask(move || t(Box::new(M::Ask)));
         }
         {
             let (to, o) = (to.clone(), out.clone());
@@ -3046,6 +3109,8 @@ impl Part for Menubar {
         ui.set_dict_bars(self.dict_bars.model());
         ui.set_dict_top(self.dict_top.model());
         ui.set_dict_bottom(self.dict_bottom.model());
+        ui.set_asst_steps(self.asst_steps.model());
+        ui.set_asst_links(self.asst_links.model());
         ui.show().expect("show bar");
         // (files dragged over the bar can be dropped on the shelf item)
         st.accept_drops(&surface, true);
@@ -3076,6 +3141,7 @@ impl Part for Menubar {
             freed: [0.0; items::SQUEEZE_MAX as usize],
             squeeze_from: None,
             keys: false,
+            typing: false,
             size: None,
             size_tick: Default::default(),
             art_key: String::new(),
@@ -3275,7 +3341,15 @@ impl Part for Menubar {
             Ok(v) => {
                 // dictation's microphone level (host dictation.rs: 20 a second while listening)
                 if let Some(d) = v.get("dictation") {
-                    self.dict_level(st, d["level"].as_f64().unwrap_or(0.0) as f32);
+                    let level = d["level"].as_f64().unwrap_or(0.0) as f32;
+                    self.dict_level(st, level);
+                    // (voice commands listen with dictation's meter: the assistant's light follows it too)
+                    self.asst_level(st, level);
+                    return;
+                }
+                // the assistant listening: your voice's level, for its light (host assistant.level)
+                if let Some(l) = v.get("assistantLevel").and_then(|l| l.as_f64()) {
+                    self.asst_level(st, l as f32);
                     return;
                 }
                 if v["barClick"].as_bool() == Some(true) {
