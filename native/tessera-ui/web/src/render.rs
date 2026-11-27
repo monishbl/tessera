@@ -679,6 +679,15 @@ impl R {
         }
         let uri = self.view.uri().map(|s| s.to_string()).unwrap_or_default();
         // (a results page's own results, for Search's rows)
+        // (TESSERA_WEB_DUMP=FILE, for fixing serp.rs against a real page: the
+        // markup it read, whole, and what it made of it on stderr)
+        if let Some(dump) = std::env::var_os("TESSERA_WEB_DUMP").filter(|d| !d.is_empty()) {
+            match std::fs::write(&dump, html) {
+                Ok(()) => eprintln!("tessera-web: {} bytes of markup in {}", html.len(), std::path::Path::new(&dump).display()),
+                Err(e) => eprintln!("tessera-web: the markup wasn't written: {e}"),
+            }
+            eprintln!("{}", crate::serp::explain(html, &uri));
+        }
         let (results, missing) = self.results(&crate::serp::extract(html, &uri));
         let rp = self.results_path();
         if let Err(e) = write_whole(&rp, results.to_string().as_bytes()) {

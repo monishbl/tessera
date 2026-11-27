@@ -307,6 +307,41 @@ fn worth(url: &str) -> bool {
     crate::nav::is_http(url) && !crate::quirk::wants_safari(url)
 }
 
+/// What extract makes of a page, for TESSERA_WEB_DUMP (stderr): where it
+/// looked, the titles it saw, which were left out and why
+pub fn explain(html: &str, page: &str) -> String {
+    let d = Doc::parse(html);
+    let root = root_of(&d);
+    let excluded = excluded_set(&d, root);
+    let mut out = format!(
+        "serp: {} nodes; root <{} id={:?}>; #rso {}; a: {}; h3: {}; role=heading lvl3: {}; cite: {}; excluded nodes: {}\n",
+        d.nodes.len(),
+        d.tag(root),
+        d.attr(root, "id").unwrap_or(""),
+        if d.by_id("rso").is_some() { "found" } else { "missing" },
+        d.find(0, |d, n| d.tag(n) == "a").len(),
+        d.find(0, |d, n| d.tag(n) == "h3").len(),
+        d.find(0, |d, n| d.attr(n, "role") == Some("heading") && d.attr(n, "aria-level") == Some("3")).len(),
+        d.find(0, |d, n| d.tag(n) == "cite").len(),
+        excluded.iter().filter(|x| **x).count(),
+    );
+    for a in d.find(root, is_title) {
+        let url = clean_url(d.attr(a, "href").unwrap_or(""), page);
+        let why = if excluded[a] {
+            let by = d.ancestors(a).into_iter().find(|x| excluded[*x] && d.parent(*x).is_none_or(|p| !excluded[p]));
+            by.map(|x| format!("excluded under <{} id={:?} class={:?}>", d.tag(x), d.attr(x, "id").unwrap_or(""), d.attr(x, "class").unwrap_or(""))).unwrap_or_else(|| "excluded".into())
+        } else if !worth(&url) {
+            "not a web page / Google's own".into()
+        } else {
+            "kept".into()
+        };
+        out.push_str(&format!("  title {:?} -> {} ({why})\n", clip(&d.text(a), 60), clip(&url, 80)));
+    }
+    let s = extract(html, page);
+    out.push_str(&format!("serp: {} results, knowledge {}", s.results.len(), s.knowledge.is_some()));
+    out
+}
+
 /// The results on a page, best first (`page`: its address, for relative links)
 pub fn extract(html: &str, page: &str) -> Serp {
     let d = Doc::parse(html);
@@ -482,6 +517,13 @@ mod tests {
         assert!(extract("<html><body><p>No results</p></body></html>", PAGE).results.is_empty());
         assert!(extract("", PAGE).results.is_empty());
         assert!(extract("<div id=rso><a href=\"/search?q=more\"><h3>More results</h3></a></div>", PAGE).results.is_empty());
+    }
+
+    #[test]
+    fn what_it_made_of_a_page() {
+        let e = explain(include_str!("fixtures/google-classic.html"), PAGE);
+        assert!(e.contains("#rso found") && e.contains("serp: 4 results, knowledge true"), "{e}");
+        assert!(e.contains("Do water lilies need lily pads?") && e.contains("excluded under"), "{e}");
     }
 
     #[test]
