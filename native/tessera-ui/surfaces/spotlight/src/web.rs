@@ -97,44 +97,128 @@ pub fn link_at(links: &[Link], x: f32, y: f32) -> Option<&Link> {
     links.iter().filter(|l| l.contains(x, y)).min_by(|a, b| (a.w * a.h).partial_cmp(&(b.w * b.h)).unwrap_or(std::cmp::Ordering::Equal))
 }
 
-/// One of the engine's own results, a row here (results.json); the page's
-/// knowledge panel is one too, first (`knowledge`)
+/// One of the engine's own results, a card on the shelf (results.json);
+/// the page's knowledge panel is one too, first (`knowledge`)
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hit {
+    /// where it opens (in the hidden page's session: Google's /goto link
+    /// when the page gave no address)
     pub url: String,
+    /// the address itself ("" unknown): what leaves the session (a phone)
+    pub link: String,
+    /// the site's host ("en.wikipedia.org"; "" unknown), its tile's words
+    pub host: String,
     pub title: String,
-    /// under the title: the site and where on it ("Wikipedia · en.wikipedia.org › wiki"),
-    /// or the knowledge panel's subtitle
-    pub crumb: String,
+    /// the site's name ("Wikipedia") or the knowledge panel's subtitle
+    pub site: String,
     pub snippet: String,
-    /// its picture's file (a favicon; the knowledge panel's picture), or ""
+    /// its favicon's file, or ""
     pub icon: String,
+    /// its own picture's file (a still, an image; the knowledge panel's), or ""
+    pub thumb: String,
+    /// a video, a short or a post
+    pub media: bool,
     pub knowledge: bool,
 }
 
-/// The most rows shown
-pub const MOST_ROWS: usize = 5;
+impl Hit {
+    /// The address to share (a phone): the address itself, else where it opens
+    pub fn share(&self) -> &str {
+        if self.link.is_empty() { &self.url } else { &self.link }
+    }
+}
+
+/// A results page as Search shows it: the answer, the chips, the cards
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Page {
+    pub hits: Vec<Hit>,
+    /// Google's own answer (its featured snippet, AI Overview or knowledge
+    /// panel's description), "" for none
+    pub answer: String,
+    /// related searches: a chip each
+    pub chips: Vec<String>,
+}
+
+/// The most cards on the shelf
+pub const MOST_CARDS: usize = 6;
+/// The most chips
+pub const MOST_CHIPS: usize = 6;
 
 /// results.json, as tessera-web --render writes it (web/src/render.rs): the
-/// knowledge panel first when there's one, then the results, MOST_ROWS at most
-pub fn parse_results(v: &Value) -> Vec<Hit> {
+/// knowledge panel's card first when there's one, then the results
+pub fn parse_results(v: &Value) -> Page {
     let s = |o: &Value, k: &str| o[k].as_str().unwrap_or("").trim().to_string();
-    let mut out = Vec::new();
+    let mut hits = Vec::new();
     let k = &v["knowledge"];
     if k.is_object() && !s(k, "title").is_empty() {
-        out.push(Hit { url: Some(s(k, "url")).filter(|u| tessera_core::weblink::is_web(u)).unwrap_or_default(), title: s(k, "title"), crumb: s(k, "subtitle"), snippet: s(k, "description"), icon: s(k, "image"), knowledge: true });
+        let url = Some(s(k, "url")).filter(|u| tessera_core::weblink::is_web(u)).unwrap_or_default();
+        hits.push(Hit { link: url.clone(), url, title: s(k, "title"), site: s(k, "subtitle"), snippet: s(k, "description"), thumb: s(k, "image"), knowledge: true, ..Default::default() });
     }
     for r in v["results"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
         let url = s(r, "url");
         if !tessera_core::weblink::is_web(&url) || s(r, "title").is_empty() {
             continue;
         }
-        let (site, crumb) = (s(r, "site"), s(r, "crumb"));
-        let crumb = if site.is_empty() || crumb.to_lowercase().starts_with(&site.to_lowercase()) { crumb } else if crumb.is_empty() { site } else { format!("{site} · {crumb}") };
-        out.push(Hit { url, title: s(r, "title"), crumb, snippet: s(r, "snippet"), icon: s(r, "icon"), knowledge: false });
+        let link = Some(s(r, "link")).filter(|u| tessera_core::weblink::is_web(u)).unwrap_or_default();
+        hits.push(Hit { url, link, host: s(r, "host").trim_start_matches("www.").to_string(), title: s(r, "title"), site: s(r, "site"), snippet: s(r, "snippet"), icon: s(r, "icon"), thumb: s(r, "thumb"), media: r["media"].as_bool() == Some(true), knowledge: false });
     }
-    out.truncate(MOST_ROWS);
-    out
+    hits.truncate(MOST_CARDS);
+    let mut chips: Vec<String> = Vec::new();
+    for c in v["chips"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        let c = c.as_str().unwrap_or("").trim().to_string();
+        if !c.is_empty() && !chips.iter().any(|x| x.eq_ignore_ascii_case(&c)) {
+            chips.push(c);
+        }
+    }
+    chips.truncate(MOST_CHIPS);
+    Page { hits, answer: s(v, "answer"), chips }
+}
+
+/// The answer line when the page has none of its own: where the top
+/// results are from ("Top results for “water lily” from Wikipedia,
+/// Britannica and RHS"); "" without results
+pub fn fallback_answer(query: &str, hits: &[Hit]) -> String {
+    let mut from: Vec<String> = Vec::new();
+    for h in hits.iter().filter(|h| !h.knowledge) {
+        let name = if !h.site.is_empty() { h.site.clone() } else { h.host.clone() };
+        if !name.is_empty() && !from.iter().any(|f| f.eq_ignore_ascii_case(&name)) {
+            from.push(name);
+        }
+        if from.len() == 3 {
+            break;
+        }
+    }
+    let q = tessera_core::weblink::search::short(query, 40);
+    match from.len() {
+        0 => String::new(),
+        1 => format!("Top results for “{q}” from {}", from[0]),
+        n => format!("Top results for “{q}” from {} and {}", from[..n - 1].join(", "), from[n - 1]),
+    }
+}
+
+/// A card's colour when it has no picture: the favicon's own (its pixels,
+/// RGBA, averaged over the coloured ones), deep enough for white words on
+/// it; grey for a grey or missing one
+pub fn tint(rgba: &[u8]) -> (u8, u8, u8) {
+    let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+    for p in rgba.chunks_exact(4) {
+        let (pr, pg, pb, pa) = (p[0] as i32, p[1] as i32, p[2] as i32, p[3]);
+        let sat = pr.max(pg).max(pb) - pr.min(pg).min(pb);
+        if pa > 128 && sat > 40 {
+            r += pr as u64;
+            g += pg as u64;
+            b += pb as u64;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return (0x4a, 0x4f, 0x5a);
+    }
+    let (r, g, b) = ((r / n) as f32, (g / n) as f32, (b / n) as f32);
+    // (deep enough: its lightness at most about 0.42)
+    let l = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+    let k = if l > 0.42 { 0.42 / l } else { 1.0 };
+    ((r * k).round() as u8, (g * k).round() as u8, (b * k).round() as u8)
 }
 
 /// The line that shows the hidden page (web/src/render.rs `show_line`):
@@ -370,32 +454,62 @@ mod tests {
     }
 
     #[test]
-    fn results_as_rows() {
+    fn results_as_cards() {
         let v = json!({
             "results": [
-                {"url": "https://en.wikipedia.org/wiki/Nymphaea", "title": "Nymphaea - Wikipedia", "site": "Wikipedia", "crumb": "en.wikipedia.org › wiki › Nymphaea", "snippet": "A genus.", "icon": "/c/favicons/en.wikipedia.org.png"},
-                {"url": "https://rhs.org.uk/x", "title": "Water lilies", "site": "", "crumb": "rhs.org.uk › x", "snippet": "", "icon": ""},
-                {"url": "https://Rhs.example/", "title": "Same name", "site": "rhs.example", "crumb": "rhs.example › y", "snippet": "", "icon": ""},
-                {"url": "javascript:alert(1)", "title": "Script", "site": "", "crumb": "", "snippet": "", "icon": ""},
-                {"url": "https://no.title/", "title": " ", "site": "", "crumb": "", "snippet": "", "icon": ""},
-                {"url": "https://d.example/", "title": "D", "site": "D", "crumb": "", "snippet": "", "icon": ""},
-                {"url": "https://e.example/", "title": "E", "site": "", "crumb": "", "snippet": "", "icon": ""},
-                {"url": "https://f.example/", "title": "F", "site": "", "crumb": "", "snippet": "", "icon": ""}
+                {"url": "https://www.google.com/goto?url=T1&gsessionid=S", "link": "https://en.wikipedia.org/wiki/Nymphaeaceae", "host": "en.wikipedia.org", "title": "Nymphaeaceae", "site": "Wikipedia", "crumb": "en.wikipedia.org › wiki", "snippet": "A family.", "icon": "/c/en.wikipedia.org.png", "thumb": "/run/thumb-0.png", "media": false},
+                {"url": "https://www.google.com/goto?url=T2&gsessionid=S", "link": "", "host": "www.britannica.com", "title": "Water lily | Britannica", "site": "Britannica", "snippet": "", "icon": "", "thumb": ""},
+                {"url": "https://www.youtube.com/watch?v=x", "link": "https://www.youtube.com/watch?v=x", "host": "", "title": "Water lily vs lotus", "site": "YouTube", "media": true},
+                {"url": "javascript:alert(1)", "title": "Script"},
+                {"url": "https://no.title/", "title": " "},
+                {"url": "https://d.example/", "title": "D"},
+                {"url": "https://e.example/", "title": "E"},
+                {"url": "https://f.example/", "title": "F"}
             ],
-            "knowledge": {"title": "Water lily", "subtitle": "Genus of plants", "description": "Nymphaea is…", "url": "https://en.wikipedia.org/wiki/Nymphaea", "image": "/run/k.png"}
+            "knowledge": {"title": "Water lilies", "subtitle": "Plant", "description": "Nymphaeaceae is…", "url": "https://en.wikipedia.org/wiki/Nymphaeaceae", "image": "/run/k.png"},
+            "answer": "Nymphaeaceae is a family of flowering plants.",
+            "chips": ["Water lily near me", "water lily NEAR ME", "Nelumbo nucifera", ""]
         });
-        let h = parse_results(&v);
-        assert_eq!(h.len(), MOST_ROWS);
-        assert!(h[0].knowledge && h[0].title == "Water lily" && h[0].crumb == "Genus of plants" && h[0].icon == "/run/k.png");
-        assert_eq!(h[1].crumb, "Wikipedia · en.wikipedia.org › wiki › Nymphaea");
-        assert_eq!(h[2].crumb, "rhs.org.uk › x");
-        // (a site named as its address isn't said twice)
-        assert_eq!(h[3].crumb, "rhs.example › y");
-        assert_eq!(h[4].crumb, "D");
-        assert!(h.iter().all(|x| x.title != "Script" && !x.title.trim().is_empty()));
-        // (no knowledge panel, no results: nothing; the picture then)
-        assert!(parse_results(&json!({"results": [], "knowledge": null})).is_empty());
-        assert!(parse_results(&json!("nonsense")).is_empty());
+        let p = parse_results(&v);
+        assert_eq!(p.hits.len(), MOST_CARDS);
+        assert!(p.hits[0].knowledge && p.hits[0].title == "Water lilies" && p.hits[0].thumb == "/run/k.png" && p.hits[0].site == "Plant");
+        assert_eq!(p.hits[1].share(), "https://en.wikipedia.org/wiki/Nymphaeaceae");
+        // (no address of its own: shared as where it opens)
+        assert_eq!(p.hits[2].share(), "https://www.google.com/goto?url=T2&gsessionid=S");
+        assert_eq!(p.hits[2].host, "britannica.com");
+        assert!(p.hits[3].media);
+        assert!(p.hits.iter().all(|x| x.title != "Script" && !x.title.trim().is_empty()));
+        assert_eq!(p.answer, "Nymphaeaceae is a family of flowering plants.");
+        assert_eq!(p.chips, ["Water lily near me", "Nelumbo nucifera"]);
+        assert_eq!(parse_results(&json!("nonsense")), Page::default());
+    }
+
+    #[test]
+    fn an_answer_line_of_our_own() {
+        let p = parse_results(&json!({"results": [
+            {"url": "https://a.example/", "title": "A", "site": "Wikipedia"},
+            {"url": "https://b.example/", "title": "B", "site": "", "host": "britannica.com"},
+            {"url": "https://c.example/", "title": "C", "site": "wikipedia"},
+            {"url": "https://d.example/", "title": "D", "site": "RHS"},
+            {"url": "https://e.example/", "title": "E", "site": "Other"}
+        ]}));
+        assert_eq!(fallback_answer("water lily", &p.hits), "Top results for “water lily” from Wikipedia, britannica.com and RHS");
+        assert_eq!(fallback_answer("x", &p.hits[..1]), "Top results for “x” from Wikipedia");
+        assert_eq!(fallback_answer("x", &[]), "");
+    }
+
+    #[test]
+    fn a_cards_colour_from_its_favicon() {
+        // (red and white pixels: the red, deepened)
+        let px = [255u8, 0, 0, 255, 255, 255, 255, 255, 250, 10, 10, 255, 0, 0, 0, 0];
+        let (r, g, b) = tint(&px);
+        assert!(r > 150 && g < 20 && b < 20, "{r} {g} {b}");
+        // (yellow is deepened to keep white words readable)
+        let (r, g, _) = tint(&[255, 230, 0, 255]);
+        assert!(((0.2126 * r as f32 + 0.7152 * g as f32) / 255.0) <= 0.43);
+        // (grey or nothing: the grey)
+        assert_eq!(tint(&[128, 128, 128, 255]), (0x4a, 0x4f, 0x5a));
+        assert_eq!(tint(&[]), (0x4a, 0x4f, 0x5a));
     }
 
     #[test]

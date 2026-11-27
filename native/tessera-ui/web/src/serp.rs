@@ -13,9 +13,25 @@
 //!    (`jsname="UWckNb"`) or holding a level-3 `role="heading"`;
 //! 3. only when those found fewer than two: any link out of Google in a
 //!    top-level block of the results, its own words the title.
-//! Never an ad (Google's ad blocks, or a block labelled "Sponsored"/"Ad"),
-//! "People also ask", related searches, carousels or the knowledge panel's
-//! own links. The snippet: Google's snippet classes, else the longest run
+//! Never an ad (Google's ad blocks, or a block labelled "Sponsored"/"Ad",
+//! "Popular products", "In shops nearby"), "People also ask", related
+//! searches or the knowledge panel's own links. Videos, short videos and
+//! posts (Google's ULSxyf blocks, carousels) are kept as media: results with
+//! a picture, for Search's shelf.
+//!
+//! Google's links (28 Nov, the user's own page): every result's link is
+//! /goto?url=<an opaque token>&gsessionid=…, never the address; it goes
+//! there in the session the page was loaded in (the render's, which Search
+//! shows on Expand). So `url` is that link, made whole, unless the block
+//! names the address itself (data-url, data-lpage, data-surl, data-curl:
+//! images and videos do); `link` is the address as the cite line writes
+//! it when it isn't cut short ("https://en.wikipedia.org › wiki ›
+//! Nymphaeaceae"), for what leaves the session (a phone, another window);
+//! `host` is the site's (the cite's), for its favicon and its tile.
+//!
+//! Also read: `answer` (Google's featured snippet or AI Overview, else the
+//! knowledge panel's description; "" for none) and `chips` (the page's
+//! related searches, "People also search for": its /search?q= links). The snippet: Google's snippet classes, else the longest run
 //! of words in the block that isn't the title or the address. The favicon:
 //! the small picture Google puts by the site's name (a data: URL here;
 //! render.rs writes it out). A knowledge panel's title, subtitle, a short
@@ -25,7 +41,9 @@
 use crate::html::{collapse, Doc};
 
 /// The most results read
-pub const MOST: usize = 6;
+pub const MOST: usize = 8;
+/// The most chips read
+pub const MOST_CHIPS: usize = 8;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hit {
@@ -38,6 +56,16 @@ pub struct Hit {
     pub snippet: String,
     /// the site's picture, as the page has it (a data: URL), or ""
     pub icon: String,
+    /// the result's own picture (a video's still, an article's image: a
+    /// data: or https: URL), or ""
+    pub thumb: String,
+    /// a video, a short or a post (Google's media blocks), not a page
+    pub media: bool,
+    /// the address itself, when the page gives it ("" when only Google's
+    /// /goto link is known)
+    pub link: String,
+    /// the site's host ("en.wikipedia.org"), for its favicon and its tile
+    pub host: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,6 +83,11 @@ pub struct Knowledge {
 pub struct Serp {
     pub results: Vec<Hit>,
     pub knowledge: Option<Knowledge>,
+    /// the page's own answer: its featured snippet or AI Overview, else the
+    /// knowledge panel's description ("" none)
+    pub answer: String,
+    /// related searches, "People also search for"
+    pub chips: Vec<String>,
 }
 
 /// The labels of blocks that aren't results (their heading's words)
@@ -64,14 +97,13 @@ const NOT_RESULTS: &[&str] = &[
     "people also search for",
     "sponsored",
     "sponsored results",
+    "sponsored products",
     "ads",
     "ad",
-    "top stories",
-    "videos",
-    "short videos",
-    "images",
+    "popular products",
+    "in shops nearby",
+    "products",
     "things to know",
-    "what people are saying",
 ];
 
 /// Google's own names for the parts that are never results
@@ -79,7 +111,7 @@ fn excluded_here(d: &Doc, n: usize) -> bool {
     const IDS: &[&str] = &["tads", "tadsb", "bottomads", "taw", "rhs", "botstuff", "brs", "extrares", "appbar", "top_nav", "searchform"];
     const CLASSES: &[&str] = &["related-question-pair", "uEierd", "commercial-unit-desktop-top", "commercial-unit-desktop-rhs", "cu-container", "pla-unit", "kp-wholepage", "kno-kp", "kp-blk", "xpdopen", "cbphWd", "wQiwMc"];
     const JSNAMES: &[&str] = &["yEVEwb", "Cpkphb", "N760b"];
-    const TAGS: &[&str] = &["g-scrolling-carousel", "g-section-with-header", "g-more-link", "g-accordion-expander", "inline-video", "g-inner-card", "header", "footer", "nav", "form"];
+    const TAGS: &[&str] = &["g-more-link", "g-accordion-expander", "product-viewer-group", "header", "footer", "nav", "form"];
     if d.attr(n, "id").is_some_and(|i| IDS.contains(&i)) {
         return true;
     }
@@ -284,17 +316,101 @@ fn snippet_in(d: &Doc, block: usize, a: usize) -> String {
 /// The small picture by the site's name (a favicon), as the page has it
 fn icon_in(d: &Doc, block: usize) -> String {
     let src = |n: usize| d.attr(n, "src").filter(|s| s.starts_with("data:image/") || s.starts_with("https://")).or_else(|| d.attr(n, "data-src").filter(|s| s.starts_with("data:image/"))).map(str::to_string);
-    let small = |n: usize| {
-        let dim = |k: &str| d.attr(n, k).and_then(|v| v.trim_end_matches("px").parse::<u32>().ok());
-        matches!((dim("width"), dim("height")), (Some(w), Some(h)) if w <= 32 && h <= 32)
-    };
+    let small = |n: usize| matches!(img_size(d, n), (Some(w), Some(h)) if w <= 32 && h <= 32);
     let imgs = d.find(block, |d, n| d.tag(n) == "img");
     let pick = imgs.iter().find(|n| d.has_class(**n, "XNo5Ab")).or_else(|| imgs.iter().find(|n| small(**n)));
     pick.and_then(|n| src(*n)).unwrap_or_default()
 }
 
+/// A picture's size as its attributes or style give it (CSS px)
+fn img_size(d: &Doc, n: usize) -> (Option<u32>, Option<u32>) {
+    let num = |v: &str| v.trim().trim_end_matches("px").trim().parse::<f32>().ok().map(|x| x as u32);
+    let style = d.attr(n, "style").unwrap_or("");
+    let from_style = |k: &str| style.split(';').filter_map(|p| p.split_once(':')).find(|(a, _)| a.trim() == k).and_then(|(_, v)| num(v));
+    (d.attr(n, "width").and_then(num).or_else(|| from_style("width")), d.attr(n, "height").and_then(num).or_else(|| from_style("height")))
+}
+
+/// The result's own picture: a big one in its block (not the favicon): a
+/// video's still, an article's image
+fn thumb_in(d: &Doc, block: usize) -> String {
+    let imgs = d.find(block, |d, n| d.tag(n) == "img" && !d.has_class(n, "XNo5Ab"));
+    let big = |n: usize| match img_size(d, n) {
+        (Some(w), Some(h)) => w >= 40 && h >= 40,
+        _ => d.attr(n, "id").is_some_and(|i| i.starts_with("dimg_")) || d.ancestors(n).iter().take(4).any(|a| d.attr(*a, "style").is_some_and(|s| s.contains("height:") && !s.contains("height:16px") && !s.contains("height:18px") && !s.contains("height:26px"))),
+    };
+    imgs.into_iter()
+        .filter(|n| big(*n))
+        .find_map(|n| {
+            let s = d.attr(n, "src").unwrap_or("");
+            // (a lazy picture's placeholder is a tiny gif: not one)
+            let real = (s.starts_with("data:image/") && !s.starts_with("data:image/gif") && s.len() > 200) || s.starts_with("https://");
+            real.then(|| s.to_string())
+        })
+        .unwrap_or_default()
+}
+
 fn site_in(d: &Doc, block: usize) -> String {
-    d.first(block, |d, n| d.has_class(n, "VuuXrf")).map(|n| d.text(n)).unwrap_or_default()
+    if let Some(n) = d.first(block, |d, n| d.has_class(n, "VuuXrf")) {
+        return d.text(n);
+    }
+    // (a video's or a post's: "YouTube · The channel")
+    d.first(block, |d, n| d.has_class(n, "E51IV")).map(|n| d.text(n).split('·').next().unwrap_or("").trim().to_string()).unwrap_or_default()
+}
+
+/// The address a block names itself (images and videos do)
+fn named_link(d: &Doc, block: usize) -> String {
+    let attrs = ["data-url", "data-lpage", "data-surl", "data-curl"];
+    std::iter::once(block)
+        .chain(d.descendants(block))
+        .filter(|n| d.is_element(*n))
+        .find_map(|n| attrs.iter().find_map(|k| d.attr(n, k).filter(|u| crate::nav::is_http(u) && !u.contains("gstatic.com/")).map(str::to_string)))
+        .unwrap_or_default()
+}
+
+/// The address a cite line writes, when it isn't cut short:
+/// "https://en.wikipedia.org › wiki › Nymphaeaceae" → https://en.wikipedia.org/wiki/Nymphaeaceae
+pub fn cite_link(cite: &str) -> String {
+    let c = collapse(cite);
+    if c.contains('…') || c.contains("...") || !c.starts_with("http") {
+        return String::new();
+    }
+    let parts: Vec<&str> = c.split('›').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let Some((head, rest)) = parts.split_first() else { return String::new() };
+    if head.contains(' ') || rest.iter().any(|p| p.contains(' ') || p.contains('/')) {
+        return String::new();
+    }
+    let mut u = head.trim_end_matches('/').to_string();
+    for p in rest {
+        u.push('/');
+        u.push_str(p);
+    }
+    if crate::nav::is_http(&u) {
+        u
+    } else {
+        String::new()
+    }
+}
+
+/// The host a cite line starts with ("" none)
+fn cite_host(cite: &str) -> String {
+    let c = collapse(cite);
+    let first = c.split('›').next().unwrap_or("").trim();
+    let h = crate::nav::host_of(if first.contains("://") { first.to_string() } else { format!("https://{first}") }.as_str());
+    if h.contains('.') && !h.contains(' ') {
+        h
+    } else {
+        String::new()
+    }
+}
+
+/// Google's own /goto link (it goes to the result in the page's session)
+fn is_goto(url: &str) -> bool {
+    crate::quirk::wants_safari(url) && url.split_once("://").and_then(|(_, r)| r.find('/').map(|i| &r[i..])).is_some_and(|p| p.starts_with("/goto?"))
+}
+
+/// In one of Google's media blocks (videos, shorts, posts, carousels)
+fn in_media(d: &Doc, n: usize) -> bool {
+    d.ancestors(n).iter().any(|a| d.has_class(*a, "ULSxyf") || matches!(d.tag(*a), "g-scrolling-carousel" | "g-section-with-header" | "inline-video" | "g-inner-card"))
 }
 
 /// Where the results are: the results' column (or the whole page)
@@ -302,9 +418,10 @@ fn root_of(d: &Doc) -> usize {
     ["rso", "search", "center_col", "rcnt", "main"].iter().find_map(|id| d.by_id(id)).unwrap_or(0)
 }
 
-/// A result's address that's worth a row: a web page, not Google's own search
+/// A result's address that's worth a row: a web page, not Google's own
+/// search (its /goto link to a result is one)
 fn worth(url: &str) -> bool {
-    crate::nav::is_http(url) && !crate::quirk::wants_safari(url)
+    crate::nav::is_http(url) && (!crate::quirk::wants_safari(url) || is_goto(url))
 }
 
 /// What extract makes of a page, for TESSERA_WEB_DUMP (stderr): where it
@@ -353,8 +470,8 @@ pub fn extract(html: &str, page: &str) -> Serp {
     let mut out: Vec<Hit> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for &a in &titles {
-        let url = clean_url(d.attr(a, "href").unwrap_or(""), page);
-        if !worth(&url) || !seen.insert(key_of(&url)) {
+        let goto = clean_url(d.attr(a, "href").unwrap_or(""), page);
+        if !worth(&goto) {
             continue;
         }
         let title = d.first(a, heading).map(|h| d.text(h)).filter(|t| !t.is_empty()).unwrap_or_else(|| d.text(a));
@@ -362,13 +479,27 @@ pub fn extract(html: &str, page: &str) -> Serp {
             continue;
         }
         let block = block_of(&d, a, root, &titles);
-        let cite = d.first(block, |d, n| d.tag(n) == "cite").map(|c| tidy_cite(&d.text(c))).filter(|c| !c.is_empty());
+        let cite_raw = d.first(block, |d, n| d.tag(n) == "cite").map(|c| d.text(c)).unwrap_or_default();
+        // (the address: the page's own when it's there, else Google's /goto)
+        let named = named_link(&d, block);
+        let url = if !named.is_empty() && is_goto(&goto) { named.clone() } else { goto.clone() };
+        let link = if !is_goto(&url) { url.clone() } else if !named.is_empty() { named } else { cite_link(&cite_raw) };
+        let key = if link.is_empty() { key_of(&url) } else { key_of(&link) };
+        if !seen.insert(key) {
+            continue;
+        }
+        let host = Some(cite_host(&cite_raw)).filter(|h| !h.is_empty()).unwrap_or_else(|| if link.is_empty() { String::new() } else { crate::nav::host_of(&link) });
+        let cite = Some(tidy_cite(&cite_raw)).filter(|c| !c.is_empty());
         out.push(Hit {
             title: clip(&title, 160),
             site: clip(&site_in(&d, block), 60),
-            crumb: clip(&cite.unwrap_or_else(|| crumb_of(&url)), 90),
+            crumb: clip(&cite.unwrap_or_else(|| if link.is_empty() { host.clone() } else { crumb_of(&link) }), 90),
             snippet: clip(&snippet_in(&d, block, a), 320),
             icon: icon_in(&d, block),
+            thumb: thumb_in(&d, block),
+            media: in_media(&d, a),
+            link,
+            host: host.trim_start_matches("www.").to_string(),
             url,
         });
     }
@@ -387,11 +518,99 @@ pub fn extract(html: &str, page: &str) -> Serp {
                 continue;
             }
             let title = d.text(a);
-            out.push(Hit { title: clip(&title, 160), site: String::new(), crumb: clip(&crumb_of(&url), 90), snippet: clip(&snippet_in(&d, b, a), 320), icon: icon_in(&d, b), url });
+            let link = if is_goto(&url) { String::new() } else { url.clone() };
+            let host = crate::nav::host_of(&url).trim_start_matches("www.").to_string();
+            out.push(Hit { title: clip(&title, 160), site: String::new(), crumb: clip(&crumb_of(&url), 90), snippet: clip(&snippet_in(&d, b, a), 320), icon: icon_in(&d, b), thumb: thumb_in(&d, b), media: false, link, host, url });
         }
     }
+    // (pages first, a few; then the videos and posts; then the other pages)
+    let (pages, media): (Vec<Hit>, Vec<Hit>) = out.into_iter().partition(|h| !h.media);
+    let lead = pages.len().min(4);
+    let mut out: Vec<Hit> = pages[..lead].to_vec();
+    out.extend(media.into_iter().take(3));
+    out.extend(pages[lead..].iter().cloned());
     out.truncate(MOST);
-    Serp { results: out, knowledge: knowledge(&d, page) }
+    let knowledge = knowledge(&d, page);
+    let answer = answer_of(&d).or_else(|| knowledge.as_ref().map(|k| k.description.clone()).filter(|t| !t.is_empty())).unwrap_or_default();
+    Serp { results: out, knowledge, answer: clip(&answer, 300), chips: chips_of(&d, page) }
+}
+
+/// The query a results page is for (its q=)
+pub fn query_of(page: &str) -> String {
+    let q = page.split_once('?').map_or("", |(_, q)| q);
+    let q = q.split('#').next().unwrap_or("");
+    q.split('&').find_map(|p| p.strip_prefix("q=")).map(|v| collapse(&crate::nav::decode(&v.replace('+', " ")))).unwrap_or_default()
+}
+
+/// Google's own answer: its featured snippet, or its AI Overview's first words
+fn answer_of(d: &Doc) -> Option<String> {
+    let snippet = d.first(0, |d, n| d.has_class(n, "hgKElc") || d.attr(n, "data-attrid").is_some_and(|a| a.starts_with("wa:/description")));
+    if let Some(n) = snippet {
+        let t = d.text(n);
+        if t.chars().count() >= 30 {
+            return Some(sentences(&t, 260));
+        }
+    }
+    // (the AI Overview: the words round its heading)
+    let label = d.first(0, |d, n| matches!(d.tag(n), "h1" | "h2" | "div" | "span") && d.nodes[n].children.iter().all(|c| !d.is_element(*c) || d.tag(*c) == "span") && d.text(n) == "AI Overview")?;
+    let mut c = label;
+    for _ in 0..8 {
+        let p = d.parent(c)?;
+        let t = d.text(p);
+        if t.chars().count() > 160 {
+            let t = t.replacen("AI Overview", "", 1);
+            return Some(sentences(t.trim(), 260));
+        }
+        c = p;
+    }
+    None
+}
+
+/// Whole sentences, at most about `n` characters
+fn sentences(t: &str, n: usize) -> String {
+    let t = collapse(t);
+    if t.chars().count() <= n {
+        return t;
+    }
+    let cut: String = t.chars().take(n).collect();
+    match cut.rfind(". ") {
+        Some(i) if i > n / 3 => cut[..=i].to_string(),
+        _ => clip(&t, n),
+    }
+}
+
+/// The page's related searches: its /search?q= links that aren't its own
+/// query, its tabs or its pages ("Images", "Next")
+fn chips_of(d: &Doc, page: &str) -> Vec<String> {
+    let own = query_of(page).to_lowercase();
+    let mut out: Vec<String> = Vec::new();
+    for a in d.find(0, |d, n| d.tag(n) == "a") {
+        let href = d.attr(a, "href").unwrap_or("");
+        let u = clean_url(href, page);
+        let path = u.split_once("://").and_then(|(_, r)| r.find('/').map(|i| &r[i..])).unwrap_or("");
+        if !crate::quirk::wants_safari(&u) || !(path.starts_with("/search?") || path.starts_with("/search&")) {
+            continue;
+        }
+        let params = path.split_once('?').map_or("", |(_, q)| q);
+        if params.split('&').any(|p| ["tbm=", "udm=", "start=", "tbs=", "ibp=", "lns", "csui="].iter().any(|k| p.starts_with(k))) {
+            continue;
+        }
+        if d.ancestors(a).iter().any(|x| matches!(d.tag(*x), "header" | "nav" | "form") || d.attr(*x, "role") == Some("navigation") || d.id_is(*x, "top_nav") || d.id_is(*x, "foot")) {
+            continue;
+        }
+        let text = d.text(a);
+        let q = query_of(&u);
+        let t = if (2..=60).contains(&text.chars().count()) { text } else { q };
+        let t = collapse(&t);
+        if t.is_empty() || t.chars().count() > 60 || t.to_lowercase() == own || out.iter().any(|o| o.to_lowercase() == t.to_lowercase()) {
+            continue;
+        }
+        out.push(t);
+        if out.len() >= MOST_CHIPS {
+            break;
+        }
+    }
+    out
 }
 
 /// The knowledge panel, when its title and something more are there
@@ -455,7 +674,9 @@ mod tests {
     #[test]
     fn googles_page_its_results_in_order() {
         let s = extract(include_str!("fixtures/google-classic.html"), PAGE);
-        assert_eq!(titles(&s), ["Nymphaea - Wikipedia", "Water lilies: how to grow them", "Water Lily | Flower Facts", "Hardy water lilies for ponds"]);
+        assert_eq!(titles(&s), ["Nymphaea - Wikipedia", "Water lilies: how to grow them", "Water Lily | Flower Facts", "Hardy water lilies for ponds", "Water lily time-lapse"]);
+        // (the video carousel: media, after the pages)
+        assert!(s.results[4].media && !s.results[0].media);
         let w = &s.results[0];
         assert_eq!(w.url, "https://en.wikipedia.org/wiki/Nymphaea");
         assert_eq!(w.site, "Wikipedia");
@@ -470,12 +691,11 @@ mod tests {
     }
 
     #[test]
-    fn no_ads_no_people_also_ask_no_carousels() {
+    fn no_ads_no_people_also_ask() {
         let s = extract(include_str!("fixtures/google-classic.html"), PAGE);
         for h in &s.results {
             assert!(!h.url.contains("ads.example"), "an ad: {h:?}");
             assert!(!h.title.contains("lily pads?"), "people also ask: {h:?}");
-            assert!(!h.url.contains("video.example"), "a carousel: {h:?}");
             assert!(!h.url.contains("google.com/search"), "a related search: {h:?}");
         }
         // (the same page twice: once)
@@ -520,9 +740,68 @@ mod tests {
     }
 
     #[test]
+    fn googles_real_page_28_nov() {
+        // (reduced by hand from the user's own results page for "water lily":
+        // /goto links only, the address in the cite line; short videos; a
+        // product block; People also ask; People also search for)
+        let s = extract(include_str!("fixtures/google-real-2026-11.html"), "https://www.google.com/search?q=water+lily&hl=en");
+        let t = titles(&s);
+        assert_eq!(t[..3], ["Nymphaeaceae", "Water lily | Description, Flower, Characteristics, & Facts", "How to grow waterlilies"]);
+        let w = &s.results[0];
+        assert!(w.url.starts_with("https://www.google.com/goto?url=") && w.url.contains("gsessionid="), "{}", w.url);
+        assert_eq!(w.link, "https://en.wikipedia.org/wiki/Nymphaeaceae");
+        assert_eq!(w.host, "en.wikipedia.org");
+        assert_eq!(w.site, "Wikipedia");
+        assert!(w.snippet.starts_with("Water lilies are rooted in soil"), "{}", w.snippet);
+        assert!(w.icon.starts_with("data:image/png"));
+        assert!(w.thumb.starts_with("data:image/jpeg"), "{}", w.thumb);
+        assert!(!w.media);
+        // (a cite cut short: no address of its own, the goto link and its host)
+        let b = &s.results[1];
+        assert_eq!((b.link.as_str(), b.host.as_str()), ("", "britannica.com"));
+        // (a lazy picture's tiny gif is no picture)
+        assert_eq!(b.thumb, "");
+        // (the short videos: media, after the pages, with their stills)
+        let m: Vec<&Hit> = s.results.iter().filter(|h| h.media).collect();
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[0].title, "Want Water Lilies That Look Like This? in Aquascape Inc.");
+        assert_eq!(m[0].site, "Instagram");
+        assert!(m[0].thumb.starts_with("data:image/jpeg"));
+        // (a video that names its address: that, not the goto link)
+        assert_eq!(m[1].title, "Water lily Vs Lotus , What's the difference?");
+        assert_eq!(m[1].link, "https://www.youtube.com/watch?v=Xyrda2jGqbw");
+        assert_eq!(m[1].url, "https://www.youtube.com/watch?v=Xyrda2jGqbw");
+        assert_eq!(m[1].site, "YouTube");
+        // (no products, no People also ask)
+        assert!(s.results.iter().all(|h| !h.title.contains("Water Lily Tuber") && !h.title.contains("Is water lily a lotus")));
+        assert_eq!(s.results.len(), 5);
+        // (the RHS page: its cite whole, so its address)
+        assert_eq!(s.results[2].link, "https://www.rhs.org.uk/waterlilies/growing-guide");
+        assert_eq!(s.chips, ["Water Lily near me", "Water lily vs lotus", "Water lily drawing", "Nelumbo nucifera"]);
+        let k = s.knowledge.as_ref().unwrap();
+        assert_eq!(k.title, "Water lilies");
+        assert!(s.answer.starts_with("Nymphaeaceae is a family of flowering plants"), "{}", s.answer);
+        assert_eq!(query_of("https://www.google.com/search?q=water+lily&hl=en"), "water lily");
+    }
+
+    #[test]
+    fn answers_and_cites() {
+        let d = Doc::parse(r#"<div><span class="hgKElc">Water lilies are aquatic plants in the family Nymphaeaceae. They grow in ponds. More words follow here.</span></div>"#);
+        assert!(answer_of(&d).unwrap().starts_with("Water lilies are aquatic plants"));
+        let d = Doc::parse(r#"<div><div><h2>AI Overview</h2><div>Water lilies (Nymphaea) are rooted aquatic plants with floating leaves and showy flowers that open by day. They need still water, full sun and rich soil to bloom well through the summer.</div></div></div>"#);
+        assert!(answer_of(&d).unwrap().starts_with("Water lilies (Nymphaea) are rooted"));
+        assert_eq!(answer_of(&Doc::parse("<p>nothing</p>")), None);
+        assert_eq!(cite_link("https://www.rhs.org.uk › plants › waterlilies"), "https://www.rhs.org.uk/plants/waterlilies");
+        assert_eq!(cite_link("https://www.britannica.com › ... › Food"), "");
+        assert_eq!(cite_link("YouTube · The Channel"), "");
+        assert_eq!(cite_host("https://www.britannica.com › ... › Food"), "www.britannica.com");
+        assert_eq!(sentences("One two. Three four five six seven.", 12), "One two.");
+    }
+
+    #[test]
     fn what_it_made_of_a_page() {
         let e = explain(include_str!("fixtures/google-classic.html"), PAGE);
-        assert!(e.contains("#rso found") && e.contains("serp: 4 results, knowledge true"), "{e}");
+        assert!(e.contains("#rso found") && e.contains("serp: 5 results, knowledge true"), "{e}");
         assert!(e.contains("Do water lilies need lily pads?") && e.contains("excluded under"), "{e}");
     }
 

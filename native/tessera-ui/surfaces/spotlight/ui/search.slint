@@ -58,16 +58,19 @@ export struct SRow {
     key-label: string,
 }
 
-// One of the engine's results as a row of Search's own (src/web.rs Hit):
-// the site's picture, the title, the site and where on it, a short snippet;
-// the page's knowledge panel the same, its picture bigger
-export struct SWebRow {
+// One of the engine's results as a card on Search's shelf (src/web.rs Hit):
+// its own picture (a still, an image; the knowledge panel's) or a tile of
+// its favicon on the favicon's colour with its site's name; its title under
+export struct SWebCard {
     title: string,
-    crumb: string,
-    snippet: string,
+    site: string,
+    picture: image,
+    has-picture: bool,
     icon: image,
     has-icon: bool,
+    tint: color,
     knowledge: bool,
+    media: bool,
 }
 
 component SIcon inherits Rectangle {
@@ -645,238 +648,163 @@ component MHero inherits Rectangle {
 
 // ── Live web results (src/web.rs) ─────────────────────────────────────────
 
-// Glass: one of the engine's results, a row as GRow draws them (the same
-// inset, radius, selection and hover; the picture where the icon goes, the
-// words where the title goes), three lines: the title, the site and where
-// on it, the snippet (two lines at most)
-component GWebRow inherits Rectangle {
-    in property <SWebRow> r;
+// One card on the shelf (as Apple TV's results: a rounded picture, its title
+// under it; the focused one a little bigger with a soft ring of light)
+component WebCard inherits Rectangle {
+    in property <SWebCard> c;
     in property <bool> selected;
+    in property <length> pic-h;
     in property <SGlyph> globe;
     callback activate();
-    property <length> lead: r.knowledge ? 44px : 26px;
-    border-radius: Theme.radius-control;
-    background: selected ? Theme.accent : touch.has-hover ? Theme.fill : transparent;
+    property <length> r: Theme.material ? 20px : 14px;
+    property <color> ring: Theme.material ? Theme.m3-primary : Theme.accent;
+    property <float> grow: selected ? 1.06 : touch.has-hover ? 1.03 : 1;
+    animate grow { duration: Theme.move-spatial; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); }
     accessible-role: list-item;
-    accessible-label: r.title + (r.crumb != "" ? ", " + r.crumb : "");
-    accessible-description: r.snippet;
+    accessible-label: c.title + (c.site != "" ? ", " + c.site : "");
     accessible-item-selectable: true;
     accessible-item-selected: selected;
     accessible-action-default => { activate(); }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { activate(); }
+    // (the ring of light round the focused one)
+    Rectangle {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: pic-h + 8px;
+        border-radius: r + 4px;
+        transform-scale: grow;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        border-width: selected ? 2px : 0;
+        border-color: ring.with-alpha(0.9);
+        drop-shadow-blur: selected ? 24px : 0;
+        drop-shadow-color: ring.with-alpha(0.55);
+        animate drop-shadow-blur { duration: Theme.move-fast; }
     }
-    // (a site's favicon on a light tile, as it's made to be seen; none: the globe)
-    tile := Rectangle {
-        x: 10px;
-        y: 10px;
-        width: lead;
-        height: lead;
-        border-radius: r.knowledge ? 10px : 7px;
-        background: r.has-icon && !r.knowledge ? #ffffffeb : Theme.fill;
+    pic := Rectangle {
+        width: parent.width;
+        height: pic-h;
+        border-radius: r;
+        transform-scale: grow;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
         clip: true;
-        if r.has-icon && !r.knowledge: Image {
-            x: (parent.width - 18px) / 2;
-            y: (parent.height - 18px) / 2;
-            width: 18px;
-            height: 18px;
-            source: r.icon;
-            accessible-role: none;
-        }
-        if r.has-icon && r.knowledge: Image {
+        background: c.has-picture ? (Theme.material ? Theme.m3-surface-container-highest : Theme.fill) : c.tint;
+        if c.has-picture: Image {
             width: 100%;
             height: 100%;
-            source: r.icon;
+            source: c.picture;
             image-fit: cover;
             accessible-role: none;
         }
-        if !r.has-icon: SIcon {
-            glyph: globe;
-            size: 15px;
-            tint: selected ? Theme.on-accent : Theme.secondary;
+        // (no picture of its own: its favicon, big, on its colour, the site under it)
+        if !c.has-picture: Rectangle {
+            x: (parent.width - 52px) / 2;
+            y: (parent.height - 52px) / 2 - 12px;
+            width: 52px;
+            height: 52px;
+            border-radius: Theme.material ? 16px : 12px;
+            background: c.has-icon ? #ffffffee : #ffffff26;
+            if c.has-icon: Image {
+                x: 10px;
+                y: 10px;
+                width: 32px;
+                height: 32px;
+                source: c.icon;
+                accessible-role: none;
+            }
+            if !c.has-icon: SIcon {
+                glyph: globe;
+                size: 24px;
+                tint: white;
+            }
+        }
+        if !c.has-picture: Text {
+            x: 10px;
+            y: parent.height - 30px;
+            width: parent.width - 20px;
+            height: 18px;
+            text: c.site;
+            color: white;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        // (a video or a post: a play mark)
+        if c.media: Rectangle {
+            x: 8px;
+            y: parent.height - 32px;
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            background: #00000099;
+            Text {
+                text: "▶";
+                color: white;
+                font-size: 10px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
         }
     }
-    property <length> tx: tile.x + lead + 10px;
     Text {
-        x: tx;
-        y: 7px;
-        width: parent.width - tx - 12px;
-        height: 20px;
-        text: r.title;
-        color: selected ? Theme.on-accent : Theme.label;
-        font-size: Theme.title;
-        font-weight: 500;
-        overflow: elide;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-    Text {
-        x: tx;
-        y: 27px;
-        width: parent.width - tx - 12px;
-        height: 15px;
-        text: r.crumb;
-        color: selected ? Theme.on-accent.with-alpha(0.75) : Theme.tertiary;
-        font-size: Theme.caption;
-        overflow: elide;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-    Text {
-        x: tx;
-        y: 43px;
-        width: parent.width - tx - 12px;
-        height: 30px;
-        text: r.snippet;
-        color: selected ? Theme.on-accent.with-alpha(0.85) : Theme.secondary;
-        font-size: Theme.small;
+        y: pic-h + 8px;
+        width: parent.width;
+        height: 34px;
+        text: c.title;
+        color: Theme.material ? (selected ? Theme.m3-on-surface : Theme.m3-on-surface-variant) : selected ? Theme.label : Theme.secondary;
+        font-size: Theme.material ? 13px : 12px;
+        font-weight: selected ? 600 : 500;
         wrap: word-wrap;
         overflow: elide;
         vertical-alignment: top;
         accessible-role: none;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { activate(); }
     }
 }
 
-// Material: one of the engine's results, an Expressive segmented list
-// item as MRow draws them (the group's outer corners 20 px, inner 4 px, a
-// pill when selected; the leading circle, a cookie when selected), three
-// lines: the title, the site and where on it, the snippet (two at most)
-component MWebRow inherits Rectangle {
-    in property <SWebRow> r;
+// A chip of the page's related searches (Glass: a glass pill; Material: an
+// assist chip, tonal when the keys are on it)
+component WebChip inherits Rectangle {
+    in property <string> text;
     in property <bool> selected;
-    in property <bool> first;
-    in property <bool> last;
-    in property <string> cookie9;
-    in property <color> surface-bright;
-    in property <SGlyph> globe;
     callback activate();
-    property <float> round: selected ? 1 : 0;
-    animate round { duration: Theme.move-spatial; easing: spring(0.4); } // (springFast)
-    property <color> ink: selected ? Theme.m3-on-secondary-container : Theme.m3-on-surface;
-    property <length> full: min(self.height / 2, 28px);
-    property <length> top-r: max(0, min(full, (first ? 20px : 4px) + (full - (first ? 20px : 4px)) * round));
-    property <length> bottom-r: max(0, min(full, (last ? 20px : 4px) + (full - (last ? 20px : 4px)) * round));
-    border-top-left-radius: top-r;
-    border-top-right-radius: top-r;
-    border-bottom-left-radius: bottom-r;
-    border-bottom-right-radius: bottom-r;
-    background: selected ? Theme.m3-secondary-container.with-alpha(SLook.ca) : surface-bright.with-alpha(SLook.ca);
+    height: 32px;
+    width: lbl.preferred-width + 28px;
+    border-radius: Theme.material ? 8px : 16px;
+    background: Theme.material ? (selected ? Theme.m3-secondary-container : touch.has-hover ? Theme.m3-surface-container-highest : Theme.m3-surface-container-high).with-alpha(SLook.ca)
+        : selected ? Theme.accent : touch.has-hover ? Theme.fill-hover : Theme.fill;
+    border-width: Theme.material && !selected ? 1px : 0;
+    border-color: Theme.m3-outline-variant;
     animate background { duration: Theme.hover; }
-    accessible-role: list-item;
-    accessible-label: r.title + (r.crumb != "" ? ", " + r.crumb : "");
-    accessible-description: r.snippet;
-    accessible-item-selectable: true;
-    accessible-item-selected: selected;
+    accessible-role: button;
+    accessible-label: "Search for " + text;
     accessible-action-default => { activate(); }
-    // state layer
-    Rectangle {
-        border-top-left-radius: top-r;
-        border-top-right-radius: top-r;
-        border-bottom-left-radius: bottom-r;
-        border-bottom-right-radius: bottom-r;
-        background: ink.with-alpha(touch.pressed ? 0.1 : touch.has-hover ? 0.08 : 0);
-        animate background { duration: Theme.hover; }
+    lbl := Text {
+        text: root.text;
+        color: Theme.material ? (selected ? Theme.m3-on-secondary-container : Theme.m3-on-surface-variant) : selected ? Theme.on-accent : Theme.label;
+        font-size: 13px;
+        font-weight: 500;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        accessible-role: none;
     }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { activate(); }
-    }
-    // Leading: the favicon in a circle (a cookie when selected); the
-    // knowledge panel's picture, a rounded square
-    lead := MShape {
-        visible: !r.knowledge;
-        x: 8px;
-        y: 12px;
-        width: 40px;
-        height: 40px;
-        outline: selected ? cookie9 : "";
-        tint: r.has-icon ? (selected ? #ffffff : #ffffffeb) : selected ? Theme.m3-primary : Theme.m3-surface-container-highest.with-alpha(SLook.ca);
-    }
-    if !r.knowledge && r.has-icon: Image {
-        x: lead.x + 10px;
-        y: lead.y + 10px;
-        width: 20px;
-        height: 20px;
-        source: r.icon;
-        accessible-role: none;
-    }
-    if !r.knowledge && !r.has-icon: SIcon {
-        x: lead.x;
-        y: lead.y;
-        width: 40px;
-        height: 40px;
-        glyph: globe;
-        size: 20px;
-        tint: selected ? Theme.m3-on-primary : Theme.m3-on-surface-variant;
-    }
-    if r.knowledge: Rectangle {
-        x: 8px;
-        y: 12px;
-        width: 56px;
-        height: 56px;
-        border-radius: selected ? 28px : 16px;
-        animate border-radius { duration: Theme.move-spatial; easing: spring(0.4); }
-        background: Theme.m3-surface-container-highest.with-alpha(SLook.ca);
-        clip: true;
-        if r.has-icon: Image {
-            width: 100%;
-            height: 100%;
-            source: r.icon;
-            image-fit: cover;
-            accessible-role: none;
-        }
-        if !r.has-icon: SIcon {
-            glyph: globe;
-            size: 24px;
-            tint: Theme.m3-on-surface-variant;
-        }
-    }
-    property <length> tx: r.knowledge ? 76px : 60px;
-    Text {
-        x: tx;
-        y: 9px;
-        width: parent.width - tx - 16px;
-        height: 22px;
-        text: r.title;
-        color: ink;
-        font-size: 16px;
-        font-weight: selected ? 500 : 400;
-        overflow: elide;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-    Text {
-        x: tx;
-        y: 31px;
-        width: parent.width - tx - 16px;
-        height: 17px;
-        text: r.crumb;
-        color: Theme.m3-on-surface-variant;
-        font-size: 12px;
-        letter-spacing: 0.1px;
-        overflow: elide;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-    Text {
-        x: tx;
-        y: 50px;
-        width: parent.width - tx - 16px;
-        height: 34px;
-        text: r.snippet;
-        color: Theme.m3-on-surface-variant;
-        font-size: 13px;
-        wrap: word-wrap;
-        overflow: elide;
-        vertical-alignment: top;
-        accessible-role: none;
     }
 }
 
 // Under the local results, a moment after typing stops: the engine's
-// results, loaded by tessera-web out of sight. Google's as rows of Search's
-// own (mode 3: GWebRow / MWebRow, as many as fit), any other engine's page
+// results, loaded by tessera-web out of sight. Google's in Search's own
+// shape (mode 3, after Apple TV's results): the answer line in large type,
+// a row of chips (related searches: a chip searches in place), and a shelf
+// of cards (WebCard) that scrolls sideways, the focused one named under it
+// ("More: …"); any other engine's page
 // (or Google's when none could be read) as a picture of its top, a click
 // going to the link under it (Rust maps it through links.json). Expand
 // shows that same page in the quick-look browser (it isn't loaded again),
@@ -902,16 +830,28 @@ component WebResults inherits Rectangle {
     // in browser (Expand's quick-look browser, where it can be passed)
     in property <int> mode;
     in property <string> title;
-    // 3: the engine's results as rows, the arrow keys' one, how many fit,
-    // a row's height and the rows' height
-    in property <[SWebRow]> rows;
+    // 3: the answer line, the chips, the cards; the card and the chip the
+    // keys are on; the parts' sizes (worked out by SearchView)
+    in property <string> answer;
+    in property <[string]> chips;
+    in property <[SWebCard]> cards;
     in property <int> sel: -1;
-    in property <int> fit: 5;
-    in property <length> row-h: 76px;
-    in property <length> rows-h;
-    in property <string> cookie9;
-    in property <color> surface-bright;
+    in property <int> chip: -1;
+    in property <length> answer-h;
+    in property <length> answer-size: 20px;
+    in property <length> chips-h;
+    in property <length> card-w: 128px;
+    in property <length> card-pic-h: 152px;
+    in property <length> shelf-h;
+    in property <length> rows-h; // the answer, the chips, the shelf and its caption
+    in property <SGlyph> search-glyph;
     callback pick(int);
+    callback pick-chip(int);
+    // (mode 3's parts: where the chips and the shelf are)
+    property <length> gap: 14px;
+    property <length> chips-y: answer-h + (answer-h > 0 ? 12px : 0);
+    property <length> shelf-y: chips-y + chips-h + (chips-h > 0 ? 12px : 0);
+    property <bool> empty: cards.length == 0;
     callback click(float, float); // where, as fractions of the picture
     callback expand();
     callback browser();
@@ -1023,79 +963,139 @@ component WebResults inherits Rectangle {
             clicked => { root.click(self.mouse-x / parent.width, self.mouse-y / max(1px, root.full-h)); }
         }
     }
-    // The results as rows (mode 3)
+    // The answer, the chips and the shelf (mode 3)
     if mode == 3: Rectangle {
         y: 40px;
         height: rows-h;
-        clip: true;
-        accessible-role: list;
-        accessible-label: name + " results";
-        for r[i] in rows: Rectangle {
-            visible: i < fit;
-            y: i * (row-h + 2px);
-            height: row-h;
+        // The answer, in large type, three lines at most
+        if !empty: Text {
+            width: parent.width;
+            height: answer-h;
+            text: answer;
+            color: Theme.material ? Theme.m3-on-surface : Theme.label;
+            font-size: answer-size;
+            font-weight: Theme.material ? 400 : 500;
+            wrap: word-wrap;
+            overflow: elide;
+            vertical-alignment: top;
             opacity: loading ? 0.45 : 1;
-            animate opacity { duration: Theme.hover; }
-            if !Theme.material: GWebRow {
-                r: r;
-                selected: i == sel;
-                globe: glyph;
-                activate => { root.pick(i); }
+            accessible-role: text;
+        }
+        // The chips: a search mark, then the related searches
+        if !empty && chips.length > 0: TouchArea {
+            y: chips-y;
+            height: chips-h;
+            scroll-event(e) => {
+                chip-row.viewport-x = max(min(0px, chip-row.width - chip-row.viewport-width), min(0px, chip-row.viewport-x + e.delta-x + e.delta-y));
+                accept
             }
-            if Theme.material: MWebRow {
-                r: r;
-                selected: i == sel;
-                first: i == 0;
-                last: i == min(rows.length, fit) - 1;
-                cookie9: cookie9;
-                surface-bright: surface-bright;
-                globe: glyph;
-                activate => { root.pick(i); }
+            chip-row := Flickable {
+                interactive: false;
+                viewport-width: chip-list.preferred-width;
+                property <int> follow: root.chip;
+                changed follow => {
+                    if follow >= 0 && follow < chips.length {
+                        // (the chip the keys are on, in sight: about where it is)
+                        self.viewport-x = max(min(0px, self.width - self.viewport-width), min(0px, -(follow * 120px) + self.width / 3));
+                    } else if follow < 0 {
+                        self.viewport-x = 0;
+                    }
+                }
+                animate viewport-x { duration: Theme.move-fast; }
+                chip-list := HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 16px;
+                        background: Theme.material ? Theme.m3-secondary-container.with-alpha(SLook.ca) : Theme.fill;
+                        SIcon {
+                            glyph: search-glyph;
+                            size: 15px;
+                            tint: Theme.material ? Theme.m3-on-secondary-container : Theme.secondary;
+                        }
+                    }
+                    for t[i] in chips: WebChip {
+                        text: t;
+                        selected: i == chip;
+                        activate => { root.pick-chip(i); }
+                    }
+                }
             }
         }
-        // (on their way: rows of shimmer, shaped as the rows are)
-        if loading && rows.length == 0: Rectangle {
-            for i in min(3, fit): Rectangle {
-                y: i * (row-h + 2px);
-                height: row-h;
-                border-top-left-radius: Theme.material ? (i == 0 ? 20px : 4px) : Theme.radius-control;
-                border-top-right-radius: self.border-top-left-radius;
-                border-bottom-left-radius: Theme.material ? (i == min(3, fit) - 1 ? 20px : 4px) : Theme.radius-control;
-                border-bottom-right-radius: self.border-bottom-left-radius;
-                background: Theme.material ? surface-bright.with-alpha(SLook.ca) : transparent;
-                property <color> bar: Theme.material ? Theme.m3-surface-container-highest : Theme.fill-hover;
-                Rectangle {
-                    x: Theme.material ? 8px : 10px;
-                    y: Theme.material ? 12px : 10px;
-                    width: Theme.material ? 40px : 26px;
-                    height: self.width;
-                    border-radius: Theme.material ? 20px : 7px;
-                    background: parent.bar;
+        // The shelf: the cards, sideways (the wheel, the touchpad, Left and Right)
+        if !empty: TouchArea {
+            y: shelf-y;
+            height: shelf-h;
+            scroll-event(e) => {
+                shelf.viewport-x = max(min(0px, shelf.width - shelf.viewport-width), min(0px, shelf.viewport-x + e.delta-x + e.delta-y));
+                accept
+            }
+            shelf := Flickable {
+                interactive: false;
+                viewport-width: 16px + cards.length * (card-w + gap) - gap;
+                property <int> follow: root.sel;
+                changed follow => {
+                    if follow >= 0 {
+                        // (the focused card whole in sight)
+                        if 8px + follow * (card-w + gap) + self.viewport-x < 8px {
+                            self.viewport-x = -(follow * (card-w + gap));
+                        } else if 8px + follow * (card-w + gap) + card-w + self.viewport-x > self.width - 8px {
+                            self.viewport-x = self.width - 16px - follow * (card-w + gap) - card-w;
+                        }
+                    }
                 }
-                Rectangle {
-                    x: Theme.material ? 60px : 46px;
-                    y: Theme.material ? 12px : 10px;
-                    width: (parent.width - self.x - 16px) * (i == 1 ? 0.5 : 0.62);
-                    height: 12px;
-                    border-radius: 6px;
-                    background: parent.bar;
+                animate viewport-x { duration: Theme.move-spatial; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); }
+                accessible-role: list;
+                accessible-label: name + " results";
+                for card[i] in cards: WebCard {
+                    x: 8px + i * (card-w + gap);
+                    y: 10px;
+                    width: card-w;
+                    height: card-pic-h + 44px;
+                    c: card;
+                    selected: i == sel;
+                    pic-h: card-pic-h;
+                    globe: glyph;
+                    opacity: loading ? 0.45 : 1;
+                    activate => { root.pick(i); }
                 }
-                Rectangle {
-                    x: Theme.material ? 60px : 46px;
-                    y: Theme.material ? 34px : 30px;
-                    width: (parent.width - self.x - 16px) * 0.34;
-                    height: 9px;
-                    border-radius: 4.5px;
-                    background: parent.bar;
-                }
-                Rectangle {
-                    x: Theme.material ? 60px : 46px;
-                    y: Theme.material ? 54px : 46px;
-                    width: (parent.width - self.x - 16px) * (i == 2 ? 0.7 : 0.9);
-                    height: 10px;
-                    border-radius: 5px;
-                    background: parent.bar;
-                }
+            }
+        }
+        // (under the shelf: the focused card's name)
+        if !empty: Text {
+            y: shelf-y + shelf-h;
+            width: parent.width;
+            height: 18px;
+            text: sel >= 0 && sel < cards.length ? "More: " + cards[sel].title : "";
+            color: Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
+            font-size: 12px;
+            horizontal-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        // (on their way: the same shapes, a light passing over them)
+        if loading && empty: Rectangle {
+            property <color> bar: Theme.material ? Theme.m3-surface-container-highest : Theme.fill-hover;
+            Rectangle { y: 4px; width: parent.width * 0.86; height: 16px; border-radius: 8px; background: parent.bar; }
+            Rectangle { y: 30px; width: parent.width * 0.55; height: 16px; border-radius: 8px; background: parent.bar; }
+            for i in 3: Rectangle {
+                x: 40px + i * 128px;
+                y: chips-y;
+                width: 116px;
+                height: 32px;
+                border-radius: Theme.material ? 8px : 16px;
+                background: parent.bar;
+            }
+            Rectangle { y: chips-y; width: 32px; height: 32px; border-radius: 16px; background: parent.bar; }
+            for i in 6: Rectangle {
+                x: 8px + i * (card-w + gap);
+                y: shelf-y + 10px;
+                width: card-w;
+                height: card-pic-h;
+                border-radius: Theme.material ? 20px : 14px;
+                background: parent.bar;
             }
         }
         if loading: Rectangle {
@@ -1199,9 +1199,13 @@ export global SearchState {
     in property <bool> web-notice;
     in property <int> web-mode; // (WebResults.mode)
     in property <string> web-title;
-    // the engine's results as rows (web-mode 3), the arrow keys' one (-1 none)
-    in property <[SWebRow]> web-rows;
+    // the engine's results (web-mode 3): the answer line, the chips, the
+    // cards; the card and the chip the arrow keys are on (-1 none)
+    in property <string> web-answer;
+    in property <[string]> web-chips;
+    in property <[SWebCard]> web-cards;
     in property <int> web-sel: -1;
+    in property <int> web-chip-sel: -1;
 
     callback key(string, bool, bool) -> bool; // text, shift, control: handled?
     callback edited(string);
@@ -1218,7 +1222,8 @@ export global SearchState {
     callback web-browser();
     callback web-phone();
     callback web-notice-off();
-    callback web-row(int); // one of the rows clicked
+    callback web-row(int); // one of the cards clicked
+    callback web-chip(int); // one of the chips clicked: search it
 }
 
 // ── The view ──────────────────────────────────────────────────────────────
@@ -1289,8 +1294,11 @@ export component SearchView inherits Rectangle {
     property <bool> web-notice: SearchState.web-notice;
     property <int> web-mode: SearchState.web-mode;
     property <string> web-title: SearchState.web-title;
-    property <[SWebRow]> web-rows: SearchState.web-rows;
+    property <string> web-answer: SearchState.web-answer;
+    property <[string]> web-chips: SearchState.web-chips;
+    property <[SWebCard]> web-cards: SearchState.web-cards;
     property <int> web-sel: SearchState.web-sel;
+    property <int> web-chip-sel: SearchState.web-chip-sel;
 
     callback key(string, bool, bool) -> bool;
     key(t, s, c) => { return SearchState.key(t, s, c); }
@@ -1324,6 +1332,8 @@ export component SearchView inherits Rectangle {
     web-notice-off => { SearchState.web-notice-off(); }
     callback web-row(int);
     web-row(i) => { SearchState.web-row(i); }
+    callback web-chip(int);
+    web-chip(i) => { SearchState.web-chip(i); }
 
     // Where the field is: Search's place, or on the way from the rest
     property <length> m-w: min(720px, root.width - 64px);
@@ -1364,13 +1374,28 @@ export component SearchView inherits Rectangle {
     property <length> web-w: Theme.material ? col-w - 40px : col-w - 24px;
     property <length> web-pic-max: max(120px, min(380px, root.height * 0.3));
     property <length> web-pic-h: web-has-shot ? min(web-w * web-aspect, web-pic-max) : min(150px, web-pic-max);
-    // (the results as rows: as many as fit in about 40 % of the screen, 2 to 5)
-    property <length> web-row-h: Theme.material ? 92px : 76px;
-    property <length> web-pitch: web-row-h + 2px;
-    property <length> web-rows-room: max(2 * web-pitch, min(5 * web-pitch, root.height * 0.42 - 46px));
-    out property <int> web-fit: max(1, min(5, floor(web-rows-room / web-pitch)));
-    property <int> web-n: web-rows.length > 0 ? min(web-rows.length, web-fit) : min(3, web-fit);
-    property <length> web-rows-h: max(0px, web-n * web-pitch - 2px);
+    // (mode 3: the answer's lines, measured; the chips; the shelf of cards,
+    // smaller on a short screen; its caption)
+    property <length> web-answer-size: Theme.material ? 22px : 20px;
+    property <length> web-answer-line: web-answer-size * 1.3;
+    web-measure := Text {
+        visible: false;
+        width: web-w;
+        text: web-answer;
+        font-size: web-answer-size;
+        font-weight: Theme.material ? 400 : 500;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    property <bool> web-waiting: web-loading && web-cards.length == 0;
+    property <length> web-answer-h: web-waiting ? 46px : web-answer == "" ? 0 : min(web-measure.preferred-height, 3 * web-answer-line);
+    property <length> web-chips-h: web-waiting || web-chips.length > 0 ? 32px : 0;
+    property <length> web-card-w: root.height < 820px ? 108px : Theme.material ? 136px : 128px;
+    property <length> web-card-pic-h: root.height < 820px ? 128px : Theme.material ? 160px : 152px;
+    property <length> web-shelf-h: web-card-pic-h + 56px;
+    property <length> web-rows-h: web-answer-h + (web-answer-h > 0 ? 12px : 0) + web-chips-h + (web-chips-h > 0 ? 12px : 0) + web-shelf-h + 18px;
+    // (how many cards the shelf shows at once)
+    out property <int> web-fit: max(1, floor((web-w - 16px + 14px) / (web-card-w + 14px)));
     property <length> web-block: (web-mode == 0 ? 40px + web-pic-h : web-mode == 3 ? 40px + web-rows-h : 36px) + (web-notice ? 30px : 0) + 6px;
     property <length> web-room: web-on ? web-block + (Theme.material ? 12px : 28px) : 0;
     property <length> g-list-max: max(120px, min(440px, root.height - round(root.height * 0.2 / 1px) * 1px - 64px - 16px - 24px - web-room));
@@ -1603,14 +1628,21 @@ export component SearchView inherits Rectangle {
                 notice: web-notice;
                 mode: web-mode;
                 title: web-title;
-                rows: web-rows;
+                answer: web-answer;
+                chips: web-chips;
+                cards: web-cards;
                 sel: web-sel;
-                fit: web-fit;
-                row-h: web-row-h;
+                chip: web-chip-sel;
+                answer-h: web-answer-h;
+                answer-size: web-answer-size;
+                chips-h: web-chips-h;
+                card-w: web-card-w;
+                card-pic-h: web-card-pic-h;
+                shelf-h: web-shelf-h;
                 rows-h: web-rows-h;
-                cookie9: cookie9;
-                surface-bright: surface-bright;
+                search-glyph: g-search;
                 pick(i) => { root.web-row(i); }
+                pick-chip(i) => { root.web-chip(i); }
                 click(x, y) => { root.web-click(x, y); }
                 expand => { root.web-expand(); }
                 browser => { root.web-browser(); }
@@ -1720,14 +1752,21 @@ export component SearchView inherits Rectangle {
                     notice: web-notice;
                     mode: web-mode;
                     title: web-title;
-                    rows: web-rows;
+                    answer: web-answer;
+                    chips: web-chips;
+                    cards: web-cards;
                     sel: web-sel;
-                    fit: web-fit;
-                    row-h: web-row-h;
+                    chip: web-chip-sel;
+                    answer-h: web-answer-h;
+                    answer-size: web-answer-size;
+                    chips-h: web-chips-h;
+                    card-w: web-card-w;
+                    card-pic-h: web-card-pic-h;
+                    shelf-h: web-shelf-h;
                     rows-h: web-rows-h;
-                    cookie9: cookie9;
-                    surface-bright: surface-bright;
+                    search-glyph: g-search;
                     pick(i) => { root.web-row(i); }
+                    pick-chip(i) => { root.web-chip(i); }
                     click(x, y) => { root.web-click(x, y); }
                     expand => { root.web-expand(); }
                     browser => { root.web-browser(); }

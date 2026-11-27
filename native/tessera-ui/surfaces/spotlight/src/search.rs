@@ -93,17 +93,22 @@ pub struct RowView {
     pub key_label: SharedString,
 }
 
-/// One of the engine's results as a row of Search's own (SWebRow)
+/// One of the engine's results as a card on Search's shelf (SWebCard)
 #[derive(Clone, Default)]
-pub struct WebRowView {
+pub struct WebCardView {
     pub title: SharedString,
-    /// the site and where on it (a knowledge panel: its subtitle)
-    pub crumb: SharedString,
-    pub snippet: SharedString,
+    /// its site's name or host (the tile's words; a knowledge panel: its subtitle)
+    pub site: SharedString,
+    /// its own picture (a still, an image), else a tile of its favicon
+    pub picture: Image,
+    pub has_picture: bool,
     pub icon: Image,
     pub has_icon: bool,
-    /// the page's knowledge panel: its picture bigger, rounded
+    /// the tile's colour (the favicon's)
+    pub tint: Color,
     pub knowledge: bool,
+    /// a video or a post
+    pub media: bool,
 }
 
 /// What follows the look and settings
@@ -152,9 +157,13 @@ pub struct Pushed {
     /// the arrow keys' result, as fractions of the picture (x, y, w, h)
     pub web_hl: Option<(f32, f32, f32, f32)>,
     pub web_notice: bool,
-    /// the engine's results as rows (web_mode 3), and the one the arrow keys are on (-1 none)
-    pub web_rows: Vec<WebRowView>,
+    /// the engine's results (web_mode 3): the answer line, the chips, the
+    /// cards; the card and the chip the arrow keys are on (-1 none)
+    pub web_answer: SharedString,
+    pub web_chips: Vec<SharedString>,
+    pub web_cards: Vec<WebCardView>,
     pub web_sel: i32,
+    pub web_chip: i32,
 }
 
 /// The Theme's colours the rows are drawn with
@@ -242,7 +251,7 @@ macro_rules! search_view {
         mod __search_ui {
             use super::$ui;
             use $crate::__slint::ComponentHandle as _;
-            use $crate::search::{Glyph, GlassGeo, LookView, Msg, Pushed, RowView, ThemeColors, WebRowView};
+            use $crate::search::{Glyph, GlassGeo, LookView, Msg, Pushed, RowView, ThemeColors, WebCardView};
             use std::any::Any;
             use std::rc::Rc;
 
@@ -254,21 +263,24 @@ macro_rules! search_view {
             pub struct SearchUi {
                 comp: $crate::__slint::Weak<$ui::$comp>,
                 rows: $crate::__core::rows::Rows<$ui::SRow>,
-                web_rows: $crate::__core::rows::Rows<$ui::SWebRow>,
+                web_cards: $crate::__core::rows::Rows<$ui::SWebCard>,
+                web_chips: $crate::__core::rows::Rows<$crate::__slint::SharedString>,
             }
 
             impl SearchUi {
                 pub fn new(c: &$ui::$comp) -> Self {
                     let rows = $crate::__core::rows::Rows::new();
                     c.global::<$ui::SearchState>().set_rows(rows.model());
-                    let web_rows = $crate::__core::rows::Rows::new();
-                    c.global::<$ui::SearchState>().set_web_rows(web_rows.model());
-                    Self { comp: c.as_weak(), rows, web_rows }
+                    let web_cards = $crate::__core::rows::Rows::new();
+                    c.global::<$ui::SearchState>().set_web_cards(web_cards.model());
+                    let web_chips = $crate::__core::rows::Rows::new();
+                    c.global::<$ui::SearchState>().set_web_chips(web_chips.model());
+                    Self { comp: c.as_weak(), rows, web_cards, web_chips }
                 }
             }
 
-            fn web_row(r: &WebRowView) -> $ui::SWebRow {
-                $ui::SWebRow { title: r.title.clone(), crumb: r.crumb.clone(), snippet: r.snippet.clone(), icon: r.icon.clone(), has_icon: r.has_icon, knowledge: r.knowledge }
+            fn web_card(r: &WebCardView) -> $ui::SWebCard {
+                $ui::SWebCard { title: r.title.clone(), site: r.site.clone(), picture: r.picture.clone(), has_picture: r.has_picture, icon: r.icon.clone(), has_icon: r.has_icon, tint: r.tint, knowledge: r.knowledge, media: r.media }
             }
 
             impl $crate::search::View for SearchUi {
@@ -340,6 +352,10 @@ macro_rules! search_view {
                     {
                         let to = to.clone();
                         s.on_web_row(move |i| to(Box::new(Msg::WebRow(i))));
+                    }
+                    {
+                        let to = to.clone();
+                        s.on_web_chip(move |i| to(Box::new(Msg::WebChip(i))));
                     }
                     s.on_web_notice_off(move || to(Box::new(Msg::WebNoticeOff)));
                 }
@@ -497,8 +513,11 @@ macro_rules! search_view {
                         s.set_web_hl_h(h);
                     }
                     s.set_web_notice(p.web_notice);
-                    self.web_rows.set(p.web_rows.iter().map(web_row).collect());
+                    self.web_cards.set(p.web_cards.iter().map(web_card).collect());
+                    self.web_chips.set(p.web_chips);
+                    s.set_web_answer(p.web_answer);
                     s.set_web_sel(p.web_sel);
+                    s.set_web_chip_sel(p.web_chip);
                 }
 
                 fn list_y(&self) -> f32 {
@@ -618,11 +637,14 @@ pub enum Msg {
     /// Send to phone: the picked result's link, else the results page
     WebPhone,
     WebNoticeOff,
-    /// the results as rows came with the picture (results.json, their
-    /// pictures), a site's favicon after (its row), a row clicked
-    WebRows(u64, Vec<web::Hit>, Vec<Option<Px>>),
+    /// the results came with the picture (results.json: the cards, their
+    /// favicons and pictures), a favicon or a picture after (its card), a
+    /// card clicked, a chip clicked
+    WebRows(u64, web::Page, Vec<Option<Px>>, Vec<Option<Px>>),
     WebIcon(u64, usize, Option<Px>),
+    WebThumb(u64, usize, Option<Px>),
     WebRow(i32),
+    WebChip(i32),
     /// the hidden page is on screen in its window (Search goes), or it's
     /// been long enough waiting for it (by the hand-off's number)
     WebShown(u64),
@@ -661,10 +683,16 @@ struct Web {
     blocked_at: Option<u64>,
     /// when the last searches went out (unix ms, oldest first): web::wait_ms
     starts: Vec<u64>,
-    /// the engine's results as rows (Google's: results.json), their
-    /// pictures; none: the picture is shown instead
+    /// the engine's results as cards (Google's: results.json), their
+    /// favicons, pictures and tiles' colours; none: the picture is shown
+    /// instead. The page's answer and chips, and the chip the keys are on
     hits: Vec<web::Hit>,
     hit_icons: Vec<Option<slint::Image>>,
+    hit_thumbs: Vec<Option<slint::Image>>,
+    hit_tints: Vec<Color>,
+    answer: String,
+    chips: Vec<String>,
+    chip: Option<usize>,
     /// Expand handed the page to its window: Search closes when it shows
     /// (this query's number)
     handing: Option<u64>,
@@ -762,6 +790,9 @@ pub struct KeyCtx {
     pub focus: i32,
     /// the selected row is a reading-list link (Ctrl+D, Ctrl+Delete)
     pub reading: bool,
+    /// the arrow keys are in the web results' chips or cards (Left and
+    /// Right move along them)
+    pub web_side: bool,
 }
 
 /// The keys Search takes from the field (the field gets the rest)
@@ -777,6 +808,9 @@ pub fn handles(c: KeyCtx, text: &str, shift: bool, ctrl: bool) -> bool {
         return true;
     }
     if c.reading && ctrl && (text.eq_ignore_ascii_case("d") || is(Key::Delete)) {
+        return true;
+    }
+    if c.web_side && (is(Key::LeftArrow) || is(Key::RightArrow)) {
         return true;
     }
     c.has_path && ((text == " " && shift) || (ctrl && text.eq_ignore_ascii_case("y")))
@@ -1613,9 +1647,11 @@ impl Search {
     /// Selection, the answer and the field's state into the window
     fn push(&mut self, st: &State) {
         let m = Self::material(st);
-        let has_path = self.web.sel.is_none() && self.rows.get(self.sel).is_some_and(|r| !r.path.is_empty());
-        let reading = self.web.sel.is_none() && self.rows.get(self.sel).is_some_and(|r| reading::url_of(r).is_some());
-        self.key_ctx.set(KeyCtx { material: m, has_path, focus: if m { 0 } else { self.focus }, reading });
+        let in_web = self.web.sel.is_some() || self.web.chip.is_some();
+        let has_path = !in_web && self.rows.get(self.sel).is_some_and(|r| !r.path.is_empty());
+        let reading = !in_web && self.rows.get(self.sel).is_some_and(|r| reading::url_of(r).is_some());
+        let web_side = in_web && !self.web.hits.is_empty();
+        self.key_ctx.set(KeyCtx { material: m, has_path, focus: if m { 0 } else { self.focus }, reading, web_side });
         let Some(v) = &self.view else { return };
         let shown = !self.quick.answer.is_empty() || !self.quick.error.is_empty();
         let short = rank::ai_row("", Some(&self.ai)).title;
@@ -1630,21 +1666,36 @@ impl Search {
             (Some(l), Some((_, w, h))) if *w > 0 && *h > 0 => Some((l.x / *w as f32, l.y / *h as f32, l.w / *w as f32, l.h / *h as f32)),
             _ => None,
         };
-        let web_rows: Vec<WebRowView> = if rows_mode {
+        let web_cards: Vec<WebCardView> = if rows_mode {
             wv.hits
                 .iter()
                 .enumerate()
                 .map(|(i, h)| {
                     let icon = wv.hit_icons.get(i).cloned().flatten();
-                    WebRowView { title: h.title.as_str().into(), crumb: h.crumb.as_str().into(), snippet: h.snippet.as_str().into(), has_icon: icon.is_some(), icon: icon.unwrap_or_default(), knowledge: h.knowledge }
+                    let picture = wv.hit_thumbs.get(i).cloned().flatten();
+                    let site = if !h.site.is_empty() { h.site.as_str() } else { h.host.as_str() };
+                    WebCardView {
+                        title: h.title.as_str().into(),
+                        site: site.into(),
+                        has_picture: picture.is_some(),
+                        picture: picture.unwrap_or_default(),
+                        has_icon: icon.is_some(),
+                        icon: icon.unwrap_or_default(),
+                        tint: wv.hit_tints.get(i).copied().unwrap_or(Color::from_rgb_u8(0x4a, 0x4f, 0x5a)),
+                        knowledge: h.knowledge,
+                        media: h.media,
+                    }
                 })
                 .collect()
         } else {
             Vec::new()
         };
+        // (the answer line: the page's own, else where the top results are from)
+        let web_answer = if !rows_mode || wv.hits.is_empty() { String::new() } else if !wv.answer.is_empty() { wv.answer.clone() } else { web::fallback_answer(&wv.query, &wv.hits) };
+        let web_chips: Vec<SharedString> = if rows_mode { wv.chips.iter().map(|c| c.as_str().into()).collect() } else { Vec::new() };
         v.push(Pushed {
             // (the arrow keys in the web results: no row looks selected)
-            sel: if wv.sel.is_some() { -1 } else { self.sel as i32 },
+            sel: if wv.sel.is_some() || wv.chip.is_some() { -1 } else { self.sel as i32 },
             answering: self.answering,
             button_focus: if m { 0 } else { self.focus },
             quick_busy: self.quick.busy,
@@ -1662,8 +1713,11 @@ impl Search {
             web_shot: wv.shot.as_ref().map(|(img, w, h)| (img.clone(), if *w > 0 { *h as f32 / *w as f32 } else { 0.0 })),
             web_hl,
             web_notice: web_shown && wv.notice,
-            web_rows,
+            web_answer: web_answer.as_str().into(),
+            web_chips,
+            web_cards,
             web_sel: if rows_mode { wv.sel.map_or(-1, |i| i as i32) } else { -1 },
+            web_chip: if rows_mode { wv.chip.map_or(-1, |i| i as i32) } else { -1 },
         });
         if web_shown && self.web.notice {
             self.web.noticed = true;
@@ -1693,6 +1747,11 @@ impl Search {
         self.web.results.clear();
         self.web.hits.clear();
         self.web.hit_icons.clear();
+        self.web.hit_thumbs.clear();
+        self.web.hit_tints.clear();
+        self.web.answer.clear();
+        self.web.chips.clear();
+        self.web.chip = None;
         self.web.sel = None;
     }
 
@@ -1764,14 +1823,16 @@ impl Search {
                         let px = load_px(v["png"].as_str().unwrap_or(""));
                         let links = std::fs::read_to_string(v["links"].as_str().unwrap_or("")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|j| web::parse_links(&j)).unwrap_or_default();
                         // (the engine's own results, as rows: Google's; their pictures read here too)
-                        let hits = std::fs::read_to_string(v["results"].as_str().unwrap_or("")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|j| web::parse_results(&j)).unwrap_or_default();
-                        let icons = hits.iter().map(|h| load_px(&h.icon)).collect();
-                        to(Box::new(Msg::WebRows(gen, hits, icons)));
+                        let page = std::fs::read_to_string(v["results"].as_str().unwrap_or("")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|j| web::parse_results(&j)).unwrap_or_default();
+                        let icons = page.hits.iter().map(|h| load_px(&h.icon)).collect();
+                        let thumbs = page.hits.iter().map(|h| load_px(&h.thumb)).collect();
+                        to(Box::new(Msg::WebRows(gen, page, icons, thumbs)));
                         to(Box::new(Msg::WebShot(gen, px, links)));
                     }
-                    Some("icon") => {
+                    Some(e @ ("icon" | "thumb")) => {
                         let px = load_px(v["path"].as_str().unwrap_or(""));
-                        to(Box::new(Msg::WebIcon(gen, v["index"].as_u64().unwrap_or(u64::MAX) as usize, px)));
+                        let i = v["index"].as_u64().unwrap_or(u64::MAX) as usize;
+                        to(Box::new(if e == "icon" { Msg::WebIcon(gen, i, px) } else { Msg::WebThumb(gen, i, px) }));
                     }
                     Some("shown") => to(Box::new(Msg::WebShown(gen))),
                     Some("error") => to(Box::new(Msg::WebShot(gen, None, Vec::new()))),
@@ -1837,14 +1898,34 @@ impl Search {
         }
     }
 
-    /// The rows the arrow keys go through now: the engine's results as rows
-    /// (as many as fit), else the picture's links
+    /// What the arrow keys go through in the picture: its links
     fn web_count(&self) -> usize {
-        if self.web.hits.is_empty() {
-            return self.web.results.len();
+        self.web.results.len()
+    }
+
+    /// A chip picked: its words searched, in place (the field takes them;
+    /// the web results wait their turn as for anything typed)
+    fn web_chip_go(&mut self, st: &State, i: usize) {
+        let Some(t) = self.web.chips.get(i).cloned() else { return };
+        if let Some(v) = &self.view {
+            v.set_text_end(&t);
+            v.focus();
         }
-        let fit = self.view.as_ref().map_or(web::MOST_ROWS as i32, |v| v.web_geo().4);
-        self.web.hits.len().min(fit.max(1) as usize)
+        self.edited(st, t);
+    }
+
+    /// Left and Right along the chips or the cards. True: taken
+    fn web_side(&mut self, st: &State, by: i32) -> bool {
+        let step = |i: usize, n: usize| (i as i32 + by).clamp(0, n as i32 - 1) as usize;
+        if let Some(c) = self.web.chip {
+            self.web.chip = Some(step(c, self.web.chips.len()));
+        } else if let Some(c) = self.web.sel.filter(|_| !self.web.hits.is_empty()) {
+            self.web.sel = Some(step(c, self.web.hits.len()));
+        } else {
+            return false;
+        }
+        self.push(st);
+        true
     }
 
     /// A result picked (a row, Enter on it): its link, opened from the
@@ -1865,6 +1946,37 @@ impl Search {
     /// The arrow keys in the web results: Down from the last row goes in,
     /// Up from their first comes back out. True: it moved there
     fn web_step(&mut self, st: &State, down: bool) -> bool {
+        // (the cards: Down from the last row to the chips, then the shelf; Up back)
+        if !self.web.hits.is_empty() {
+            if self.web.loading {
+                return false;
+            }
+            let chips = !self.web.chips.is_empty();
+            match (self.web.chip, self.web.sel, down) {
+                (None, None, true) if self.sel + 1 >= self.rows.len() => {
+                    if chips {
+                        self.web.chip = Some(0);
+                    } else {
+                        self.web.sel = Some(0);
+                    }
+                }
+                (Some(_), _, true) => {
+                    self.web.chip = None;
+                    self.web.sel = Some(0);
+                }
+                (Some(_), _, false) => self.web.chip = None,
+                (None, Some(_), true) => {}
+                (None, Some(_), false) => {
+                    self.web.sel = None;
+                    if chips {
+                        self.web.chip = Some(0);
+                    }
+                }
+                _ => return false,
+            }
+            self.push(st);
+            return true;
+        }
         let n = self.web_count();
         if n == 0 || self.web.loading {
             return false;
@@ -1998,6 +2110,11 @@ impl Search {
                 2 => self.ask_button(st),
                 _ if self.answering => tessera_core::shell::ask("ai.continueQuick", serde_json::json!([])),
                 // (a web result picked with the arrow keys: the quick-look browser there)
+                _ if self.web.chip.is_some() => {
+                    if let Some(i) = self.web.chip {
+                        self.web_chip_go(st, i);
+                    }
+                }
                 _ if self.web.sel.is_some() => {
                     if let Some(i) = self.web.sel {
                         self.web_open(st, i);
@@ -2005,6 +2122,8 @@ impl Search {
                 }
                 _ => self.run(st, self.sel),
             }
+        } else if is(Key::LeftArrow) || is(Key::RightArrow) {
+            self.web_side(st, if is(Key::LeftArrow) { -1 } else { 1 });
         } else if is(Key::DownArrow) {
             self.focus = 0;
             if self.web_step(st, true) {
@@ -2062,6 +2181,7 @@ impl Search {
         }
         self.text = t;
         self.web.sel = None;
+        self.web.chip = None;
         self.refresh(st, true);
         self.web_typed(st);
     }
@@ -2300,11 +2420,30 @@ impl Search {
                 }
             }
             Msg::WebExpand => self.web_expand(st),
-            Msg::WebRows(gen, hits, icons) => {
+            Msg::WebRows(gen, page, icons, thumbs) => {
                 // (with the picture, just after: WebShot shows them)
                 if gen == self.web.gen && self.web.loading {
+                    self.web.hit_tints = icons.iter().map(|p| p.as_ref().map(|p| web::tint(p.as_bytes())).map_or(Color::from_rgb_u8(0x4a, 0x4f, 0x5a), |(r, g, b)| Color::from_rgb_u8(r, g, b))).collect();
                     self.web.hit_icons = icons.into_iter().map(|p| p.map(slint::Image::from_rgba8)).collect();
-                    self.web.hits = hits;
+                    self.web.hit_thumbs = thumbs.into_iter().map(|p| p.map(slint::Image::from_rgba8)).collect();
+                    self.web.hits = page.hits;
+                    self.web.answer = page.answer;
+                    self.web.chips = page.chips;
+                    self.web.chip = None;
+                }
+            }
+            Msg::WebThumb(gen, i, px) => {
+                if gen == self.web.gen && i < self.web.hits.len() {
+                    if let Some(px) = px {
+                        self.web.hit_thumbs.resize(self.web.hits.len(), None);
+                        self.web.hit_thumbs[i] = Some(slint::Image::from_rgba8(px));
+                        self.push(st);
+                    }
+                }
+            }
+            Msg::WebChip(i) => {
+                if i >= 0 && !self.web.loading {
+                    self.web_chip_go(st, i as usize);
                 }
             }
             Msg::WebIcon(gen, i, px) => {
@@ -2313,6 +2452,9 @@ impl Search {
                         if self.web.hit_icons.len() < self.web.hits.len() {
                             self.web.hit_icons.resize(self.web.hits.len(), None);
                         }
+                        self.web.hit_tints.resize(self.web.hits.len(), Color::from_rgb_u8(0x4a, 0x4f, 0x5a));
+                        let (r, g, b) = web::tint(px.as_bytes());
+                        self.web.hit_tints[i] = Color::from_rgb_u8(r, g, b);
                         self.web.hit_icons[i] = Some(slint::Image::from_rgba8(px));
                         self.push(st);
                     }
@@ -2341,7 +2483,7 @@ impl Search {
                 let picked = if self.web.hits.is_empty() {
                     self.web.sel.and_then(|i| self.web.results.get(i)).and_then(|&k| self.web.links.get(k)).map(|l| l.target().to_string())
                 } else {
-                    self.web.sel.and_then(|i| self.web.hits.get(i)).map(|h| h.url.clone()).filter(|u| !u.is_empty())
+                    self.web.sel.and_then(|i| self.web.hits.get(i)).map(|h| h.share().to_string()).filter(|u| !u.is_empty())
                 };
                 let u = picked.unwrap_or_else(|| self.web.url.clone());
                 if tessera_core::weblink::is_web(&u) {

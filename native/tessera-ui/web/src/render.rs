@@ -66,7 +66,7 @@ use webkit6::{LoadEvent, NetworkSession, SnapshotOptions, SnapshotRegion, UserCo
 
 /// --keep: the longest a page waits hidden for its "show"
 const HIDDEN_MOST: Duration = Duration::from_secs(10 * 60);
-/// At most this many favicons asked of Google's service per render
+/// At most this many favicons (and as many pictures) asked for per render
 const ASK_ICONS: usize = 6;
 
 /// Phase three, on a Google results page: its results' markup as it is
@@ -81,6 +81,15 @@ const SERP_JS: &str = r#"(function () {
   var h = c.outerHTML;
   return h.length > 4000000 ? h.slice(0, 4000000) : h;
 })()"#;
+
+/// A picture to ask for through the session after the render (its row,
+/// where it goes, which line tells it)
+struct Fetch {
+    event: &'static str,
+    index: usize,
+    url: String,
+    file: PathBuf,
+}
 
 /// A data: URL's bytes (base64 or plain), None: not one
 pub fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
@@ -508,13 +517,14 @@ impl R {
 
     /// results.json's value, its favicons written (or found in the cache);
     /// the sites that had none, to ask for (their row's index, their host)
-    fn results(&self, serp: &crate::serp::Serp) -> (Value, Vec<(usize, String)>) {
+    fn results(&self, serp: &crate::serp::Serp) -> (Value, Vec<Fetch>) {
         let cache = crate::cache_dir().join("favicons");
         let _ = std::fs::create_dir_all(&cache);
-        let mut missing = Vec::new();
+        let mut fetch = Vec::new();
         let mut rows = Vec::new();
         for (i, h) in serp.results.iter().enumerate() {
-            let host = icon_host(&h.url);
+            // (the favicon: the site's, from the cite line's host; one per site)
+            let host = icon_host(&format!("https://{}/", h.host));
             let mut icon = String::new();
             if !host.is_empty() {
                 let file = cache.join(format!("{host}.png"));
@@ -522,10 +532,21 @@ impl R {
                 if from_page || file.is_file() {
                     icon = file.to_string_lossy().into_owned();
                 } else {
-                    missing.push((i, host));
+                    fetch.push(Fetch { event: "icon", index: i, url: icon_service(&host), file });
                 }
             }
-            rows.push(json!({"url": h.url, "title": h.title, "site": h.site, "crumb": h.crumb, "snippet": h.snippet, "icon": icon}));
+            // (its own picture: written now, or asked for through the session)
+            let file = self.cfg.out.join(format!("thumb-{i}.png"));
+            let _ = std::fs::remove_file(&file);
+            let mut thumb = String::new();
+            if let Some(b) = data_url_bytes(&h.thumb) {
+                if save_png(&b, &file) {
+                    thumb = file.to_string_lossy().into_owned();
+                }
+            } else if h.thumb.starts_with("https://") {
+                fetch.push(Fetch { event: "thumb", index: i, url: h.thumb.clone(), file });
+            }
+            rows.push(json!({"url": h.url, "link": h.link, "host": h.host, "title": h.title, "site": h.site, "crumb": h.crumb, "snippet": h.snippet, "icon": icon, "thumb": thumb, "media": h.media}));
         }
         let knowledge = serp.knowledge.as_ref().map(|k| {
             let file = self.cfg.out.join("knowledge.png");
@@ -533,18 +554,18 @@ impl R {
             let image = if data_url_bytes(&k.image).is_some_and(|b| save_png(&b, &file)) { file.to_string_lossy().into_owned() } else { String::new() };
             json!({"title": k.title, "subtitle": k.subtitle, "description": k.description, "url": k.url, "image": image})
         });
-        (json!({"results": rows, "knowledge": knowledge}), missing)
+        (json!({"results": rows, "knowledge": knowledge, "answer": serp.answer, "chips": serp.chips}), fetch)
     }
 
-    /// The favicons a results page had none for, asked of Google's service
-    /// through this render's own session (one per site, kept in the cache);
-    /// each one there is told ({"event":"icon"}) while the page is hidden
-    fn ask_icons(self: &Rc<Self>, missing: Vec<(usize, String)>) {
-        let cache = crate::cache_dir().join("favicons");
-        for (i, host) in missing.into_iter().take(ASK_ICONS) {
-            let file = cache.join(format!("{host}.png"));
-            let part = cache.join(format!("{host}.download"));
-            let Some(d) = self.session.download_uri(&icon_service(&host)) else { continue };
+    /// The pictures a results page didn't have in it, asked for through this
+    /// render's own session: favicons of Google's service (one per site, kept
+    /// in the cache), a result's picture on Google's image server; each one
+    /// there is told ({"event":"icon"|"thumb","index","path"}) while the page
+    /// is hidden
+    fn fetch(self: &Rc<Self>, list: Vec<Fetch>) {
+        for f in list.into_iter().take(ASK_ICONS * 2) {
+            let part = f.file.with_extension("download");
+            let Some(d) = self.session.download_uri(&f.url) else { continue };
             d.set_allow_overwrite(true);
             let to = part.to_string_lossy().into_owned();
             d.connect_decide_destination(move |d, _| {
@@ -552,11 +573,12 @@ impl R {
                 true
             });
             let me = self.clone();
+            let (event, index, file) = (f.event, f.index, f.file);
             d.connect_finished(move |_| {
                 let bytes = std::fs::read(&part).unwrap_or_default();
                 let _ = std::fs::remove_file(&part);
                 if !bytes.is_empty() && save_png(&bytes, &file) && !me.shown.get() {
-                    crate::emit(json!({"event": "icon", "index": i, "path": file}));
+                    crate::emit(json!({"event": event, "index": index, "path": file}));
                 }
             });
             self.downloads.borrow_mut().push(d);
@@ -613,8 +635,10 @@ impl R {
             return;
         }
         // (a result picked while a window is kept open: a tab there, as
-        // every link from the shell; this one is done)
-        if let (Some(u), Some(sock)) = (&url, crate::single::sock_path()) {
+        // every link from the shell; this one is done. Not Google's /goto
+        // link: it goes only in this page's session)
+        let own = url.as_deref().is_some_and(|u| !crate::quirk::wants_safari(u));
+        if let (Some(u), Some(sock), true) = (&url, crate::single::sock_path(), own) {
             let h = crate::single::Handover { url: u.clone(), reader: false, token: String::new() };
             if crate::single::send(&sock, &h).is_ok() {
                 self.main_loop.quit();
@@ -694,7 +718,7 @@ impl R {
             return self.fail(&format!("the results weren't written: {e}"));
         }
         crate::emit(json!({"event": "rendered", "png": png, "links": lp, "text": tp, "results": rp, "width": cw, "height": ch, "scale": k, "url": uri}));
-        self.ask_icons(missing);
+        self.fetch(missing);
         self.done(true);
     }
 }
@@ -845,7 +869,8 @@ pub fn run(cfg: Render) -> i32 {
 /// A picture's bytes (PNG, JPEG, …) as a PNG file, written whole
 fn save_png(bytes: &[u8], path: &Path) -> bool {
     let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from(bytes)) else { return false };
-    if tex.width() < 1 || tex.height() < 1 || tex.width() > 1024 || tex.height() > 1024 {
+    // (a lazy picture's 1×1 placeholder is no picture)
+    if tex.width() < 8 || tex.height() < 8 || tex.width() > 1024 || tex.height() > 1024 {
         return false;
     }
     let tmp = path.with_extension("tmp.png");
