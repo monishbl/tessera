@@ -137,7 +137,8 @@ export component DigestCard inherits Rectangle {
                 border-radius: 8px;
                 background: l.count > 0 && lta.pressed ? Theme.fill-pressed : l.count > 0 && lta.has-hover ? Theme.fill-hover : transparent;
                 animate background { duration: Theme.hover; }
-                accessible-role: l.count > 0 ? AccessibleRole.button : AccessibleRole.text;
+                accessible-role: button;
+                accessible-enabled: l.count > 0;
                 accessible-label: l.text;
                 accessible-action-default => { if l.count > 0 { open-line(i); } }
                 HorizontalLayout {
