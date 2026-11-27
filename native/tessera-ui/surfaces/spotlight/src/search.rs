@@ -807,6 +807,7 @@ pub fn parse_extras(v: &serde_json::Value) -> Extras {
         notes: shell_rows(&v["notes"]),
         shots: shell_rows(&v["shots"]),
         clipboard: shell_rows(&v["clipboard"]),
+        closed: shell_rows(&v["closed"]),
     }
 }
 

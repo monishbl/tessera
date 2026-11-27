@@ -16,6 +16,7 @@
 //!   DesktopFeed.qml     feed.rs        the desktop's feed and calls
 //!   RustWindows.qml     here           the `wm` call and what the views are told
 //!   Switcher.qml        here           step / commit for the Rust switcher
+//!   (Rust only)         reopen.rs      reopen a closed window, the recently closed list
 //!
 //! Hyprland's events (its socket2) arrive from one thread as `Msg::Ev`;
 //! threads that fetch or run something answer with `Msg::Run`, a closure run
@@ -34,6 +35,7 @@ mod findptr;
 mod focushist;
 mod focusmodes;
 pub mod hx;
+mod reopen;
 mod rules;
 mod screentime;
 mod spacemap;
@@ -116,7 +118,7 @@ fn short_name(full: &'static str) -> &'static str {
 fn follow_events(post: Post) {
     const WANTED: &[&str] = &[
         "openwindow", "closewindow", "movewindow", "movewindowv2", "activewindowv2", "workspace", "workspacev2", "focusedmonv2", "activespecial",
-        "monitoraddedv2", "monitorremovedv2", "createworkspacev2", "destroyworkspacev2", "moveworkspacev2", "configreloaded", "changefloatingmode",
+        "monitoraddedv2", "monitorremovedv2", "createworkspacev2", "destroyworkspacev2", "moveworkspacev2", "configreloaded", "changefloatingmode", "fullscreen",
         "tessera-drag", "openlayer", "closelayer",
     ];
     std::thread::spawn(move || loop {
@@ -157,6 +159,7 @@ pub struct Wm {
     findp: findptr::FindPointer,
     feed: feed::Feed,
     screentime: screentime::ScreenTime,
+    reopen: reopen::Reopen,
     locked_sent: Option<bool>,
     /// The panel open when last looked (Edit Widgets ends when another opens)
     open_seen: String,
@@ -191,6 +194,7 @@ impl Wm {
             findp: Default::default(),
             feed: Default::default(),
             screentime: Default::default(),
+            reopen: Default::default(),
             locked_sent: None,
             open_seen: String::new(),
             plugin_seen: false,
@@ -207,6 +211,7 @@ impl Wm {
         spaceswitch::event(&self.spaces, h, name, data); // (the cue on the display you moved to)
         self.rules.event(h, &mut self.io, name);
         self.apptheme.event(h, &mut self.io, name);
+        self.reopen.event(h, &mut self.io, name, data);
         if name == "activewindowv2" {
             self.io.arm("apps.recent", 300);
         }
@@ -237,6 +242,8 @@ impl Wm {
             "focus.tick" => self.modes.tick(h, io),
             "focus.save" => self.modes.save(),
             "findptr.done" => self.findp.tick_done(h),
+            "reopen.look" => self.reopen.look(io),
+            "reopen.timeout" => self.reopen.rule_off(io),
             "feed.send" => {
                 self.screentime.tick(h);
                 self.feed.screen_time = self.screentime.feed(h);
@@ -372,6 +379,22 @@ impl Wm {
             "decorations.installPlugin" => h.ask("launch.terminal", json!([[crate::screen::util::script("install-hyprbars.sh")], false])),
             "panels.show" if s(0) == "switcher" => h.ask("panels.show", json!([s(0), s(1)])),
             "panels.closeOpen" | "panels.openAppStore" => h.ask(name, json!([])),
+            // Reopen a closed window: the latest (Ctrl+Super+Shift+T), or one
+            // of the recently closed by its id (the dock's menu, Search)
+            "reopen.last" => {
+                let mut io = self.io.take();
+                self.reopen.reopen(h, &mut io, None);
+                self.io.restore(io);
+            }
+            "reopen.open" => {
+                let id = a.first().and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+                if id.is_some() {
+                    let mut io = self.io.take();
+                    self.reopen.reopen(h, &mut io, id);
+                    self.io.restore(io);
+                }
+            }
+            "reopen.clear" => self.reopen.forget_all(h),
             _ => eprintln!("tessera-ui: no wm call {name}"),
         }
     }
@@ -394,6 +417,13 @@ impl Service for Wm {
     fn every_second(&mut self, h: &mut Host, n: u64) {
         if n % 2 == 0 {
             tessera_core::perf::time(|| "tick feed.send".to_string(),|| self.tick(h, "feed.send"));
+        }
+        // (the windows as last seen, for what closes: a floating window
+        // moved or resized says nothing to Hyprland's events)
+        if n % 5 == 0 {
+            self.reopen.look(&mut self.io);
+            // (names and icons once the apps are known; sent only when changed)
+            self.reopen.publish(h);
         }
     }
     /// Whether the screen is locked, said as soon as it changes (polled
@@ -426,6 +456,7 @@ impl Service for Wm {
         self.spaces.reconcile(&mut io, 250);
         self.apptheme.config_changed(h, &mut io);
         self.findp.config_changed(h);
+        self.reopen.begin(h, &mut io);
         io.arm("wm.sendall", 800);
         self.io.restore(io);
     }

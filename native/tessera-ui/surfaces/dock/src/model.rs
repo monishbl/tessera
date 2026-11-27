@@ -217,6 +217,10 @@ pub enum Action {
     Pin,
     Unpin,
     Quit,
+    /// a heading: does nothing (shown dimmed)
+    Heading,
+    /// a recently closed window back where it was, by its id (host-desktop wm/reopen.rs)
+    Reopen(u64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -263,6 +267,62 @@ pub fn menu(it: &Item, trash: usize) -> Vec<Row> {
             }
             v
         }
+    }
+}
+
+/// A recently closed window, as the shell's state lists it (`recentlyClosed`)
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClosedWin {
+    pub id: u64,
+    /// its app: the entry id (else its class)
+    pub app: String,
+    pub name: String,
+    pub title: String,
+}
+
+/// The shell state's `recentlyClosed`, most recent first
+pub fn closed_of(v: &serde_json::Value) -> Vec<ClosedWin> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| {
+                    let s = |k: &str| c[k].as_str().unwrap_or("").to_string();
+                    Some(ClosedWin { id: c["id"].as_u64()?, app: s("app"), name: s("name"), title: s("title") })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn short(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n - 1).collect::<String>().trim_end())
+    }
+}
+
+/// The recently closed windows in a menu: all of them (at most 10) under
+/// the Apps button's, and an app's latest under its own ("Reopen closed window")
+pub fn with_closed(rows: &mut Vec<Row>, it: &Item, closed: &[ClosedWin]) {
+    if closed.is_empty() {
+        return;
+    }
+    match it.kind {
+        Kind::Launcher => {
+            rows.push(separator());
+            rows.push(Row { enabled: false, ..row("Recently closed", Action::Heading) });
+            for c in closed.iter().take(10) {
+                let text = if c.title.is_empty() || c.title == c.name { c.name.clone() } else { format!("{} — {}", c.name, c.title) };
+                rows.push(row(&short(&text, 44), Action::Reopen(c.id)));
+            }
+        }
+        Kind::App | Kind::Recent => {
+            if let Some(c) = closed.iter().find(|c| c.app == it.id) {
+                rows.insert(1, row("Reopen closed window", Action::Reopen(c.id)));
+            }
+        }
+        _ => {}
     }
 }
 
@@ -364,6 +424,41 @@ mod tests {
         assert_eq!(menu(trash, 1)[2].confirm, "Delete 1 item for good");
         assert_eq!(menu(trash, 12)[2].confirm, "Delete 12 items for good");
         assert_eq!(texts(&items[0], 0), vec!["Open App Drawer", "", "Remove from Dock"]);
+    }
+
+    #[test]
+    fn recently_closed_in_the_menus() {
+        let closed = closed_of(&json!([
+            {"id": 9, "app": "firefox", "name": "Firefox", "title": "A very long page title that goes on and on and on"},
+            {"id": 8, "app": "foot", "name": "Foot", "title": "Foot"},
+            {"id": 7, "app": "firefox", "name": "Firefox", "title": "Older"},
+            {"app": "no id"},
+        ]));
+        assert_eq!(closed.len(), 3);
+        let s = Settings::read(&json!({"dock": {"pinned": ["foot", "firefox"]}}));
+        let items = build(&s, &apps(), &windows(vec![], ""), &[]);
+        let texts = |it: &Item| {
+            let mut rows = menu(it, 0);
+            with_closed(&mut rows, it, &closed);
+            rows.iter().map(|r| (r.text.clone(), r.action)).collect::<Vec<_>>()
+        };
+        // the Apps button: all of them, most recent first, under a heading
+        let l = texts(&items[0]);
+        assert_eq!(l[3], (String::new(), None));
+        assert_eq!(l[4], ("Recently closed".to_string(), Some(Action::Heading)));
+        assert_eq!(l[5], ("Firefox — A very long page title that goes…".to_string(), Some(Action::Reopen(9))));
+        assert_eq!(l[6], ("Foot".to_string(), Some(Action::Reopen(8))));
+        assert_eq!(l[7], ("Firefox — Older".to_string(), Some(Action::Reopen(7))));
+        assert_eq!(l.len(), 8);
+        // an app: its latest, after Open
+        let ff = items.iter().find(|i| i.id == "firefox").unwrap();
+        assert_eq!(texts(ff)[1], ("Reopen closed window".to_string(), Some(Action::Reopen(9))));
+        let calc = Item::new(Kind::Recent, "org.gnome.Calculator", "Calculator");
+        assert!(texts(&calc).iter().all(|r| r.0 != "Reopen closed window"));
+        // nothing closed: the menus as they were
+        let mut rows = menu(&items[0], 0);
+        with_closed(&mut rows, &items[0], &[]);
+        assert_eq!(rows.len(), 3);
     }
 
     #[test]

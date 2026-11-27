@@ -723,6 +723,15 @@
   }
  },
  {
+  "id": "reopen-closed",
+  "keys": "CTRL + $MOD + SHIFT + T",
+  "group": "Window",
+  "label": "Reopen the window closed last",
+  "action": {
+   "shell": "reopenClosed"
+  }
+ },
+ {
   "id": "fullscreen",
   "keys": "$MOD + F",
   "group": "Window",
