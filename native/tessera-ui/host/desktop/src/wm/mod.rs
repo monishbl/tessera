@@ -303,6 +303,8 @@ impl Wm {
             "spaces.newSpace" => self.spaces.new_space(h, &s(0)),
             "spaces.sendWindow" => self.spaces.send_window(h, &s(0), n(1)),
             "spaces.sendWindowToDisplay" => self.spaces.send_window_to_display(h, &s(0), &s(1)),
+            // [address, n]: to space n of its own display (automations)
+            "spaces.sendWindowTo" => self.spaces.send_window_to_number(h, &s(0), n(1)),
             "spaces.sendWindowNew" => {
                 let order: Vec<i32> = a.get(2).and_then(|v| v.as_array()).map(|l| l.iter().map(|x| x.as_f64().unwrap_or(0.0) as i32).collect()).unwrap_or_default();
                 let mut io = self.io.take();

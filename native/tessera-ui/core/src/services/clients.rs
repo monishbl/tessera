@@ -75,6 +75,9 @@ impl Client {
 pub struct Monitor {
     pub id: i32,
     pub name: String,
+    /// make, model and serial ("Dell Inc. DELL U2720Q 7ABC…"; automations match it)
+    #[serde(default)]
+    pub description: String,
     #[serde(default)]
     pub x: i32,
     #[serde(default)]

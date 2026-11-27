@@ -39,13 +39,14 @@ pub const SECTIONS: &[Section] = &[
     s!("security", "Privacy & Security", "shield-check", "#0A84FF", "System"),
     s!("power", "Battery & Power", "battery-high", "#30D158", "System"),
     s!("accessibility", "Accessibility", "person-arms-spread", "#0A84FF", "System"),
+    s!("automations", "Automations", "lightning", "#FF9F0A", "System"),
     s!("health", "Health", "heartbeat", "#FF375F", "System"),
     s!("update", "Software Update", "arrow-circle-up", "#8E8E93", "System"),
     s!("about", "About", "info", "#30D158", "System"),
 ];
 
 /// Sections only the Rust Settings has (the QML's SettingsMap.js is frozen)
-pub const RUST_ONLY: &[&str] = &["health"];
+pub const RUST_ONLY: &[&str] = &["health", "automations"];
 
 /// Page files shown as a part of another page: (file, page, part heading)
 pub const PARTS: &[(&str, &str, &str)] = &[

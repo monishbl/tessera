@@ -12,6 +12,7 @@
 
 pub mod a11y;
 pub mod appicon;
+pub mod automations; // (Shortcuts automations: the rules, their schema and matching; the engine is host-shell's)
 pub mod build_info; // (which build this is: --version, Settings → About and Software Update)
 pub mod build_resolve; // (how build.rs decides it; tested in build_info)
 pub mod build_progress; // (tools/build-progress.py's file: Software Update, the update screen)

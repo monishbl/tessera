@@ -29,6 +29,8 @@
  "appearance.windowRadius": 20,
  "appearance.windowTabs": "hyprland",
  "apps.webLinks": "tessera",
+ "automations.allowCommands": false,
+ "automations.enabled": true,
  "captions.barX": -1,
  "captions.barY": -1,
  "captions.enabled": false,

@@ -1,6 +1,7 @@
 //! The "system" page group: Privacy & Security (with Fingerprint and Face),
 //! Battery & Power (and its Cool-down subpage), Accessibility, and Health
-//! (Rust only: health.rs, the shell's own record). Its own views:
+//! (Rust only: health.rs, the shell's own record), and Automations (Rust
+//! only: automations.rs, Shortcuts-style rules). Its own views:
 //! ui/settings-system.slint (the add-a-finger sheet, the Add finger row, the
 //! apps' energy bars, Health's charts). What only the QML shell knows comes from
 //! shell/modules/settings/RustBridgeSystem.qml (`cx.feed["system"]`); what
@@ -9,6 +10,7 @@
 
 pub mod access;
 pub mod art;
+pub mod automations;
 pub mod health;
 pub mod power;
 pub mod security;
@@ -25,6 +27,7 @@ pub fn build(page: &str, cx: &mut Ctx, p: &mut Page) -> bool {
         "power/cooldown" => power::cooldown(cx, p),
         "accessibility" => access::accessibility(cx, p),
         "health" => health::page(cx, p),
+        "automations" => automations::page(cx, p),
         _ => return false,
     }
     true

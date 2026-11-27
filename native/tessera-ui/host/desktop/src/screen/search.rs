@@ -27,6 +27,8 @@ enum Run {
     PreviewShot(String, String),
     /// Panels.openAppStore(app): the store, on that app (null: the store)
     AppStore(Value),
+    /// a manual automation, by its rule id (host-shell's automations.run)
+    Automation(String),
 }
 
 /// "2026-10-27 1432 Call the bank" → "Call the bank", and the quick note's
@@ -55,6 +57,13 @@ pub fn note_title(name: &str) -> String {
     }
 }
 
+/// A manual automation's line in Search: "Shortcut · turn Do Not Disturb on…"
+pub fn automation_line(r: &tessera_core::automations::Rule, h24: bool) -> String {
+    let d = tessera_core::automations::describe(r, h24);
+    let what = d.split_once(", ").map_or(d.as_str(), |x| x.1);
+    format!("Shortcut · {what}")
+}
+
 #[derive(Default)]
 pub struct SearchSvc {
     runs: HashMap<String, Run>,
@@ -63,6 +72,8 @@ pub struct SearchSvc {
     /// the store's answer last sent: a newer one (host-sharing's appstore.quick)
     /// answers the query again
     store_q: String,
+    /// the automations file, read again only when it changed
+    automations: Option<(Option<std::time::SystemTime>, Vec<tessera_core::automations::Rule>)>,
     store_rev: i64,
     /// the notes folder's notes (modified, name, path), listed at most every
     /// few seconds: not on every keystroke in Spotlight
@@ -94,6 +105,16 @@ fn list_notes(folder: &str) -> Vec<(i64, String, String)> {
 impl SearchSvc {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The automations' rules, re-read only when the file changed
+    fn automations(&mut self) -> &[tessera_core::automations::Rule] {
+        let p = tessera_core::automations::path();
+        let m = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+        if self.automations.as_ref().map_or(true, |(t, _)| *t != m) {
+            self.automations = Some((m, tessera_core::automations::load_from(&p).rules));
+        }
+        &self.automations.as_ref().unwrap().1
     }
 
     /// The screenshot index, re-read only when its file changed
@@ -161,6 +182,18 @@ impl SearchSvc {
                 .collect();
             out["clipboard"] = json!(self.pack(list, &mut n));
         } else if !raw.is_empty() && !raw.starts_with(['?', '>', ':', '/']) {
+            // Shortcuts automations run by hand, by name: on top, as the plain-language rows
+            if tessera_core::settings::automations_on(h.cfg()) {
+                let h24 = tessera_core::locale::clock24(h.cfg());
+                let list: Vec<(Value, Run)> = tessera_core::automations::search(self.automations(), raw)
+                    .into_iter()
+                    .map(|r| (Self::row("Do", &format!("Run “{}”", r.name), &automation_line(r, h24), "lightning"), Run::Automation(r.id.clone())))
+                    .collect();
+                let rows = self.pack(list, &mut n);
+                if let Some(a) = out["intents"].as_array_mut() {
+                    a.extend(rows);
+                }
+            }
             if q.chars().count() >= 3 {
                 // Calendar.search: the next year's events whose title has it
                 let now = tessera_core::util::now_ms();
@@ -311,6 +344,7 @@ impl SearchSvc {
             Run::NotificationCenter => h.ask("panels.show", json!(["notificationCenter"])),
             Run::AppStore(app) => h.ask("panels.openAppStore", if app.is_null() { json!([]) } else { json!([app]) }),
             Run::OpenFile(p) => files::open(&h.cfg().clone(), &p),
+            Run::Automation(id) => h.ask("automations.run", json!([id, "search"])),
             Run::PreviewShot(p, query) => {
                 // (Quick Preview takes it once when it opens: LiveText.takeQuery)
                 h.set_state("livetext.query", json!(query));
@@ -369,6 +403,12 @@ impl Service for SearchSvc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automations_read_as_shortcuts() {
+        let r = tessera_core::automations::rule_from(&json!({"id": "m1", "name": "Work", "trigger": {"kind": "manual", "phrase": "", "keys": ""}, "actions": [{"kind": "dnd", "on": true}, {"kind": "open", "app": "Code", "space": 2}]})).unwrap();
+        assert_eq!(automation_line(&r, true), "Shortcut · turn Do Not Disturb on and open Code on space 2");
+    }
 
     #[test]
     fn notes_lose_their_date_prefix() {

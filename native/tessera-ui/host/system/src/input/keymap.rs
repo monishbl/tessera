@@ -344,6 +344,31 @@ impl Keymap {
         });
     }
 
+    /// Automations' hotkeys (host-shell's automations.rs): the custom
+    /// shortcuts whose id starts "automation-" become exactly `list`
+    /// ({id, keys, label}), each pressing the shell shortcut of its own id
+    /// (`tessera:automation-<rule>`). The rest are left as they are. True
+    /// when that changed anything
+    pub fn set_automation_keys(&mut self, list: &[Value]) -> bool {
+        let mut mine: Vec<Value> = Vec::new();
+        for e in list {
+            let id = e["id"].as_str().unwrap_or("");
+            let keys = e["keys"].as_str().unwrap_or("").trim();
+            if !id.starts_with("automation-") || keys.is_empty() || mine.iter().any(|m| m["id"] == id) {
+                continue;
+            }
+            mine.push(Self::clean_shortcut(&json!({"id": id, "keys": keys, "label": e["label"].as_str().unwrap_or(""), "action": {"shell": id}})));
+        }
+        let now: Vec<Value> = self.user["shortcuts"].as_array().cloned().unwrap_or_default();
+        let mut next: Vec<Value> = now.iter().filter(|s| !s["id"].as_str().unwrap_or("").starts_with("automation-")).cloned().collect();
+        next.extend(mine);
+        if next == now {
+            return false;
+        }
+        self.change(|u| u["shortcuts"] = Value::Array(next));
+        true
+    }
+
     pub fn remove_shortcut(&mut self, id: &str) {
         self.change(|u| {
             if let Some(a) = u["shortcuts"].as_array_mut() {
@@ -971,6 +996,25 @@ mod tests {
         assert_eq!((b["label"].as_str(), b["group"].as_str()), (Some("Opens your terminal"), Some("Your shortcuts")));
         k.restore(&snap);
         assert!(k.bind(&id).is_none());
+    }
+
+    #[test]
+    fn automation_hotkeys_are_their_own_shortcuts() {
+        let mut k = km();
+        let mine = k.add_shortcut(&json!({"keys": "$MOD + T", "label": "", "action": {"app": "terminal"}}));
+        k.dirty = false;
+        let list = vec![json!({"id": "automation-r1", "keys": "SUPER + ALT + W", "label": "Automation: Work"}), json!({"id": "nope", "keys": "SUPER + J"})];
+        assert!(k.set_automation_keys(&list));
+        assert!(k.dirty);
+        let a = k.user["shortcuts"].as_array().unwrap();
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[1]["action"], json!({"shell": "automation-r1"}));
+        // the same again: nothing to save
+        assert!(!k.set_automation_keys(&list));
+        // gone from the rules: gone here, your own shortcut kept
+        assert!(k.set_automation_keys(&[]));
+        let a = k.user["shortcuts"].as_array().unwrap();
+        assert_eq!((a.len(), a[0]["id"].as_str()), (1, Some(mine.as_str())));
     }
 
     #[test]

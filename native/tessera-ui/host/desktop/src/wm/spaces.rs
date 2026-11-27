@@ -358,6 +358,21 @@ impl Spaces {
         }
         hx::eval(lua);
     }
+    /// A window to space `n` of the display it's on (as Super+Shift+n
+    /// numbers it there: the display's base + n); you stay where you are.
+    /// Automations' "open … on space n" and "move … to space n"
+    pub fn send_window_to_number(&mut self, h: &Host, address: &str, n: i32) {
+        if !(1..map::STRIDE).contains(&n) {
+            return;
+        }
+        let Some(w) = h.st.shell.get::<tessera_core::services::clients::Windows>() else { return };
+        let Some(c) = w.clients.iter().find(|c| c.address == address) else { return };
+        let mon = w.monitors.iter().find(|m| m.id == c.monitor).or_else(|| w.focused_monitor()).map(|m| m.name.clone()).unwrap_or_default();
+        let id = self.base_of(&mon) + n;
+        if c.workspace.id != id {
+            self.send_window(h, address, id);
+        }
+    }
     /// A window to another display: onto the space it shows
     pub fn send_window_to_display(&mut self, h: &Host, address: &str, name: &str) {
         if !self.bases.contains_key(name) {
