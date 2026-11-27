@@ -1,6 +1,6 @@
 //! The "accounts" page group: Accounts (Google, iCloud and Microsoft 365 as
-//! its parts, with their drives: DriveGroup.qml), Calendar, AI & Sidebar
-//! (sidebar.qml its part), Default Apps. What the shell's services know
+//! its parts, with their drives: DriveGroup.qml), Calendar, Default Apps;
+//! and AI & Sidebar's cloud models, sidebar and assistant (ai.rs, assistant.rs: shown by pages/ai/). What the shell's services know
 //! (accounts, calendars, task lists, AI chats, whether a key is set) comes
 //! from shell/modules/settings/RustBridgeAccounts.qml as `cx.feed["accounts"]`;
 //! signing in and out, syncing and the keyring are asked of it
@@ -22,8 +22,6 @@ pub fn build(page: &str, cx: &mut Ctx, p: &mut Page) -> bool {
     match page {
         "accounts" => accounts::page(cx, p),
         "calendar" => calendar::page(cx, p),
-        "ai" => ai::page(cx, p),
-        "assistant" => assistant::page(cx, p),
         "defaultapps" => defaultapps::page(cx, p),
         _ => return false,
     }

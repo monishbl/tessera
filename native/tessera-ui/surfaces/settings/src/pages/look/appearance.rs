@@ -94,6 +94,17 @@ fn read_os_release() -> (String, String) {
     (name, field("LOGO"))
 }
 
+/// Circle to Search's edge light (screentools/src/edgefx.rs: the same
+/// values; the assistant's light too): (value, name, what it looks like)
+pub const GLOWS: [(&str, &str, &str); 6] = [
+    ("dots", "Dot ripple", "A ripple from the pointer lights a faint dot grid, then a dotted rim breathes"),
+    ("siri", "Glow", "A thick soft glow whose inner edge waves"),
+    ("gemini", "Pool", "Light pooled along the bottom, its top edge breathing"),
+    ("ripple", "Ripple to rim", "Rings spread from the pointer; the edge lights where they land"),
+    ("vignette", "Colour vignette", "Soft colour in the corners, a wavy glow between them"),
+    ("bands", "Bands", "Colour bands flowing round the edges"),
+];
+
 pub fn appearance(cx: &mut Ctx, p: &mut Page) {
     // "Glass effect is off", first, while the plugin isn't working
     super::glassplugin::top(cx, p);
@@ -292,15 +303,7 @@ pub fn appearance(cx: &mut Ctx, p: &mut Page) {
             cx.set("appearance.increaseContrast", false); // (the old switch)
         }
     });
-    // Circle to Search's edge light (screentools/src/edgefx.rs: the same values)
-    const GLOWS: [(&str, &str, &str); 6] = [
-        ("dots", "Dot ripple", "A ripple from the pointer lights a faint dot grid, then a dotted rim breathes"),
-        ("siri", "Glow", "A thick soft glow whose inner edge waves"),
-        ("gemini", "Pool", "Light pooled along the bottom, its top edge breathing"),
-        ("ripple", "Ripple to rim", "Rings spread from the pointer; the edge lights where they land"),
-        ("vignette", "Colour vignette", "Soft colour in the corners, a wavy glow between them"),
-        ("bands", "Bands", "Colour bands flowing round the edges"),
-    ];
+    // Circle to Search's edge light (its AI parts: AI & Sidebar → Circle to Search)
     let glow = cx.s("circle.glow");
     let gi = GLOWS.iter().position(|g| g.0 == glow).unwrap_or(0);
     let gp = cx.on(|cx, a| {
@@ -309,11 +312,9 @@ pub fn appearance(cx: &mut Ctx, p: &mut Page) {
         }
     });
     let glow_names: Vec<String> = GLOWS.iter().map(|g| g.1.to_string()).collect();
-    let web = cx.b("circle.webSearch");
-    let wt = cx.toggle("circle.webSearch");
     p.group("Circle to Search")
         .row(Row::new("Edge light").detail(GLOWS[gi].2).choice(&glow_names, gi as i32, gp).width(220.0))
-        .row(Row::new("Search the web").detail("A chip that sends the circled picture to Google Lens, after asking once").switch(web, wt));
+        .row(Row::link("Search and translate", "ai/circle").icon("selection").detail("Circle to Search's web search, translation and AI, in AI & Sidebar"));
 
     p.group("Accessibility")
         .row(Row::new("Reduce transparency").visible(!cx.material).detail("Solid surfaces instead of glass, whatever the material above").switch(reduce, rt))

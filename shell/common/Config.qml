@@ -285,7 +285,7 @@ Singleton {
                 property list<string> apps: [] // apps included besides messaging and mail apps (lower case)
                 property list<string> excluded: [] // messaging and mail apps taken out (lower case)
                 property bool dontAsk: false // send to a cloud model without asking each time
-                property string localModel: "" // the Ollama model; "" = the first it has
+                property string localModel: "" // the Ollama model; "" = ai.localModel, else the first it has
             }
 
             property JsonObject sharing: JsonObject {
@@ -433,6 +433,8 @@ Singleton {
                 property int historyDays: 0
                 // (Rust shell) apps whose text never goes to a cloud model or the web (window classes, any case; text actions, Live Translate, the digest, the assistant); password managers always count
                 property list<string> privateApps: []
+                // (Rust shell) the default model on this computer (Ollama) for every AI feature without its own; "" picks what suits each (Settings → AI & Sidebar → Models)
+                property string localModel: ""
                 // Legacy user models, imported once into models above.
                 property list<var> extraModels: []
             }
@@ -553,6 +555,7 @@ Singleton {
             property JsonObject textActions: JsonObject {
                 property string translateTo: "" // a language code ("de"); empty = the system's language
                 property bool dontAskCloud: false // send to a cloud model without asking each time
+                property string localModel: "" // the Ollama model text actions use; "" = ai.localModel
             }
             property JsonObject apps: JsonObject {
                 property string webLinks: "tessera" // (Rust shell) links from Tessera open in: tessera (its quick-look browser, tessera-web; your browser when it isn't installed) | browser
@@ -666,6 +669,8 @@ Singleton {
                 // Voice commands (the Rust shell only: host/desktop voice.rs; Super+J)
                 property bool wakeWord: false // listen for "Hey Tessera" (on this computer)
                 property bool ai: true // what the built-in commands don't know goes to the assistant (local first)
+                property string model: "" // the Ollama model voice requests use; "" = the assistant's
+                property bool cloudNoAsk: false // no local model: send a voice request to the AI sidebar's model without asking each time
             }
             property JsonObject captions: JsonObject {
                 // Live captions (Settings → Accessibility, services/Captions):
@@ -684,6 +689,7 @@ Singleton {
                 property string target: "" // a language code ("fr"), or "" for the system's language
                 property bool noAskCircle: false // Circle to Search sends to a cloud model without asking
                 property bool noAskCaptions: false // Live captions send to a cloud model without asking
+                property string localModel: "" // the Ollama model Live Translate uses; "" = ai.localModel
             }
             property JsonObject findPointer: JsonObject {
                 // Shake the mouse: the pointer grows for a moment, with a ring

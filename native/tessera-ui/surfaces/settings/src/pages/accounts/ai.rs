@@ -1,4 +1,5 @@
-//! AI & Sidebar (pages/ai.qml, with sidebar.qml as its part "Sidebar"):
+//! AI & Sidebar's cloud models and the sidebar (pages/ai.qml and sidebar.qml;
+//! 28 Nov: shown on AI & Sidebar → Models and → Sidebar, pages/ai/):
 //! your models (the records are config.json's `ai.models`, read with
 //! services/ai/models.rs as the shell's AiModels.js reads them), the form
 //! that adds or edits one, the conversation's style and your note, the chat
@@ -194,7 +195,10 @@ fn form_field(cx: &mut Ctx, k: &str, label: &str, placeholder: &str, width: f32)
     field(cx, &key, label, placeholder, width, false, None)
 }
 
-pub fn page(cx: &mut Ctx, p: &mut Page) {
+/// Your models (the sidebar's: cloud ones, and any on this computer set up
+/// as one) and the form that adds or edits one: a part of AI & Sidebar →
+/// Models (28 Nov)
+pub fn models_cloud(cx: &mut Ctx, p: &mut Page) {
     let f = feed(cx);
     let ai = &f["ai"];
     let saved = models::read(&cx.get("ai.models"));
@@ -334,6 +338,17 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     for r in rows {
         g.row(r);
     }
+}
+
+/// AI & Sidebar → Sidebar (28 Nov: its own page): how it answers, the chat
+/// history, the GIFs and the sidebar's tabs (sidebar.qml)
+pub fn sidebar_page(cx: &mut Ctx, p: &mut Page) {
+    p.title = "Sidebar".into();
+    let f = feed(cx);
+    let ai = &f["ai"];
+    let saved = models::read(&cx.get("ai.models"));
+    let selected = cx.s("ai.model");
+    let model = saved.iter().find(|m| m.key == selected).or(saved.first()).cloned().unwrap_or_else(Model::none);
 
     // ── Conversation ──
     let efforts = ["low", "medium", "high", "xhigh", "max"];
@@ -376,6 +391,9 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     // (bumped when the text was cut: the field takes it again)
     nr.step = cx.local.get("ai.noteRev").and_then(Value::as_i64).unwrap_or(0) as f32;
     g.row(nr);
+    let st = cx.b("ai.showThinking");
+    let stt = cx.toggle("ai.showThinking");
+    p.group("").row(Row::new("Show reasoning summary").detail("A short summary of how a thinking model got to its answer").switch(st, stt));
 
     // ── Chat history: deleting them all asks first, here ──
     let keep = cx.b("ai.keepHistory");
@@ -410,16 +428,8 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
         .row(Row::new("Delete chats older than").detail("Pinned chats are always kept").choice(&["Never".to_string(), "30 days".into(), "90 days".into()], dcur, dp).width(200.0))
         .row(Row::new("Saved chats").detail(detail).buttons(opts, del));
 
-    live_translate(cx, p);
-
-    // ── More options ──
-    p.more(cx);
-    let st = cx.b("ai.showThinking");
-    let stt = cx.toggle("ai.showThinking");
-    p.group("Conversation").row(Row::new("Show reasoning summary").switch(st, stt));
-    p.end_more();
-
-    p.part(cx, "Sidebar", sidebar);
+    // ── The sidebar's own: GIFs, then its tabs in More options ──
+    sidebar(cx, p);
 }
 
 /// "Saved chats"' line, and its question while it asks (ai.qml)
@@ -433,7 +443,7 @@ pub fn translate_targets(system: &str) -> Vec<(String, String)> {
 
 /// Live Translate (Circle to Search's Translate, Translate captions): the
 /// language, and whether each asks before the text goes to a cloud model
-fn live_translate(cx: &mut Ctx, p: &mut Page) {
+pub fn live_translate(cx: &mut Ctx, p: &mut Page) {
     let langs = translate_targets(&tessera_core::locale::system_language());
     let cur = cx.s("translate.target");
     let labels: Vec<String> = langs.iter().map(|l| l.1.clone()).collect();

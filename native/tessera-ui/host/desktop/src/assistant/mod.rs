@@ -36,7 +36,8 @@
 //!   assistant.stop | close | followUp | copy | sidebar | openLink [url]
 //!   assistant.confirm [yes]    a changing tool's question answered
 //!   assistant.consent [yes, always]  "Send to <model>?" answered
-//!   assistant.setup | pull [model] | cancelPull | refresh | useModel [model] | installDone [ok]
+//!   assistant.setup | pull [model, "quiet"?] | cancelPull | refresh | useModel [model] | installDone [ok]
+//!   assistant.install | serve | stopServe | delete [model]   Settings → AI & Sidebar → Models
 
 mod tools;
 mod turn;
@@ -99,6 +100,7 @@ struct Step {
     state: &'static str,
 }
 
+
 /// What Ollama is here
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Info {
@@ -117,6 +119,8 @@ enum Inner {
     Status(Info),
     Pull { name: String, fraction: f32, words: String },
     PullDone { name: String, r: Result<(), String> },
+    /// Settings → Models' Start, Stop or Delete is done: what went wrong ("" nothing)
+    Managed(String),
 }
 
 /// `ollama serve` is started once a minute at most (this computer's own, for this user)
@@ -147,26 +151,73 @@ fn ensure_server(base: &str) -> Result<(), String> {
     Err("Ollama didn't start.".into())
 }
 
-/// The model to use: the one chosen, else the default once downloaded, else any
-fn choose(models: &[String], pref: &str) -> Option<String> {
-    let with_latest = |n: &str| if n.contains(':') { n.to_string() } else { format!("{n}:latest") };
-    if !pref.is_empty() {
-        if let Some(m) = models.iter().find(|m| **m == pref || **m == with_latest(pref)) {
-            return Some(m.clone());
+/// The `ollama` processes that are this user's (`ollama serve` started by
+/// Tessera or by hand; never the system service's, which runs as its own user)
+fn my_ollama_pids() -> Vec<i32> {
+    let me = unsafe { libc::getuid() };
+    let mut out = Vec::new();
+    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
+        let comm = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
+        if comm.trim() != "ollama" {
+            continue;
+        }
+        let status = std::fs::read_to_string(e.path().join("status")).unwrap_or_default();
+        if uid_of(&status) == Some(me) {
+            out.push(pid);
         }
     }
-    models.iter().find(|m| *m == ollama::DEFAULT_MODEL).or(models.first()).cloned()
+    out
+}
+
+/// /proc/<pid>/status's real user id
+fn uid_of(status: &str) -> Option<u32> {
+    status.lines().find_map(|l| l.strip_prefix("Uid:")).and_then(|r| r.split_whitespace().next()?.parse().ok())
+}
+
+/// Stop Ollama (Settings → Models' Stop): this user's `ollama serve`
+/// asked to end; Err when it still answers (the system service)
+fn stop_server(base: &str) -> Result<(), String> {
+    for pid in my_ollama_pids() {
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+    for _ in 0..20 {
+        if ollama::version(base).is_none() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Err("Ollama still runs: it's the system service. Stop it with “sudo systemctl stop ollama”.".into())
+}
+
+/// The model to use: the one chosen (for the assistant, for voice, or the
+/// default local model), else the default once downloaded, else any
+fn choose(models: &[String], pref: &str) -> Option<String> {
+    ollama::pick(models, &[pref, ollama::DEFAULT_MODEL], &[])
+}
+
+/// The feature a request is for: voice has its own model and its own "ask before the cloud"
+fn feature_of(source: &str) -> ollama::Feature {
+    if source == "voice" {
+        ollama::Feature::Voice
+    } else {
+        ollama::Feature::Assistant
+    }
+}
+
+/// The setting that sends to the cloud without asking, for a request from `source`
+fn no_ask_key(source: &str) -> &'static str {
+    if source == "voice" {
+        "voice.cloudNoAsk"
+    } else {
+        "assistant.cloudNoAsk"
+    }
 }
 
 /// What only reads (a search, a page, the weather…): the model says it in
 /// words, so a typed one goes to the model, not straight to its result
 fn reads(a: &Action) -> bool {
     matches!(a, Action::WebSearch { .. } | Action::ReadPage { .. } | Action::Weather | Action::Calendar { .. } | Action::ReadClipboard)
-}
-
-/// A model name Ollama could have ("qwen2.5:3b", "library/llama3.2:latest")
-fn model_name_ok(n: &str) -> bool {
-    !n.is_empty() && n.len() <= 120 && !n.starts_with(['-', '/', '.']) && !n.contains("..") && n.chars().all(|c| c.is_ascii_alphanumeric() || "._:-/".contains(c))
 }
 
 /// One local turn (a thread): Err(None) when there's no local model to ask
@@ -180,6 +231,7 @@ fn local_turn(base: &str, pref: &str, messages: &[Value], tools: &Value) -> Resu
     let r = ollama::chat(base, &ollama::chat_body(&model, messages, tools)).map_err(Some)?;
     Ok((model, r))
 }
+
 
 #[derive(Default)]
 pub struct Assistant {
@@ -227,6 +279,12 @@ pub struct Assistant {
     progress: f32,
     words: String,
     setup_error: String,
+    /// Settings → Models: Ollama installed without a download after it
+    install_only: bool,
+    /// a download from Settings → Models: it doesn't become the assistant's model
+    pull_quiet: bool,
+    /// Start, Stop or Delete under way ("starting", "stopping", "deleting")
+    managing: String,
     pull_stop: Arc<AtomicBool>,
     cloud_cancel: Arc<AtomicU64>,
 }
@@ -261,7 +319,7 @@ impl Assistant {
                 "setup": {
                     "hasOllama": self.info.has_binary, "running": self.info.running, "models": self.info.models,
                     "installing": self.installing, "pulling": self.pulling.clone().unwrap_or_default(),
-                    "progress": self.progress, "words": self.words, "error": self.setup_error,
+                    "progress": self.progress, "words": self.words, "error": self.setup_error, "managing": self.managing,
                     "defaultModel": ollama::DEFAULT_MODEL, "defaultLabel": ollama::DEFAULT_MODEL_LABEL, "sizeGb": ollama::DEFAULT_MODEL_GB,
                 },
             }),
@@ -347,7 +405,7 @@ impl Assistant {
         self.queue.clear();
         self.current = None;
         // (marked private: for the rest of this session)
-        self.private |= tessera_core::services::ai::translate::private_app(h.cfg(), &self.front);
+        self.private |= tessera_core::services::ai::private::is_private(h.cfg(), &self.front);
         self.clipboard_ok = !self.private && tools::clipboard_allowed(&text);
         self.budget = turn::Budget::new(tools::max_steps(h.cfg()));
         self.gen += 1;
@@ -398,7 +456,7 @@ impl Assistant {
     /// The next turn of the local model (a thread)
     fn local(&mut self, h: &mut Host, with_tools: bool) {
         let base = ollama::base(h.cfg());
-        let pref = h.cfg()["assistant"]["model"].as_str().unwrap_or("").to_string();
+        let pref = ollama::preferred(h.cfg(), feature_of(&self.source));
         let msgs = self.messages.clone();
         let tools = if with_tools { tools::schema_for(self.clipboard_ok, self.private) } else { json!([]) };
         let gen = self.gen;
@@ -419,7 +477,8 @@ impl Assistant {
             self.stage = Stage::Answer;
             self.messages.truncate(self.turn_start);
         } else if m.configured() {
-            if h.cfg()["assistant"]["cloudNoAsk"].as_bool().unwrap_or(false) {
+            let no_ask = if self.source == "voice" { h.cfg()["voice"]["cloudNoAsk"].as_bool().unwrap_or(false) } else { h.cfg()["assistant"]["cloudNoAsk"].as_bool().unwrap_or(false) };
+            if no_ask {
                 self.send_cloud(h);
             } else {
                 self.consent = m.name.clone();
@@ -445,7 +504,7 @@ impl Assistant {
             return self.publish(h);
         }
         if always {
-            crate::screen::util::cfg_set("assistant.cloudNoAsk", json!(true));
+            crate::screen::util::cfg_set(no_ask_key(&self.source), json!(true));
         }
         self.send_cloud(h);
         self.publish(h);
@@ -690,25 +749,40 @@ impl Assistant {
     fn setup(&mut self, h: &mut Host) {
         self.setup_error.clear();
         if !tessera_core::util::on_path("ollama") {
-            if !self.installing {
-                self.installing = true;
-                self.words = "Installing Ollama…".into();
-                // (Software Update's install; the system host tells
-                // `assistant.installDone` when its job ends)
-                h.ask("system.update", json!(["--install", "ollama"]));
-            }
-            return self.publish(h);
+            self.install(h, false);
+            return;
         }
-        let pref = h.cfg()["assistant"]["model"].as_str().unwrap_or("").to_string();
+        let pref = ollama::preferred(h.cfg(), ollama::Feature::Assistant);
         let name = if pref.is_empty() { ollama::DEFAULT_MODEL.to_string() } else { pref };
-        self.pull(h, &name);
+        self.pull(h, &name, false);
     }
 
-    fn pull(&mut self, h: &mut Host, name: &str) {
-        if self.pulling.is_some() || !model_name_ok(name) {
+    /// Ollama from the system's packages (Software Update's install, with its
+    /// password dialog: never a script from the web); `only`: nothing
+    /// downloaded after it (Settings → Models' Install)
+    fn install(&mut self, h: &mut Host, only: bool) {
+        self.setup_error.clear();
+        if tessera_core::util::on_path("ollama") {
+            return self.refresh(h);
+        }
+        if !self.installing {
+            self.installing = true;
+            self.install_only = only;
+            self.words = "Installing Ollama…".into();
+            // (the system host tells `assistant.installDone` when its job ends)
+            h.ask("system.update", json!(["--install", "ollama"]));
+        }
+        self.publish(h);
+    }
+
+    /// `quiet`: a download from Settings → Models (it doesn't become the
+    /// assistant's model)
+    fn pull(&mut self, h: &mut Host, name: &str, quiet: bool) {
+        if self.pulling.is_some() || !ollama::name_ok(name) {
             return;
         }
         self.pulling = Some(name.to_string());
+        self.pull_quiet = quiet;
         self.progress = 0.0;
         self.words = "Starting the download…".into();
         self.setup_error.clear();
@@ -723,6 +797,7 @@ impl Assistant {
                 let n2 = name.clone();
                 ollama::pull(&base, &name, &|| stop.load(Ordering::Relaxed), &mut |p| s2(Box::new(Inner::Pull { name: n2.clone(), fraction: p.fraction(), words: p.words() })))
             });
+            ollama::forget_pulled();
             send(Box::new(Inner::PullDone { name, r }));
         });
         self.publish(h);
@@ -735,7 +810,7 @@ impl Assistant {
                 self.progress = 1.0;
                 self.words = "Ready".into();
                 let chosen = h.cfg()["assistant"]["model"].as_str().unwrap_or("").to_string();
-                if chosen.is_empty() || chosen == name {
+                if !self.pull_quiet && (chosen.is_empty() || chosen == name) {
                     crate::screen::util::cfg_set("assistant.model", json!(name));
                 }
                 self.info.models.push(name);
@@ -764,11 +839,44 @@ impl Assistant {
         self.words.clear();
         if ok && tessera_core::util::on_path("ollama") {
             self.info.has_binary = true;
+            if std::mem::take(&mut self.install_only) {
+                // (started, so the models page can list and download)
+                return self.manage(h, "starting", None);
+            }
             return self.setup(h);
         }
+        self.install_only = false;
         self.setup_error = "Ollama wasn't installed.".into();
         self.publish(h);
     }
+
+    /// Settings → Models' Start, Stop and Delete (a thread each), then what
+    /// Ollama has read again
+    fn manage(&mut self, h: &mut Host, what: &str, model: Option<String>) {
+        if !self.managing.is_empty() {
+            return;
+        }
+        if let Some(m) = &model {
+            if !ollama::name_ok(m) {
+                return;
+            }
+        }
+        self.managing = what.to_string();
+        self.setup_error.clear();
+        let base = ollama::base(h.cfg());
+        let send = h.sender(NAME);
+        let what = what.to_string();
+        std::thread::spawn(move || {
+            let r = match what.as_str() {
+                "starting" => ensure_server(&base),
+                "stopping" => stop_server(&base),
+                _ => ollama::delete(&base, model.as_deref().unwrap_or("")),
+            };
+            send(Box::new(Inner::Managed(r.err().unwrap_or_default())));
+        });
+        self.publish(h);
+    }
+
 
     fn act(&mut self, h: &mut Host, f: &str, a: &[String]) {
         let arg = |i: usize| a.get(i).cloned().unwrap_or_default();
@@ -830,12 +938,17 @@ impl Assistant {
             "confirm" => self.confirm(h, yes(0)),
             "consent" => self.consent(h, yes(0), yes(1)),
             "setup" => self.setup(h),
-            "pull" => self.pull(h, &arg(0)),
+            // (a second argument "quiet": from Settings → Models, not the assistant's model)
+            "pull" => self.pull(h, &arg(0), arg(1) == "quiet"),
+            "install" => self.install(h, true),
+            "serve" => self.manage(h, "starting", None),
+            "stopServe" => self.manage(h, "stopping", None),
+            "delete" => self.manage(h, "deleting", Some(arg(0))),
             "cancelPull" => self.pull_stop.store(true, Ordering::Relaxed),
             "refresh" => self.refresh(h),
             "useModel" => {
                 let n = arg(0);
-                if n.is_empty() || model_name_ok(&n) {
+                if n.is_empty() || ollama::name_ok(&n) {
                     crate::screen::util::cfg_set("assistant.model", json!(n));
                 }
             }
@@ -943,6 +1056,12 @@ impl Service for Assistant {
                 }
             }
             Inner::PullDone { name, r } => self.pull_done(h, name, r),
+            Inner::Managed(e) => {
+                self.managing.clear();
+                self.setup_error = e;
+                self.refresh(h);
+                self.publish(h);
+            }
         }
     }
 }
@@ -962,14 +1081,16 @@ mod tests {
     }
 
     #[test]
-    fn model_names_checked() {
-        assert!(model_name_ok("qwen2.5:3b"));
-        assert!(model_name_ok("library/llama3.2:latest"));
-        assert!(!model_name_ok("-rf"));
-        assert!(!model_name_ok("../x"));
-        assert!(!model_name_ok("a b"));
-        assert!(!model_name_ok("x;rm"));
-        assert!(!model_name_ok(""));
+    fn voice_has_its_own_model_and_question() {
+        assert_eq!(feature_of("voice"), ollama::Feature::Voice);
+        assert_eq!(feature_of("keys"), ollama::Feature::Assistant);
+        assert_eq!(no_ask_key("voice"), "voice.cloudNoAsk");
+        assert_eq!(no_ask_key("island"), "assistant.cloudNoAsk");
+        // (Stop asks only this user's ollama processes to end)
+        assert_eq!(uid_of("Name:\tollama\nUid:\t1000\t1000\t1000\t1000\n"), Some(1000));
+        assert_eq!(uid_of(""), None);
+        // (names are checked before Ollama is asked: ollama.rs)
+        assert!(!ollama::name_ok("-rf"));
     }
 
     #[test]

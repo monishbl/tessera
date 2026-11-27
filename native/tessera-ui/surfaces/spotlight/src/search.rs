@@ -1772,7 +1772,7 @@ impl Search {
             Run::File(p) => tessera_core::shell::ask("files.open", json!([p])),
             Run::Action(t) => tessera_core::shell::ask("search.action", json!([t])),
             Run::Shell(k) => tessera_core::shell::ask("search.run", json!([k])),
-            Run::SetupAi => tessera_core::shell::ask("panels.openSettings", json!(["ai"])),
+            Run::SetupAi => tessera_core::shell::ask("panels.openSettings", json!(["ai", "Your models"])),
             Run::Read(u) => tessera_core::weblink::reader(u),
         }
     }

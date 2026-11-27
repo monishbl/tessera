@@ -207,9 +207,9 @@ fn chosen(list: &[Model], cfg: &Value) -> Option<Model> {
 /// Read what's there: the selection, the pointer, the focused window and
 /// whether its text is editable, which models Ollama has. Blocking: on a thread
 fn gather(cfg: &Value) -> Source {
-    let ollama = cfg["ai"]["ollamaUrl"].as_str().unwrap_or("http://localhost:11434").to_string();
+    let ollama = tessera_core::services::ai::ollama::base(cfg);
     std::thread::scope(|s| {
-        let pulled = s.spawn(|| route::probe_ollama(&ollama));
+        let pulled = s.spawn(|| tessera_core::services::ai::ollama::pulled(&ollama));
         let text = tessera_core::selection::read();
         let json = |cmd: &str| hypr::request(cmd).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
         let cur = json("j/cursorpos");
@@ -387,7 +387,7 @@ impl TextActions {
         let cfg = &st.shell.cfg;
         let (code, language) = pick::target_language(cfg["textActions"]["translateTo"].as_str().unwrap_or(""), &env_lang());
         let engine = tessera_core::weblink::search::name(tessera_core::weblink::search::engine(cfg)).to_string();
-        self.cx = Context { private: route::is_private(cfg, &src.class), engine, language };
+        self.cx = Context { private: tessera_core::services::ai::private::is_private(cfg, &src.class), engine, language };
         self.lang_code = code;
         self.actions = pick::actions(&text, &self.cx);
         self.dont_ask = false;
@@ -573,10 +573,15 @@ impl TextActions {
         let cfg = &st.shell.cfg;
         let list = models::read(&cfg["ai"]["models"]);
         let sel = chosen(&list, cfg);
+        use tessera_core::services::ai::ollama;
+        let wanted = ollama::preferred(cfg, ollama::Feature::TextActions);
+        let url = ollama::base(cfg);
         let facts = Facts {
             chosen: sel.as_ref(),
             models: &list,
             pulled: self.src.pulled.as_deref(),
+            wanted: &wanted,
+            ollama_url: &url,
             private: self.cx.private,
             translate: job == Job::Translate,
             has_trans: self.src.has_trans,
@@ -984,7 +989,7 @@ mod tests {
 
     #[test]
     fn failures_in_words() {
-        let ollama = route::ollama_model("llama3.2");
+        let ollama = tessera_core::services::ai::ollama::as_model("llama3.2");
         assert!(error_text(&ollama, 0, "").contains("Ollama"));
         let cloud = models::normalize(&json!({"provider": "anthropic", "id": "claude-x", "name": "Claude"}));
         assert!(error_text(&cloud, 0, "").contains("internet"));

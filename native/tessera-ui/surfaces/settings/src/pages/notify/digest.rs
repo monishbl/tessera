@@ -72,12 +72,14 @@ pub fn digest(cx: &mut Ctx, p: &mut Page) {
         let v = cx.b("digest.dontAsk");
         cx.set("digest.dontAsk", !v);
     });
-    let local = cx.s("digest.localModel");
-    let lid = cx.text("digest.localModel");
+    // (the model: one of Ollama's, chosen as on AI & Sidebar → Models)
+    let mut local = super::super::ai::models::feature_row(cx, tessera_core::services::ai::ollama::Feature::Digest);
+    local.label = "Local model".into();
     p.group("AI")
-        .footer("A model on this computer (Ollama) is used first, else your AI model from Settings → AI. Only app names, titles and text are sent, trimmed. Never pictures or buttons.")
+        .footer("A model on this computer (Ollama) is used first, else your AI model from AI & Sidebar. Only app names, titles and text are sent, trimmed. Never pictures or buttons.")
         .row(Row::new("Ask before sending to a cloud model").detail("Each time, before a digest leaves this computer").switch(ask, ask_id))
-        .row(Row::new("Local model").detail("An Ollama model; empty uses the first one it has").field(local, "llama3.2", lid))
+        .row(local)
+        .row(Row::link("Models", "ai/models").target("Which model each feature uses").icon("cpu").detail("Download models and choose one for every feature, in AI & Sidebar"))
         .dim(!on);
 
     // The apps it includes: those seen, and those chosen
@@ -109,19 +111,14 @@ pub fn digest(cx: &mut Ctx, p: &mut Page) {
     }
     g.dim(!on);
 
-    // Private apps: nothing of theirs goes to any AI model
-    let private = cx.list("ai.privateApps");
-    let pid = cx.on(|cx, a| {
-        if a.i == 1 {
-            let l = names_list(&a.s);
-            if l != cx.list("ai.privateApps") {
-                cx.set("ai.privateApps", strings(l));
-            }
-        }
-    });
-    p.group("Private apps")
-        .footer("Nothing from these apps is ever sent to an AI model.")
-        .row(Row::new("Apps").detail("Names separated by commas").field(private.join(", "), "Signal, Bank", pid).width(260.0));
+    // Private apps: nothing of theirs goes to any AI model (one list for
+    // every AI feature, 28 Nov: AI & Sidebar → Privacy)
+    let n = cx.list("ai.privateApps").len();
+    p.group("").row(Row::link("Private apps", "ai/privacy").icon("shield-check").detail(match n {
+        0 => "Only password managers so far: nothing of theirs is ever sent".to_string(),
+        1 => "1 app, and password managers: nothing of theirs is ever sent".to_string(),
+        n => format!("{n} apps, and password managers: nothing of theirs is ever sent"),
+    }));
 }
 
 #[cfg(test)]

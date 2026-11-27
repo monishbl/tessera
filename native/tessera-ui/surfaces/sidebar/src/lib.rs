@@ -268,7 +268,7 @@ fn spawn_quiet(cmd: Vec<String>) {
 
 /// Settings → AI (the shell's Settings window)
 fn open_ai_settings() {
-    shell::ask("panels.openSettings", json!(["ai"]));
+    shell::ask("panels.openSettings", json!(["ai", "Your models"]));
 }
 
 /// A web or mail link in the person's browser (Launch.openLink: nothing else opens)
