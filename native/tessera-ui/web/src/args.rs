@@ -131,7 +131,11 @@ usage: tessera-web --render URL --out DIR [--width W] [--height H]
   picture's most height, CSS px (1024×768); --scale 2 for a sharp picture
   on a 2× screen.
 
-Esc closes the window. --signin and --portal print one JSON line on stdout:
+Esc closes the window, unless it's kept open (the pin, Ctrl+K). Plain
+browsing has tabs: Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+1…9; a middle click or
+Ctrl+click opens a link in a tab behind. While a window is kept open, a
+plain URL given to another tessera-web opens as a tab in it.
+--signin and --portal print one JSON line on stdout:
 {\"event\":\"done\",\"url\":…} (signed in, or online) or {\"event\":\"closed\"}.
 Exit status: 0 shown and closed; 1 it couldn't start (no display, no WebKitGTK);
 2 a mistake on the command line.";

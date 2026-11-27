@@ -14,7 +14,9 @@
 //! (location, the clipboard, pointer lock…) gets WebKit's own answer: no.
 //!
 //! The rules (the store, origins, the words) are pure and tested here; the
-//! GTK side is `attach`.
+//! GTK side is `attach`. Each tab's requests are its own: the prompt shows
+//! the shown tab's question, and a tab's questions go when it leaves the
+//! page or closes; the answers are per site, for every tab.
 
 use gtk4 as gtk;
 use gtk::{gio, glib, pango};
@@ -197,6 +199,8 @@ fn kinds_of(r: &PermissionRequest) -> Vec<&'static str> {
 
 struct Asked {
     request: PermissionRequest,
+    /// the tab's page that asked
+    view: WebView,
     origin: String,
     kinds: Vec<&'static str>,
 }
@@ -209,6 +213,8 @@ struct Ui {
     words: gtk::Label,
     sheet: gtk::Box,
     list: gtk::ListBox,
+    /// the tab shown: only its question is in the prompt
+    current: RefCell<Option<WebView>>,
 }
 
 impl Ui {
@@ -218,10 +224,17 @@ impl Ui {
         }
     }
 
-    /// The first request still waiting, in the prompt (or none: hidden)
+    /// Where the shown tab's first waiting request is in the queue
+    fn first_here(&self) -> Option<usize> {
+        let cur = self.current.borrow();
+        let cur = (*cur).as_ref()?;
+        self.queue.borrow().iter().position(|a| &a.view == cur)
+    }
+
+    /// The shown tab's first request still waiting, in the prompt (or none: hidden)
     fn show_next(&self) {
         let q = self.queue.borrow();
-        match q.front() {
+        match self.first_here().and_then(|i| q.get(i)) {
             Some(a) => {
                 self.words.set_text(&question(&a.origin, &a.kinds));
                 self.prompt.set_visible(true);
@@ -233,7 +246,8 @@ impl Ui {
     /// Allow or Deny pressed: this answer for the site, remembered; any
     /// other request from that site the answer covers goes with it
     fn answer(self: &Rc<Self>, allow: bool) {
-        let Some(a) = self.queue.borrow_mut().pop_front() else { return };
+        let Some(i) = self.first_here() else { return };
+        let Some(a) = self.queue.borrow_mut().remove(i) else { return };
         self.store.borrow_mut().set(&a.origin, &a.kinds, allow);
         self.save();
         if allow {
@@ -257,10 +271,10 @@ impl Ui {
         self.fill();
     }
 
-    /// A page left with its question unanswered: it's withdrawn (WebKit
-    /// takes a request never answered as a no)
-    fn drop_waiting(&self) {
-        self.queue.borrow_mut().clear();
+    /// A tab's page left (or the tab closed) with its question unanswered:
+    /// it's withdrawn (WebKit takes a request never answered as a no)
+    fn drop_waiting(&self, view: &WebView) {
+        self.queue.borrow_mut().retain(|a| &a.view != view);
         self.show_next();
     }
 
@@ -340,22 +354,93 @@ fn css(p: &crate::theme::Palette) -> String {
     )
 }
 
+/// A tab's page may ask for the camera, the microphone and the screen
+/// (calls in the page: WebRTC and the camera and microphone's streams)
+pub fn enable_media(s: &webkit6::Settings) {
+    s.set_enable_media_stream(true);
+    s.set_enable_webrtc(true);
+}
+
+/// The window's site permissions: each tab's page is `watch`ed, and the
+/// prompt follows the tab `show`n
+pub struct Perms {
+    ui: Rc<Ui>,
+}
+
+impl Perms {
+    /// A tab's page: its requests answered or asked
+    pub fn watch(&self, view: &WebView) {
+        let u = self.ui.clone();
+        view.connect_permission_request(move |view, request| {
+            let uri = view.uri().map(|s| s.to_string()).unwrap_or_default();
+            let Some(site) = origin(&uri) else {
+                request.deny();
+                return true;
+            };
+            // (what a site's devices are called: only to a site that may use them)
+            if request.is::<webkit6::DeviceInfoPermissionRequest>() {
+                if u.store.borrow().media_allowed(&site) {
+                    request.allow();
+                } else {
+                    request.deny();
+                }
+                return true;
+            }
+            let kinds = kinds_of(request);
+            if kinds.is_empty() {
+                // (WebKit's own answer)
+                return false;
+            }
+            match u.store.borrow().answer(&site, &kinds) {
+                Some(true) => {
+                    request.allow();
+                    return true;
+                }
+                Some(false) => {
+                    request.deny();
+                    return true;
+                }
+                None => {}
+            }
+            u.queue.borrow_mut().push_back(Asked { request: request.clone(), view: view.clone(), origin: site, kinds });
+            u.show_next();
+            true
+        });
+        // (another page: its questions go)
+        let u = self.ui.clone();
+        view.connect_load_changed(move |view, ev| {
+            if ev == webkit6::LoadEvent::Committed {
+                u.drop_waiting(view);
+            }
+        });
+    }
+
+    /// The tab shown now: its question in the prompt, if it has one
+    pub fn show(&self, view: &WebView) {
+        *self.ui.current.borrow_mut() = Some(view.clone());
+        self.ui.show_next();
+    }
+
+    /// A tab closed: its questions go
+    pub fn forget(&self, view: &WebView) {
+        self.ui.drop_waiting(view);
+        let mut cur = self.ui.current.borrow_mut();
+        if (*cur).as_ref() == Some(view) {
+            *cur = None;
+        }
+    }
+}
+
 /// The prompt over the bar's right end, the list as a sheet, the menu's
-/// "Site permissions", and WebKit's requests answered (call once, while
-/// building the window; `overlay` holds the bar and the page)
-pub fn attach(view: &WebView, overlay: &gtk::Overlay, window: &gtk::Window, menu: &gio::Menu, palette: &crate::theme::Palette, data: &Path) {
+/// "Site permissions" (call once, while building the window; `overlay`
+/// holds the bar and the pages)
+pub fn attach(overlay: &gtk::Overlay, window: &gtk::Window, menu: &gio::Menu, palette: &crate::theme::Palette, data: &Path) -> Perms {
     use tessera_core::weblink::bar as dims;
     if let Some(display) = gtk::gdk::Display::default() {
         let p = gtk::CssProvider::new();
         p.load_from_string(&css(palette));
         gtk::style_context_add_provider_for_display(&display, &p, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
     }
-    // (calls in the page: WebRTC and the camera and microphone's streams)
-    if let Some(s) = WebViewExt::settings(view) {
-        s.set_enable_media_stream(true);
-        s.set_enable_webrtc(true);
-    }
-
     // The prompt: the question, Deny, Allow; over the bar's right end
     let prompt = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     prompt.add_css_class("permit");
@@ -412,7 +497,7 @@ pub fn attach(view: &WebView, overlay: &gtk::Overlay, window: &gtk::Window, menu
     overlay.add_overlay(&sheet);
 
     let path = data.join("permissions.json");
-    let ui = Rc::new(Ui { store: RefCell::new(Store::load(&path)), path, queue: RefCell::new(VecDeque::new()), prompt, words, sheet, list });
+    let ui = Rc::new(Ui { store: RefCell::new(Store::load(&path)), path, queue: RefCell::new(VecDeque::new()), prompt, words, sheet, list, current: RefCell::new(None) });
     {
         let u = ui.clone();
         allow.connect_clicked(move |_| u.answer(true));
@@ -420,53 +505,6 @@ pub fn attach(view: &WebView, overlay: &gtk::Overlay, window: &gtk::Window, menu
         deny.connect_clicked(move |_| u.answer(false));
         let u = ui.clone();
         done.connect_clicked(move |_| u.sheet.set_visible(false));
-    }
-
-    // WebKit's requests
-    {
-        let u = ui.clone();
-        view.connect_permission_request(move |view, request| {
-            let uri = view.uri().map(|s| s.to_string()).unwrap_or_default();
-            let Some(site) = origin(&uri) else {
-                request.deny();
-                return true;
-            };
-            // (what a site's devices are called: only to a site that may use them)
-            if request.is::<webkit6::DeviceInfoPermissionRequest>() {
-                if u.store.borrow().media_allowed(&site) {
-                    request.allow();
-                } else {
-                    request.deny();
-                }
-                return true;
-            }
-            let kinds = kinds_of(request);
-            if kinds.is_empty() {
-                // (WebKit's own answer)
-                return false;
-            }
-            match u.store.borrow().answer(&site, &kinds) {
-                Some(true) => {
-                    request.allow();
-                    return true;
-                }
-                Some(false) => {
-                    request.deny();
-                    return true;
-                }
-                None => {}
-            }
-            u.queue.borrow_mut().push_back(Asked { request: request.clone(), origin: site, kinds });
-            u.show_next();
-            true
-        });
-        // (another page: its questions go)
-        let u = ui.clone();
-        view.connect_load_changed(move |_, ev| {
-            if ev == webkit6::LoadEvent::Committed {
-                u.drop_waiting();
-            }
-        });
     }
 
     // The menu's "Site permissions"
@@ -483,7 +521,7 @@ pub fn attach(view: &WebView, overlay: &gtk::Overlay, window: &gtk::Window, menu
     // (Esc while the list is open closes the list first)
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let u = ui;
+    let u = ui.clone();
     keys.connect_key_pressed(move |_, key, _, _| {
         if key == gtk::gdk::Key::Escape && u.sheet.is_visible() {
             u.sheet.set_visible(false);
@@ -492,6 +530,7 @@ pub fn attach(view: &WebView, overlay: &gtk::Overlay, window: &gtk::Window, menu
         glib::Propagation::Proceed
     });
     window.add_controller(keys);
+    Perms { ui }
 }
 
 #[cfg(test)]

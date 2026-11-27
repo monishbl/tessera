@@ -28,6 +28,11 @@ use std::time::{Duration, Instant};
 /// The program, and its windows' class (app id)
 pub const BIN: &str = "tessera-web";
 pub const CLASS: &str = "tessera-web";
+/// A kept tessera-web window's class (the pin, Ctrl+K: Esc no longer closes
+/// it, links from the shell open as its tabs). Not the quick-look rule's
+/// class, so Hyprland treats it as any app's window: tiled or floating as
+/// you like, in Alt-Tab and the dock (hypr/tessera/rules.lua).
+pub const KEPT_CLASS: &str = "tessera-web-kept";
 
 /// tessera-web's bar, in logical px from the window's top-left: the one
 /// set of numbers both sides use. tessera-web lays its bar out with them

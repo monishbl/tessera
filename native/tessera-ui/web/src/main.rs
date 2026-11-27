@@ -3,7 +3,12 @@
 //! (back, forward, reload, the address pill, reading mode, "Open in your
 //! browser", a menu), and WebKitGTK 6 under it in its own process with
 //! WebKit's web-process sandbox on: a page can never take the shell down.
-//! Not a main browser: no tabs, extensions, sync or passwords.
+//! Not a main browser: a few tabs (src/tabs.rs: the strip shows with two
+//! or more), no extensions, sync or passwords. A quick look closes on Esc;
+//! kept open (the pin, Ctrl+K) it's an app window of class
+//! tessera-web-kept that Esc doesn't close, and the shell's links come to it
+//! as tabs (src/single.rs); a kept window that never got to close is offered
+//! back once ("Reopen last tabs": src/session.rs).
 //!
 //! The shell starts it for Circle to Search's "Search the web" (--lens,
 //! --from), links (AI sources, web results, notifications, weather, the bug
@@ -22,20 +27,25 @@
 
 mod args;
 mod history;
+mod keys;
 mod lens;
 mod nav;
 mod perms;
 mod place;
 mod quirk;
 mod render;
+mod session;
+mod single;
+mod tabs;
 mod theme;
 
 use args::{Args, Mode, Parsed, Place, Rect};
 use gtk4 as gtk;
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 use webkit6::prelude::*;
 use webkit6::{NavigationPolicyDecision, NetworkSession, PolicyDecision, PolicyDecisionType, ResponsePolicyDecision, UserContentManager, WebView};
@@ -181,14 +191,107 @@ const READER: &[&str] = &["view-reader-symbolic", "format-justify-left-symbolic"
 const BROWSER: &[&str] = &["web-browser-symbolic", "applications-internet-symbolic", "emblem-shared-symbolic"];
 const MORE: &[&str] = &["view-more-symbolic", "open-menu-symbolic"];
 
+const PIN: &[&str] = &["view-pin-symbolic", "pin-symbolic", "emblem-favorite-symbolic"];
+const CLOSE_TAB: &[&str] = &["window-close-symbolic", "process-stop-symbolic"];
+const PAGE_ICON: &[&str] = &["text-html-symbolic", "web-browser-symbolic", "applications-internet-symbolic"];
+/// a tab's width in the strip (it scrolls when they don't fit)
+const TAB_W: i32 = 190;
+
+/// A page's address ("" for none yet)
+fn view_uri(v: &WebView) -> String {
+    v.uri().map(|s| s.to_string()).unwrap_or_default()
+}
+
+/// The settings each tab's page gets (its own: the Google quirk sets the
+/// user agent per page)
+fn page_settings() -> webkit6::Settings {
+    let settings = webkit6::Settings::new();
+    settings.set_enable_developer_extras(false);
+    settings.set_enable_back_forward_navigation_gestures(true);
+    settings.set_javascript_can_open_windows_automatically(false);
+    settings.set_media_playback_requires_user_gesture(true);
+    settings.set_allow_file_access_from_file_urls(false);
+    settings.set_allow_universal_access_from_file_urls(false);
+    settings.set_enable_smooth_scrolling(true);
+    perms::enable_media(&settings);
+    settings
+}
+
+/// The window's Wayland app id (Hyprland's class) set again: GTK has no
+/// call for it, GDK's Wayland backend has (on an X11 surface, nothing)
+fn set_app_id(window: &gtk::Window, id: &str) {
+    extern "C" {
+        fn gdk_wayland_toplevel_set_application_id(toplevel: *mut std::ffi::c_void, application_id: *const std::ffi::c_char);
+    }
+    let Some(surface) = window.surface() else { return };
+    if surface.type_().name() != "GdkWaylandToplevel" {
+        return;
+    }
+    let Ok(c) = std::ffi::CString::new(id) else { return };
+    let ptr = glib::object::ObjectType::as_ptr(&surface) as *mut std::ffi::c_void;
+    unsafe { gdk_wayland_toplevel_set_application_id(ptr, c.as_ptr()) }
+}
+
+/// GDK's key as the shortcut table has it (src/keys.rs)
+fn key_of(k: gdk::Key) -> keys::Key {
+    use keys::Key as K;
+    match k {
+        gdk::Key::Tab | gdk::Key::ISO_Left_Tab | gdk::Key::KP_Tab => K::Tab,
+        gdk::Key::Page_Up | gdk::Key::KP_Page_Up => K::PageUp,
+        gdk::Key::Page_Down | gdk::Key::KP_Page_Down => K::PageDown,
+        gdk::Key::Escape => K::Escape,
+        gdk::Key::space => K::Space,
+        gdk::Key::Left => K::Left,
+        gdk::Key::Right => K::Right,
+        gdk::Key::F5 => K::F5,
+        gdk::Key::F6 => K::F6,
+        _ => match k.to_lower().to_unicode() {
+            Some(c) if c.is_ascii_digit() => K::Digit(c as u8 - b'0'),
+            Some(c) if c.is_alphabetic() => K::Char(c),
+            _ => K::Other,
+        },
+    }
+}
+
+/// One tab: a page of its own (its own user agent for the Google quirk,
+/// reading mode, selection, permission questions; the window's one network
+/// session) and its button in the strip
+struct Tab {
+    id: u64,
+    view: WebView,
+    content: UserContentManager,
+    /// Google Search's user agent (src/quirk.rs)
+    quirk: Rc<quirk::Quirk>,
+    /// the tab started from a file (only then may file:// pages load)
+    from_file: Cell<bool>,
+    /// reading mode is on
+    reader: Cell<bool>,
+    /// reading mode once its page is in (--reader)
+    reader_at_load: Cell<bool>,
+    /// the page's selected text now (SELECTION_JS)
+    selection: RefCell<String>,
+    button: gtk::Box,
+    favicon: gtk::Image,
+    name: gtk::Label,
+}
+
 struct App {
     args: Args,
     palette: theme::Palette,
     window: gtk::Window,
     root: gtk::Box,
-    view: WebView,
+    /// one network session for every tab
     session: NetworkSession,
-    content: UserContentManager,
+    /// the tabs' pages, the shown one on top
+    pages: gtk::Stack,
+    /// the tab strip (shown with two tabs or more), and its row
+    strip: gtk::ScrolledWindow,
+    strip_row: gtk::Box,
+    tabs: RefCell<tabs::Tabs>,
+    open_tabs: RefCell<HashMap<u64, Rc<Tab>>>,
+    /// the ad blocker's compiled list, once it's ready (every tab gets it)
+    filter: RefCell<Option<webkit6::UserContentFilter>>,
+    perms: perms::Perms,
     back: gtk::Button,
     forward: gtk::Button,
     reload: gtk::Button,
@@ -198,6 +301,9 @@ struct App {
     label: gtk::Label,
     entry: gtk::Entry,
     reader: gtk::ToggleButton,
+    keep: gtk::ToggleButton,
+    keep_action: gio::SimpleAction,
+    menu: gio::Menu,
     progress: gtk::ProgressBar,
     sheet: gtk::Box,
     list: gtk::ListBox,
@@ -206,7 +312,7 @@ struct App {
     history_path: PathBuf,
     /// a word in the pill for a moment ("Downloaded …"), over the title
     note: RefCell<Option<String>>,
-    /// the reader button changed by this program, not by a press
+    /// the reader or keep button changed by this program, not by a press
     quiet: Cell<bool>,
     /// the page is full screen (Esc leaves that first)
     fullscreen: Cell<bool>,
@@ -214,14 +320,17 @@ struct App {
     answered: Cell<bool>,
     /// the first page is loading (once the blocker is ready)
     begun: Cell<bool>,
-    /// the start was a file (only then may file:// pages load)
-    from_file: Cell<bool>,
     /// the --from/--at rule is on in Hyprland until the window is placed
     placing: Cell<bool>,
-    /// the page's selected text now (SELECTION_JS)
-    selection: RefCell<String>,
-    /// Google Search's user agent (src/quirk.rs)
-    quirk: Rc<quirk::Quirk>,
+    /// kept open (the pin, Ctrl+K): Esc doesn't close it, it's an app
+    /// window (class tessera-web-kept), the shell's links come to it as tabs
+    kept: Cell<bool>,
+    /// the hand-over socket, while this is the kept window that has it
+    owner: RefCell<Option<single::Owner>>,
+    /// the kept window's timer is running
+    ticking: Cell<bool>,
+    /// last time's kept window, never closed: the menu's "Reopen last tabs"
+    restore: RefCell<Option<session::Kept>>,
     main_loop: glib::MainLoop,
 }
 
@@ -236,12 +345,32 @@ impl App {
         matches!(self.args.mode, Mode::Browse | Mode::Lens(_))
     }
 
+    /// Tabs and keeping open: plain browsing only (--lens, --portal,
+    /// --signin, --quicklook are one page each)
+    fn tabbed(&self) -> bool {
+        self.args.mode == Mode::Browse
+    }
+
     fn lens(&self) -> bool {
         matches!(self.args.mode, Mode::Lens(_))
     }
 
+    fn tab(&self, id: u64) -> Option<Rc<Tab>> {
+        self.open_tabs.borrow().get(&id).cloned()
+    }
+
+    /// The tab shown
+    fn cur(&self) -> Option<Rc<Tab>> {
+        let id = self.tabs.borrow().current()?;
+        self.tab(id)
+    }
+
+    fn is_cur(&self, t: &Tab) -> bool {
+        self.tabs.borrow().current() == Some(t.id)
+    }
+
     fn uri(&self) -> String {
-        self.view.uri().map(|s| s.to_string()).unwrap_or_default()
+        self.cur().map(|t| view_uri(&t.view)).unwrap_or_default()
     }
 
     fn keeps_history(&self, uri: &str) -> bool {
@@ -256,11 +385,13 @@ impl App {
         self.stack.visible_child_name().as_deref() == Some("edit")
     }
 
-    /// The bar as the page is now: the pill's words, its glyph and picture,
-    /// the buttons that can do something
+    /// The bar as the shown tab's page is now: the pill's words, its glyph
+    /// and picture, the buttons that can do something
     fn refresh(&self) {
-        let uri = self.uri();
-        let title = self.view.title().map(|s| s.to_string()).unwrap_or_default();
+        let Some(t) = self.cur() else { return };
+        let view = &t.view;
+        let uri = view_uri(view);
+        let title = view.title().map(|s| s.to_string()).unwrap_or_default();
         let text = match self.note.borrow().as_ref() {
             Some(n) => n.clone(),
             None => nav::bar_text(self.lens(), self.args.title.as_deref(), &title, &uri),
@@ -268,20 +399,35 @@ impl App {
         self.label.set_text(&text);
         self.label.set_tooltip_text((!uri.is_empty() && uri != "about:blank").then_some(nav::display(&uri)).as_deref());
         let picture = self.lens() && text == "Search by picture";
-        if let Some(t) = &self.thumb {
-            t.set_visible(picture);
+        if let Some(th) = &self.thumb {
+            th.set_visible(picture);
         }
         self.glyph.set_visible(!picture);
         self.glyph.set_from_gicon(&gio::ThemedIcon::from_names(if nav::scheme_of(&uri) == "https" { SECURE } else { SEARCH }));
-        self.back.set_sensitive(self.view.can_go_back());
-        self.forward.set_sensitive(self.view.can_go_forward());
-        let loading = self.view.is_loading();
+        self.back.set_sensitive(view.can_go_back());
+        self.forward.set_sensitive(view.can_go_forward());
+        let loading = view.is_loading();
         self.reload.set_child(Some(&icon(if loading { STOP } else { RELOAD })));
         self.reload.set_tooltip_text(Some(if loading { "Stop" } else { "Reload" }));
         let page = matches!(nav::scheme_of(&uri).as_str(), "http" | "https" | "file");
         self.reader.set_sensitive(page && !loading || self.reader.is_active());
-        let t = if title.trim().is_empty() { "Tessera Web".to_string() } else { title.trim().to_string() };
-        self.window.set_title(Some(&t));
+        let w = if title.trim().is_empty() { "Tessera Web".to_string() } else { title.trim().to_string() };
+        self.window.set_title(Some(&w));
+    }
+
+    /// A tab's words in the strip: its page's title, else where it is
+    fn label_tab(&self, t: &Tab) {
+        let title = t.view.title().map(|s| s.trim().to_string()).unwrap_or_default();
+        let uri = view_uri(&t.view);
+        let text = if !title.is_empty() {
+            title
+        } else if uri.is_empty() || uri == "about:blank" {
+            "New tab".to_string()
+        } else {
+            nav::display(&uri)
+        };
+        t.name.set_text(&text);
+        t.button.set_tooltip_text(Some(&text));
     }
 
     /// A word in the pill for a few seconds
@@ -306,14 +452,14 @@ impl App {
     /// Google let this browser through (its results page loaded, and was
     /// still there a moment later: not a check that sends on to /sorry):
     /// Search's web results stop backing off (google-ok.json, src/quirk.rs)
-    fn note_google_ok(self: &Rc<Self>) {
-        let uri = self.uri();
-        if !self.quirk.on() || !quirk::is_results_page(&uri) {
+    fn note_google_ok(self: &Rc<Self>, t: &Rc<Tab>) {
+        let uri = view_uri(&t.view);
+        if !t.quirk.on() || !quirk::is_results_page(&uri) {
             return;
         }
-        let a = self.clone();
+        let wt = Rc::downgrade(t);
         glib::timeout_add_local_once(Duration::from_secs(3), move || {
-            if a.uri() == uri {
+            if wt.upgrade().is_some_and(|t| view_uri(&t.view) == uri) {
                 let path = data_dir().join(quirk::OK_FILE);
                 let tmp = path.with_extension("json.tmp");
                 if std::fs::write(&tmp, quirk::ok_json(now())).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
@@ -323,10 +469,17 @@ impl App {
         });
     }
 
-    /// Opens an address (with the user agent it gets: src/quirk.rs)
+    /// Opens an address in a tab (with the user agent it gets: src/quirk.rs)
+    fn load_in(&self, t: &Tab, uri: &str) {
+        t.quirk.set_for(uri);
+        t.view.load_uri(uri);
+    }
+
+    /// Opens an address in the shown tab
     fn load(&self, uri: &str) {
-        self.quirk.set_for(uri);
-        self.view.load_uri(uri);
+        if let Some(t) = self.cur() {
+            self.load_in(&t, uri);
+        }
     }
 
     /// The pill becomes the address field, its address selected
@@ -349,7 +502,9 @@ impl App {
         if self.editing() {
             self.stack.set_visible_child_name("show");
             if to_page {
-                self.view.grab_focus();
+                if let Some(t) = self.cur() {
+                    t.view.grab_focus();
+                }
             }
         }
         self.refresh();
@@ -414,6 +569,7 @@ impl App {
         self.close();
     }
 
+    /// The window closes (by you: a kept window's tabs aren't offered again)
     fn close(&self) {
         if self.answers() && !self.answered.get() {
             self.answered.set(true);
@@ -422,6 +578,16 @@ impl App {
         if self.placing.replace(false) {
             place::eval(place::rule_off_lua());
         }
+        if self.kept.get() {
+            let path = kept_path();
+            let mut k = session::Kept::load(&path);
+            self.remember_size(&mut k);
+            k.open = false;
+            if let Err(e) = k.save(&path) {
+                eprintln!("tessera-web: the kept window's size wasn't saved: {e}");
+            }
+        }
+        self.owner.borrow_mut().take();
         self.window.set_visible(false);
         self.main_loop.quit();
     }
@@ -447,25 +613,41 @@ impl App {
         self.say("History and website data cleared");
     }
 
-    /// Reading mode on: the article alone (src/reader.js), else a word why not
-    fn reader_on(self: &Rc<Self>) {
+    /// Reading mode on in a tab (the article alone: src/reader.js, else a
+    /// word why not), or off (the page as it was)
+    fn set_reader(self: &Rc<Self>, t: &Rc<Tab>, on: bool) {
+        t.reader.set(on);
+        if self.is_cur(t) {
+            self.quiet.set(true);
+            self.reader.set_active(on);
+            self.quiet.set(false);
+        }
+        if !on {
+            t.view.reload();
+            return;
+        }
         let cfg = serde_json::json!({ "css": theme::reader_css(&self.palette) });
         let script = format!("var TESSERA_READER = {cfg};\n{READER_JS}");
-        let app = self.clone();
-        self.view.evaluate_javascript(&script, Some("tessera-reader"), None, None::<&gio::Cancellable>, move |r| {
+        let (app, wt) = (self.clone(), Rc::downgrade(t));
+        t.view.evaluate_javascript(&script, Some("tessera-reader"), None, None::<&gio::Cancellable>, move |r| {
             let ok = matches!(&r, Ok(v) if v.to_str().as_str() == "ok");
+            let Some(t) = wt.upgrade() else { return };
             if !ok {
-                app.quiet.set(true);
-                app.reader.set_active(false);
-                app.quiet.set(false);
-                app.say("There's no article to read on this page");
+                t.reader.set(false);
+                if app.is_cur(&t) {
+                    app.quiet.set(true);
+                    app.reader.set_active(false);
+                    app.quiet.set(false);
+                    app.say("There's no article to read on this page");
+                }
             }
         });
     }
 
-    /// A navigation or a response: --done, the schemes a page may open,
-    /// Quick Look's links, new windows (this one), downloads
-    fn decide(self: &Rc<Self>, decision: &PolicyDecision, kind: PolicyDecisionType) -> bool {
+    /// A navigation or a response in a tab: --done, the schemes a page may
+    /// open, Quick Look's links, a link to a tab of its own, new windows,
+    /// downloads
+    fn decide(self: &Rc<Self>, t: &Rc<Tab>, decision: &PolicyDecision, kind: PolicyDecisionType) -> bool {
         match kind {
             PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
                 let Some(nav_decision) = decision.downcast_ref::<NavigationPolicyDecision>() else { return false };
@@ -487,22 +669,38 @@ impl App {
                     }
                     return true;
                 }
-                if scheme == "file" && !self.from_file.get() {
+                if scheme == "file" && !t.from_file.get() {
                     // (a web page never opens the computer's files)
                     decision.ignore();
                     return true;
                 }
-                if self.args.mode == Mode::QuickLook && action.navigation_type() == webkit6::NavigationType::LinkClicked && !same_page(&uri, &self.uri()) {
+                let clicked = action.navigation_type() == webkit6::NavigationType::LinkClicked;
+                if self.args.mode == Mode::QuickLook && clicked && !same_page(&uri, &view_uri(&t.view)) {
                     // (a preview stays one page: a link opens in your browser)
                     decision.ignore();
                     open_in_browser(&uri);
                     return true;
                 }
+                let behind = action.mouse_button() == 2 || action.modifiers() & gdk::ModifierType::CONTROL_MASK.bits() != 0;
+                if self.tabbed() && clicked && behind && nav::is_http(&uri) {
+                    // (a middle click or Ctrl+click: a tab of its own, behind this one)
+                    decision.ignore();
+                    let (a, from) = (self.clone(), t.id);
+                    glib::idle_add_local_once(move || {
+                        a.open_tab(&uri, Some(from), false, false);
+                    });
+                    return true;
+                }
                 if kind == PolicyDecisionType::NewWindowAction {
-                    // (one window: a link meant for a new one opens here)
+                    if self.tabbed() {
+                        // (target=_blank, window.open: WebKit goes on to
+                        // `create`, which makes it a tab)
+                        return false;
+                    }
+                    // (one page: a link meant for a new window opens here)
                     decision.ignore();
                     if !uri.is_empty() {
-                        self.load(&uri);
+                        self.load_in(t, &uri);
                     }
                     return true;
                 }
@@ -525,42 +723,417 @@ impl App {
         if self.begun.replace(true) {
             return;
         }
+        let Some(t) = self.cur() else { return };
         match &self.args.mode {
             Mode::Lens(path) => match lens::read(path) {
                 Ok(data) => {
                     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
                     let html = lens::page(&data, lens::mime(&data, path), ms, self.palette.dark);
-                    self.view.load_html(&html, None);
+                    t.view.load_html(&html, None);
                 }
-                Err(why) => self.view.load_html(&message_page(why, &self.palette), None),
+                Err(why) => t.view.load_html(&message_page(why, &self.palette), None),
             },
-            Mode::SignIn { url, .. } => self.view.load_uri(url),
+            Mode::SignIn { url, .. } => t.view.load_uri(url),
             Mode::Portal => {
                 let start = self.args.target.as_deref().and_then(nav::typed).unwrap_or_else(portal_check_uri);
-                self.view.load_uri(&start);
+                t.view.load_uri(&start);
                 watch_online(self.clone());
             }
             Mode::Browse | Mode::QuickLook => {
                 let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                match self.args.target.as_deref().and_then(|t| args::start_uri(t, &cwd, |p| p.is_file())) {
+                match self.args.target.as_deref().and_then(|x| args::start_uri(x, &cwd, |p| p.is_file())) {
                     Some(uri) => {
-                        self.from_file.set(uri.starts_with("file://"));
-                        if self.from_file.get() && self.args.mode == Mode::QuickLook {
+                        t.from_file.set(uri.starts_with("file://"));
+                        if t.from_file.get() && self.args.mode == Mode::QuickLook {
                             // (a downloaded HTML file previewed: no scripts)
-                            if let Some(s) = WebViewExt::settings(&self.view) {
+                            if let Some(s) = WebViewExt::settings(&t.view) {
                                 s.set_enable_javascript(false);
                             }
                         }
-                        self.load(&uri);
+                        self.load_in(&t, &uri);
                     }
                     None => {
-                        self.view.load_uri("about:blank");
+                        t.view.load_uri("about:blank");
                         self.edit();
                     }
                 }
             }
         }
     }
+
+    /// The blocker's list is ready: every tab has it, and every tab to come
+    fn use_filter(&self, f: webkit6::UserContentFilter) {
+        for t in self.open_tabs.borrow().values() {
+            t.content.add_filter(&f);
+        }
+        *self.filter.borrow_mut() = Some(f);
+    }
+
+    /// A tab (its page empty yet). `related`: the page whose window.open or
+    /// target=_blank link it is (it shares that page's web process, and
+    /// window.opener works). `opener`: the tab whose link opened it (it goes
+    /// after it); `select`: shown now.
+    fn new_tab(self: &Rc<Self>, related: Option<&WebView>, opener: Option<u64>, select: bool) -> Rc<Tab> {
+        let content = UserContentManager::new();
+        if self.editable() {
+            // (the selected text, for the menu's search: in a world of its own)
+            content.register_script_message_handler(SELECTION_HANDLER, Some(SELECTION_WORLD));
+            content.add_script(&webkit6::UserScript::for_world(SELECTION_JS, webkit6::UserContentInjectedFrames::AllFrames, webkit6::UserScriptInjectionTime::End, SELECTION_WORLD, &[], &[]));
+        }
+        if let Some(f) = self.filter.borrow().as_ref() {
+            content.add_filter(f);
+        }
+        let settings = page_settings();
+        let builder = WebView::builder().user_content_manager(&content).settings(&settings);
+        let view = match related {
+            Some(r) => builder.related_view(r).build(),
+            None => builder.network_session(&self.session).build(),
+        };
+        // (Google Search as Safari on a Mac: never for sign-in or Wi-Fi sign-in pages)
+        let quirk = quirk::Quirk::new(&view, matches!(self.args.mode, Mode::Browse | Mode::Lens(_) | Mode::QuickLook));
+        view.set_vexpand(true);
+        view.set_hexpand(true);
+        view.add_css_class("page");
+        let pg = self.palette.page;
+        // (pages are never see-through: only the bar is glass)
+        view.set_background_color(&gdk::RGBA::new(pg[0] as f32 / 255.0, pg[1] as f32 / 255.0, pg[2] as f32 / 255.0, 1.0));
+
+        // Its button in the strip: the site's picture, the title, ✕ on hover
+        let favicon = icon(PAGE_ICON);
+        favicon.set_pixel_size(16);
+        favicon.add_css_class("favicon");
+        let name = gtk::Label::new(Some("New tab"));
+        name.set_xalign(0.0);
+        name.set_hexpand(true);
+        name.set_ellipsize(pango::EllipsizeMode::End);
+        name.set_max_width_chars(24);
+        name.set_width_chars(4);
+        let close = icon_button(CLOSE_TAB, "Close tab");
+        close.add_css_class("close");
+        let button = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        button.add_css_class("tab");
+        button.set_size_request(TAB_W, -1);
+        button.append(&favicon);
+        button.append(&name);
+        button.append(&close);
+
+        let id = self.tabs.borrow_mut().open(opener, select);
+        let t = Rc::new(Tab {
+            id,
+            view: view.clone(),
+            content,
+            quirk,
+            from_file: Cell::new(false),
+            reader: Cell::new(false),
+            reader_at_load: Cell::new(false),
+            selection: RefCell::new(String::new()),
+            button: button.clone(),
+            favicon,
+            name,
+        });
+        self.open_tabs.borrow_mut().insert(id, t.clone());
+        self.pages.add_child(&view);
+        self.strip_row.append(&button);
+        self.perms.watch(&view);
+        {
+            let a = self.clone();
+            close.connect_clicked(move |_| a.close_tab(id));
+        }
+        wire_tab(self, &t);
+        self.order_strip();
+        if self.tabs.borrow().current() == Some(id) {
+            self.show(id);
+        }
+        self.strip.set_visible(self.tabs.borrow().len() >= 2);
+        t
+    }
+
+    /// A tab with this address (a link's, the shell's, last time's)
+    fn open_tab(self: &Rc<Self>, uri: &str, opener: Option<u64>, select: bool, reader: bool) -> Rc<Tab> {
+        let t = self.new_tab(None, opener, select);
+        t.reader_at_load.set(reader);
+        t.from_file.set(uri.starts_with("file://"));
+        self.load_in(&t, uri);
+        self.save_kept();
+        t
+    }
+
+    /// Ctrl+T: an empty tab at the end, the address field ready
+    fn blank_tab(self: &Rc<Self>) {
+        let t = self.new_tab(None, None, true);
+        t.view.load_uri("about:blank");
+        self.edit();
+    }
+
+    /// Shows a tab: its page, its reading mode, its question, the bar as it is
+    fn show(self: &Rc<Self>, id: u64) {
+        let Some(t) = self.tab(id) else { return };
+        self.tabs.borrow_mut().select(id);
+        if self.editing() {
+            self.end_edit(false);
+        }
+        self.pages.set_visible_child(&t.view);
+        for (tid, other) in self.open_tabs.borrow().iter() {
+            if *tid == id {
+                other.button.add_css_class("current");
+            } else {
+                other.button.remove_css_class("current");
+            }
+        }
+        self.quiet.set(true);
+        self.reader.set_active(t.reader.get());
+        self.quiet.set(false);
+        self.perms.show(&t.view);
+        let loading = t.view.is_loading();
+        self.progress.set_opacity(if loading { 1.0 } else { 0.0 });
+        self.progress.set_fraction(if loading { t.view.estimated_load_progress() } else { 0.0 });
+        self.refresh();
+        t.view.grab_focus();
+        self.save_kept();
+    }
+
+    /// The next tab or the one before (Ctrl+Tab, Ctrl+Shift+Tab)
+    fn step_tab(self: &Rc<Self>, by: i32) {
+        let id = self.tabs.borrow_mut().step(by);
+        if let Some(id) = id {
+            self.show(id);
+        }
+    }
+
+    /// Closes a tab (the last one: the window)
+    fn close_tab(self: &Rc<Self>, id: u64) {
+        if self.tabs.borrow().len() <= 1 {
+            self.close();
+            return;
+        }
+        let Some(t) = self.open_tabs.borrow_mut().remove(&id) else { return };
+        let next = self.tabs.borrow_mut().close(id);
+        self.perms.forget(&t.view);
+        self.pages.remove(&t.view);
+        self.strip_row.remove(&t.button);
+        if let Some(n) = next {
+            self.show(n);
+        }
+        self.strip.set_visible(self.tabs.borrow().len() >= 2);
+        self.save_kept();
+    }
+
+    /// The strip's buttons in the tabs' order
+    fn order_strip(&self) {
+        let order: Vec<u64> = self.tabs.borrow().order().to_vec();
+        let map = self.open_tabs.borrow();
+        let mut prev: Option<gtk::Widget> = None;
+        for id in order {
+            if let Some(t) = map.get(&id) {
+                self.strip_row.reorder_child_after(&t.button, prev.as_ref());
+                prev = Some(t.button.clone().upcast());
+            }
+        }
+    }
+
+    /// The tab whose button is at `x` in the strip's row
+    fn tab_at(&self, x: f64) -> Option<u64> {
+        let map = self.open_tabs.borrow();
+        map.values().find(|t| t.button.compute_bounds(&self.strip_row).is_some_and(|r| x >= r.x() as f64 && x < (r.x() + r.width()) as f64)).map(|t| t.id)
+    }
+
+    /// A tab dragged in the strip, its pointer at `x`: it takes the place
+    /// among the others that `x` is at
+    fn drag_tab(&self, id: u64, x: f64) {
+        let order: Vec<u64> = self.tabs.borrow().order().to_vec();
+        let mut index = 0;
+        for other in order.iter().filter(|o| **o != id) {
+            let Some(t) = self.tab(*other) else { continue };
+            if t.button.compute_bounds(&self.strip_row).is_some_and(|r| ((r.x() + r.width() / 2.0) as f64) < x) {
+                index += 1;
+            }
+        }
+        let moved = self.tabs.borrow_mut().move_to(id, index);
+        if moved {
+            self.order_strip();
+            self.save_kept();
+        }
+    }
+
+    /// "Open in your browser" done: a quick-look window closes (only that
+    /// tab when there are others); a kept one stays
+    fn after_browser(self: &Rc<Self>) {
+        if self.kept.get() {
+            return;
+        }
+        let (n, cur) = (self.tabs.borrow().len(), self.tabs.borrow().current());
+        match cur {
+            Some(id) if n > 1 => self.close_tab(id),
+            _ => self.close(),
+        }
+    }
+
+    fn remember_size(&self, k: &mut session::Kept) {
+        let (w, h) = (self.window.width(), self.window.height());
+        if session::size_ok(w, h) {
+            k.size = Some((w, h));
+        }
+    }
+
+    /// While kept: its tabs and size in kept.json (left open should the
+    /// window never get to close: "Reopen last tabs" next time)
+    fn save_kept(&self) {
+        if !self.kept.get() {
+            return;
+        }
+        let path = kept_path();
+        let mut k = session::Kept::load(&path);
+        let (order, cur) = {
+            let tabs = self.tabs.borrow();
+            (tabs.order().to_vec(), tabs.current().and_then(|c| tabs.index_of(c)).unwrap_or(0))
+        };
+        let urls: Vec<String> = order.iter().filter_map(|id| self.tab(*id)).map(|t| view_uri(&t.view)).collect();
+        k.set_tabs(std::process::id(), &urls, cur);
+        self.remember_size(&mut k);
+        if let Err(e) = k.save(&path) {
+            eprintln!("tessera-web: the kept window's tabs weren't saved: {e}");
+        }
+    }
+
+    /// Keep open (the pin, the menu, Ctrl+K) or back to a quick look
+    fn set_kept(self: &Rc<Self>, on: bool) {
+        if self.tabbed() && self.kept.get() != on {
+            self.kept.set(on);
+            let path = kept_path();
+            let mut k = session::Kept::load(&path);
+            let class = if on { tessera_core::weblink::KEPT_CLASS } else { tessera_core::weblink::CLASS };
+            if on {
+                if let Some((w, h)) = k.size() {
+                    self.window.set_default_size(w, h);
+                }
+            } else {
+                self.remember_size(&mut k);
+                k.open = false;
+                if let Err(e) = k.save(&path) {
+                    eprintln!("tessera-web: the kept window's size wasn't saved: {e}");
+                }
+                self.owner.borrow_mut().take();
+            }
+            // The window again under the other class: Hyprland's rules see a
+            // new window (kept: an app's, tiled or floating as you like;
+            // unkept: the quick-look rule's float, centre and size)
+            self.window.set_visible(false);
+            glib::set_prgname(Some(class));
+            set_app_id(&self.window, class);
+            self.window.present();
+            // (and on the shown surface, should GDK have kept the old id)
+            set_app_id(&self.window, class);
+            if on {
+                self.claim();
+                self.save_kept();
+                self.tick();
+            }
+        }
+        let on = self.kept.get();
+        self.quiet.set(true);
+        self.keep.set_active(on);
+        self.quiet.set(false);
+        self.keep.set_tooltip_text(Some(if on { "Kept open (Ctrl+K: back to a quick look)" } else { "Keep open (Ctrl+K)" }));
+        self.keep_action.set_state(&on.to_variant());
+    }
+
+    /// The hand-over socket taken, unless another kept window has it
+    fn claim(&self) {
+        if self.owner.borrow().is_some() {
+            return;
+        }
+        let Some(p) = single::sock_path() else { return };
+        match single::Owner::bind(&p) {
+            Ok(o) => *self.owner.borrow_mut() = o,
+            Err(e) => eprintln!("tessera-web: links from the shell can't come to this window: {e}"),
+        }
+    }
+
+    /// While kept: links handed over (a quarter second at most), the socket
+    /// taken when it's free, the size remembered
+    fn tick(self: &Rc<Self>) {
+        if self.ticking.replace(true) {
+            return;
+        }
+        let a = self.clone();
+        let n = Cell::new(0u32);
+        glib::timeout_add_local(Duration::from_millis(250), move || {
+            if !a.kept.get() {
+                a.owner.borrow_mut().take();
+                a.ticking.set(false);
+                return glib::ControlFlow::Break;
+            }
+            let i = n.get();
+            n.set(i.wrapping_add(1));
+            let lost = a.owner.borrow().as_ref().is_some_and(|o| !o.still_ours());
+            if lost {
+                a.owner.borrow_mut().take();
+            }
+            if a.owner.borrow().is_none() && i % 20 == 19 {
+                a.claim();
+            }
+            let got = a.owner.borrow().as_ref().map(|o| o.poll()).unwrap_or_default();
+            for h in got {
+                a.handed(h);
+            }
+            if i % 40 == 39 {
+                let path = kept_path();
+                let mut k = session::Kept::load(&path);
+                let was = k.size;
+                a.remember_size(&mut k);
+                if k.size != was {
+                    let _ = k.save(&path);
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// A link from the shell, handed over by another tessera-web: a tab of
+    /// its own, shown, the window in front
+    fn handed(self: &Rc<Self>, h: single::Handover) {
+        self.open_tab(&h.url, None, true, h.reader);
+        if !h.token.is_empty() {
+            self.window.set_startup_id(&h.token);
+        }
+        self.window.present();
+        let lua = place::focus_lua(std::process::id());
+        std::thread::spawn(move || {
+            place::eval(&lua);
+        });
+    }
+
+    /// The menu's "Reopen last tabs": last time's kept window again, kept
+    fn reopen(self: &Rc<Self>) {
+        let Some(k) = self.restore.borrow_mut().take() else { return };
+        for i in 0..self.menu.n_items() {
+            let action = self.menu.item_attribute_value(i, "action", Some(glib::VariantTy::STRING)).and_then(|v| v.get::<String>());
+            if action.as_deref() == Some("web.restore") {
+                self.menu.remove(i);
+                break;
+            }
+        }
+        // (this window's own empty tab gives way)
+        let blank = if self.tabs.borrow().len() == 1 { self.cur().filter(|t| matches!(view_uri(&t.view).as_str(), "" | "about:blank")).map(|t| t.id) } else { None };
+        let mut shown = None;
+        for (i, u) in k.tabs.iter().enumerate() {
+            let t = self.open_tab(u, None, false, false);
+            if i == k.current {
+                shown = Some(t.id);
+            }
+        }
+        if let Some(id) = shown {
+            self.show(id);
+        }
+        if let Some(id) = blank {
+            self.close_tab(id);
+        }
+        self.set_kept(true);
+    }
+}
+
+fn kept_path() -> PathBuf {
+    data_dir().join(session::FILE)
 }
 
 /// The page menu's search item: "Search Google for “water lily”" (the
@@ -642,8 +1215,9 @@ fn watch_online(app: Rc<App>) {
     });
 }
 
-/// The blocker's compiled list (compiled now when it isn't yet), then `then`
-fn with_blocker(content: &UserContentManager, then: impl Fn() + Clone + 'static) {
+/// The blocker's compiled list (compiled now when it isn't yet) given to
+/// `got`, then `then`
+fn load_blocker(got: impl Fn(webkit6::UserContentFilter) + 'static, then: impl Fn() + Clone + 'static) {
     let dir = cache_dir().join("filters");
     if std::fs::create_dir_all(&dir).is_err() {
         then();
@@ -651,23 +1225,34 @@ fn with_blocker(content: &UserContentManager, then: impl Fn() + Clone + 'static)
     }
     let store = webkit6::UserContentFilterStore::new(&dir.to_string_lossy());
     let id = filter_id();
-    let (content, store2, id2, then2) = (content.clone(), store.clone(), id.clone(), then.clone());
+    let (store2, id2, then2) = (store.clone(), id.clone(), then.clone());
     store.load(&id, None::<&gio::Cancellable>, move |r| match r {
         Ok(filter) => {
-            content.add_filter(&filter);
+            got(filter);
             then();
         }
         Err(_) => {
-            let content = content.clone();
             store2.save(&id2, &glib::Bytes::from_static(BLOCKLIST.as_bytes()), None::<&gio::Cancellable>, move |r| {
                 match r {
-                    Ok(filter) => content.add_filter(&filter),
+                    Ok(filter) => got(filter),
                     Err(e) => eprintln!("tessera-web: the ad blocker's list didn't compile: {e}"),
                 }
                 then2();
             });
         }
     });
+}
+
+/// The blocker for one page's content (--render), then `then`
+fn with_blocker(content: &UserContentManager, then: impl Fn() + Clone + 'static) {
+    let content = content.clone();
+    load_blocker(move |f| content.add_filter(&f), then);
+}
+
+/// The blocker for every tab, now and to come, then `then`
+fn with_blocker_for(app: &Rc<App>, then: impl Fn() + Clone + 'static) {
+    let a = app.clone();
+    load_blocker(move |f| a.use_filter(f), then);
 }
 
 fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
@@ -682,7 +1267,7 @@ fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
         s.set_property("gtk-application-prefer-dark-theme", palette.dark);
     }
 
-    // The session: site data in the data folder (the portal's never kept)
+    // The session, one for every tab: site data in the data folder (the portal's never kept)
     let data = data_dir();
     let cache = cache_dir();
     for d in [&data, &cache] {
@@ -697,31 +1282,14 @@ fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
         NetworkSession::new(Some(site.as_str()), Some(site_cache.as_str()))
     };
     session.set_itp_enabled(true);
-    let content = UserContentManager::new();
-    if matches!(args.mode, Mode::Browse | Mode::Lens(_)) {
-        // (the selected text, for the menu's search: in a world of its own)
-        content.register_script_message_handler(SELECTION_HANDLER, Some(SELECTION_WORLD));
-        content.add_script(&webkit6::UserScript::for_world(SELECTION_JS, webkit6::UserContentInjectedFrames::AllFrames, webkit6::UserScriptInjectionTime::End, SELECTION_WORLD, &[], &[]));
+    if args.mode == Mode::Browse {
+        // (the tabs' pictures, in the site data)
+        if let Some(m) = session.website_data_manager() {
+            m.set_favicons_enabled(true);
+        }
     }
-    let settings = webkit6::Settings::new();
-    settings.set_enable_developer_extras(false);
-    settings.set_enable_back_forward_navigation_gestures(true);
-    settings.set_javascript_can_open_windows_automatically(false);
-    settings.set_media_playback_requires_user_gesture(true);
-    settings.set_allow_file_access_from_file_urls(false);
-    settings.set_allow_universal_access_from_file_urls(false);
-    settings.set_enable_smooth_scrolling(true);
-    let view = WebView::builder().network_session(&session).user_content_manager(&content).settings(&settings).build();
-    // (Google Search as Safari on a Mac: never for sign-in or Wi-Fi sign-in pages)
-    let quirk = quirk::Quirk::new(&view, matches!(args.mode, Mode::Browse | Mode::Lens(_) | Mode::QuickLook));
-    view.set_vexpand(true);
-    view.set_hexpand(true);
-    view.add_css_class("page");
-    let pg = palette.page;
-    // (pages are never see-through: only the bar is glass)
-    view.set_background_color(&gdk::RGBA::new(pg[0] as f32 / 255.0, pg[1] as f32 / 255.0, pg[2] as f32 / 255.0, 1.0));
 
-    // The bar: back, forward, reload, the pill, reading mode, your browser, the menu
+    // The bar: back, forward, reload, the pill, reading mode, keep open, your browser, the menu
     // (laid out with tessera_core::weblink::bar: Circle to Search lands its
     // picture on the thumbnail with the same numbers)
     use tessera_core::weblink::bar as dims;
@@ -779,11 +1347,26 @@ fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
     reader.set_tooltip_text(Some("Reading mode"));
     reader.set_focus_on_click(false);
     reader.set_valign(gtk::Align::Center);
+    let keep = gtk::ToggleButton::new();
+    keep.set_child(Some(&icon(PIN)));
+    keep.set_tooltip_text(Some("Keep open (Ctrl+K)"));
+    keep.set_focus_on_click(false);
+    keep.set_valign(gtk::Align::Center);
     let browser = icon_button(BROWSER, "Open in your browser");
+    let tabbed = args.mode == Mode::Browse;
     let menu = gio::Menu::new();
+    if tabbed {
+        menu.append(Some("New tab"), Some("web.new-tab"));
+        menu.append(Some("Keep open"), Some("web.keep"));
+    }
     menu.append(Some("Copy link"), Some("web.copy"));
     menu.append(Some("Send to phone"), Some("web.phone"));
     menu.append(Some("Open in your browser"), Some("web.browser"));
+    // (last time's kept window, never closed: the shell or the computer restarted)
+    let restore = if tabbed { Some(session::Kept::load(&data.join(session::FILE))).filter(|k| k.offers(session::alive)) } else { None };
+    if restore.is_some() {
+        menu.append(Some("Reopen last tabs"), Some("web.restore"));
+    }
     menu.append(Some("Clear history and website data"), Some("web.clear"));
     let more = gtk::MenuButton::new();
     more.set_child(Some(&icon(MORE)));
@@ -791,17 +1374,35 @@ fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
     more.set_menu_model(Some(&menu));
     more.set_valign(gtk::Align::Center);
     more.set_focus_on_click(false);
-    for w in [back.upcast_ref::<gtk::Widget>(), forward.upcast_ref(), reload.upcast_ref(), pill.upcast_ref(), reader.upcast_ref(), browser.upcast_ref(), more.upcast_ref()] {
+    for w in [back.upcast_ref::<gtk::Widget>(), forward.upcast_ref(), reload.upcast_ref(), pill.upcast_ref(), reader.upcast_ref()] {
         bar.append(w);
     }
+    if tabbed {
+        bar.append(&keep);
+    }
+    bar.append(&browser);
+    bar.append(&more);
     let progress = gtk::ProgressBar::new();
     progress.add_css_class("progress");
     progress.set_opacity(0.0);
 
+    // The tab strip under the bar (two tabs or more), scrolling sideways
+    // when they don't fit
+    let strip_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let strip = gtk::ScrolledWindow::new();
+    strip.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+    strip.set_child(Some(&strip_row));
+    strip.add_css_class("tabs");
+    strip.set_visible(false);
+    let pages = gtk::Stack::new();
+    pages.set_vexpand(true);
+    pages.set_hexpand(true);
+
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.append(&bar);
+    column.append(&strip);
     column.append(&progress);
-    column.append(&view);
+    column.append(&pages);
     // The suggestions, a sheet over the page under the pill
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::Single);
@@ -833,19 +1434,26 @@ fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
     let window = gtk::Window::builder().title(args.title.clone().unwrap_or_else(|| "Tessera Web".into())).default_width(w).default_height(h).decorated(false).build();
     window.add_css_class("tessera-web");
     window.set_child(Some(&root));
-    // (site permissions: the camera, the microphone, the screen, notifications)
-    perms::attach(&view, &overlay, &window, &menu, &palette, &data);
+    // (site permissions: the camera, the microphone, the screen, notifications; every tab's)
+    let perms = perms::attach(&overlay, &window, &menu, &palette, &data);
 
     let history_path = data.join("history.json");
     let history = if matches!(args.mode, Mode::Browse | Mode::Lens(_)) { history::History::load(&history_path) } else { history::History::default() };
+    let keep_action = gio::SimpleAction::new_stateful("keep", None, &false.to_variant());
+    let reader_first = args.reader;
     let app = Rc::new(App {
         args,
         palette,
         window,
         root,
-        view,
         session,
-        content,
+        pages,
+        strip,
+        strip_row,
+        tabs: RefCell::new(tabs::Tabs::default()),
+        open_tabs: RefCell::new(HashMap::new()),
+        filter: RefCell::new(None),
+        perms,
         back,
         forward,
         reload,
@@ -855,6 +1463,9 @@ fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
         label,
         entry,
         reader,
+        keep,
+        keep_action,
+        menu,
         progress,
         sheet,
         list,
@@ -866,39 +1477,29 @@ fn build(args: Args, main_loop: glib::MainLoop) -> Rc<App> {
         fullscreen: Cell::new(false),
         answered: Cell::new(false),
         begun: Cell::new(false),
-        from_file: Cell::new(false),
         placing: Cell::new(false),
-        selection: RefCell::new(String::new()),
-        quirk,
+        kept: Cell::new(false),
+        owner: RefCell::new(None),
+        ticking: Cell::new(false),
+        restore: RefCell::new(restore),
         main_loop,
     });
+    // (the first tab: the page the command line asked for, once begun)
+    let first = app.new_tab(None, None, true);
+    first.reader_at_load.set(reader_first);
     wire(&app, &pill, &browser);
-    reader_at_start(&app);
     app.refresh();
     app
 }
 
-/// --reader (a reading-list link): reading mode once the first page is in
-fn reader_at_start(app: &Rc<App>) {
-    if !app.args.reader {
-        return;
-    }
-    let once = Rc::new(Cell::new(false));
-    let a = app.clone();
-    app.view.connect_load_changed(move |_, ev| {
-        if ev == webkit6::LoadEvent::Finished && !once.replace(true) && !a.reader.is_active() {
-            a.reader.set_active(true);
-        }
-    });
-}
-
-/// Every signal: the page's, the bar's, the keys
-fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
-    let v = &app.view;
+/// A tab's page's signals
+fn wire_tab(app: &Rc<App>, tab: &Rc<Tab>) {
+    let v = &tab.view;
+    let wt: Weak<Tab> = Rc::downgrade(tab);
     {
-        let a = app.clone();
+        let (a, wt) = (app.clone(), wt.clone());
         v.connect_uri_notify(move |view| {
-            let uri = view.uri().map(|s| s.to_string()).unwrap_or_default();
+            let uri = view_uri(view);
             if let Mode::SignIn { done, .. } = &a.args.mode {
                 if nav::done_matches(&uri, done) {
                     view.stop_loading();
@@ -906,43 +1507,70 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
                     return;
                 }
             }
-            a.refresh();
-        });
-    }
-    {
-        let a = app.clone();
-        v.connect_title_notify(move |view| {
-            let (uri, title) = (a.uri(), view.title().map(|s| s.to_string()).unwrap_or_default());
-            if a.keeps_history(&uri) && a.history.borrow_mut().titled(&uri, &title) {
-                a.save_history();
+            if let Some(t) = wt.upgrade() {
+                a.label_tab(&t);
             }
             a.refresh();
         });
     }
     {
-        let a = app.clone();
+        let (a, wt) = (app.clone(), wt.clone());
+        v.connect_title_notify(move |view| {
+            let (uri, title) = (view_uri(view), view.title().map(|s| s.to_string()).unwrap_or_default());
+            if a.keeps_history(&uri) && a.history.borrow_mut().titled(&uri, &title) {
+                a.save_history();
+            }
+            if let Some(t) = wt.upgrade() {
+                a.label_tab(&t);
+            }
+            a.refresh();
+        });
+    }
+    {
+        let wt = wt.clone();
+        v.connect_favicon_notify(move |view| {
+            let Some(t) = wt.upgrade() else { return };
+            match view.favicon() {
+                Some(tex) => t.favicon.set_paintable(Some(&tex)),
+                None => t.favicon.set_from_gicon(&gio::ThemedIcon::from_names(PAGE_ICON)),
+            }
+        });
+    }
+    {
+        let (a, wt) = (app.clone(), wt.clone());
         v.connect_load_changed(move |view, ev| {
+            let Some(t) = wt.upgrade() else { return };
+            let here = a.is_cur(&t);
             match ev {
                 webkit6::LoadEvent::Started => {
-                    if a.reader.is_active() {
+                    if t.reader.replace(false) && here {
                         a.quiet.set(true);
                         a.reader.set_active(false);
                         a.quiet.set(false);
                     }
-                    a.progress.set_opacity(1.0);
+                    if here {
+                        a.progress.set_opacity(1.0);
+                    }
                 }
                 webkit6::LoadEvent::Committed => {
-                    let uri = a.uri();
+                    let uri = view_uri(view);
                     if a.keeps_history(&uri) {
                         let title = view.title().map(|s| s.to_string()).unwrap_or_default();
                         a.history.borrow_mut().record(&uri, &title, now());
                         a.save_history();
                     }
+                    a.save_kept();
                 }
                 webkit6::LoadEvent::Finished => {
-                    a.progress.set_opacity(0.0);
-                    a.progress.set_fraction(0.0);
-                    a.note_google_ok();
+                    if here {
+                        a.progress.set_opacity(0.0);
+                        a.progress.set_fraction(0.0);
+                    }
+                    a.note_google_ok(&t);
+                    // (--reader: reading mode once the first page is in)
+                    if t.reader_at_load.replace(false) && !t.reader.get() {
+                        a.set_reader(&t, true);
+                    }
                 }
                 _ => {}
             }
@@ -950,43 +1578,77 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
         });
     }
     {
-        let a = app.clone();
+        let (a, wt) = (app.clone(), wt.clone());
         v.connect_estimated_load_progress_notify(move |view| {
-            a.progress.set_fraction(view.estimated_load_progress());
+            if wt.upgrade().is_some_and(|t| a.is_cur(&t)) {
+                a.progress.set_fraction(view.estimated_load_progress());
+            }
         });
     }
     {
-        let a = app.clone();
-        v.connect_decide_policy(move |_, decision, kind| a.decide(decision, kind));
+        let (a, wt) = (app.clone(), wt.clone());
+        v.connect_decide_policy(move |_, decision, kind| match wt.upgrade() {
+            Some(t) => a.decide(&t, decision, kind),
+            None => false,
+        });
         // (after it: the user agent follows only what goes ahead)
-        app.quirk.watch(v);
+        tab.quirk.watch(v);
     }
     {
-        // (window.open(): opens here, as one window)
-        let a = app.clone();
-        v.connect_create(move |_, action| {
+        // (target=_blank and window.open(): a tab, shown, after this one,
+        // sharing this page's process so window.opener works; one page
+        // only: it opens here)
+        let (a, wt) = (app.clone(), wt.clone());
+        v.connect_create(move |view, action| {
             let uri = action.request().and_then(|r| r.uri()).map(|s| s.to_string()).unwrap_or_default();
-            if !uri.is_empty() && !uri.starts_with("javascript:") {
-                a.load(&uri);
+            if uri.starts_with("javascript:") {
+                return None;
+            }
+            if a.tabbed() {
+                let opener = wt.upgrade().map(|t| t.id);
+                let t = a.new_tab(Some(view), opener, true);
+                if !uri.is_empty() {
+                    t.quirk.set_for(&uri);
+                }
+                a.save_kept();
+                return Some(t.view.clone().upcast());
+            }
+            if !uri.is_empty() {
+                if let Some(t) = wt.upgrade() {
+                    a.load_in(&t, &uri);
+                }
             }
             None
         });
     }
     {
+        // (window.close() from a page a script opened: its tab closes)
+        let (a, wt) = (app.clone(), wt.clone());
+        v.connect_close(move |_| {
+            let Some(id) = wt.upgrade().map(|t| t.id) else { return };
+            let a = a.clone();
+            glib::idle_add_local_once(move || a.close_tab(id));
+        });
+    }
+    {
         // The selected text, and the page's menu: "Search Google for “…”"
         // (the engine Settings chose) for a selection, here
-        let a = app.clone();
-        app.content.connect_script_message_received(Some(SELECTION_HANDLER), move |_, value| {
-            *a.selection.borrow_mut() = value.to_str().to_string();
+        let wt2 = wt.clone();
+        tab.content.connect_script_message_received(Some(SELECTION_HANDLER), move |_, value| {
+            if let Some(t) = wt2.upgrade() {
+                *t.selection.borrow_mut() = value.to_str().to_string();
+            }
         });
-        let a = app.clone();
+        let (a, wt) = (app.clone(), wt.clone());
         v.connect_context_menu(move |_, menu, hit| {
-            let words = tessera_core::weblink::search::words(&a.selection.borrow(), 400);
+            let Some(t) = wt.upgrade() else { return false };
+            let selection = t.selection.borrow().clone();
+            let words = tessera_core::weblink::search::words(&selection, 400);
             if !a.editable() || !hit.context_is_selection() || words.is_empty() {
                 return false;
             }
             let engine = nav::engine();
-            let label = search_label(tessera_core::weblink::search::name(engine), &a.selection.borrow());
+            let label = search_label(tessera_core::weblink::search::name(engine), &selection);
             let action = gio::SimpleAction::new("search-selection", None);
             let a2 = a.clone();
             let url = tessera_core::weblink::search::url_for(engine, &words);
@@ -1011,10 +1673,14 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
     {
         let a = app.clone();
         v.connect_web_process_terminated(move |view, _| {
-            let uri = a.uri();
+            let uri = view_uri(view);
             view.load_alternate_html(&message_page("This page stopped working. Reload to try again.", &a.palette), &uri, None);
         });
     }
+}
+
+/// The window's signals: downloads, the bar's, the strip's, the menu's, the keys
+fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
     {
         let a = app.clone();
         app.session.connect_download_started(move |_, download| {
@@ -1035,18 +1701,27 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
         });
     }
 
-    // The bar
+    // The bar (on the shown tab)
     {
         let a = app.clone();
-        app.back.connect_clicked(move |_| a.view.go_back());
+        app.back.connect_clicked(move |_| {
+            if let Some(t) = a.cur() {
+                t.view.go_back();
+            }
+        });
         let a = app.clone();
-        app.forward.connect_clicked(move |_| a.view.go_forward());
+        app.forward.connect_clicked(move |_| {
+            if let Some(t) = a.cur() {
+                t.view.go_forward();
+            }
+        });
         let a = app.clone();
         app.reload.connect_clicked(move |_| {
-            if a.view.is_loading() {
-                a.view.stop_loading();
+            let Some(t) = a.cur() else { return };
+            if t.view.is_loading() {
+                t.view.stop_loading();
             } else {
-                a.view.reload();
+                t.view.reload();
             }
         });
         let a = app.clone();
@@ -1054,7 +1729,7 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
             let uri = a.uri();
             if !uri.is_empty() && uri != "about:blank" {
                 open_in_browser(&uri);
-                a.close();
+                a.after_browser();
             }
         });
         let a = app.clone();
@@ -1062,10 +1737,14 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
             if a.quiet.get() {
                 return;
             }
-            if b.is_active() {
-                a.reader_on();
-            } else {
-                a.view.reload();
+            if let Some(t) = a.cur() {
+                a.set_reader(&t, b.is_active());
+            }
+        });
+        let a = app.clone();
+        app.keep.connect_toggled(move |b| {
+            if !a.quiet.get() {
+                a.set_kept(b.is_active());
             }
         });
         let click = gtk::GestureClick::new();
@@ -1103,6 +1782,40 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
         app.entry.add_controller(focus);
     }
 
+    // The strip: a press shows a tab, a drag moves it, a middle click closes it
+    {
+        let dragging: Rc<Cell<Option<(u64, f64)>>> = Rc::new(Cell::new(None));
+        let drag = gtk::GestureDrag::new();
+        let (a, d) = (app.clone(), dragging.clone());
+        drag.connect_drag_begin(move |_, x, _| {
+            let id = a.tab_at(x);
+            d.set(id.map(|id| (id, x)));
+            if let Some(id) = id {
+                a.show(id);
+            }
+        });
+        let (a, d) = (app.clone(), dragging.clone());
+        drag.connect_drag_update(move |_, dx, _| {
+            if let Some((id, x)) = d.get() {
+                if dx.abs() >= 8.0 {
+                    a.drag_tab(id, x + dx);
+                }
+            }
+        });
+        let d = dragging;
+        drag.connect_drag_end(move |_, _, _| d.set(None));
+        app.strip_row.add_controller(drag);
+        let middle = gtk::GestureClick::new();
+        middle.set_button(2);
+        let a = app.clone();
+        middle.connect_pressed(move |_, _, x, _| {
+            if let Some(id) = a.tab_at(x) {
+                a.close_tab(id);
+            }
+        });
+        app.strip_row.add_controller(middle);
+    }
+
     // The menu's actions
     {
         let group = gio::SimpleActionGroup::new();
@@ -1121,7 +1834,7 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
             let uri = a.uri();
             if !uri.is_empty() && uri != "about:blank" {
                 open_in_browser(&uri);
-                a.close();
+                a.after_browser();
             }
         });
         // Send to phone: the page's link to the phone last used with Quick
@@ -1139,14 +1852,25 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
         let clear = gio::SimpleAction::new("clear", None);
         let a = app.clone();
         clear.connect_activate(move |_, _| a.clear_data());
+        let new_tab = gio::SimpleAction::new("new-tab", None);
+        let a = app.clone();
+        new_tab.connect_activate(move |_, _| a.blank_tab());
+        let a = app.clone();
+        app.keep_action.connect_activate(move |_, _| a.set_kept(!a.kept.get()));
+        let restore = gio::SimpleAction::new("restore", None);
+        let a = app.clone();
+        restore.connect_activate(move |_, _| a.reopen());
         group.add_action(&copy);
         group.add_action(&phone);
         group.add_action(&open);
         group.add_action(&clear);
+        group.add_action(&new_tab);
+        group.add_action(&app.keep_action);
+        group.add_action(&restore);
         app.window.insert_action_group("web", Some(&group));
     }
 
-    // Keys, before the page or the field gets them
+    // Keys, before the page or the field gets them (src/keys.rs)
     {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -1154,6 +1878,7 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
         keys.connect_key_pressed(move |_, key, _, mods| {
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
             let alt = mods.contains(gdk::ModifierType::ALT_MASK);
+            let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
             let stop = glib::Propagation::Stop;
             if a.editing() {
                 match key {
@@ -1176,49 +1901,52 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
                     _ => {}
                 }
             }
-            match key {
-                gdk::Key::Escape if !a.fullscreen.get() => {
-                    a.close();
-                    stop
+            let ctx = keys::Ctx {
+                editing: a.editing(),
+                fullscreen: a.fullscreen.get(),
+                editable: a.editable(),
+                quicklook: a.args.mode == Mode::QuickLook,
+                tabs: a.tabbed(),
+                can_keep: a.tabbed(),
+                kept: a.kept.get(),
+            };
+            let Some(act) = keys::action(key_of(key), keys::Mods { ctrl, shift, alt }, ctx) else { return glib::Propagation::Proceed };
+            let cur = a.cur();
+            match act {
+                keys::Action::Close => a.close(),
+                keys::Action::Edit => a.edit(),
+                keys::Action::CloseTab => {
+                    if let Some(t) = cur {
+                        a.close_tab(t.id);
+                    }
                 }
-                gdk::Key::space if a.args.mode == Mode::QuickLook && !ctrl && !alt => {
-                    a.close();
-                    stop
+                keys::Action::NewTab => a.blank_tab(),
+                keys::Action::NextTab => a.step_tab(1),
+                keys::Action::PrevTab => a.step_tab(-1),
+                keys::Action::Tab(n) => {
+                    let id = a.tabs.borrow_mut().number(n);
+                    if let Some(id) = id {
+                        a.show(id);
+                    }
                 }
-                gdk::Key::l | gdk::Key::L if ctrl && a.editable() => {
-                    a.edit();
-                    stop
+                keys::Action::Back => {
+                    if let Some(t) = cur {
+                        t.view.go_back();
+                    }
                 }
-                gdk::Key::F6 if a.editable() => {
-                    a.edit();
-                    stop
+                keys::Action::Forward => {
+                    if let Some(t) = cur {
+                        t.view.go_forward();
+                    }
                 }
-                gdk::Key::d | gdk::Key::D if alt && a.editable() => {
-                    a.edit();
-                    stop
+                keys::Action::Reload => {
+                    if let Some(t) = cur {
+                        t.view.reload();
+                    }
                 }
-                gdk::Key::w | gdk::Key::W if ctrl => {
-                    a.close();
-                    stop
-                }
-                gdk::Key::Left if alt => {
-                    a.view.go_back();
-                    stop
-                }
-                gdk::Key::Right if alt => {
-                    a.view.go_forward();
-                    stop
-                }
-                gdk::Key::F5 => {
-                    a.view.reload();
-                    stop
-                }
-                gdk::Key::r | gdk::Key::R if ctrl && !a.editing() => {
-                    a.view.reload();
-                    stop
-                }
-                _ => glib::Propagation::Proceed,
+                keys::Action::ToggleKeep => a.set_kept(!a.kept.get()),
             }
+            stop
         });
         app.window.add_controller(keys);
     }
@@ -1230,6 +1958,7 @@ fn wire(app: &Rc<App>, pill: &gtk::Box, browser: &gtk::Button) {
         });
     }
 }
+
 
 /// --from/--at through Hyprland: the rule before the window opens
 /// (true: one is on), the move once it's shown
@@ -1278,7 +2007,15 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // (the Wayland app id, and so Hyprland's class: tessera-web)
+    // A plain link while a window is kept open: a tab there, and this
+    // process is done (src/single.rs)
+    if let (Some(h), Some(sock)) = (single::hands_over(&args, &std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default()), single::sock_path()) {
+        if single::send(&sock, &h).is_ok() {
+            std::process::exit(0);
+        }
+    }
+    // (the Wayland app id, and so Hyprland's class: tessera-web; kept:
+    // tessera-web-kept)
     glib::set_prgname(Some("tessera-web"));
     glib::set_application_name("Tessera Web");
     if let Err(e) = gtk::init() {
@@ -1313,7 +2050,7 @@ fn main() {
         let a = app.clone();
         quirk::reset_once(&app.session, &data_dir(), move || {
             let a2 = a.clone();
-            with_blocker(&a.content, move || a2.begin());
+            with_blocker_for(&a, move || a2.begin());
             // (a store that never answers doesn't keep the page waiting)
             glib::timeout_add_local_once(Duration::from_millis(1500), move || a.begin());
         });
@@ -1322,7 +2059,9 @@ fn main() {
     }
     app.window.present();
     if !app.editing() {
-        app.view.grab_focus();
+        if let Some(t) = app.cur() {
+            t.view.grab_focus();
+        }
     }
     main_loop.run();
     app.save_history();
