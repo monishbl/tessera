@@ -741,7 +741,7 @@ impl Emoji {
             let g = &self.gifs;
             match g.status {
                 _ if self.klipy_key(st).is_empty() && g.looking.is_none() => {
-                    ("noKey", false, "\u{e274}", "Add a KLIPY key to use GIFs".into(), "Get a free app key at partner.klipy.com, then paste it in Settings.".into(), "Open Settings", "Get a key")
+                    ("noKey", false, "\u{e274}", "Add a KLIPY key to use GIFs".into(), "Get a free app key at partner.klipy.com, then paste it in Settings.".into(), "Open settings", "Get a key")
                 }
                 klipy::Status::Idle => ("gifLoading", true, "", "Loading trending GIFs…".into(), String::new(), "", ""),
                 klipy::Status::Loading if g.list.is_empty() => {
@@ -757,7 +757,7 @@ impl Emoji {
                     "Try again",
                     "",
                 ),
-                klipy::Status::BadKey => ("badKey", false, "\u{e2d6}", "KLIPY didn't accept the key".into(), "Check the app key in Settings. It's on partner.klipy.com.".into(), "Open Settings", ""),
+                klipy::Status::BadKey => ("badKey", false, "\u{e2d6}", "KLIPY didn't accept the key".into(), "Check the app key in Settings. It's on partner.klipy.com.".into(), "Open settings", ""),
                 klipy::Status::Ready if g.list.is_empty() => ("noGifs", false, "\u{e30c}", format!("No GIFs for “{}”", g.query.as_deref().unwrap_or("")), "Try another word.".into(), "", ""),
                 _ => ("", false, "", String::new(), String::new(), "", ""),
             }

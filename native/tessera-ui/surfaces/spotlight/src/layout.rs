@@ -8,6 +8,12 @@ use super::rank::Row;
 /// Glass: a first result of these kinds is a big card (AnswerCard)
 pub const GLASS_BIG: [&str; 5] = ["Calculator", "Answer", "Conversion", "Dictionary", "Do"];
 /// Material: a first result of these kinds is a hero card (SearchHero)
+/// A section's heading as shown: sentence case ("Top Hit" is the section's
+/// key, kept for the rules that match it; Glass showed it as is)
+pub fn heading(section: &str) -> String {
+    if section == "Top Hit" { "Top hit".into() } else { section.to_string() }
+}
+
 pub const HERO: [&str; 6] = ["Top Hit", "Calculator", "Answer", "Conversion", "Dictionary", "Do"];
 
 /// A heading's line (Glass: Inter 11 px; Material: label large, 14 px)
@@ -55,7 +61,7 @@ pub fn glass(rows: &[Row]) -> (Vec<Entry>, f32) {
             let mut top = 0.0;
             if i == 0 || rows[i - 1].section != r.section {
                 let pad = if i == 0 { 2.0 } else { 10.0 };
-                e.head = r.section.clone();
+                e.head = heading(&r.section);
                 e.head_y = pad;
                 top = pad + GLASS_HEAD_LINE + 4.0;
             }
@@ -86,7 +92,7 @@ pub fn material(rows: &[Row]) -> (Vec<Entry>, f32) {
         }
         if labelled {
             let pad = if i == 0 { 4.0 } else { 0.0 };
-            e.head = if r.section == "Top Hit" { "Top hit".into() } else { r.section.clone() };
+            e.head = heading(&r.section);
             e.head_y = top + pad;
             top += pad + MATERIAL_HEAD_LINE + 8.0;
         }
@@ -139,7 +145,7 @@ mod tests {
         // the top hit is a row in Glass, its heading 2 from the top
         let (e, _) = glass(&rows(&["Top Hit", "Applications"]));
         assert!(!e[0].card);
-        assert_eq!((e[0].head.as_str(), e[0].head_y, e[0].row_y), ("Top Hit", 2.0, 20.0));
+        assert_eq!((e[0].head.as_str(), e[0].head_y, e[0].row_y), ("Top hit", 2.0, 20.0));
     }
 
     #[test]
