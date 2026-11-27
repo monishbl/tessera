@@ -6,7 +6,7 @@
 // SBus global: act(row id, int, float, string).
 
 import { Theme } from "@tessera/theme.slint";
-import { Busy } from "@tessera/widgets.slint";
+import { Switch, PillButton, IconButton, TextField, Chip, Dropdown } from "@tessera/widgets.slint";
 import { FocusRing } from "@tessera/focus.slint";
 
 // An icon: its Phosphor glyph, and the Material Symbols one Material draws
@@ -235,13 +235,11 @@ export component SIcon {
     }
 }
 
-// A focus ring (FocusRing.qml): the accent, 2 px outside, keyboard focus only
-// (it fills what it's in; the ring is drawn outside that). The shell's one
-// ring (@tessera/focus.slint), shown only while the keyboard moves focus
-// (SBus.by-keys: a control focused by a click shows none, audit #932)
-export component SFocusRing inherits Rectangle {
+// Where a focus ring Tab just showed is (it fills what it's in; draws
+// nothing): the page scrolls it into view (audit #197). SFocusRing has it;
+// the kit's controls draw their own ring and lay this over them
+export component SFocusReport inherits Rectangle {
     in property <bool> shown;
-    in property <length> radius: 8px;
     background: transparent;
     property <bool> lit: shown && SBus.by-keys;
     changed lit => {
@@ -252,7 +250,18 @@ export component SFocusRing inherits Rectangle {
             SBus.focus-seq += 1;
         }
     }
-    FocusRing { shown: root.lit; radius: root.radius; }
+}
+
+// A focus ring (FocusRing.qml): the accent, 2 px outside, keyboard focus only
+// (it fills what it's in; the ring is drawn outside that). The shell's one
+// ring (@tessera/focus.slint), shown only while the keyboard moves focus
+// (SBus.by-keys: a control focused by a click shows none, audit #932)
+export component SFocusRing inherits Rectangle {
+    in property <bool> shown;
+    in property <length> radius: 8px;
+    background: transparent;
+    SFocusReport { shown: root.shown; }
+    FocusRing { shown: root.shown && SBus.by-keys; radius: root.radius; }
 }
 
 // Makes a link or a small pointer-only button a Tab stop (@tessera/focus.slint's
@@ -283,86 +292,29 @@ export component SKeyStop inherits FocusScope {
     SFocusRing { shown: root.has-focus; radius: root.radius; }
 }
 
-// ── Switch (Switch.qml) ─────────────────────────────────────────────────
+// ── Switch (Switch.qml): the kit's ──────────────────────────────────────
+// (Settings' adapters here and below: the kit draws the control; they map
+// Settings' rows onto it and add Settings' focus steps: a ring Tab shows is
+// scrolled into view (SFocusReport, audit #197); a click hands the window's
+// keys their focus back (SBus.refocus-seq, audit #196))
 export component SSwitch {
     in property <bool> on;
     in property <bool> enabled: true;
     in property <string> label;
     callback toggled();
-    width: Theme.material ? 52px : 38px;
-    height: Theme.material ? 32px : 22px;
-    opacity: enabled ? 1 : Theme.disabled-alpha;
-    accessible-role: AccessibleRole.checkbox;
-    accessible-label: label;
-    accessible-checkable: true;
-    accessible-checked: on;
-    accessible-action-default => { if enabled { toggled(); } }
-    forward-focus: fs;
-    fs := FocusScope {
-        // (a click goes to what's under it: keys only; it covered link rows and choices, which then took two clicks or none)
-        focus-on-click: false;
-        key-pressed(e) => {
-            if enabled && !e.repeat && (e.text == " " || e.text == Key.Return) {
-                root.toggled();
-                return accept;
-            }
-            reject
-        }
-    }
-    SFocusRing { shown: fs.has-focus; radius: root.height / 2; }
-    if !Theme.material: Rectangle {
-        border-radius: self.height / 2;
-        background: on ? Theme.accent : Theme.toggle-off;
-        animate background { duration: SM.hover; }
-        Rectangle {
-            width: parent.height - 4px;
-            height: self.width;
-            y: 2px;
-            x: on ? parent.width - self.width - 2px : 2px;
-            animate x { duration: Theme.motion(SM.popover); easing: cubic-bezier(0.2, 0, 0, 1); }
-            border-radius: self.width / 2;
-            background: white;
-        }
-    }
-    if Theme.material: Rectangle {
-        border-radius: self.height / 2;
-        background: on ? Theme.m3-primary : Theme.m3-surface-container-highest;
-        border-width: on ? 0 : 2px;
-        border-color: Theme.m3-outline;
-        animate background { duration: Theme.hover; }
-        property <length> hs: ta.pressed ? 28px : on ? 24px : 16px;
-        animate hs { duration: Theme.motion(250ms); easing: spring(0.54); }
-        property <length> hx: on ? self.width - 16px : 16px;
-        animate hx { duration: Theme.motion(300ms); easing: spring(0.54); }
-        Rectangle {
-            width: 40px;
-            height: 40px;
-            border-radius: 20px;
-            x: parent.hx - 20px;
-            y: (parent.height - self.height) / 2;
-            background: (on ? Theme.m3-primary : Theme.m3-on-surface).with-alpha(ta.pressed ? 0.1 : ta.has-hover ? 0.08 : 0);
-        }
-        Rectangle {
-            width: parent.hs;
-            height: parent.hs;
-            border-radius: parent.hs / 2;
-            x: parent.hx - parent.hs / 2;
-            y: (parent.height - self.height) / 2;
-            background: on ? Theme.m3-on-primary : ta.has-hover || ta.pressed ? Theme.m3-on-surface-variant : Theme.m3-outline;
-            animate background { duration: Theme.hover; }
-            if on: SIcon { g: SG.check; size: 13px; bold: true; color: Theme.m3-on-primary-container; }
-        }
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
+    width: sw.width;
+    height: sw.height;
+    forward-focus: sw;
+    sw := Switch {
+        checked: root.on;
         enabled: root.enabled;
-        clicked => {
-            fs.focus();
-            fs.clear-focus();
-            SBus.refocus-seq += 1;
+        label: root.label;
+        toggled => {
+            if !SBus.by-keys { SBus.refocus-seq += 1; }
             root.toggled();
         }
     }
+    SFocusReport { shown: sw.keyed-focus; }
 }
 
 // ── Slider (Slider.qml): drags show at once; `moved` says each step ─────
@@ -681,7 +633,8 @@ export component SFilled inherits Rectangle {
     animate background { duration: SM.hover; }
 }
 
-// ── Choice / Dropdown (Choice.qml): its list opens in the window's menu ─
+// ── Choice / Dropdown (Choice.qml): the kit's dropdown button; its list
+// opens in the window's menu ─────────────────────────────────────────────
 export component SChoice {
     in property <string> cid;
     in property <[SOpt]> opts;
@@ -691,78 +644,33 @@ export component SChoice {
     in property <bool> open;
     in property <string> label;
     // Dropdown.qml rather than Choice.qml: closed, Up/Down step through the
-    // options; Space, Enter or Alt+Down open the list; a 14 px caret
+    // options; Space, Enter or Alt+Down open the list
     in property <bool> dropdown;
     property <string> said: current >= 0 && current < opts.length ? opts[current].text : placeholder;
-    min-width: dropdown ? max(140px, lt.preferred-width + 40px) : max(Theme.material ? 140px : 96px, lt.preferred-width + (Theme.material ? 52px : 40px));
-    preferred-width: self.min-width;
-    height: Theme.material ? 40px : 28px;
-    // (Dropdown.qml doesn't fade when it can't be used: AI's "No models added")
-    opacity: enabled || dropdown ? 1 : Theme.material ? 0.38 : Theme.disabled-alpha;
-    accessible-role: AccessibleRole.combobox;
-    accessible-label: label;
-    accessible-value: said;
-    accessible-action-default => { show(); }
+    min-width: dd.min-width;
+    preferred-width: dd.preferred-width;
+    height: dd.height;
     function show() {
         SBus.menu(cid, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
     }
-    forward-focus: fs;
-    fs := FocusScope {
-        // (a click goes to what's under it: keys only; it covered link rows and choices, which then took two clicks or none)
-        focus-on-click: false;
-        key-pressed(e) => {
-            // (its list is open: the keys are the list's, the window passes them on)
-            if open { return reject; }
-            if dropdown {
-                if e.text == " " || e.text == Key.Return || (e.text == Key.DownArrow && e.modifiers.alt) { show(); return accept; }
-                if e.text == Key.UpArrow || e.text == Key.DownArrow {
-                    let i = max(0, min(opts.length - 1, current < 0 ? 0 : current + (e.text == Key.UpArrow ? -1 : 1)));
-                    if i != current { SBus.act(cid, i, 0, ""); }
-                    return accept;
-                }
-                reject
-            }
-            if e.text == " " || e.text == Key.Return || e.text == Key.DownArrow { show(); return accept; }
-            reject
-        }
-    }
-    SFocusRing { shown: fs.has-focus; radius: Theme.material ? root.height / 2 : Theme.radius-control - 2px; }
-    if Theme.material: SFilled { active: root.open; hovered: ta.has-hover; }
-    if !Theme.material: Rectangle {
-        border-radius: Theme.radius-control - 2px;
-        background: ta.pressed ? Theme.fill-pressed : ta.has-hover || root.open ? Theme.fill-hover : Theme.fill;
-        animate background { duration: SM.hover; }
-    }
-    lt := Text {
-        x: Theme.material ? 16px : 10px;
-        width: parent.width - self.x - (Theme.material ? 34px : 25px);
-        text: said;
-        overflow: elide;
-        vertical-alignment: center;
-        color: current >= 0 || dropdown ? Theme.label : Theme.secondary;
-        // (Dropdown.qml: body in both looks; Choice.qml: 14 px in Material)
-        font-size: Theme.material && !dropdown ? 14px : 13px;
-        accessible-role: AccessibleRole.none;
-    }
-    SIcon {
-        x: parent.width - self.width - (Theme.material && dropdown ? 12px : 8px);
-        g: Theme.material ? SG.caret-down : SG.caret-up-down;
-        bold: !Theme.material;
-        size: Theme.material ? (dropdown ? 14px : 20px) : 11px;
-        color: Theme.secondary;
-        // (Material: the caret turns over while the list is open)
-        transform-rotation: Theme.material && root.open ? 180deg : 0deg;
-        animate transform-rotation { duration: Theme.motion(Theme.material ? 200ms : 0ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-    }
-    ta := TouchArea {
+    forward-focus: dd;
+    dd := Dropdown {
+        width: parent.width;
+        text: root.said;
+        placeholder: root.current < 0 && !root.dropdown;
+        open: root.open;
+        steps: root.dropdown;
         enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => {
-            SBus.by-keys = false;
-            fs.focus();
-            show();
+        label: root.label;
+        // (Dropdown.qml doesn't fade when it can't be used: AI's "No models added")
+        opacity: root.enabled || root.dropdown ? 1 : Theme.disabled-alpha;
+        clicked => { root.show(); }
+        step(d) => {
+            let i = max(0, min(root.opts.length - 1, root.current < 0 ? 0 : root.current + d));
+            if i != root.current { SBus.act(root.cid, i, 0, ""); }
         }
     }
+    SFocusReport { shown: dd.keyed-focus; }
 }
 
 // Material 3 Expressive's wavy bar (WavyProgress.qml, Material): the done
@@ -857,10 +765,13 @@ export component STip inherits Rectangle {
     }
 }
 
-// ── Button (SettingsButton.qml) ─────────────────────────────────────────
-// style: 0 normal, 1 primary, 2 danger, 3 minor, 4 a text link (no
-// background, the accent's ink, body 600: controlcenter.qml's Reset); an icon alone: a round
-// icon button (the dock's remove)
+// ── Button (SettingsButton.qml): the kit's pill button ──────────────────
+// style: 0 normal (tonal), 1 primary (filled), 2 danger (Material the
+// error container, Glass red text: the kit's danger tonal), 3 minor (a text
+// button), 4 a text link (no background, the accent's ink, 600:
+// controlcenter.qml's Reset), 5 a red text link (focus.qml's Delete); an
+// icon alone: the kit's round tonal icon button (the dock's remove). Glass
+// is the kit's compact pill (28 high, small type)
 export component SButton {
     in property <string> text;
     in property <SIc> icon;
@@ -868,228 +779,169 @@ export component SButton {
     in property <bool> busy;
     in property <bool> enabled: true;
     in property <string> label; // (what it's for, for screen readers: its row's label)
-    // Glass: 26 px tall, 20 px wider than its label (the dock's Add, Clear all)
+    // Glass: 26 px tall (the dock's Add, Clear all)
     in property <bool> compact;
     // a tooltip after 600 ms (an icon alone: ImportExport's "Dismiss")
     in property <string> tip;
     callback clicked();
+    property <bool> m3: Theme.material;
     property <bool> active: enabled && !busy;
-    property <bool> round: text == "" && (icon.p != "" || icon.m != "");
-    // (style 5: a red text link, focus.qml's Delete)
+    property <bool> has-icon: icon.p != "" || icon.m != "";
+    property <bool> round: text == "" && has-icon;
     property <bool> link: style == 4 || style == 5;
-    property <color> m3-container: !enabled ? Theme.m3-on-surface.with-alpha(0.12) : style == 1 ? Theme.m3-primary : style == 2 ? Theme.m3-error-container : style == 3 || link ? transparent : Theme.m3-secondary-container;
-    property <color> m3-content: !enabled ? Theme.m3-on-surface.with-alpha(0.38) : style == 1 ? Theme.m3-on-primary : style == 2 ? Theme.m3-on-error-container : style == 3 || link ? Theme.m3-primary : Theme.m3-on-secondary-container;
-    property <float> layer: ta.pressed ? 0.1 : ta.has-hover ? 0.08 : 0;
-    property <color> ink: style == 5 ? (Theme.material ? Theme.m3-error : Theme.danger) : Theme.material ? m3-content : link ? Theme.accent-ink : style == 1 ? Theme.on-accent : style == 2 ? Theme.danger : Theme.label;
-    width: link ? row.preferred-width : round ? (Theme.material ? 40px : 26px) : row.preferred-width + (Theme.material ? (style == 3 ? 24px : 32px) : compact ? 20px : 24px);
-    height: link ? max(20px, row.preferred-height) : round ? self.width : Theme.material ? 40px : compact ? 26px : 28px;
-    opacity: Theme.material || enabled ? 1 : Theme.disabled-alpha;
-    accessible-role: AccessibleRole.button;
-    accessible-label: text != "" ? text : label;
-    accessible-description: label;
-    accessible-enabled: active;
-    accessible-action-default => { if active { clicked(); } }
-    forward-focus: fs;
-    fs := FocusScope {
-        // (a click goes to what's under it: keys only; it covered link rows and choices, which then took two clicks or none)
-        focus-on-click: false;
-        key-pressed(e) => {
-            if active && !e.repeat && (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; }
-            reject
-        }
+    property <bool> pill: !round && !link;
+    property <int> kind: style == 1 ? 1 : style == 2 ? 6 : style == 3 ? 3 : 0;
+    // (the kit's pill at its own size, measured so a row's layout sees it)
+    measure := Text {
+        visible: false;
+        text: root.text;
+        font-size: root.link ? 13px : root.m3 ? 14px : Theme.small;
+        font-weight: root.link || (root.kind == 1 && !root.m3) ? 600 : 500;
     }
-    SFocusRing { shown: fs.has-focus; radius: bg.border-radius; }
-    bg := Rectangle {
-        x: Theme.material ? 0 : (parent.width - self.width) / 2;
-        y: Theme.material ? 0 : (parent.height - self.height) / 2;
-        width: Theme.material ? parent.width : parent.width * (ta.pressed ? 0.97 : 1);
-        height: Theme.material ? parent.height : parent.height * (ta.pressed ? 0.97 : 1);
-        animate width, height { duration: Theme.motion(SM.press); }
-        transform-scale: Theme.material && ta.pressed && !link ? 1 + min(0.06, 10px / max(root.width, root.height)) : 1;
-        animate transform-scale { duration: Theme.motion(ta.pressed ? SM.press : 300ms); easing: ta.pressed ? ease-out : cubic-bezier(0.3, 1.6, 0.5, 1); }
-        border-radius: Theme.material ? (ta.pressed && !round ? 8px : self.height / 2) : round ? self.height / 2 : Theme.radius-control;
-        animate border-radius { duration: Theme.motion(300ms); easing: spring(0.6); }
-        background: link ? transparent
-            : Theme.material ? (style == 3 ? m3-content.with-alpha(layer) : m3-container.mix(m3-content, 1 - layer))
-            : style == 1 ? (ta.pressed ? Theme.accent.darker(0.2) : ta.has-hover ? Theme.accent.darker(0.1) : Theme.accent)
-            : ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill-hover : Theme.fill;
-        animate background { duration: SM.hover; }
+    property <length> glyph-w: root.has-icon || root.busy ? (root.m3 ? 18px + 8px : 16px + 6px) : 0;
+    width: link ? measure.preferred-width : round ? (m3 ? 40px : 26px) : min(320px, measure.preferred-width + glyph-w + (m3 ? (kind == 3 ? 24px : 48px) : 24px));
+    height: link ? max(20px, measure.preferred-height) : round ? self.width : m3 ? 40px : compact ? 26px : 28px;
+    function activate() {
+        // (a click: the window's keys take the focus back, audit #196)
+        if !SBus.by-keys { SBus.refocus-seq += 1; }
+        root.clicked();
     }
-    row := HorizontalLayout {
-        alignment: center;
-        spacing: Theme.material ? 8px : 6px;
-        if busy && Theme.material: VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 18px;
-                height: 18px;
-                Busy { transform-scale: 0.45; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
-            }
+    forward-focus: pb;
+    pb := PillButton {
+        width: 100%;
+        height: 100%;
+        visible: root.pill;
+        // (only the pill is a Tab stop: the round and link ones have their own)
+        enabled: root.enabled && root.pill;
+        text: root.text;
+        icon: root.icon.p;
+        symbol: root.icon.m;
+        kind: root.kind;
+        busy: root.busy;
+        compact: true;
+        label: root.text != "" ? root.text : root.label;
+        accessible-description: root.label;
+        clicked => { root.activate(); }
+    }
+    if root.pill: SFocusReport { shown: pb.keyed-focus; }
+    if root.round: Rectangle {
+        ib := IconButton {
+            width: 100%;
+            height: 100%;
+            kind: root.style == 1 ? 2 : 1;
+            icon: root.icon.p;
+            symbol: root.icon.m;
+            bold: !root.m3;
+            icon-size: root.m3 ? 20px : 12px;
+            enabled: root.active;
+            label: root.label;
+            clicked => { root.activate(); }
         }
-        if busy && !Theme.material: SIcon {
-            g: SG.notch;
-            bold: true;
-            size: 12px;
-            color: ink;
-            property <duration> t: animation-tick();
-            transform-rotation: mod(t / 900ms, 1) * 360deg;
-        }
-        if !busy && (icon.p != "" || icon.m != ""): SIcon {
-            g: icon;
-            bold: !Theme.material;
-            size: round ? (Theme.material ? 20px : 12px) : Theme.material ? 18px : 12px;
-            color: ink;
-        }
-        if text != "": Text {
+        SFocusReport { shown: ib.keyed-focus; }
+        STip { text: root.tip; hovered: ib.hovered; }
+    }
+    // a link: words in the accent (or red), dimmer while pressed
+    if root.link: Rectangle {
+        Text {
             text: root.text;
-            color: ink;
+            color: root.style == 5 ? (root.m3 ? Theme.m3-error : Theme.danger) : root.m3 ? Theme.m3-primary : Theme.accent-ink;
             vertical-alignment: center;
-            font-size: link ? 13px : Theme.material ? 14px : Theme.small;
-            font-weight: link ? 600 : Theme.material ? 500 : style == 1 ? 600 : 500;
-            opacity: link && ta.pressed ? 0.6 : 1;
-            letter-spacing: Theme.material ? 0.1px : 0;
+            horizontal-alignment: center;
+            font-size: 13px;
+            font-weight: 600;
+            opacity: !root.enabled ? Theme.disabled-alpha : lta.pressed ? 0.6 : 1;
             accessible-role: AccessibleRole.none;
         }
-    }
-    ta := TouchArea {
-        enabled: root.active;
-        mouse-cursor: pointer;
-        clicked => {
-            fs.focus();
-            fs.clear-focus();
-            SBus.refocus-seq += 1;
-            root.clicked();
+        lta := TouchArea {
+            enabled: root.active;
+            mouse-cursor: pointer;
+            clicked => { root.activate(); }
         }
+        SKeyStop {
+            enabled: root.active;
+            radius: 4px;
+            accessible-role: AccessibleRole.button;
+            accessible-label: root.text;
+            accessible-description: root.label;
+            accessible-enabled: root.active;
+            accessible-action-default => { if root.active { root.clicked(); } }
+            activated => { if root.active { root.clicked(); } }
+        }
+        STip { text: root.tip; hovered: lta.has-hover; }
     }
-    STip { text: root.tip; hovered: ta.has-hover; }
+    if root.pill: STip { text: root.tip; hovered: pb.hovered; }
 }
 
-// ── TextField (TextField.qml): commits on Enter and when it loses focus ─
+// ── TextField (TextField.qml): the kit's; commits on Enter and when it
+// loses focus ─────────────────────────────────────────────────────────────
 export component SField {
     in property <string> text;
     in property <string> placeholder;
     in property <bool> secret;
     in property <bool> enabled: true;
     in property <string> label;
-    out property <bool> editing: input.has-focus;
+    out property <bool> editing: tf.focused;
     callback edited(string);
     callback committed(string);
     // (typed in, the field keeps its own text; a new one from the page
     // replaces it: a value read again, a field cleared after saving)
-    changed text => { input.text = root.text; }
+    changed text => { tf.set-text(root.text); }
     preferred-width: 220px;
     height: Theme.material ? 40px : 28px;
-    opacity: enabled ? 1 : Theme.disabled-alpha;
-    if Theme.material: SFilled { active: input.has-focus; hovered: ta.has-hover; }
-    if !Theme.material: Rectangle {
-        border-radius: Theme.radius-control - 2px;
-        background: Theme.fill;
-        border-width: 1px;
-        // (Slint draws the border over the fill, Qt beside it: the
-        // separator over the fill read as a bright rim the QML hasn't)
-        border-color: input.has-focus ? Theme.accent : transparent;
-    }
-    ta := TouchArea {
-        mouse-cursor: MouseCursor.text;
-        clicked => { input.focus(); }
-    }
-    Rectangle {
-        x: Theme.material ? 16px : 10px;
-        width: parent.width - 2 * self.x;
-        clip: true;
-        input := TextInput {
+    forward-focus: tf;
+    // (Esc leaves the field, as a click elsewhere does, instead of closing
+    // the whole window: the keys the field leaves come here)
+    esc := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape && tf.focused {
+                self.focus();
+                self.clear-focus();
+                return accept;
+            }
+            reject
+        }
+        tf := TextField {
             width: 100%;
             height: 100%;
             text: root.text;
+            placeholder: root.placeholder;
+            label: root.label;
             enabled: root.enabled;
-            vertical-alignment: center;
-            single-line: true;
             input-type: root.secret ? InputType.password : InputType.text;
-            color: Theme.label;
-            selection-background-color: Theme.material ? Theme.m3-primary.with-alpha(0.3) : Theme.accent.with-alpha(0.4);
-            font-size: 13px;
-            accessible-label: root.label != "" ? root.label : root.placeholder;
-            edited => { root.edited(self.text); }
-            accepted => { root.committed(self.text); }
-            // (Esc leaves the field, as a click elsewhere does, instead of
-            // closing the whole window)
-            key-pressed(e) => {
-                if e.text == Key.Escape { self.clear-focus(); return accept; }
-                reject
-            }
-            changed has-focus => {
-                if !self.has-focus { root.committed(self.text); }
-            }
-        }
-        if input.text == "" && !input.has-focus: Text {
-            width: 100%;
-            height: 100%;
-            text: root.placeholder;
-            color: Theme.tertiary;
-            font-size: 13px;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: AccessibleRole.none;
+            edited(t) => { root.edited(t); }
+            accepted(t) => { root.committed(t); }
+            left(t) => { root.committed(t); }
         }
     }
 }
 
-// ── Chip (Chip.qml) ─────────────────────────────────────────────────────
+// ── Chip (Chip.qml): the kit's filter chip ──────────────────────────────
 export component SChip {
     in property <string> text;
     in property <bool> on;
     in property <bool> solid: true;
     in property <bool> enabled: true;
+    // (what a screen reader says and the tip: a day's whole name; "": the text)
+    in property <string> name;
     callback clicked();
-    property <bool> ticked: Theme.material && on;
-    property <float> layer: ta.pressed ? 0.1 : ta.has-hover ? 0.08 : 0;
-    width: t.preferred-width + (Theme.material ? (ticked ? 8px + 18px + 8px + 16px : 32px) : 20px);
-    height: Theme.material ? 32px : 26px;
-    opacity: enabled ? 1 : Theme.material ? 0.38 : Theme.disabled-alpha;
-    accessible-role: AccessibleRole.checkbox;
-    accessible-label: text;
-    accessible-checked: on;
-    accessible-action-default => { clicked(); }
-    Rectangle {
-        border-radius: Theme.material ? 8px : self.height / 2;
-        background: Theme.material ? (on ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, 1 - layer) : Theme.m3-on-surface-variant.with-alpha(layer))
-            : on ? (solid ? (ta.pressed ? Theme.accent.darker(0.15) : Theme.accent) : Theme.accent-tint)
-            : ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill-hover : Theme.fill;
-        border-width: Theme.material ? (on ? 0 : 1px) : on && !solid ? 1px : 0;
-        border-color: Theme.material ? Theme.m3-outline-variant : Theme.accent;
-        animate background { duration: SM.hover; }
-    }
-    if ticked: SIcon {
-        x: 8px;
-        g: SG.check;
-        size: 18px;
-        color: Theme.m3-on-secondary-container;
-    }
-    t := Text {
-        x: ticked ? parent.width - 16px - self.width : (parent.width - self.width) / 2;
-        width: self.preferred-width;
+    width: c.width;
+    height: c.height;
+    forward-focus: c;
+    c := Chip {
         text: root.text;
-        vertical-alignment: center;
-        color: Theme.material ? (on ? Theme.m3-on-secondary-container : Theme.m3-on-surface-variant) : on && solid ? Theme.on-accent : Theme.label;
-        font-size: Theme.material ? 14px : Theme.small;
-        font-weight: 500;
-        accessible-role: AccessibleRole.none;
-    }
-    // Keyboard: a Tab stop; Space or Enter toggle it (audit #116)
-    fs := FocusScope {
+        on: root.on;
+        solid: root.solid;
         enabled: root.enabled;
-        focus-on-click: false;
-        key-pressed(e) => {
-            if !e.repeat && (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; }
-            reject
+        label: root.name;
+        clicked => {
+            if !SBus.by-keys { SBus.refocus-seq += 1; }
+            root.clicked();
         }
     }
-    SFocusRing { shown: fs.has-focus; radius: Theme.material ? 8px : root.height / 2; }
-    ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
+    SFocusReport { shown: c.keyed-focus; }
+    STip { text: root.name; hovered: c.hovered && root.name != ""; }
 }
 
 // ── A colour swatch (Appearance's accent and seed colours) ──────────────
