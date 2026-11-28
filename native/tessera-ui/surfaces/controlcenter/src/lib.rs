@@ -1461,7 +1461,7 @@ fn page_title(page: &str) -> &'static str {
         "caffeine" => "Caffeine",
         "resources" => "CPU & memory",
         "sharing" => "Sharing",
-        "mirroring" => "Screen Mirroring",
+        "mirroring" => "Screen mirroring",
         "cast" => "Cast",
         _ => "",
     }

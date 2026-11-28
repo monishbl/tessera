@@ -448,7 +448,9 @@ pub fn view(i: &Island, hover_open: bool, pinned: bool, over_fs: bool, fs_mode: 
     } else {
         Mode::Idle
     };
-    let pinned_rest = mode == Mode::Expanded && pinned && !hover_open && !event_inside;
+    // (a live activity running — music, a timer, captions — shows as when
+    // hovered: resting on the status line alone hid it while pinned)
+    let pinned_rest = mode == Mode::Expanded && pinned && !hover_open && !event_inside && i.primary().is_none();
     View { mode, event_inside, pinned_rest }
 }
 
@@ -749,6 +751,9 @@ mod tests {
         assert_eq!(view(&i, true, true, false, "show", false, false, true).mode, Mode::Idle);
         i.set_activities(vec![act("music")]);
         assert_eq!(view(&i, true, true, false, "show", false, false, true).mode, Mode::Compact);
+        // pinned with a live activity running: open with it, not the status line alone
+        let v = view(&i, false, true, false, "show", false, false, false);
+        assert!(v.mode == Mode::Expanded && !v.pinned_rest);
         // an alert meanwhile: the small pill, not the open island over the panel
         i.post(ev("charging", "Charging"), 3000.0, 1, 0.0);
         assert_eq!(view(&i, false, true, false, "show", false, false, true).mode, Mode::Pill);

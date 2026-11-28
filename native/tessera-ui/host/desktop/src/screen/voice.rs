@@ -257,7 +257,7 @@ impl VoiceSvc {
                 h,
                 json!({"kind": "custom", "icon": "microphone-slash", "title": "Voice commands aren't set up",
                     "subtitle": if !dict["hasBinary"].as_bool().unwrap_or(false) { "Install speech recognition in Settings" } else { "Download a speech model in Settings" },
-                    "color": "secondary", "action": "Open Settings", "onAction": {"call": "panels.openSettings", "args": ["shortcuts", "Dictation"]}}),
+                    "color": "secondary", "action": "Open settings", "onAction": {"call": "panels.openSettings", "args": ["shortcuts", "Dictation"]}}),
                 6000,
             );
             self.pressed_at = 0;

@@ -419,7 +419,7 @@ impl ControlCenter {
                 }
                 "mirroring" => {
                     let active = bs(&mirr, "active");
-                    let label = if active { ss(&mirr, "targetName").to_string() } else { "Screen Mirroring".into() };
+                    let label = if active { ss(&mirr, "targetName").to_string() } else { "Screen mirroring".into() };
                     let mut d = def(&label, "screencast", active, if active { if ss(&mirr, "state") == "streaming" { "Mirroring" } else { "Connecting…" } } else { "" });
                     d.available = mirr["available"].as_bool().unwrap_or(true);
                     d.reason = "Needs GNOME Network Displays".into();
@@ -968,7 +968,7 @@ impl ControlCenter {
             };
             blocks.push(note(text, if !err.is_empty() { "danger" } else { "tertiary" }, false));
         }
-        json!({"name": "mirroring", "title": "Screen Mirroring", "blocks": blocks})
+        json!({"name": "mirroring", "title": "Screen mirroring", "blocks": blocks})
     }
 
     fn cast_page(&self, h: &Host) -> Value {

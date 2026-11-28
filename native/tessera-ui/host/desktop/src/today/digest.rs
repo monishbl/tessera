@@ -111,6 +111,11 @@ impl Digest {
         self.publish(h, notif);
     }
 
+    /// idle | busy | ask | ready | error (`digest state` over IPC)
+    pub fn state_name(&self) -> &'static str {
+        self.phase.name()
+    }
+
     pub fn owns(&self, uid: i64) -> bool {
         uid != 0 && (uid == self.ask_uid || uid == self.card_uid)
     }

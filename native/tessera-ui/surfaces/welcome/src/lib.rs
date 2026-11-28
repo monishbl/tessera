@@ -362,8 +362,9 @@ impl Part for Welcome {
                 }
             }
             Msg::Back => {
-                if let Some(f) = self.flow.as_mut() {
-                    f.back();
+                // (Esc on the first step: away for now; it stuck on screen before)
+                if self.flow.as_mut().is_some_and(|f| !f.back()) {
+                    self.hide(st);
                 }
             }
             Msg::Later => {

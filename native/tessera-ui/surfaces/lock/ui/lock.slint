@@ -1633,13 +1633,28 @@ component GlassLock inherits Rectangle {
             warn: root.ink-low;
             font-size: Theme.small;
         }
-        if LockData.error != "": Text {
-            horizontal-alignment: center;
-            text: LockData.error;
-            wrap: word-wrap;
-            color: ink-low;
-            font-size: Theme.small;
-            font-weight: 500;
+        // (on a dark chip: bare, the small white words sank into a bright
+        // wallpaper, e.g. a lake's reflection under the field)
+        if LockData.error != "": HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                background: #000000.with-alpha(0.42);
+                border-radius: min(self.height / 2, 12px);
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    Text {
+                        horizontal-alignment: center;
+                        text: LockData.error;
+                        wrap: word-wrap;
+                        color: #ffffff;
+                        font-size: Theme.small;
+                        font-weight: 500;
+                    }
+                }
+            }
         }
     }
 }

@@ -1512,6 +1512,10 @@ component AlertView inherits Rectangle {
                 text: a.subtitle;
                 color: a.has-sub-color ? a.sub-color : ink2;
                 font-size: Theme.small;
+                // (two lines at most: beside a button the one line kept
+                // only "Downloaded to ~/…" or "Download a speech model in…")
+                wrap: word-wrap;
+                max-height: 2 * Theme.small * 1.25;
                 overflow: elide;
             }
         }

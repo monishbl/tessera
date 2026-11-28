@@ -63,6 +63,9 @@ class FixedPort(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(svc.port, taken)
             err = await events.wait("error")
             self.assertIn(f"port {taken} is taken", err["message"])
+            # (plain words, not asyncio's "[errno 98] error while attempting to bind on address (…)")
+            self.assertNotIn("errno", err["message"].lower())
+            self.assertNotIn("attempting to bind", err["message"])
         finally:
             await svc.close()
             holder.close()

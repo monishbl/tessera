@@ -62,7 +62,7 @@ pub const DEFS: &[Def] = &[
     d("nightLight", "Night Light", Toggle, S11_21, "", "moon-stars"),
     d("darkMode", "Dark mode", Toggle, S11_21, "", "circle-half"),
     d("sharing", "Sharing", Toggle, S11_21, "sharing", "share-network"),
-    d("mirroring", "Screen Mirroring", Toggle, S21_11, "mirroring", "screencast"),
+    d("mirroring", "Screen mirroring", Toggle, S21_11, "mirroring", "screencast"),
     d("captions", "Live captions", Toggle, S11_21, "", "closed-captioning"),
     d("keepAwake", "Caffeine", Toggle, S11_21, "caffeine", "coffee"),
     d("stageManager", "Stages", Toggle, S11_21, "", "squares-four"),

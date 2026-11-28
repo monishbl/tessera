@@ -196,7 +196,10 @@ class QuickShareService:
         self.port = self.server.sockets[0].getsockname()[1]
         if why is not None and self.port != self.preferred_port:
             self._log(f"port {self.preferred_port} unavailable ({why}): using {self.port}")
-            self.emit({"ev": "error", "message": f"Quick Share's port {self.preferred_port} is taken ({why.strerror or why}), "
+            # (the system's short reason, "address already in use": asyncio's
+            # strerror is a whole sentence with the address tuple and errno)
+            reason = os.strerror(why.errno).lower() if isinstance(why, OSError) and why.errno else str(why)
+            self.emit({"ev": "error", "message": f"Quick Share's port {self.preferred_port} is taken ({reason}), "
                                                  f"so it uses {self.port}: a firewall rule for {self.preferred_port} "
                                                  "won't cover it. Quit whatever holds it and turn visibility off and on."})
         self.visible = True

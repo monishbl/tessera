@@ -360,7 +360,7 @@ pub fn displays(cx: &mut Ctx, p: &mut Page) {
     } else if !mi["p2p"].as_bool().unwrap_or(true) {
         "This computer's Wi-Fi can't do Wi-Fi Direct, which Miracast TVs need. Chromecasts and network Miracast still work.".into()
     } else {
-        "Turn on the TV's screen mirroring (Miracast, Screen Mirroring or Cast). The Screen Mirroring tile in Quick Settings does the same.".into()
+        "Turn on the TV's screen mirroring (Miracast, Screen Mirroring or Cast). The Screen mirroring tile in Quick Settings does the same.".into()
     };
     let install_error = s(&mi["installError"]);
     let installing = mi["installing"].as_bool().unwrap_or(false);

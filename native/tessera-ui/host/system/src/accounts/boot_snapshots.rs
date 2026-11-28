@@ -179,7 +179,7 @@ impl Service for BootSnapshots {
                     h,
                     json!({"kind": "custom", "icon": "clock-counter-clockwise", "title": "Started from a snapshot",
                            "subtitle": format!("Your system is as it was at snapshot {}. Keep it, or restart to go back to now.", self.booted),
-                           "color": "accent", "action": "Open Settings", "onAction": {"ask": "panels.openSettings", "args": ["update"]}}),
+                           "color": "accent", "action": "Open settings", "onAction": {"ask": "panels.openSettings", "args": ["update"]}}),
                     15000,
                 );
             }

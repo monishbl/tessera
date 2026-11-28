@@ -44,8 +44,14 @@ impl Flow {
     }
 
     /// Back (Esc)
-    pub fn back(&mut self) {
-        self.step = self.step.saturating_sub(1);
+    /// A step back; false on the first step, where Esc puts it away for now
+    /// (not for good: it comes back at the next login until Set up later)
+    pub fn back(&mut self) -> bool {
+        if self.step == 0 {
+            return false;
+        }
+        self.step -= 1;
+        true
     }
 
     /// Set up later: put away for good (welcome.done)
@@ -191,8 +197,10 @@ mod tests {
         let mut a = Recorder::default();
         let mut f = Flow::new("glass", true);
         assert_eq!((f.step, f.title()), (0, "Welcome to Tessera"));
-        f.back();
+        // (on the first step Esc has nowhere to go back to: the window goes, not for good)
+        assert!(!f.back());
         assert_eq!(f.step, 0);
+        assert!(!f.done);
         f.next(&mut a);
         f.next(&mut a);
         f.next(&mut a);
