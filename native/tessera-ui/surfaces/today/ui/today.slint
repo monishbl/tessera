@@ -6,7 +6,7 @@
 // stagger, frame by frame); this draws it.
 
 import { Theme } from "@tessera/theme.slint";
-import { Switch, Segmented, TextField } from "@tessera/widgets.slint";
+import { Switch, Segmented, TextField, PillButton, IconButton } from "@tessera/widgets.slint";
 
 export struct TEvent {
     time: string,
@@ -145,126 +145,12 @@ component Glyph inherits Text {
     accessible-role: none;
 }
 
-// TodayButton.qml (Glass) and MaterialTodayContent's MButton: verb + object,
-// primary (accent / filled) or secondary (fill / tonal). Click, Enter or
-// Space; Tab moves between them
-component DayButton inherits FocusScope {
-    in property <string> text;
-    in property <string> icon; // the glyph, "" none
-    in property <bool> primary;
-    callback activated();
-    property <color> ink: Theme.material ? (primary ? Theme.m3-on-primary : Theme.m3-on-secondary-container) : primary ? Theme.on-accent : Theme.label;
-    property <color> base: Theme.material ? (primary ? Theme.m3-primary : Theme.m3-secondary-container.with-alpha(Theme.control-alpha)) : primary ? Theme.accent : Theme.fill;
-    focus-on-click: false;
-    width: row.preferred-width + (Theme.material ? 48px : 32px);
-    height: Theme.material ? 40px : 36px;
-    accessible-role: button;
-    accessible-label: text;
-    accessible-action-default => { activated(); }
-    key-pressed(e) => {
-        if e.text == Key.Return || e.text == " " {
-            activated();
-            return accept;
-        }
-        reject
-    }
-    body := Rectangle {
-        width: 100%;
-        height: 100%;
-        transform-origin: { x: self.width / 2, y: self.height / 2 };
-        transform-scale: touch.pressed ? (Theme.material ? (Theme.press-bounce ? 1 + min(0.06, 10px / self.width) : 1) : 0.97) : 1;
-        animate transform-scale { duration: Theme.motion(Theme.material ? 235ms : 100ms); easing: Theme.material ? spring(0.53) : linear; } // (Material: ElasticControl on springPress, measured; Glass: TodayButton's NumberAnimation, Theme.motion.press)
-        border-radius: Theme.material ? (touch.pressed ? 12px : 20px) : Theme.radius-control;
-        animate border-radius { duration: Theme.motion(100ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-        background: Theme.material ? base.mix(ink, touch.pressed ? 0.9 : touch.has-hover ? 0.92 : 1)
-            : primary ? (touch.pressed ? Theme.accent.darker(0.2) : touch.has-hover ? Theme.accent.darker(0.1) : Theme.accent)
-            : touch.has-hover || touch.pressed ? Theme.fill-hover : Theme.fill;
-        animate background { duration: Theme.hover; }
-        row := HorizontalLayout {
-            alignment: center;
-            spacing: Theme.material ? 8px : 6px;
-            if icon != "": Glyph {
-                text: icon;
-                size: Theme.material ? 18px : 16px;
-                color: ink;
-            }
-            Text {
-                text: root.text;
-                color: ink;
-                font-size: 14px;
-                font-weight: 500;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-        }
-        if root.has-focus: Ring {
-            pw: parent.width;
-            ph: parent.height;
-            radius: parent.border-radius + (Theme.material ? 5px : 4px);
-        }
-        touch := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.activated(); }
-        }
-    }
-}
-
 // ── Glass: TodayContent.qml ─────────────────────────────────────────────
 component SectionTitle inherits Text {
     color: Theme.secondary;
     font-size: Theme.body;
     font-weight: 600;
     accessible-role: none;
-}
-
-// A small pill button (an event's Join): accent in Glass, filled primary in Material
-component MiniPill inherits Rectangle {
-    in property <string> text;
-    in property <string> label;
-    callback clicked();
-    width: words.preferred-width + 24px;
-    height: Theme.material ? 32px : 26px;
-    border-radius: self.height / 2;
-    background: Theme.material ? Theme.m3-primary.mix(Theme.m3-on-primary, t.pressed ? 0.9 : t.has-hover ? 0.92 : 1) : t.pressed ? Theme.accent.darker(0.2) : t.has-hover ? Theme.accent.darker(0.1) : Theme.accent;
-    accessible-role: button;
-    accessible-label: label != "" ? label : text;
-    accessible-action-default => { clicked(); }
-    words := Text {
-        text: root.text;
-        color: Theme.material ? Theme.m3-on-primary : Theme.on-accent;
-        font-size: Theme.small;
-        font-weight: 600;
-        vertical-alignment: center;
-        horizontal-alignment: center;
-        accessible-role: none;
-    }
-    t := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-// A round icon button (Mark as read, Remove)
-component MiniIcon inherits Rectangle {
-    in property <string> glyph;
-    in property <string> label;
-    callback clicked();
-    width: 28px;
-    height: 28px;
-    border-radius: 14px;
-    background: t.pressed ? (Theme.material ? Theme.m3-on-surface.with-alpha(0.12) : Theme.fill-pressed) : t.has-hover ? (Theme.material ? Theme.m3-on-surface.with-alpha(0.08) : Theme.fill-hover) : transparent;
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { clicked(); }
-    Glyph {
-        text: root.glyph;
-        size: 14px;
-        color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
-    }
-    t := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
 }
 
 // One reading-list link: its title and site (click: reading mode), then
@@ -298,17 +184,27 @@ component ReadRow inherits Rectangle {
             accessible-role: none;
         }
     }
-    MiniIcon {
+    IconButton {
         x: parent.width - 60px;
         y: (parent.height - self.height) / 2;
-        glyph: Day.check-glyph;
+        // (the glyph is the look's: Phosphor in Glass, a Material Symbol in Material)
+        icon: Day.check-glyph;
+        symbol: Day.check-glyph;
+        icon-size: 14px;
+        icon-color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
+        round: true;
         label: "Mark as read: " + item.title;
         clicked => { Day.read-done(item.url); }
     }
-    MiniIcon {
+    IconButton {
         x: parent.width - 28px;
         y: (parent.height - self.height) / 2;
-        glyph: Day.x-glyph;
+        // (the glyph is the look's: Phosphor in Glass, a Material Symbol in Material)
+        icon: Day.x-glyph;
+        symbol: Day.x-glyph;
+        icon-size: 14px;
+        icon-color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
+        round: true;
         label: "Remove from the reading list: " + item.title;
         clicked => { Day.read-remove(item.url); }
     }
@@ -457,7 +353,13 @@ component GlassDay inherits Rectangle {
                 vertical-alignment: center;
                 accessible-role: none;
             }
-            if e.link != "": MiniPill {
+            if e.link != "": PillButton {
+                kind: 1;
+                compact: true;
+                capsule: true;
+                height: Theme.material ? 32px : 26px;
+                // (as wide as the room its row keeps for it: 64 px)
+                limit: Theme.material ? 60px : 64px;
                 x: parent.width - self.width;
                 y: (parent.height - self.height) / 2;
                 text: "Join";
@@ -669,20 +571,23 @@ component GlassDay inherits Rectangle {
         y: parent.height - pad - self.height;
         buttons := HorizontalLayout {
             spacing: 12px;
-            DayButton {
+            PillButton {
+                height: 36px;
                 text: "Options";
                 icon: "\u{e434}";
-                activated => { Day.options(); }
+                clicked => { Day.options(); }
             }
-            if Day.pin-shown: DayButton {
+            if Day.pin-shown: PillButton {
+                height: 36px;
                 text: "Pin for today";
                 icon: "\u{e3e2}";
-                activated => { Day.pin(); }
+                clicked => { Day.pin(); }
             }
-            close := DayButton {
+            close := PillButton {
+                height: 36px;
                 text: "Close";
-                primary: true;
-                activated => { Day.close(); }
+                kind: 1;
+                clicked => { Day.close(); }
             }
         }
     }
@@ -943,7 +848,13 @@ component MaterialDay inherits Rectangle {
                 border-radius: 2px;
                 background: e.color.alpha > 0 ? e.color : Theme.m3-primary;
             }
-            if e.link != "": MiniPill {
+            if e.link != "": PillButton {
+                kind: 1;
+                compact: true;
+                capsule: true;
+                height: Theme.material ? 32px : 26px;
+                // (as wide as the room its row keeps for it: 64 px)
+                limit: Theme.material ? 60px : 64px;
                 x: parent.width - self.width - 8px;
                 y: (parent.height - self.height) / 2;
                 text: "Join";
@@ -1150,20 +1061,20 @@ component MaterialDay inherits Rectangle {
         y: buttons-y;
         mbuttons := HorizontalLayout {
             spacing: 8px;
-            DayButton {
+            PillButton {
                 text: "Options";
-                icon: "\u{e429}";
-                activated => { Day.options(); }
+                symbol: "\u{e429}";
+                clicked => { Day.options(); }
             }
-            if Day.pin-shown: DayButton {
+            if Day.pin-shown: PillButton {
                 text: "Pin for today";
-                icon: "\u{f10d}";
-                activated => { Day.pin(); }
+                symbol: "\u{f10d}";
+                clicked => { Day.pin(); }
             }
-            close := DayButton {
+            close := PillButton {
                 text: "Close";
-                primary: true;
-                activated => { Day.close(); }
+                kind: 1;
+                clicked => { Day.close(); }
             }
         }
     }

@@ -8,8 +8,8 @@
 // (previews, lists, editors) are each page group's own file below.
 
 import { Theme } from "@tessera/theme.slint";
-import { Busy } from "@tessera/widgets.slint";
-import { SIc, SOpt, SetRow, SBlock, SPage, SSection, SResult, SBus, SG, SM, SIcon, SFocusRing, SKeyStop, SSwitch, SSlider, SWordSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled } from "settings-kit.slint";
+import { Busy, PillButton } from "@tessera/widgets.slint";
+import { SIc, SOpt, SetRow, SBlock, SPage, SSection, SResult, SBus, SG, SM, SIcon, SFocusRing, SFocusReport, SKeyStop, SSwitch, SSlider, SWordSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled } from "settings-kit.slint";
 import { LookBlock, LookCtl } from "settings-look.slint";
 import { NotifyBlock, NotifyCtl } from "settings-notify.slint";
 import { DevicesBlock, DevicesCtl } from "settings-devices.slint";
@@ -627,57 +627,27 @@ component GroupView inherits VerticalLayout {
     }
 }
 
-// MoreOptions.qml's button: Glass a text button in the accent; Material a
-// tonal pill
+// MoreOptions.qml's button: the kit's pill, Glass a text button in the
+// accent, Material tonal; its caret says which way it goes
 component MoreButton {
     in property <SBlock> b;
     height: 44px;
-    accessible-role: AccessibleRole.button;
-    accessible-label: b.on ? "Fewer options" : "More options";
-    accessible-action-default => { SBus.act(b.id, 0, 0, ""); }
-    forward-focus: fs;
-    fs := FocusScope {
-        // (a click goes to what's under it: keys only; it covered link rows and choices, which then took two clicks or none)
-        focus-on-click: false;
-        key-pressed(e) => {
-            if e.text == " " || e.text == Key.Return { SBus.act(b.id, 0, 0, ""); return accept; }
-            reject
-        }
-    }
-    pill := Rectangle {
+    forward-focus: mb;
+    mb := PillButton {
         x: Theme.material ? 0 : -4px;
-        y: (parent.height - self.height) / 2;
-        width: lr.preferred-width + (Theme.material ? 32px : 16px);
-        height: Theme.material ? 40px : 30px;
-        border-radius: self.height / 2;
-        background: Theme.material ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, ta.pressed ? 0.9 : ta.has-hover ? 0.92 : 1) : ta.has-hover ? Theme.fill : transparent;
-        animate background { duration: SM.hover; }
-        SFocusRing { shown: fs.has-focus; radius: parent.border-radius; }
-        lr := HorizontalLayout {
-            alignment: center;
-            spacing: 6px;
-            Text {
-                text: b.on ? "Fewer options" : "More options";
-                vertical-alignment: center;
-                color: Theme.material ? Theme.m3-on-secondary-container : Theme.accent-ink;
-                font-size: Theme.material ? 14px : Theme.body;
-                font-weight: 500;
-                accessible-role: AccessibleRole.none;
-            }
-            SIcon {
-                g: SG.caret-down;
-                bold: true;
-                size: 12px;
-                color: Theme.material ? Theme.m3-on-secondary-container : Theme.accent-ink;
-                transform-rotation: b.on ? 180deg : 0deg;
-                animate transform-rotation { duration: Theme.motion(SM.hover); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-            }
-        }
-        ta := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { SBus.act(b.id, 0, 0, ""); }
+        kind: Theme.material ? 0 : 3;
+        text: b.on ? "Fewer options" : "More options";
+        icon: b.on ? "\u{e13c}" : "\u{e136}"; // caret-up, caret-down
+        symbol: b.on ? "\u{e5ce}" : "\u{e313}";
+        icon-after: true;
+        expandable: true;
+        expanded: b.on;
+        clicked => {
+            if !SBus.by-keys { SBus.refocus-seq += 1; }
+            SBus.act(b.id, 0, 0, "");
         }
     }
+    SFocusReport { shown: mb.keyed-focus; }
 }
 
 // ── A block on the page ─────────────────────────────────────────────────

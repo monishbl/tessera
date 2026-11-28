@@ -10,7 +10,7 @@
 
 import { Theme, Icon } from "@tessera/theme.slint";
 import { SymIcon, Symbols } from "@tessera/symbols.slint";
-import { Spinner, ScrollIndicator } from "@tessera/widgets.slint";
+import { Spinner, ScrollIndicator, PillButton, IconButton, SearchField, Chip, SplitButton } from "@tessera/widgets.slint";
 
 // The glyphs drawn here (Phosphor; Material draws their symbols), from Rust
 export struct AsGlyphs {
@@ -83,299 +83,6 @@ component AsRing inherits Rectangle {
     background: transparent;
 }
 
-// SettingsButton.qml: Glass a neutral fill (`primary` the accent, `danger`
-// red text), 28 high; Material a 40 px pill that squares off while pressed,
-// filled primary, tonal, a text button (`minor`) or in the error container
-component AsButton inherits FocusScope {
-    in property <string> text;
-    in property <string> icon;
-    in property <bool> primary;
-    in property <bool> danger;
-    in property <bool> minor;
-    in property <bool> busy;
-    in property <AsGlyphs> g;
-    callback clicked();
-    property <float> layer: touch.pressed ? 0.1 : touch.has-hover ? 0.08 : 0;
-    property <color> m3c: primary ? Theme.m3-primary : danger ? Theme.m3-error-container : Theme.m3-secondary-container;
-    property <color> m3i: primary ? Theme.m3-on-primary : danger ? Theme.m3-on-error-container : minor ? Theme.m3-primary : Theme.m3-on-secondary-container;
-    property <color> ink: Theme.material ? m3i : primary ? Theme.on-accent : danger ? Theme.danger : Theme.label;
-    property <bool> glyph: icon != "" || busy;
-    focus-on-click: false;
-    width: inner.preferred-width + (Theme.material ? (minor ? 24px : 32px) : 24px);
-    height: Theme.material ? 40px : 28px;
-    horizontal-stretch: 0;
-    vertical-stretch: 0;
-    accessible-role: button;
-    accessible-label: text;
-    accessible-action-default => { if !busy { clicked(); } }
-    key-pressed(e) => {
-        if !busy && (e.text == Key.Return || e.text == " ") {
-            clicked();
-            return accept;
-        }
-        reject
-    }
-    body := Rectangle {
-        width: 100%;
-        height: 100%;
-        transform-origin: { x: self.width / 2, y: self.height / 2 };
-        transform-scale: touch.pressed ? (Theme.material ? 1 + min(0.06, 10px / self.width) : 0.97) : 1;
-        animate transform-scale { duration: Theme.motion(Theme.material ? 290ms : 100ms); easing: Theme.material ? spring(0.3) : ease-out; }
-        border-radius: Theme.material ? (touch.pressed ? 8px : self.height / 2) : Theme.radius-control;
-        animate border-radius { duration: Theme.motion(200ms); easing: spring(0.3); }
-        background: Theme.material ? (minor ? m3i.with-alpha(layer) : m3c.mix(m3i, 1 - layer))
-            : primary ? (touch.pressed ? Theme.accent.darker(0.2) : touch.has-hover ? Theme.accent.darker(0.1) : Theme.accent)
-            : touch.pressed ? Theme.fill-pressed : touch.has-hover ? Theme.fill-hover : Theme.fill;
-        animate background { duration: Theme.hover; }
-        inner := HorizontalLayout {
-            alignment: center;
-            spacing: glyph ? (Theme.material ? 8px : 6px) : 0px;
-            if glyph && !(Theme.material && busy): SymIcon {
-                text: busy ? g.notch : icon;
-                bold: !Theme.material;
-                font-size: Theme.material ? 18px : 12px;
-                color: ink;
-                transform-rotation: busy ? mod(animation-tick() / 900ms, 1) * 360deg : 0deg;
-            }
-            if Theme.material && busy: VerticalLayout {
-                alignment: center;
-                Spinner { size: 18px; ink: m3i; }
-            }
-            Text {
-                text: root.text;
-                color: ink;
-                font-size: Theme.material ? 14px : Theme.small;
-                font-weight: Theme.material ? 500 : primary ? 600 : 500;
-                letter-spacing: Theme.material ? 0.1px : 0px;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-        }
-        if root.has-focus: AsRing { pw: parent.width; ph: parent.height; r: parent.border-radius + 4px; }
-        touch := TouchArea {
-            enabled: !busy;
-            mouse-cursor: pointer;
-            clicked => { root.clicked(); }
-        }
-    }
-}
-
-// A ghost icon button (IconButton.qml); Material round, its state layer in
-// the icon's colour
-component AsIconButton inherits FocusScope {
-    in property <string> icon;
-    in property <length> icon-size: 16px;
-    in property <color> icon-color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
-    in property <string> label;
-    callback clicked();
-    focus-on-click: false;
-    width: 28px;
-    height: 28px;
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { clicked(); }
-    key-pressed(e) => {
-        if e.text == Key.Return || e.text == " " {
-            clicked();
-            return accept;
-        }
-        reject
-    }
-    bg := Rectangle {
-        border-radius: Theme.material ? (touch.pressed ? min(8px, self.height / 2) : self.height / 2) : Theme.radius-control - 2px;
-        animate border-radius { duration: Theme.move-fast; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-        background: Theme.material ? (touch.pressed ? Theme.m3-on-surface-variant.with-alpha(0.1) : touch.has-hover ? Theme.m3-on-surface-variant.with-alpha(0.08) : transparent)
-            : touch.pressed ? Theme.fill-pressed : touch.has-hover ? Theme.fill : transparent;
-        animate background { duration: Theme.hover; }
-        // (it gives a little as it's pressed, IconButton.qml)
-        transform-scale: touch.pressed ? 0.97 : 1;
-        animate transform-scale { duration: Theme.motion(100ms); }
-        SymIcon {
-            text: icon;
-            font-size: icon-size;
-            color: icon-color;
-        }
-        if root.has-focus: AsRing { pw: parent.width; ph: parent.height; r: parent.border-radius + 4px; }
-        touch := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.clicked(); }
-        }
-    }
-}
-
-// Glass's search field (TextField.qml, 28 high, outlined in the accent while typing)
-component GlassSearch inherits Rectangle {
-    in-out property <string> text;
-    in property <AsGlyphs> g;
-    in property <bool> active: true; // (the other look's field: never focused)
-    callback edited(string);
-    callback entered();
-    // Esc or Backspace in an empty field, or Alt+Left: back (from an app's page)
-    callback go-back();
-    public function focus-input() {
-        input.focus();
-    }
-    height: 28px;
-    border-radius: Theme.radius-control - 2px;
-    background: Theme.fill;
-    border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : Theme.separator;
-    clip: true;
-    // (a magnifier and the hint while it's empty, focused or not: an empty
-    // ringed box said nothing about what it was for)
-    SymIcon {
-        x: 8px;
-        width: 14px;
-        text: g.search;
-        font-size: 13px;
-        color: Theme.tertiary;
-    }
-    input := TextInput {
-        x: 28px;
-        width: parent.width - 38px - (input.text != "" ? 20px : 0px);
-        height: 100%;
-        text <=> root.text;
-        enabled: root.active;
-        color: Theme.label;
-        font-size: Theme.body;
-        vertical-alignment: center;
-        single-line: true;
-        selection-background-color: Theme.accent.with-alpha(0.4);
-        accessible-label: "Search apps";
-        accessible-placeholder-text: "Search apps";
-        edited => { root.edited(self.text); }
-        accepted => { root.entered(); }
-        key-pressed(e) => {
-            if (e.text == Key.LeftArrow && e.modifiers.alt) || ((e.text == Key.Escape || e.text == Key.Backspace) && self.text == "") {
-                root.go-back();
-                return accept;
-            }
-            if e.text == Key.Escape {
-                self.text = "";
-                root.edited("");
-                return accept;
-            }
-            reject
-        }
-    }
-    // (shown while empty, focused or not: the window focuses the field as
-    // it opens, and an empty box said nothing)
-    if input.text == "": Text {
-        x: 30px;
-        width: parent.width - 40px;
-        height: 100%;
-        text: "Search apps";
-        color: Theme.tertiary;
-        font-size: Theme.body;
-        vertical-alignment: center;
-        overflow: elide;
-        accessible-role: none;
-    }
-    // (a clear button, as the other search fields have)
-    if input.text != "": AsIconButton {
-        x: parent.width - self.width - 4px;
-        y: (parent.height - self.height) / 2;
-        width: 20px;
-        height: 20px;
-        icon: g.x;
-        icon-size: 12px;
-        label: "Clear search";
-        clicked => {
-            input.text = "";
-            root.edited("");
-            input.focus();
-        }
-    }
-}
-
-// Material: the Play Store's pill search bar (56 high)
-component PillSearch inherits Rectangle {
-    in-out property <string> text;
-    in property <bool> active: true; // (the other look's field: never focused)
-    in property <AsGlyphs> g;
-    callback edited(string);
-    callback entered();
-    // Esc or Backspace in an empty field, or Alt+Left: back (from an app's page)
-    callback go-back();
-    public function focus-input() {
-        input.focus();
-    }
-    height: 56px;
-    border-radius: self.height / 2;
-    background: input.has-focus ? Theme.m3-surface-container-highest : hover.has-hover ? Theme.m3-surface-container-high.mix(Theme.m3-on-surface, 0.92) : Theme.m3-surface-container-high;
-    animate background { duration: Theme.hover; }
-    hover := TouchArea {
-        mouse-cursor: MouseCursor.text;
-        clicked => { input.focus(); }
-    }
-    SymIcon {
-        x: 16px;
-        width: 22px;
-        text: g.search;
-        font-size: 22px;
-        color: Theme.m3-on-surface-variant;
-    }
-    Rectangle {
-        x: 16px + 22px + 12px;
-        width: parent.width - self.x - (clear.visible ? 52px : 20px);
-        clip: true;
-        input := TextInput {
-            width: 100%;
-            height: 100%;
-            text <=> root.text;
-            enabled: root.active;
-            color: Theme.m3-on-surface;
-            font-size: 16px;
-            vertical-alignment: center;
-            single-line: true;
-            selection-background-color: Theme.m3-primary.with-alpha(0.3);
-            accessible-label: "Search apps";
-            accessible-placeholder-text: "Search apps";
-            edited => { root.edited(self.text); }
-            accepted => { root.entered(); }
-            key-pressed(e) => {
-                if (e.text == Key.LeftArrow && e.modifiers.alt) || ((e.text == Key.Escape || e.text == Key.Backspace) && self.text == "") {
-                    root.go-back();
-                    return accept;
-                }
-                if e.text == Key.Escape {
-                    self.text = "";
-                    root.edited("");
-                    return accept;
-                }
-                reject
-            }
-        }
-        if input.text == "": Text {
-            // (2px in: the caret at x 0 stays off the first letter)
-            x: 2px;
-            width: parent.width - 2px;
-            height: 100%;
-            text: "Search apps";
-            color: Theme.m3-on-surface-variant;
-            font-size: 16px;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: none;
-        }
-    }
-    clear := AsIconButton {
-        visible: input.text != "";
-        x: parent.width - self.width - 8px;
-        y: (parent.height - self.height) / 2;
-        width: 40px;
-        height: 40px;
-        icon: g.x;
-        icon-size: 20px;
-        label: "Clear search";
-        clicked => {
-            input.text = "";
-            root.edited("");
-            input.focus();
-        }
-    }
-}
-
 // A place in the sidebar (Material: a navigation drawer item, the open one
 // on a secondaryContainer pill)
 component PlaceRow inherits FocusScope {
@@ -424,59 +131,6 @@ component PlaceRow inherits FocusScope {
         if root.has-focus: AsRing { pw: parent.width; ph: parent.height; r: parent.border-radius + 2px; }
         touch := TouchArea {
             clicked => { root.activated(); }
-        }
-    }
-}
-
-// Where search results come from (Material: a filter chip, ticked when chosen)
-component FilterChip inherits FocusScope {
-    in property <string> text;
-    in property <bool> on;
-    in property <AsGlyphs> g;
-    callback chosen();
-    focus-on-click: false;
-    width: label.preferred-width + (Theme.material ? (on ? 16px + 18px + 8px : 32px) : 24px);
-    height: Theme.material ? 32px : 28px;
-    horizontal-stretch: 0;
-    animate width { duration: Theme.motion(Theme.material ? Theme.hover : 0ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-    accessible-role: radio-button;
-    accessible-label: text;
-    accessible-checkable: true;
-    accessible-checked: on;
-    accessible-action-default => { chosen(); }
-    key-pressed(e) => {
-        if e.text == Key.Return || e.text == " " {
-            chosen();
-            return accept;
-        }
-        reject
-    }
-    bg := Rectangle {
-        border-radius: Theme.material ? 8px : 14px;
-        background: Theme.material ? (on ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, touch.has-hover ? 0.92 : 1) : Theme.m3-on-surface-variant.with-alpha(touch.has-hover ? 0.08 : 0))
-            : on ? Theme.accent-tint : touch.has-hover ? Theme.fill-hover : Theme.fill;
-        border-width: Theme.material ? (on ? 0px : 1px) : on ? 1px : 0px;
-        border-color: Theme.material ? Theme.m3-outline-variant : Theme.accent;
-        if Theme.material && on: SymIcon {
-            x: 8px;
-            width: 18px;
-            text: g.check;
-            font-size: 18px;
-            color: Theme.m3-on-secondary-container;
-        }
-        label := Text {
-            x: Theme.material ? parent.width - self.width - 16px : (parent.width - self.width) / 2;
-            text: root.text;
-            color: Theme.material ? (on ? Theme.m3-on-secondary-container : Theme.m3-on-surface-variant) : on ? Theme.accent-ink : Theme.label;
-            font-size: Theme.material ? 14px : Theme.small;
-            font-weight: 500;
-            letter-spacing: Theme.material ? 0.1px : 0px;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-        if root.has-focus: AsRing { pw: parent.width; ph: parent.height; r: parent.border-radius + 2px; }
-        touch := TouchArea {
-            clicked => { root.chosen(); }
         }
     }
 }
@@ -588,12 +242,12 @@ component AppCard inherits FocusScope {
                 accessible-role: none;
             }
         }
-        get := AsButton {
+        get := PillButton {
             x: parent.width - self.width - (Theme.material ? 16px : 14px);
             y: (parent.height - self.height) / 2;
+            compact: true;
             text: app.busy ? "…" : app.installed ? "Open" : Theme.material ? "Install" : "Get";
             busy: app.busy;
-            g: g;
             clicked => { root.act(); }
         }
         if root.has-focus: AsRing { pw: parent.width; ph: parent.height; r: parent.border-radius + 2px; }
@@ -619,130 +273,6 @@ component CardGrid inherits Rectangle {
         g: g;
         opened => { root.opened(i); }
         act => { root.act(i); }
-    }
-}
-
-// Material 3 Expressive's split button (SplitButton.qml): the main action
-// and, 2 px apart, a narrow button that opens the rest
-component SplitButton inherits Rectangle {
-    in property <string> text;
-    in property <string> icon;
-    in property <bool> busy;
-    in property <bool> open;
-    in property <AsGlyphs> g;
-    callback clicked();
-    callback toggle(length, length); // where the menu goes (the window's coordinates: the button's bottom right)
-    callback open-menu(length, length); // (Down: opens it, or leaves it open)
-    callback close-menu(); // (Escape)
-    height: 48px;
-    width: lead.width + 2px + 40px;
-    horizontal-stretch: 0;
-    lead := FocusScope {
-        width: row.preferred-width + 32px;
-        height: parent.height;
-        focus-on-click: false;
-        accessible-role: button;
-        accessible-label: root.text;
-        accessible-action-default => { if !busy { root.clicked(); } }
-        key-pressed(e) => {
-            if e.text == Key.Return || e.text == " " {
-                if !busy { root.clicked(); }
-                return accept;
-            }
-            if e.text == Key.DownArrow {
-                root.open-menu(root.absolute-position.x + root.width, root.absolute-position.y + root.height);
-                return accept;
-            }
-            if e.text == Key.Escape && open {
-                root.close-menu();
-                return accept;
-            }
-            reject
-        }
-        Rectangle {
-            property <length> inner: lt.pressed ? 8px : 4px;
-            border-top-left-radius: self.height / 2;
-            border-bottom-left-radius: self.height / 2;
-            border-top-right-radius: inner;
-            border-bottom-right-radius: inner;
-            background: Theme.m3-primary.mix(Theme.m3-on-primary, lt.pressed ? 0.9 : lt.has-hover ? 0.92 : 1);
-            animate background { duration: Theme.hover; }
-            transform-origin: { x: self.width / 2, y: self.height / 2 };
-            transform-scale: lt.pressed ? 1 + min(0.06, 10px / self.width) : 1;
-            animate transform-scale { duration: Theme.motion(290ms); easing: spring(0.3); }
-            row := HorizontalLayout {
-                alignment: center;
-                spacing: 8px;
-                if icon != "" && !busy: SymIcon {
-                    text: icon;
-                    font-size: 18px;
-                    color: Theme.m3-on-primary;
-                }
-                if busy: VerticalLayout {
-                    alignment: center;
-                    Spinner { size: 20px; ink: Theme.m3-on-primary; }
-                }
-                Text {
-                    text: root.text;
-                    color: Theme.m3-on-primary;
-                    font-size: 14px;
-                    font-weight: 500;
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
-            }
-            if lead.has-focus: AsRing { pw: parent.width; ph: parent.height; r: parent.height / 2 + 4px; }
-            lt := TouchArea {
-                enabled: !busy;
-                mouse-cursor: pointer;
-                clicked => { root.clicked(); }
-            }
-        }
-    }
-    trail := FocusScope {
-        x: lead.width + 2px;
-        width: 40px;
-        height: parent.height;
-        focus-on-click: false;
-        accessible-role: button;
-        accessible-label: "More " + root.text.to-lowercase() + " options";
-        accessible-action-default => { root.toggle(root.absolute-position.x + root.width, root.absolute-position.y + root.height); }
-        key-pressed(e) => {
-            if e.text == Key.Return || e.text == " " || e.text == Key.DownArrow {
-                root.toggle(root.absolute-position.x + root.width, root.absolute-position.y + root.height);
-                return accept;
-            }
-            if e.text == Key.Escape && open {
-                root.close-menu();
-                return accept;
-            }
-            reject
-        }
-        Rectangle {
-            property <length> inner: open ? self.height / 2 : tt.pressed ? 8px : 4px;
-            border-top-left-radius: inner;
-            border-bottom-left-radius: inner;
-            border-top-right-radius: self.height / 2;
-            border-bottom-right-radius: self.height / 2;
-            animate border-top-left-radius, border-bottom-left-radius { duration: Theme.motion(250ms); easing: spring(0.3); }
-            background: Theme.m3-primary.mix(Theme.m3-on-primary, tt.pressed ? 0.9 : tt.has-hover ? 0.92 : 1);
-            animate background { duration: Theme.hover; }
-            transform-origin: { x: self.width / 2, y: self.height / 2 };
-            transform-scale: tt.pressed ? 1.06 : 1;
-            animate transform-scale { duration: Theme.motion(290ms); easing: spring(0.3); }
-            SymIcon {
-                text: g.caret-down;
-                font-size: 18px;
-                color: Theme.m3-on-primary;
-                transform-rotation: open ? 180deg : 0deg;
-                animate transform-rotation { duration: Theme.move-standard; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-            }
-            if trail.has-focus: AsRing { pw: parent.width; ph: parent.height; r: parent.height / 2 + 4px; }
-            tt := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.toggle(root.absolute-position.x + root.width, root.absolute-position.y + root.height); }
-            }
-        }
     }
 }
 
@@ -803,9 +333,10 @@ component AboutRow inherits Rectangle {
         }
         if button != "": VerticalLayout {
             alignment: center;
-            AsButton {
+            PillButton {
                 text: button;
-                minor: true;
+                kind: 3;
+                compact: true;
                 clicked => { root.pressed(); }
             }
         }
@@ -877,7 +408,7 @@ export component AppStoreWindow inherits Window {
     callback install-catalogue();
 
     public function focus-search() {
-        if Theme.material { pill.focus-input(); } else { glass-field.focus-input(); }
+        search.focus-field();
     }
 
     title: "Software";
@@ -899,29 +430,32 @@ export component AppStoreWindow inherits Window {
         accessible-role: AccessibleRole.list;
         accessible-label: "Places";
 
-        glass-field := GlassSearch {
-            visible: !Theme.material;
-            active: !Theme.material;
-            x: 10px;
-            y: 14px;
-            width: parent.width - 20px;
-            g: g;
+        // (Glass: 28 high, TextField.qml's; Material: the Play Store's
+        // 56 px pill search bar)
+        search := SearchField {
+            x: Theme.material ? 12px : 10px;
+            y: Theme.material ? 16px : 14px;
+            width: parent.width - (Theme.material ? 24px : 20px);
+            height: Theme.material ? 56px : 28px;
+            bar: true;
+            placeholder: "Search apps";
             text <=> root.search-text;
             edited(t) => { root.typed(t); }
-            entered => { root.entered(); }
-            go-back => { if root.detail { root.back(); } }
-        }
-        pill := PillSearch {
-            visible: Theme.material;
-            active: Theme.material;
-            x: 12px;
-            y: 16px;
-            width: parent.width - 24px;
-            g: g;
-            text <=> root.search-text;
-            edited(t) => { root.typed(t); }
-            entered => { root.entered(); }
-            go-back => { if root.detail { root.back(); } }
+            accepted(t) => { root.entered(); }
+            // Esc or Backspace in an empty field, or Alt+Left: back (from an
+            // app's page); Esc with text empties it
+            key(e) => {
+                if (e.text == Key.LeftArrow && e.modifiers.alt) || ((e.text == Key.Escape || e.text == Key.Backspace) && search.text == "") {
+                    if root.detail { root.back(); }
+                    return true;
+                }
+                if e.text == Key.Escape {
+                    search.set-text("");
+                    root.typed("");
+                    return true;
+                }
+                return false;
+            }
         }
 
         // (scrolls when the window is shorter than the places: Installed,
@@ -1027,11 +561,10 @@ export component AppStoreWindow inherits Window {
                 if searching: HorizontalLayout {
                     alignment: start;
                     spacing: 8px;
-                    for c[i] in ["All", "Arch repos", "Flathub", "AUR"]: FilterChip {
+                    for c[i] in ["All", "Arch repos", "Flathub", "AUR"]: Chip {
                         text: c;
                         on: filter == i;
-                        g: g;
-                        chosen => { root.choose-filter(i); }
+                        clicked => { root.choose-filter(i); }
                     }
                 }
 
@@ -1068,13 +601,13 @@ export component AppStoreWindow inherits Window {
                             accessible-role: AccessibleRole.text;
                         }
                     }
-                    cat-button := AsButton {
+                    cat-button := PillButton {
                         x: parent.width - self.width - 16px;
                         y: (parent.height - self.height) / 2;
-                        primary: Theme.material;
+                        kind: Theme.material ? 1 : 0;
+                        compact: true;
                         text: updates-running ? "Installing…" : "Install catalogue";
                         busy: updates-running;
-                        g: g;
                         clicked => { root.install-catalogue(); }
                     }
                 }
@@ -1187,11 +720,12 @@ export component AppStoreWindow inherits Window {
                 spacing: 24px;
                 HorizontalLayout {
                     alignment: start;
-                    AsIconButton {
+                    IconButton {
                         width: Theme.material ? 40px : 28px;
                         height: Theme.material ? 40px : 28px;
                         icon: g.back;
                         icon-size: Theme.material ? 24px : 16px;
+                        icon-color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
                         label: "Back";
                         clicked => { root.back(); }
                     }
@@ -1266,25 +800,24 @@ export component AppStoreWindow inherits Window {
                             icon: d-main-icon;
                             busy: d-busy;
                             open: root.menu-open;
-                            g: g;
                             clicked => { root.main(); }
                             // (the menu is its own popup: Rust opens it by the button)
                             toggle(x, y) => { root.menu-toggle(x, y, false); }
                             open-menu(x, y) => { root.menu-toggle(x, y, true); }
                             close-menu => { root.menu-toggle(0, 0, false); }
                         }
-                        if !Theme.material: AsButton {
-                            primary: true;
+                        if !Theme.material: PillButton {
+                            kind: 1;
+                            compact: true;
                             text: d-main-label;
                             busy: d-busy;
-                            g: g;
                             clicked => { root.main(); }
                         }
-                        if !Theme.material && d-app.installed: AsButton {
-                            danger: true;
+                        if !Theme.material && d-app.installed: PillButton {
+                            kind: 6;
+                            compact: true;
                             text: d-remove-label;
                             busy: d-busy;
-                            g: g;
                             clicked => { root.remove(); }
                         }
                     }

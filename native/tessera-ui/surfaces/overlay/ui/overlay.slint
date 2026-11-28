@@ -10,7 +10,7 @@
 import { Theme } from "@tessera/theme.slint";
 import { Gl, GIcon } from "@tessera/small-icons.slint";
 import { KeyStop } from "@tessera/focus.slint";
-import { Switch, ScrollIndicator } from "@tessera/widgets.slint";
+import { Switch, ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
 
 export struct OvWidget {
     shown: bool,
@@ -60,43 +60,6 @@ export global OvG {
     in-out property <bool> on-glass;
     in-out property <bool> open;
     in-out property <[Gl]> bar-icons; // cursor-click, push-pin, x, arrows-out-simple
-}
-
-// A small toggle in a widget's title bar
-component BarButton inherits Rectangle {
-    in property <Gl> icon;
-    in property <bool> on;
-    in property <string> label;
-    callback clicked();
-    width: 24px;
-    height: 24px;
-    border-radius: Theme.material && on ? 8px : 12px;
-    animate border-radius { duration: Theme.move-spatial; easing: spring(0.4); } // (springFast)
-    // (pressed too, on or off, #438)
-    background: on ? (t.pressed ? Theme.accent.darker(0.2) : t.has-hover ? Theme.accent.darker(0.1) : Theme.accent)
-        : t.pressed ? (Theme.material ? Theme.m3-on-surface-variant.with-alpha(0.1) : Theme.fill-pressed)
-        : t.has-hover ? (Theme.material ? Theme.m3-on-surface-variant.with-alpha(0.08) : Theme.fill-hover) : transparent;
-    animate background { duration: Theme.hover; }
-    accessible-role: button;
-    accessible-label: label;
-    accessible-checkable: true;
-    accessible-checked: on;
-    accessible-action-default => { clicked(); }
-    GIcon {
-        g: icon;
-        fill: on;
-        bold: !on;
-        size: 12px;
-        color: on ? Theme.on-accent : Theme.secondary;
-    }
-    t := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-    KeyStop {
-        radius: root.border-radius;
-        activated => { root.clicked(); }
-    }
 }
 
 // A widget's frame (OverlayWidget.qml): the panel, its title bar, the body
@@ -184,21 +147,47 @@ component Frame inherits Rectangle {
             y: (parent.height - 24px) / 2;
             height: 24px;
             spacing: 2px;
-            if st.pinned: BarButton {
-                icon: OvG.bar-icons[0];
-                on: st.clickthrough;
+            if st.pinned: IconButton {
+                width: 24px;
+                height: 24px;
+                kind: 0;
+                round: true;
+                checkable: true;
+                checked: st.clickthrough;
+                icon: OvG.bar-icons[0].p;
+                symbol: OvG.bar-icons[0].m;
+                fill: st.clickthrough;
+                bold: !st.clickthrough;
+                icon-size: 12px;
+                icon-color: Theme.secondary;
                 label: "Click through";
                 clicked => { root.flag("clickthrough"); }
             }
-            BarButton {
-                icon: OvG.bar-icons[1];
-                on: st.pinned;
+            IconButton {
+                width: 24px;
+                height: 24px;
+                kind: 0;
+                round: true;
+                checkable: true;
+                checked: st.pinned;
+                icon: OvG.bar-icons[1].p;
+                symbol: OvG.bar-icons[1].m;
+                fill: st.pinned;
+                bold: !st.pinned;
+                icon-size: 12px;
+                icon-color: Theme.secondary;
                 label: "Pin";
                 clicked => { root.flag("pinned"); }
             }
-            BarButton {
-                icon: OvG.bar-icons[2];
-                on: false;
+            IconButton {
+                width: 24px;
+                height: 24px;
+                round: true;
+                icon: OvG.bar-icons[2].p;
+                symbol: OvG.bar-icons[2].m;
+                bold: true;
+                icon-size: 12px;
+                icon-color: Theme.secondary;
                 label: "Close " + title;
                 clicked => { root.flag("close"); }
             }
@@ -428,50 +417,6 @@ component Thin inherits Rectangle {
         radius: root.height / 2;
         arrows: true;
         nudged(d) => { root.moved(clamp(value + d, min(from, to), max(from, to))); }
-    }
-}
-
-// A pill button in a widget: Glass primary (the accent, or red to stop) or
-// a fill; Material filled primary (error to stop) or tonal
-component Pill inherits Rectangle {
-    in property <string> text;
-    in property <int> kind; // 0 primary, 1 danger, 2 tonal
-    in property <length> h: Theme.material ? 36px : 30px;
-    in property <length> pad: Theme.material ? 32px : 24px;
-    callback clicked();
-    property <color> m-base: kind == 2 ? Theme.m3-secondary-container : kind == 1 ? Theme.m3-error : Theme.m3-primary;
-    property <color> m-ink: kind == 2 ? Theme.m3-on-secondary-container : kind == 1 ? Theme.m3-on-error : Theme.m3-on-primary;
-    width: label.preferred-width + pad;
-    height: h;
-    border-radius: Theme.material ? (t.pressed ? 8px : self.height / 2) : self.height / 2;
-    animate border-radius { duration: Theme.move-spatial; easing: spring(0.4); } // (springFast)
-    // (Glass: the usual states, darker filled ones and the fill's hover and
-    // pressed shades, #438)
-    property <color> g-base: kind == 0 ? Theme.accent : Theme.danger;
-    background: Theme.material ? m-base.mix(m-ink, t.pressed ? 0.9 : t.has-hover ? 0.92 : 1)
-        : kind == 2 ? (t.pressed ? Theme.fill-pressed : t.has-hover ? Theme.fill-hover : Theme.fill)
-        : t.pressed ? g-base.darker(0.2) : t.has-hover ? g-base.darker(0.1) : g-base;
-    animate background { duration: Theme.hover; }
-    // (ElasticControl: Material swells ~6 %, ≤ 10 px, on springPress; Glass presses in to 97%)
-    transform-scale: t.pressed ? (Theme.material ? (Theme.press-bounce ? 1 + min(0.06, 10px / max(1px, max(self.width, self.height))) : 1) : 0.97) : 1;
-    animate transform-scale { duration: Theme.motion(Theme.material ? 290ms : 100ms); easing: Theme.material ? spring(0.57) : ease-out; }
-    accessible-role: button;
-    accessible-label: text;
-    accessible-action-default => { clicked(); }
-    label := Text {
-        text: root.text;
-        color: Theme.material ? m-ink : kind == 2 ? Theme.label : Theme.on-accent;
-        font-size: Theme.material ? 14px : Theme.small;
-        font-weight: Theme.material ? 500 : 600;
-        accessible-role: none;
-    }
-    t := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-    KeyStop {
-        radius: root.border-radius;
-        activated => { root.clicked(); }
     }
 }
 
@@ -778,19 +723,28 @@ export component OverlayUi inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
-                    if recording: Pill {
+                    if recording: PillButton {
+                        height: Theme.material ? 36px : 30px;
+                        capsule: true;
+                        compact: true;
                         text: "Stop";
-                        kind: 1;
+                        kind: 4;
                         clicked => { root.record("stop"); }
                     }
-                    if !recording: Pill {
+                    if !recording: PillButton {
+                        height: Theme.material ? 36px : 30px;
+                        capsule: true;
+                        compact: true;
                         text: "Record screen";
-                        kind: 0;
+                        kind: 1;
                         clicked => { root.record("screen"); }
                     }
-                    if !recording: Pill {
+                    if !recording: PillButton {
+                        height: Theme.material ? 36px : 30px;
+                        capsule: true;
+                        compact: true;
                         text: "Record area";
-                        kind: 2;
+                        kind: 0;
                         clicked => { root.record("area"); }
                     }
                 }
@@ -859,12 +813,14 @@ export component OverlayUi inherits Window {
                 color: Theme.secondary;
                 font-size: Theme.small;
             }
-            if open: Pill {
+            if open: PillButton {
                 x: (parent.width - self.width) / 2;
                 y: parent.height - self.height;
                 text: "Paste image";
-                kind: 2;
-                h: Theme.material ? 32px : 28px;
+                kind: 0;
+                capsule: true;
+                compact: true;
+                height: Theme.material ? 32px : 28px;
                 clicked => { root.paste(); }
             }
         }

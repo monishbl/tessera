@@ -53,7 +53,7 @@
 // MaterialCheck.qml in Material).
 
 import { Theme, Ease } from "theme.slint";
-import { IconButton, Segmented, Switch, TextField, PillButton } from "widgets.slint";
+import { IconButton, Segmented, Switch, TextField, PillButton, Dropdown } from "widgets.slint";
 import { SymIcon } from "symbols.slint";
 import { FocusRing } from "focus.slint";
 
@@ -178,65 +178,6 @@ export component Tick inherits Rectangle {
         clicked => {
             keys.keyed = false;
             root.toggled();
-        }
-    }
-    FocusRing { shown: keys.has-focus && keys.keyed; radius: root.border-radius; }
-}
-
-// Dropdown.qml's button (its list is the editor's: drawn over the card)
-component CalChoice inherits Rectangle {
-    in property <string> text;
-    in property <bool> open;
-    in property <string> label;
-    callback clicked();
-    callback step(int);
-    height: Theme.material ? 40px : 28px;
-    border-radius: Theme.material ? min(self.height / 2, 28px) : Theme.radius-control - 2px;
-    background: Theme.material ? Theme.m3-surface-container-highest.mix(Theme.m3-on-surface, t.has-hover ? 0.92 : 1) : t.has-hover || open ? Theme.fill-hover : Theme.fill;
-    border-width: Theme.material && open ? 2px : 0;
-    border-color: Theme.m3-primary;
-    accessible-role: combobox;
-    accessible-label: label;
-    accessible-value: text;
-    accessible-action-default => { clicked(); }
-    forward-focus: keys;
-    keys := FocusScope {
-        // (a click goes to what's under it: keys only; it covered link rows and choices, which then took two clicks or none)
-        focus-on-click: false;
-        property <bool> keyed;
-        focus-gained(r) => { self.keyed = r == FocusReason.tab-navigation; }
-        key-pressed(e) => {
-            if e.text == " " || e.text == Key.Return { self.keyed = true; root.clicked(); return accept; }
-            if e.text == Key.UpArrow { self.keyed = true; root.step(-1); return accept; }
-            if e.text == Key.DownArrow { self.keyed = true; root.step(1); return accept; }
-            reject
-        }
-    }
-    Text {
-        x: Theme.material ? 16px : 10px;
-        width: parent.width - self.x - 28px;
-        text: root.text;
-        color: Theme.label;
-        font-size: Theme.body;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    SymIcon {
-        x: parent.width - self.width - (Theme.material ? 12px : 8px);
-        width: self.preferred-width;
-        text: Theme.material ? "\u{e136}" : "\u{e140}"; // caret-down, caret-up-down
-        bold: true;
-        font-size: Theme.material ? 12px : 11px;
-        color: Theme.secondary;
-        transform-rotation: Theme.material && open ? 180deg : 0deg;
-        animate transform-rotation { duration: Theme.motion(200ms); easing: Ease.out-cubic; }
-    }
-    t := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            keys.focus();
-            keys.keyed = false;
-            root.clicked();
         }
     }
     FocusRing { shown: keys.has-focus && keys.keyed; radius: root.border-radius; }
@@ -1081,7 +1022,7 @@ export component CalendarTab {
                             ed-end = ed-todo ? ed-end : h24 ? "10:00" : "10:00 AM";
                         }
                     }
-                    if ed-key == "" && !ed-todo && targets.length > 1: CalChoice {
+                    if ed-key == "" && !ed-todo && targets.length > 1: Dropdown {
                         text: ed-target-label;
                         open: menu == 1;
                         label: "Calendar";
@@ -1161,7 +1102,7 @@ export component CalendarTab {
                             font-size: Theme.small;
                             vertical-alignment: center;
                         }
-                        CalChoice {
+                        Dropdown {
                             width: 150px;
                             text: alerts[alert-index(ed-alert)].label;
                             open: menu == 2;

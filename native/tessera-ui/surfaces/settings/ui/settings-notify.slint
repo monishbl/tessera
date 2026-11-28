@@ -65,49 +65,6 @@ component Ghost inherits Rectangle {
     STip { text: root.label; hovered: ta.has-hover; }
 }
 
-// One letter, at a fixed width (focus.qml's days: Chip, tick off, solid)
-component DayChip inherits Rectangle {
-    in property <string> text;
-    // (the day's whole name: what a screen reader says, and the tip)
-    in property <string> name;
-    in property <bool> on;
-    callback clicked();
-    property <float> layer: ta.pressed ? 0.1 : ta.has-hover ? 0.08 : 0;
-    width: Theme.material ? 40px : 30px;
-    height: Theme.material ? 32px : 26px;
-    border-radius: Theme.material ? 8px : self.height / 2;
-    background: Theme.material ? (on ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, 1 - layer) : Theme.m3-on-surface-variant.with-alpha(layer))
-        : on ? (ta.pressed ? Theme.accent.darker(0.15) : Theme.accent) : ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill-hover : Theme.fill;
-    border-width: Theme.material && !on ? 1px : 0;
-    border-color: Theme.m3-outline-variant;
-    animate background { duration: SM.hover; }
-    accessible-role: AccessibleRole.checkbox;
-    accessible-label: name != "" ? name : text;
-    accessible-checked: on;
-    accessible-action-default => { clicked(); }
-    Text {
-        text: root.text;
-        color: Theme.material ? (on ? Theme.m3-on-secondary-container : Theme.m3-on-surface-variant) : on ? Theme.on-accent : Theme.label;
-        font-size: Theme.material ? 14px : Theme.small;
-        font-weight: 500;
-        accessible-role: AccessibleRole.none;
-    }
-    // Keyboard: a Tab stop; Space or Enter press it (audit #118)
-    fs := FocusScope {
-        focus-on-click: false;
-        key-pressed(e) => {
-            if !e.repeat && (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; }
-            reject
-        }
-    }
-    SFocusRing { shown: fs.has-focus; radius: root.border-radius; }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-    STip { text: root.name; hovered: ta.has-hover && root.name != ""; }
-}
-
 // A width or height field (windowrules.qml's Default size): commits on
 // Enter and when it loses focus, and says what's typed in it
 component SizeField {
@@ -395,8 +352,10 @@ export component NotifyCtl inherits VerticalLayout {
     if r.sub == "days": HorizontalLayout {
         spacing: 4px;
         alignment: end;
-        for o[i] in r.opts: DayChip {
+        // (one letter each: focus.qml's days, the kit's chip, solid)
+        for o[i] in r.opts: SChip {
             text: o.text;
+            solid: true;
             name: o.detail;
             on: o.on;
             clicked => { SBus.act(r.id, i, 0, ""); }

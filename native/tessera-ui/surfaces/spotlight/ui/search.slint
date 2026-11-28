@@ -9,7 +9,7 @@
 // selection, the keys, the inline AI answer) and sets it in SearchState.
 
 import { Theme } from "@tessera/theme.slint";
-import { Busy, ScrollIndicator } from "@tessera/widgets.slint";
+import { Busy, ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
 
 // Material's see-through containers (Theme.qml's controlAlpha: Settings'
 // transparency; the shared Theme has the panel's, 1 - 0.55 t)
@@ -76,6 +76,20 @@ export struct SWebCard {
     badge: string,
 }
 
+// A glyph for the kit's buttons: its Material Symbol (SymIcon's `symbol`;
+// "" when it's Phosphor's) and whether it's from a filled set
+global SGl {
+    public pure function sym(g: SGlyph) -> string {
+        return g.family == "Tessera Symbols" || g.family == "Tessera Symbols Fill" ? g.text : "";
+    }
+    public pure function filled(g: SGlyph) -> bool {
+        return g.family == "Phosphor-Fill" || g.family == "Tessera Symbols Fill";
+    }
+    public pure function bold(g: SGlyph) -> bool {
+        return g.family == "Phosphor-Bold";
+    }
+}
+
 component SIcon inherits Rectangle {
     in property <SGlyph> glyph;
     in property <length> size: 16px;
@@ -90,98 +104,6 @@ component SIcon inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
         accessible-role: none;
-    }
-}
-
-// The field's trailing buttons (IconButton.qml): Glass small and grey until
-// pointed at or focused; Material round, a state layer, squaring off pressed
-component SButton inherits Rectangle {
-    in property <SGlyph> glyph;
-    in property <length> icon-size;
-    in property <color> ink;
-    in property <color> ink-hot;
-    in property <bool> focused;
-    in property <string> label;
-    out property <bool> hovered: touch.has-hover;
-    callback clicked();
-    border-radius: Theme.material ? (touch.pressed ? min(8px, self.height / 2) : self.height / 2) : Theme.radius-control - 2px;
-    background: Theme.material ? (touch.pressed ? ink.with-alpha(0.1) : touch.has-hover ? ink.with-alpha(0.08) : transparent)
-        : touch.pressed ? Theme.fill-pressed : touch.has-hover || focused ? Theme.fill : transparent;
-    border-width: focused && !Theme.material ? 2px : 0;
-    border-color: Theme.accent;
-    animate background { duration: Theme.hover; }
-    animate border-radius { duration: Theme.move-fast; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { clicked(); }
-    SIcon {
-        glyph: root.glyph;
-        size: icon-size;
-        tint: touch.has-hover || focused ? ink-hot : ink;
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-// Material's search button (SearchButton.qml): a pill, filled (primary) or
-// tonal, squaring off a little while pressed
-component MButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> filled;
-    out property <bool> hovered: touch.has-hover;
-    callback clicked();
-    property <color> ink: filled ? Theme.m3-on-primary : Theme.m3-on-secondary-container;
-    height: 40px;
-    width: label.preferred-width + 2 * round(self.height * 0.6 / 1px) * 1px;
-    border-radius: touch.pressed ? min(12px, self.height / 2) : self.height / 2;
-    animate border-radius { duration: Theme.move-spatial; easing: spring(0.4); } // (springFast 12.8 / 0.54: ω 28.3, ζ 0.60)
-    background: filled ? Theme.m3-primary : Theme.m3-secondary-container.with-alpha(SLook.ca);
-    animate background { duration: Theme.hover; }
-    accessible-role: button;
-    accessible-label: text;
-    accessible-action-default => { clicked(); }
-    Rectangle {
-        border-radius: parent.border-radius;
-        background: ink.with-alpha(touch.pressed ? 0.1 : touch.has-hover ? 0.08 : 0);
-        animate background { duration: Theme.hover; }
-    }
-    label := Text {
-        text: root.text;
-        color: ink;
-        font-size: root.height >= 40px ? 14px : 13px;
-        font-weight: 500;
-        accessible-role: none;
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-// Glass's answer buttons (SpotlightGlass.qml's squircles)
-component GButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> primary;
-    callback clicked();
-    height: 28px;
-    width: label.preferred-width + 24px;
-    border-radius: Theme.radius-control - 2px;
-    background: primary ? (touch.has-hover ? Theme.accent.darker(0.1) : Theme.accent) : touch.has-hover ? Theme.fill-hover : Theme.fill;
-    accessible-role: button;
-    accessible-label: text;
-    accessible-action-default => { clicked(); }
-    label := Text {
-        text: root.text;
-        color: primary ? Theme.on-accent : Theme.label;
-        font-size: Theme.small;
-        font-weight: 500;
-        accessible-role: none;
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -297,16 +219,22 @@ component GRow inherits Rectangle {
         }
     }
     // Files: Quick Look (also Shift+Space)
-    eye-btn := SButton {
+    eye-btn := IconButton {
         visible: r.has-path && (touch.has-hover || self.hovered || selected);
         x: parent.width - self.width - 6px;
         y: (parent.height - self.height) / 2;
         width: 28px;
         height: 28px;
-        glyph: eye;
+        icon: eye.text;
+        symbol: SGl.sym(eye);
+        fill: SGl.filled(eye);
+        bold: SGl.bold(eye);
+        // (the row's or the field's own keys reach it, not Tab)
+        focusable: false;
         icon-size: 16px;
-        ink: selected ? Theme.on-accent : Theme.secondary;
-        ink-hot: self.ink;
+        icon-color: selected ? Theme.on-accent : Theme.secondary;
+        // (on the selected row's accent: its layers in the white)
+        inked: selected;
         label: "Quick Preview";
         clicked => { look(); }
     }
@@ -495,25 +423,29 @@ component MRow inherits Rectangle {
     // Trailing: "Get" for an app from the App Store, Quick Look for a file
     // (a file keeps the button's room, so its title doesn't jump)
     property <length> trail-w: r.store ? get.width : r.has-path ? 40px : 0;
-    get := MButton {
+    get := PillButton {
         visible: r.store;
         x: parent.width - 12px - self.width;
         y: (parent.height - self.height) / 2;
         height: 32px;
         text: "Get";
-        filled: selected;
+        kind: selected ? 1 : 0;
         clicked => { activate(); }
     }
-    m-eye := SButton {
+    m-eye := IconButton {
         visible: r.has-path && (touch.has-hover || self.hovered || selected);
         x: parent.width - 12px - 40px;
         y: (parent.height - 40px) / 2;
         width: 40px;
         height: 40px;
-        glyph: eye;
+        icon: eye.text;
+        symbol: SGl.sym(eye);
+        fill: SGl.filled(eye);
+        bold: SGl.bold(eye);
+        // (the row's or the field's own keys reach it, not Tab)
+        focusable: false;
         icon-size: 20px;
-        ink: selected ? Theme.m3-on-secondary-container : Theme.m3-on-surface-variant;
-        ink-hot: self.ink;
+        icon-color: selected ? Theme.m3-on-secondary-container : Theme.m3-on-surface-variant;
         label: "Quick Preview";
 
         clicked => { look(); }
@@ -615,12 +547,11 @@ component MHero inherits Rectangle {
         y: (parent.height - 56px) / 2;
         width: r.store ? get.width : 56px;
         height: 56px;
-        get := MButton {
+        get := PillButton {
             visible: r.store;
             y: (parent.height - self.height) / 2;
-            height: 40px;
             text: "Get";
-            filled: true;
+            kind: 1;
             clicked => { activate(); }
         }
         if !r.store: go := Rectangle {
@@ -939,30 +870,21 @@ component WebResults inherits Rectangle {
             overflow: elide;
             accessible-role: none;
         }
-        if !Theme.material: GButton {
+        PillButton {
+            height: Theme.material ? 32px : 28px;
+            compact: true;
             text: mode == 2 ? "Check in browser" : "Expand";
             clicked => { expand(); }
         }
-        if !Theme.material: GButton {
+        PillButton {
+            height: Theme.material ? 32px : 28px;
+            compact: true;
             text: narrow ? "Open" : "Open in browser";
             clicked => { browser(); }
         }
-        if !Theme.material && mode != 2: GButton {
-            text: "Send to phone";
-            clicked => { phone(); }
-        }
-        if Theme.material: MButton {
-            height: 32px;
-            text: mode == 2 ? "Check in browser" : "Expand";
-            clicked => { expand(); }
-        }
-        if Theme.material: MButton {
-            height: 32px;
-            text: narrow ? "Open" : "Open in browser";
-            clicked => { browser(); }
-        }
-        if Theme.material && mode != 2: MButton {
-            height: 32px;
+        if mode != 2: PillButton {
+            height: Theme.material ? 32px : 28px;
+            compact: true;
             text: "Send to phone";
             clicked => { phone(); }
         }
@@ -1773,13 +1695,15 @@ export component SearchView inherits Rectangle {
                 if quick-done: HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
-                    GButton {
+                    PillButton {
                         text: "Continue in chat";
-                        primary: true;
+                        kind: 1;
+                        compact: true;
                         clicked => { continue-chat(); }
                     }
-                    GButton {
+                    PillButton {
                         text: "Copy answer";
+                        compact: true;
                         clicked => { copy-answer(); }
                     }
                     Text {
@@ -2051,12 +1975,12 @@ export component SearchView inherits Rectangle {
                     if quick-done: HorizontalLayout {
                         spacing: 8px;
                         alignment: start;
-                        MButton {
+                        PillButton {
                             text: "Continue in chat";
-                            filled: true;
+                            kind: 1;
                             clicked => { continue-chat(); }
                         }
-                        MButton {
+                        PillButton {
                             text: "Copy answer";
                             clicked => { copy-answer(); }
                         }
@@ -2088,15 +2012,19 @@ export component SearchView inherits Rectangle {
                 tint: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
             }
             // (on an AI answer: back to the results)
-            if Theme.material && answering: SButton {
+            if Theme.material && answering: IconButton {
                 x: 8px;
                 y: 8px;
                 width: 40px;
                 height: 40px;
-                glyph: g-back;
+                icon: g-back.text;
+                symbol: SGl.sym(g-back);
+                fill: SGl.filled(g-back);
+                bold: SGl.bold(g-back);
+                // (the row's or the field's own keys reach it, not Tab)
+                focusable: false;
                 icon-size: 22px;
-                ink: Theme.m3-on-surface;
-                ink-hot: Theme.m3-on-surface;
+                icon-color: Theme.m3-on-surface;
                 label: "Back to results";
                 clicked => { back(); }
             }
@@ -2144,14 +2072,19 @@ export component SearchView inherits Rectangle {
                 width: (has-text ? b + self.spacing : 0) + b;
                 height: b;
                 spacing: Theme.material ? 4px : 2px;
-                if has-text: SButton {
+                if has-text: IconButton {
                     width: parent.b;
                     height: parent.b;
-                    glyph: g-clear;
+                    icon: g-clear.text;
+                    symbol: SGl.sym(g-clear);
+                    fill: SGl.filled(g-clear);
+                    bold: SGl.bold(g-clear);
+                    // (the row's or the field's own keys reach it, not Tab)
+                    focusable: false;
                     icon-size: Theme.material ? 22px : 18px;
-                    ink: Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
-                    ink-hot: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
-                    focused: button-focus == 1;
+                    // (Glass: grey until pointed at or the keys are on it)
+                    icon-color: Theme.material ? Theme.m3-on-surface-variant : self.hovered || self.ring ? Theme.secondary : Theme.tertiary;
+                    ring: button-focus == 1;
                     label: "Clear search";
                     clicked => {
                         field.text = "";
@@ -2159,15 +2092,20 @@ export component SearchView inherits Rectangle {
                         field.focus();
                     }
                 }
-                SButton {
+                IconButton {
+                    property <SGlyph> g: answering || hold-p > 0.5 ? g-ask-on : g-ask;
+                    // (Super+Space held: it lights up as the hold fills)
                     width: parent.b;
                     height: parent.b;
-                    // (Super+Space held: it lights up as the hold fills)
-                    glyph: answering || hold-p > 0.5 ? g-ask-on : g-ask;
+                    icon: self.g.text;
+                    symbol: SGl.sym(self.g);
+                    fill: SGl.filled(self.g);
+                    bold: SGl.bold(self.g);
+                    // (the row's or the field's own keys reach it, not Tab)
+                    focusable: false;
                     icon-size: Theme.material ? 22px : 18px;
-                    ink: answering ? (Theme.material ? Theme.m3-primary : accent-ink) : Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
-                    ink-hot: answering ? self.ink : Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
-                    focused: button-focus == 2;
+                    icon-color: answering ? (Theme.material ? Theme.m3-primary : accent-ink) : Theme.material ? Theme.m3-on-surface-variant : self.hovered || self.ring ? Theme.secondary : Theme.tertiary;
+                    ring: button-focus == 2;
                     label: ask-label;
                     clicked => { root.ask(); }
                 }

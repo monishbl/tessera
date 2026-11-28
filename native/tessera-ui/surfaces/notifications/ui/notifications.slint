@@ -6,6 +6,7 @@
 // each card goes in the stack; this draws and animates them.
 
 import { Theme, Icon } from "@tessera/theme.slint";
+import { PillButton } from "@tessera/widgets.slint";
 
 // Glass without the tessera-glass plugin (Glass.qml's frosted fallback,
 // Theme.glass.frost): this tint over Hyprland's blur of what's behind (it
@@ -208,79 +209,6 @@ export component CloseBadge inherits Rectangle {
     }
 }
 
-// A Glass action: a filled capsule (NotificationCard.qml's buttons)
-export component GlassButton inherits Rectangle {
-    in property <string> text;
-    callback clicked();
-    // (as wide as its label, shrinking (the label elided) when the row has
-    // less room: three actions or a long one ran past the card; audit #35)
-    preferred-width: label.preferred-width + 24px;
-    max-width: label.preferred-width + 24px;
-    min-width: 48px;
-    height: 28px;
-    border-radius: 14px;
-    background: touch.pressed ? Theme.fill-pressed : touch.has-hover ? Theme.fill-hover : Theme.fill;
-    accessible-role: button;
-    accessible-label: text;
-    accessible-action-default => { clicked(); }
-    label := Text {
-        x: 12px;
-        width: root.width - 24px;
-        overflow: elide;
-        text: root.text;
-        color: Theme.label;
-        font-size: Theme.small;
-        font-weight: 500;
-        vertical-alignment: center;
-        horizontal-alignment: center;
-        accessible-role: none;
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-// A Material action: a tonal pill whose corners tighten while pressed
-export component MaterialPill inherits Rectangle {
-    in property <string> text;
-    in property <string> icon;
-    in property <length> h: 32px;
-    callback clicked();
-    width: row.preferred-width + 32px;
-    height: h;
-    border-radius: touch.pressed ? 8px : self.height / 2;
-    animate border-radius { duration: Theme.motion(100ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-    background: touch.pressed ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, 0.9) : touch.has-hover ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, 0.92) : Theme.m3-secondary-container;
-    animate background { duration: Theme.hover; }
-    transform-scale: touch.pressed ? 0.97 : 1;
-    animate transform-scale { duration: Theme.motion(100ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-    accessible-role: button;
-    accessible-label: text;
-    accessible-action-default => { clicked(); }
-    row := HorizontalLayout {
-        alignment: center;
-        spacing: 4px;
-        Text {
-            text: root.text;
-            color: Theme.m3-on-secondary-container;
-            font-size: 14px;
-            font-weight: 500;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-        if icon != "": Icon {
-            text: icon;
-            font-size: 18px;
-            color: Theme.m3-on-secondary-container;
-        }
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 // ── A card's content, Glass (NotificationCard.qml) ──────────────────────────
 export component GlassCard {
     in property <Banner> b;
@@ -309,6 +237,9 @@ export component GlassCard {
     callback draft(string);
     callback link(string);
     width: 360px;
+    // (each action at most an equal share of the row)
+    property <int> action-count: b.buttons.length + (b.can-reply && !b.sent ? 1 : 0);
+    property <length> action-share: max(48px, (root.width - 70px - 6px * max(0, action-count - 1)) / max(1, action-count));
     height: col.preferred-height + 24px;
 
     // the click: the app's default action (behind everything else); a
@@ -459,16 +390,25 @@ export component GlassCard {
             accessible-role: none;
         }
         // Reply, then the app's own buttons
+        // (the kit's pill, Glass's compact capsule on the fill; each at most
+        // an equal share of the row, so three actions or a long one elide
+        // instead of running past the card; audit #35)
         if (b.buttons.length > 0 || b.can-reply) && !b.replying: HorizontalLayout {
             padding-top: 6px;
             spacing: 6px;
             alignment: start;
-            if b.can-reply && !b.sent: GlassButton {
+            if b.can-reply && !b.sent: PillButton {
                 text: "Reply";
+                compact: true;
+                capsule: true;
+                limit: root.action-share;
                 clicked => { reply-open(); }
             }
-            for a in b.buttons: GlassButton {
+            for a in b.buttons: PillButton {
                 text: a.text;
+                compact: true;
+                capsule: true;
+                limit: root.action-share;
                 clicked => { action(a.key); }
             }
         }
@@ -618,6 +558,9 @@ export component MaterialCard {
     callback draft(string);
     callback link(string);
     width: 360px;
+    // (each action at most an equal share of the row)
+    property <int> action-count: b.buttons.length + (b.can-reply && !b.sent ? 1 : 0);
+    property <length> action-share: max(48px, (root.width - 84px - 8px * max(0, action-count - 1)) / max(1, action-count));
     height: col.preferred-height + 32px;
 
     TouchArea {
@@ -780,16 +723,21 @@ export component MaterialCard {
                 background: Theme.m3-primary;
             }
         }
+        // (the kit's tonal pill, 32 px as the card's actions are)
         if (b.buttons.length > 0 || b.can-reply) && !b.replying: HorizontalLayout {
             padding-top: 10px;
             spacing: 8px;
             alignment: start;
-            if b.can-reply && !b.sent: MaterialPill {
+            if b.can-reply && !b.sent: PillButton {
                 text: "Reply";
+                height: 32px;
+                limit: root.action-share;
                 clicked => { reply-open(); }
             }
-            for a in b.buttons: MaterialPill {
+            for a in b.buttons: PillButton {
                 text: a.text;
+                height: 32px;
+                limit: root.action-share;
                 clicked => { action(a.key); }
             }
         }
@@ -1071,11 +1019,12 @@ export component Banners inherits Window {
             for p in pills: Rectangle {
                 width: Theme.material ? mp.width : gp.width;
                 height: pill-h;
-                mp := MaterialPill {
+                mp := PillButton {
                     visible: Theme.material;
                     text: p.text;
                     icon: p.icon;
-                    h: pill-h;
+                    icon-after: true;
+                    height: pill-h;
                     drop-shadow-blur: 8px;
                     drop-shadow-offset-y: 2px;
                     drop-shadow-color: #000000.with-alpha(Theme.dark ? 0.36 : 0.14);

@@ -9,7 +9,7 @@
 import { Theme } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { RowRing } from "@tessera/focus.slint";
-import { ScrollIndicator, Switch } from "@tessera/widgets.slint";
+import { ScrollIndicator, Switch, IconButton, PillButton } from "@tessera/widgets.slint";
 
 // An icon: Phosphor, or in Material the matching Material Symbols glyph (sym)
 export struct CcIc {
@@ -161,52 +161,6 @@ component Spin {
     }
 }
 
-// A ghost icon button (IconButton.qml)
-component GhostButton inherits Rectangle {
-    in property <CcIc> icon;
-    in property <bool> fill;
-    in property <color> icon-color: Theme.secondary;
-    in property <length> icon-size: 16px;
-    in property <string> label;
-    in property <bool> enabled: true;
-    in property <bool> dim-disabled: true;
-    in property <angle> turn; // (the icon turned: a refresh spinning)
-    in property <bool> kbd-focus;
-    callback clicked();
-    // (the keyboard is on it: FocusRing)
-    if kbd-focus: Rectangle {
-        x: -4px;
-        y: -4px;
-        width: parent.width + 8px;
-        height: parent.height + 8px;
-        border-radius: parent.border-radius + 4px;
-        border-width: Theme.material ? 3px : 2px;
-        border-color: Theme.material ? Theme.m3-secondary : Theme.accent;
-    }
-    border-radius: Theme.material ? (t.pressed ? min(8px, self.height / 2) : self.height / 2) : Theme.radius-control - 2px;
-    animate border-radius { duration: Theme.move-fast; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-    background: !enabled ? transparent : Theme.material ? (t.pressed ? Theme.m3-on-surface-variant.with-alpha(0.1) : t.has-hover ? Theme.m3-on-surface-variant.with-alpha(0.08) : transparent)
-        : t.pressed ? Theme.fill-pressed : t.has-hover ? Theme.fill : transparent;
-    animate background { duration: Theme.hover; }
-    opacity: enabled || !dim-disabled ? 1 : 0.38;
-    accessible-role: button;
-    accessible-label: label;
-    accessible-enabled: enabled;
-    accessible-action-default => { if enabled { clicked(); } }
-    Ic {
-        icon: icon;
-        fill: root.fill;
-        color: icon-color;
-        size: icon-size;
-        transform-rotation: turn;
-    }
-    t := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 // Glass's slider (CapsuleSlider.qml): the capsule fills with white; wide it
 // fills from the left, standing from the bottom; drag, click or scroll;
 // right-click or press and hold for its page
@@ -243,15 +197,16 @@ component CapsuleSlider {
             height: vertical ? self.len : root.height;
             border-radius: thick / 2;
             background: Theme.dark ? #ffffffeb : #ffffff;
-            // the level's mark: a short grey bar inset at the fill's end, so a
-            // full slider still reads as a level, not a blank white pill (#230)
-            if v > 0.02: Rectangle {
-                property <length> mark-l: max(8px, round(thick * 0.36 / 1px) * 1px);
-                x: vertical ? (parent.width - self.width) / 2 : parent.width - 9px - self.width;
-                y: vertical ? 9px : (parent.height - self.height) / 2;
-                width: vertical ? mark-l : 3px;
-                height: vertical ? 3px : mark-l;
-                border-radius: 1.5px;
+            // the level's mark at 100%: a small grey dot inset at the end, so
+            // a full slider still reads as a level, not a blank white pill
+            // (#230). Only when full: at every level a standing bar there
+            // read as Material's slider handle in Glass
+            if v >= 0.98: Rectangle {
+                x: vertical ? (parent.width - self.width) / 2 : parent.width - 10px - self.width;
+                y: vertical ? 10px : (parent.height - self.height) / 2;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
                 background: #000000.with-alpha(Theme.dark ? 0.3 : 0.2);
             }
         }
@@ -562,12 +517,14 @@ component GlassModule {
                 font-size: Theme.caption;
             }
         }
-        if (cast || casting) && m.rows == 2: GhostButton {
+        if (cast || casting) && m.rows == 2: IconButton {
+            focusable: false;
             x: root.width - self.width - 4px;
             y: 4px;
             width: 28px;
             height: 28px;
-            icon: g.cast;
+            icon: g.cast.t;
+            symbol: g.cast.s ? g.cast.t : "";
             fill: casting;
             icon-size: 15px;
             icon-color: casting ? Theme.accent : Theme.secondary;
@@ -580,41 +537,47 @@ component GlassModule {
             height: 32px;
             x: m.rows == 2 ? (root.width - self.width) / 2 : root.width - self.width - 6px;
             y: m.rows == 2 ? root.height - 32px - 6px : (root.height - 32px) / 2;
-            GhostButton {
+            IconButton {
+                focusable: false;
                 width: 32px;
                 height: 32px;
-                icon: g.prev;
+                icon: g.prev.t;
+                symbol: g.prev.s ? g.prev.t : "";
                 fill: true;
                 icon-size: 16px;
                 icon-color: Theme.label;
                 label: "Previous";
                 // (dimmed with no player, as Material's card; full strength
                 // while editing, where every tile is inert)
-                dim-disabled: !editing;
+                opacity: editing || media.has ? 1 : Theme.disabled-alpha;
                 enabled: !editing && media.has;
                 clicked => { media-do("previous"); }
             }
-            GhostButton {
+            IconButton {
+                focusable: false;
                 width: 32px;
                 height: 32px;
-                icon: media.playing ? g.pause : g.play;
+                icon: media.playing ? g.pause.t : g.play.t;
+                symbol: media.playing ? (g.pause.s ? g.pause.t : "") : (g.play.s ? g.play.t : "");
                 fill: true;
                 icon-size: 16px;
                 icon-color: Theme.label;
                 label: media.playing ? "Pause" : "Play";
-                dim-disabled: !editing;
+                opacity: editing || media.has ? 1 : Theme.disabled-alpha;
                 enabled: !editing && media.has;
                 clicked => { media-do("toggle"); }
             }
-            GhostButton {
+            IconButton {
+                focusable: false;
                 width: 32px;
                 height: 32px;
-                icon: g.next;
+                icon: g.next.t;
+                symbol: g.next.s ? g.next.t : "";
                 fill: true;
                 icon-size: 16px;
                 icon-color: Theme.label;
                 label: "Next";
-                dim-disabled: !editing;
+                opacity: editing || media.has ? 1 : Theme.disabled-alpha;
                 enabled: !editing && media.has;
                 clicked => { media-do("next"); }
             }
@@ -854,47 +817,6 @@ export component QsSlider {
             moved(before);
             more();
         }
-    }
-}
-
-// A round tonal icon button (QuickSettings' TonalButton): strong is
-// primaryContainer and wider (Power); a press squares it off
-component TonalButton inherits Rectangle {
-    in property <CcIc> icon;
-    in property <string> tip;
-    in property <bool> strong;
-    in property <bool> kbd-focus;
-    in property <length> corner: self.height / 2;
-    callback clicked();
-    // (the keyboard is on it: FocusRing)
-    if kbd-focus: Rectangle {
-        x: -4px;
-        y: -4px;
-        width: parent.width + 8px;
-        height: parent.height + 8px;
-        border-radius: parent.border-radius + 4px;
-        border-width: Theme.material ? 3px : 2px;
-        border-color: Theme.material ? Theme.m3-secondary : Theme.accent;
-    }
-    width: 40px;
-    height: 40px;
-    property <color> ink: strong ? Theme.m3-on-primary-container : Theme.m3-on-surface-variant;
-    border-radius: t.pressed ? min(12px, corner) : corner;
-    animate border-radius { duration: Theme.move-spatial; easing: spring(0.4); }
-    background: (strong ? Theme.m3-primary-container : Theme.m3-surface-container-highest).mix(ink, t.pressed ? 0.9 : t.has-hover ? 0.92 : 1);
-    animate background { duration: Theme.hover; }
-    accessible-role: button;
-    accessible-label: tip;
-    accessible-action-default => { clicked(); }
-    Ic {
-        icon: icon;
-        fill: strong;
-        size: 20px;
-        color: ink;
-    }
-    t := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -1201,11 +1123,13 @@ component QsMedia {
         width: slim ? 136px : compact ? root.width - 24px : root.width - (art.x + art.width + 8px) - 8px;
         y: compact ? root.height - self.height - 12px : slim ? (root.height - self.height) / 2 : art.y + art.height - self.height + 4px;
         height: 40px;
-        GhostButton {
+        IconButton {
+            focusable: false;
             x: 0;
             width: 40px;
             height: 40px;
-            icon: g.prev;
+            icon: g.prev.t;
+            symbol: g.prev.s ? g.prev.t : "";
             fill: true;
             icon-size: 20px;
             icon-color: ink;
@@ -1270,11 +1194,13 @@ component QsMedia {
                 moved => { if self.pressed { parent.drag = max(0, min(1, self.mouse-x / self.width)); } }
             }
         }
-        GhostButton {
+        IconButton {
+            focusable: false;
             x: parent.width - 40px - (cast-btn.visible ? 40px : 0);
             width: 40px;
             height: 40px;
-            icon: g.next;
+            icon: g.next.t;
+            symbol: g.next.s ? g.next.t : "";
             fill: true;
             icon-size: 20px;
             icon-color: ink;
@@ -1282,12 +1208,14 @@ component QsMedia {
             enabled: active && media.next;
             clicked => { media-do("next"); }
         }
-        cast-btn := GhostButton {
+        cast-btn := IconButton {
+            focusable: false;
             visible: (cast || casting) && !slim && !compact;
             x: parent.width - 40px;
             width: 40px;
             height: 40px;
-            icon: g.cast;
+            icon: g.cast.t;
+            symbol: g.cast.s ? g.cast.t : "";
             fill: casting;
             icon-size: 18px;
             icon-color: casting ? Theme.m3-primary : ink;
@@ -1472,12 +1400,14 @@ export component Block inherits VerticalLayout {
             size: m3 ? 18px : 14px;
             color: m3 && b.hl ? Theme.m3-on-primary-container : Theme.secondary;
         }
-        if b.act.t != "": GhostButton {
+        if b.act.t != "": IconButton {
+            focusable: false;
             x: parent.width - (m3 ? 16px : 10px) - (b.trail.t != "" ? (m3 ? 18px : 14px) + 4px : 0) - self.width;
             y: (parent.height - self.height) / 2;
             width: 28px;
             height: 28px;
-            icon: b.act;
+            icon: b.act.t;
+            symbol: b.act.s ? b.act.t : "";
             icon-size: 15px;
             label: "Share this network";
             clicked => { do("action", ""); }
@@ -1582,13 +1512,15 @@ export component Block inherits VerticalLayout {
             height: parent.height;
             border-radius: 13px;
             background: Theme.dark ? #ffffffeb : #ffffff;
-            // (the level's mark at the fill's end: full still reads as a level, #230)
-            if b.value > 0.02: Rectangle {
-                x: parent.width - 8px - self.width;
+            // (the level's mark at 100%: a small dot inset at the end, full still
+            // reads as a level, #230; not at every level, where it read as
+            // Material's handle)
+            if b.value >= 0.98: Rectangle {
+                x: parent.width - 10px - self.width;
                 y: (parent.height - self.height) / 2;
-                width: 3px;
-                height: 10px;
-                border-radius: 1.5px;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
                 background: #000000.with-alpha(Theme.dark ? 0.3 : 0.2);
             }
         }
@@ -2157,12 +2089,14 @@ component PageHeader {
         y: 0;
         width: root.width;
         height: 48px;
-        GhostButton {
+        IconButton {
+            focusable: false;
             x: 0;
             width: back ? 40px : 0;
             height: 40px;
             visible: back;
-            icon: g.back;
+            icon: g.back.t;
+            symbol: g.back.s ? g.back.t : "";
             icon-size: 22px;
             icon-color: Theme.m3-on-surface;
             label: "Back";
@@ -2178,11 +2112,13 @@ component PageHeader {
             color: Theme.m3-on-surface;
             font-size: Theme.menu-title;
         }
-        if refresh: GhostButton {
+        if refresh: IconButton {
+            focusable: false;
             x: parent.width - 40px;
             width: 40px;
             height: 40px;
-            icon: g.refresh;
+            icon: g.refresh.t;
+            symbol: g.refresh.s ? g.refresh.t : "";
             icon-size: 20px;
             icon-color: Theme.m3-on-surface-variant;
             label: "Refresh";
@@ -2334,57 +2270,6 @@ export component PageView {
         content-height: list.content-height;
         view-height: list.height;
       }
-    }
-}
-
-// Glass's footer button (ControlCenterFooter's FooterButton): round on a
-// platter; with text, a pill in the accent (Done)
-component GlassFooterButton inherits Rectangle {
-    in property <CcIc> icon;
-    in property <string> text;
-    in property <string> label;
-    in property <bool> accent;
-    in property <bool> chip;
-    in property <bool> kbd-focus;
-    callback clicked();
-    // (the keyboard is on it: FocusRing)
-    if kbd-focus: Rectangle {
-        x: -4px;
-        y: -4px;
-        width: parent.width + 8px;
-        height: parent.height + 8px;
-        border-radius: parent.border-radius + 4px;
-        border-width: Theme.material ? 3px : 2px;
-        border-color: Theme.material ? Theme.m3-secondary : Theme.accent;
-    }
-    width: text != "" ? w.preferred-width + 32px : 40px;
-    animate width { duration: Theme.move-fast; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-    height: 40px;
-    border-radius: 20px;
-    background: accent ? (t.has-hover ? Theme.accent.darker(0.08) : Theme.accent)
-        : t.pressed ? Theme.fill-pressed : t.has-hover ? Theme.fill-hover : chip ? (Theme.dark ? #ffffff12 : #ffffff47) : Theme.platter;
-    border-width: chip && !accent ? 1px : 0; // (a pill: on the glass's own round ends, Platter's hairline)
-    border-color: #ffffff.with-alpha(Theme.dark ? 0.06 : 0.3);
-    transform-scale: t.pressed ? 0.95 : 1;
-    animate transform-scale { duration: Theme.move-fast; }
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { clicked(); }
-    if text == "": Ic {
-        icon: icon;
-        size: 18px;
-        color: Theme.label;
-    }
-    w := Text {
-        visible: text != "";
-        text: root.text;
-        color: Theme.on-accent;
-        font-size: Theme.body;
-        font-weight: 600;
-    }
-    t := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -2881,27 +2766,61 @@ export component ControlCenter inherits Window {
                             x: parent.width - self.preferred-width;
                             width: self.preferred-width;
                             spacing: 8px;
-                            GlassFooterButton {
-                                icon: g.gear;
+                            // (the kit's round tonal button, on the platter or, bare,
+                            // its own glass chip with Platter's hairline)
+                            IconButton {
+                                focusable: false;
+                                kind: 1;
+                                width: 40px;
+                                height: 40px;
+                                icon: g.gear.t;
+                                symbol: g.gear.s ? g.gear.t : "";
+                                icon-size: 18px;
                                 label: "Open settings";
-                                kbd-focus: kbd == modules.length;
-                                chip: bare;
+                                ring: kbd == modules.length;
+                                background: self.pressed ? Theme.fill-pressed : self.hovered ? Theme.fill-hover : bare ? (Theme.dark ? #ffffff12 : #ffffff47) : Theme.platter;
+                                border-width: bare ? 1px : 0;
+                                border-color: #ffffff.with-alpha(Theme.dark ? 0.06 : 0.3);
                                 clicked => { settings(); }
                             }
-                            GlassFooterButton {
-                                icon: g.power;
+                            IconButton {
+                                focusable: false;
+                                kind: 1;
+                                width: 40px;
+                                height: 40px;
+                                icon: g.power.t;
+                                symbol: g.power.s ? g.power.t : "";
+                                icon-size: 18px;
                                 label: "Show power options";
-                                kbd-focus: kbd == modules.length + 1;
-                                chip: bare;
+                                ring: kbd == modules.length + 1;
+                                background: self.pressed ? Theme.fill-pressed : self.hovered ? Theme.fill-hover : bare ? (Theme.dark ? #ffffff12 : #ffffff47) : Theme.platter;
+                                border-width: bare ? 1px : 0;
+                                border-color: #ffffff.with-alpha(Theme.dark ? 0.06 : 0.3);
                                 clicked => { power(); }
                             }
-                            GlassFooterButton {
-                                icon: g.pencil;
-                                text: editing ? "Done" : "";
-                                accent: editing;
-                                label: editing ? "Done editing controls" : "Edit controls";
-                                kbd-focus: kbd == modules.length + 2;
-                                chip: bare;
+                            if !editing: IconButton {
+                                focusable: false;
+                                kind: 1;
+                                width: 40px;
+                                height: 40px;
+                                icon: g.pencil.t;
+                                symbol: g.pencil.s ? g.pencil.t : "";
+                                icon-size: 18px;
+                                label: "Edit controls";
+                                ring: kbd == modules.length + 2;
+                                background: self.pressed ? Theme.fill-pressed : self.hovered ? Theme.fill-hover : bare ? (Theme.dark ? #ffffff12 : #ffffff47) : Theme.platter;
+                                border-width: bare ? 1px : 0;
+                                border-color: #ffffff.with-alpha(Theme.dark ? 0.06 : 0.3);
+                                clicked => { toggle-editing(); }
+                            }
+                            // (editing: Done, a pill in the accent)
+                            if editing: PillButton {
+                                kind: 1;
+                                capsule: true;
+                                height: 40px;
+                                text: "Done";
+                                label: "Done editing controls";
+                                ring: kbd == modules.length + 2;
                                 clicked => { toggle-editing(); }
                             }
                         }
@@ -2930,15 +2849,17 @@ export component ControlCenter inherits Window {
                         spacing: 4px;
                         Rectangle {
                             height: 48px;
-                            GhostButton {
+                            IconButton {
+                                focusable: false;
                                 x: 0;
                                 width: 40px;
                                 height: 40px;
-                                icon: g.back;
+                                icon: g.back.t;
+                                symbol: g.back.s ? g.back.t : "";
                                 icon-size: 22px;
                                 icon-color: Theme.m3-on-surface;
                                 label: "Done";
-                                kbd-focus: kbd == modules.length;
+                                ring: kbd == modules.length;
                                 clicked => { toggle-editing(); }
                             }
                             Text {
@@ -3045,14 +2966,19 @@ export component ControlCenter inherits Window {
                                     moved(v) => { slide(i, v); }
                                     more => { open-page(i, 0); }
                                 }
-                                if more: TonalButton {
+                                if more: IconButton {
+                                    focusable: false;
+                                    icon-size: 20px;
+                                    kind: 1;
                                     x: parent.width - 52px;
                                     y: (parent.height - 52px) / 2;
                                     width: 52px;
                                     height: 52px;
-                                    corner: 16px;
-                                    icon: g.more;
-                                    tip: m.label + " options";
+                                    // (squarer than round: 16 px corners, 12 pressed)
+                                    border-radius: self.pressed ? 12px : 16px;
+                                    icon: g.more.t;
+                                    symbol: g.more.s ? g.more.t : "";
+                                    label: m.label + " options";
                                     clicked => { open-page(i, 0); }
                                 }
                                 if kbd == i: Rectangle {
@@ -3196,24 +3122,41 @@ export component ControlCenter inherits Window {
                             y: 4px;
                             height: 40px;
                             spacing: 8px;
-                            TonalButton {
-                                icon: g.gear;
-                                tip: "Open settings";
-                                kbd-focus: kbd == modules.length;
+                            IconButton {
+                                focusable: false;
+                                icon-size: 20px;
+                                width: 40px;
+                                height: 40px;
+                                kind: 1;
+                                icon: g.gear.t;
+                                symbol: g.gear.s ? g.gear.t : "";
+                                label: "Open settings";
+                                ring: kbd == modules.length;
                                 clicked => { settings(); }
                             }
-                            TonalButton {
+                            IconButton {
+                                focusable: false;
+                                icon-size: 20px;
+                                height: 40px;
                                 width: 56px;
-                                strong: true;
-                                icon: g.power;
-                                tip: "Power options";
-                                kbd-focus: kbd == modules.length + 1;
+                                kind: 2;
+                                fill: true;
+                                icon: g.power.t;
+                                symbol: g.power.s ? g.power.t : "";
+                                label: "Power options";
+                                ring: kbd == modules.length + 1;
                                 clicked => { power(); }
                             }
-                            TonalButton {
-                                icon: g.pencil;
-                                tip: "Edit controls";
-                                kbd-focus: kbd == modules.length + 2;
+                            IconButton {
+                                focusable: false;
+                                icon-size: 20px;
+                                width: 40px;
+                                height: 40px;
+                                kind: 1;
+                                icon: g.pencil.t;
+                                symbol: g.pencil.s ? g.pencil.t : "";
+                                label: "Edit controls";
+                                ring: kbd == modules.length + 2;
                                 clicked => { toggle-editing(); }
                             }
                         }

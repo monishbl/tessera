@@ -42,36 +42,6 @@ export struct NcLap {
     time: string,
 }
 
-// CircleToggle.qml: the focus timer's round buttons
-component CircleButton inherits Rectangle {
-    in property <color> ink; // Glass, on: the glyph on its white circle (accentOnGlyph)
-    in property <string> icon;
-    in property <bool> checked;
-    in property <string> label;
-    callback clicked();
-    width: 36px;
-    height: 36px;
-    border-radius: 18px;
-    background: Theme.material ? (checked ? Theme.m3-primary : Theme.m3-surface-container-highest).mix(Theme.m3-on-surface, touch.pressed ? 0.9 : touch.has-hover ? 0.92 : 1)
-        : checked ? #ffffff : touch.has-hover ? Theme.fill-hover : Theme.toggle-off;
-    animate background { duration: Theme.hover; }
-    transform-scale: touch.pressed ? 0.94 : 1;
-    animate transform-scale { duration: Theme.motion(100ms); }
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { clicked(); }
-    Icon {
-        text: icon;
-        fill: true;
-        font-size: 18px;
-        color: Theme.material ? (checked ? Theme.m3-on-primary : Theme.m3-on-surface-variant) : checked ? ink : Theme.label;
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 // A piece of the list or a widget's card behind its content (Platter.qml):
 // Glass, the platter (bare: a glass chip of its own, a white veil and edge);
 // Material, its tonal surface
@@ -176,21 +146,39 @@ component FocusTab {
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    CircleButton {
-                        ink: ink;
+                    IconButton {
+                        width: 36px;
+                        height: 36px;
+                        kind: 1;
+                        checkable: true;
+                        checked-ink: root.ink;
+                        fill: true;
+                        icon-size: 18px;
                         icon: running ? "\u{e39e}" : "\u{e3d0}";
                         checked: true;
                         label: running ? "Pause" : "Start";
                         clicked => { act("timer.toggle"); }
                     }
-                    CircleButton {
-                        ink: ink;
+                    IconButton {
+                        width: 36px;
+                        height: 36px;
+                        kind: 1;
+                        checkable: true;
+                        checked-ink: root.ink;
+                        fill: true;
+                        icon-size: 18px;
                         icon: "\u{e5a6}";
                         label: "Skip";
                         clicked => { act("timer.skip"); }
                     }
-                    CircleButton {
-                        ink: ink;
+                    IconButton {
+                        width: 36px;
+                        height: 36px;
+                        kind: 1;
+                        checkable: true;
+                        checked-ink: root.ink;
+                        fill: true;
+                        icon-size: 18px;
                         icon: "\u{e038}";
                         label: "Reset";
                         clicked => { act("timer.reset"); }
@@ -210,21 +198,39 @@ component FocusTab {
             HorizontalLayout {
                 alignment: center;
                 spacing: 8px;
-                CircleButton {
-                    ink: ink;
+                IconButton {
+                    width: 36px;
+                    height: 36px;
+                    kind: 1;
+                    checkable: true;
+                    checked-ink: root.ink;
+                    fill: true;
+                    icon-size: 18px;
                     icon: sw-running ? "\u{e39e}" : "\u{e3d0}";
                     checked: true;
                     label: sw-running ? "Pause" : "Start";
                     clicked => { act("sw.toggle"); }
                 }
-                CircleButton {
-                    ink: ink;
+                IconButton {
+                    width: 36px;
+                    height: 36px;
+                    kind: 1;
+                    checkable: true;
+                    checked-ink: root.ink;
+                    fill: true;
+                    icon-size: 18px;
                     icon: "\u{e244}";
                     label: "Lap";
                     clicked => { act("sw.lap"); }
                 }
-                CircleButton {
-                    ink: ink;
+                IconButton {
+                    width: 36px;
+                    height: 36px;
+                    kind: 1;
+                    checkable: true;
+                    checked-ink: root.ink;
+                    fill: true;
+                    icon-size: 18px;
                     icon: "\u{e038}";
                     label: "Reset";
                     clicked => { act("sw.reset"); }

@@ -9,7 +9,7 @@
 
 import { Theme, Icon } from "@tessera/theme.slint";
 import { SymIcon, Symbols } from "@tessera/symbols.slint";
-import { Busy } from "@tessera/widgets.slint";
+import { Busy, Spinner } from "@tessera/widgets.slint";
 import { CapsHint, OskButton } from "@tessera/password.slint";
 import { KeyGrid, OskRow } from "@tessera/oskgrid.slint";
 
@@ -1091,22 +1091,6 @@ component Capsule inherits Rectangle {
     }
 }
 
-// Glass's spinner: circle-notch, a turn every 800 ms while it shows
-component Spin inherits Rectangle {
-    in property <color> ink: white;
-    in property <length> size: 22px;
-    width: size;
-    height: size;
-    Icon {
-        width: root.width;
-        height: root.height;
-        text: "\u{eb44}";
-        font-size: size;
-        color: ink;
-        transform-rotation: mod(animation-tick() / 800ms, 1) * 360deg;
-    }
-}
-
 // ── The Glass lock (LockGlass.qml) ───────────────────────────────────────
 
 component GlassLock inherits Rectangle {
@@ -1605,11 +1589,13 @@ component GlassLock inherits Rectangle {
                                 clicked => { LockData.submit(); }
                             }
                         }
-                        if LockData.busy: Spin {
+                        // (the kit's spinner: Glass's circle-notch, a turn every 800 ms)
+                        if LockData.busy: Spinner {
                             x: parent.width - 30px;
                             y: 6px;
                             size: 22px;
                             ink: root.ink-low;
+                            label: "Unlocking";
                         }
                     }
                 }

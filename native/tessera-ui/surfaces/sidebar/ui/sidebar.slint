@@ -7,7 +7,7 @@
 // LensButton.qml. The numbers are theirs, per look (Theme.material).
 
 import { Theme } from "@tessera/theme.slint";
-import { Busy, Spinner, Switch, Segmented, ScrollIndicator } from "@tessera/widgets.slint";
+import { Busy, Spinner, Switch, Segmented, ScrollIndicator, IconButton, PillButton, MenuPanel } from "@tessera/widgets.slint";
 
 // ── Icons: Phosphor in Glass, Material Symbols Rounded in Material, as
 // shell/common/Icon.qml (phosphor.js / material-symbols.js codes; "" where
@@ -88,11 +88,9 @@ component SIcon {
     }
 }
 
-// A round header button (AiChat.qml's HeaderButton): tonal in Material
-// (squaring while pressed), the fill in Glass
 // The keyboard focus ring (FocusRing.qml): 2 px accent, 2 px outside
 // (Material 3 px secondary); only for focus that came from the keyboard
-// (the buttons take no focus on click: focus-on-click false)
+// (the undo bar's button takes no focus on click: focus-on-click false)
 component Ring inherits Rectangle {
     in property <length> r;
     in property <length> pw;
@@ -105,189 +103,6 @@ component Ring inherits Rectangle {
     border-width: Theme.material ? 3px : 2px;
     border-color: Theme.material ? Theme.m3-secondary : Theme.accent;
     background: transparent;
-}
-
-// Press feel (ElasticControl.qml): Glass squishes (Theme.motion.squish:
-// 0.97 snappy, 0.9 expressive, else 0.95; the rubber-band pull of a few px
-// is left out), Material swells by pressGrow (≤ 6% or 10 px) on the press
-// spring (ζ 0.3), off with Reduce motion
-global Press {
-    out property <float> squish: Theme.snappy ? 0.97 : Theme.expressive ? 0.9 : 0.95;
-}
-
-// AiChat.qml's HeaderButton: round, tonal in Material, the fill in Glass;
-// Material squares to 8 px while held. Tab reaches it, Space/Enter press it
-component HeaderButton inherits FocusScope {
-    in property <Glyph> icon;
-    in property <string> label;
-    callback clicked();
-    focus-on-click: false;
-    width: self.height;
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { clicked(); }
-    key-pressed(e) => {
-        if !e.repeat && (e.text == " " || e.text == Key.Return) {
-            clicked();
-            return accept;
-        }
-        reject
-    }
-    Rectangle {
-        transform-origin: { x: self.width / 2, y: self.height / 2 };
-        transform-scale: Theme.material && Theme.press-bounce && t.pressed ? 1 + min(0.06, 10px / self.width) : 1;
-        animate transform-scale { duration: Theme.motion(420ms); easing: spring(0.3); }
-        border-radius: Theme.material && t.pressed ? 8px : self.height / 2;
-        animate border-radius { duration: Theme.motion(250ms); easing: spring(0.6); }
-        background: Theme.material ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, t.pressed ? 0.9 : t.has-hover ? 0.92 : 1) : t.pressed ? Theme.fill-pressed : t.has-hover ? Theme.fill-hover : Theme.fill;
-        animate background { duration: M.hover; }
-        SIcon {
-            g: icon;
-            size: 15px;
-            color: Theme.material ? Theme.m3-on-secondary-container : Theme.label;
-        }
-        if root.has-focus: Ring { pw: parent.width; ph: parent.height; r: parent.border-radius + 4px; }
-    }
-    t := TouchArea {
-        x: -6px;
-        y: -6px;
-        width: parent.width + 12px; // (44 px to hit)
-        height: parent.height + 12px;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-// Ghost icon button (shell/common/IconButton.qml): transparent, the fill on
-// hover; Material round, squaring off while pressed. Tab reaches it (when
-// enabled), Space/Enter press it; the press feel is ElasticControl's
-component GhostButton inherits FocusScope {
-    in property <Glyph> icon;
-    in property <length> icon-size: 16px;
-    in property <color> icon-color: Theme.secondary;
-    in property <bool> fill;
-    in property <bool> bold;
-    in property <string> label;
-    out property <bool> hovered: t.has-hover;
-    out property <bool> pressed: t.pressed;
-    callback clicked();
-    callback right-clicked();
-    callback long-pressed();
-    focus-on-click: false;
-    width: 28px;
-    height: 28px;
-    accessible-role: button;
-    accessible-label: label;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { clicked(); } }
-    key-pressed(e) => {
-        if !e.repeat && (e.text == " " || e.text == Key.Return) {
-            clicked();
-            return accept;
-        }
-        reject
-    }
-    body := Rectangle {
-        transform-origin: { x: self.width / 2, y: self.height / 2 };
-        transform-scale: t.pressed ? (Theme.material ? (Theme.press-bounce ? 1 + min(0.06, 10px / max(self.width, self.height)) : 1) : Press.squish) : 1;
-        animate transform-scale { duration: Theme.motion(Theme.material ? 420ms : 180ms); easing: Theme.material ? spring(0.3) : spring(0.5); }
-        border-radius: Theme.material ? (t.pressed ? min(8px, self.height / 2) : self.height / 2) : Theme.radius-control - 2px;
-        animate border-radius { duration: Theme.move-fast; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-        background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(t.pressed ? 0.1 : t.has-hover ? 0.08 : 0) : t.pressed ? Theme.fill-pressed : t.has-hover ? Theme.fill : transparent;
-        animate background { duration: M.hover; }
-        SIcon {
-            g: icon;
-            size: icon-size;
-            color: icon-color;
-            fill: root.fill;
-            bold: root.bold;
-        }
-        if root.has-focus: Ring { pw: parent.width; ph: parent.height; r: parent.border-radius + 4px; }
-    }
-    // (a press held 500 ms still: TapHandler's long press)
-    hold := Timer {
-        interval: 500ms;
-        running: false;
-        triggered => { self.running = false; held = true; root.long-pressed(); }
-    }
-    property <bool> held;
-    t := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { if !held { root.clicked(); } held = false; }
-        pointer-event(e) => {
-            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up { root.right-clicked(); }
-            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down { held = false; hold.running = true; }
-            if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel { hold.running = false; }
-        }
-        moved => {
-            if abs(self.mouse-x - self.pressed-x) > 8px || abs(self.mouse-y - self.pressed-y) > 8px { hold.running = false; }
-        }
-    }
-}
-
-// A labelled button in the chat (ChatButton.qml): tonal, or filled in the
-// accent (`primary`); busy: a spinner in place of its icon
-// ChatButton.qml: tonal, or the accent for the one to press (`primary`);
-// busy a spinner in its icon's place and not pressable. Tab reaches it,
-// Space/Enter press it. Glass squishes to 0.97 (100 ms); Material is a pill
-// that squares to 12 px while held and swells (ElasticControl, pressBounce)
-export component ChatButton inherits FocusScope {
-    in property <Glyph> icon;
-    in property <string> label;
-    in property <bool> primary;
-    in property <bool> busy;
-    callback clicked();
-    property <color> ink: primary ? Theme.on-accent : Theme.material ? Theme.m3-on-secondary-container : Theme.label;
-    focus-on-click: false;
-    width: row.preferred-width + (Theme.material ? 32px : 24px);
-    height: Theme.material ? 40px : 32px;
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { if !busy { clicked(); } }
-    key-pressed(e) => {
-        if !busy && !e.repeat && (e.text == " " || e.text == Key.Return) {
-            clicked();
-            return accept;
-        }
-        reject
-    }
-    body := Rectangle {
-        transform-origin: { x: self.width / 2, y: self.height / 2 };
-        transform-scale: t.pressed ? (Theme.material ? (Theme.press-bounce ? 1 + min(0.06, 10px / max(self.width, self.height)) : 1) : 0.97) : 1;
-        animate transform-scale { duration: Theme.motion(Theme.material ? 420ms : 100ms); easing: Theme.material ? spring(0.3) : linear; }
-        border-radius: Theme.material ? (t.pressed ? 12px : self.height / 2) : Theme.radius-control;
-        animate border-radius { duration: Theme.motion(250ms); easing: spring(0.6); }
-        background: primary ? (Theme.material ? Theme.m3-primary.mix(Theme.m3-on-primary, t.pressed ? 0.9 : t.has-hover ? 0.92 : 1) : t.pressed ? Theme.accent.darker(0.15) : t.has-hover ? Theme.accent.darker(0.07) : Theme.accent)
-            : Theme.material ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, t.pressed ? 0.9 : t.has-hover ? 0.92 : 1)
-            : t.pressed ? Theme.fill-pressed : t.has-hover ? Theme.fill-hover : Theme.fill;
-        animate background { duration: M.hover; }
-        row := HorizontalLayout {
-            alignment: center;
-            spacing: Theme.material ? 8px : 6px;
-            Rectangle {
-                width: Theme.material ? 18px : 14px;
-                if !busy: SIcon { g: icon; size: parent.width; color: ink; }
-                if busy: Spinner { size: parent.width; ink: root.ink; }
-            }
-            Text {
-                text: label;
-                color: ink;
-                font-size: Theme.material ? M.body : Theme.small;
-                font-weight: Theme.material ? 500 : 600;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-        }
-        if root.has-focus: Ring { pw: parent.width; ph: parent.height; r: parent.border-radius + 4px; }
-    }
-    t := TouchArea {
-        y: -6px;
-        height: parent.height + 12px; // (44 px to hit)
-        enabled: !busy;
-        mouse-cursor: busy ? default : pointer;
-        clicked => { root.clicked(); }
-    }
 }
 
 // ── Markdown, as blocks (markdown.rs) ───────────────────────────────────────
@@ -750,9 +565,10 @@ component Message inherits VerticalLayout {
             alignment: start;
             HorizontalLayout {
                 alignment: start;
-                ChatButton {
-                    icon: msg.lens-ok ? G.check : G.search;
-                    label: msg.lens-busy ? "Searching the web…" : "Search the web";
+                PillButton {
+                    icon: msg.lens-ok ? G.check.p : G.search.p;
+                    symbol: msg.lens-ok ? G.check.m : G.search.m;
+                    text: msg.lens-busy ? "Searching the web…" : "Search the web";
                     busy: msg.lens-busy;
                     clicked => { search-web(msg.search); }
                 }
@@ -859,17 +675,6 @@ component UndoBar inherits Rectangle {
             }
         }
     }
-}
-
-// A menu's look (the model menu, the screenshot menu, a chat's menu)
-component MenuBox inherits Rectangle {
-    border-radius: Theme.material ? 16px : 14px;
-    background: Theme.material ? Theme.m3-surface-container : Theme.dark ? #242429f7 : #fafafcfa;
-    border-width: Theme.material ? 0px : 1px;
-    border-color: Theme.separator;
-    drop-shadow-blur: Theme.material ? 12px : 16px;
-    drop-shadow-offset-y: Theme.material ? 2px : 4px;
-    drop-shadow-color: Theme.material ? (Theme.dark ? #00000066 : #00000029) : #00000030;
 }
 
 component MenuItem inherits Rectangle {
@@ -1019,10 +824,11 @@ component History inherits Rectangle {
             width: Theme.material ? 36px : 26px;
             height: self.width;
             if searching && field.text != "": Spinner { size: 14px; ink: Theme.secondary; }
-            if field.text != "" && !searching: GhostButton {
+            if field.text != "" && !searching: IconButton {
                 width: parent.width;
                 height: parent.height;
-                icon: G.x;
+                icon: G.x.p;
+                symbol: G.x.m;
                 icon-size: Theme.material ? 18px : 12px;
                 label: "Clear search";
                 clicked => {
@@ -1223,14 +1029,15 @@ component History inherits Rectangle {
                         }
                     }
                     // (Glass: shown on hover, as in Finder's sidebar; Material: always)
-                    mb := GhostButton {
+                    mb := IconButton {
                         x: parent.width - self.width - 6px;
                         y: (parent.height - self.height) / 2;
                         width: Theme.material ? 40px : 28px;
                         height: self.width;
                         opacity: Theme.material || hot || c.open || sel ? 1 : 0;
-                        focus-on-tab-navigation: false; // (the list's keys reach it: Menu, F2, Delete)
-                        icon: G.dots;
+                        focusable: false; // (the list's keys reach it: Menu, F2, Delete)
+                        icon: G.dots.p;
+                        symbol: G.dots.m;
                         icon-size: Theme.material ? 20px : 16px;
                         icon-color: Theme.material && c.open ? Theme.m3-on-secondary-container : Theme.secondary;
                         label: "Options for “" + c.title + "”";
@@ -1305,9 +1112,10 @@ component History inherits Rectangle {
         if !no-chats: HorizontalLayout {
             alignment: center;
             padding-top: 8px;
-            ChatButton {
-                icon: G.x;
-                label: "Clear search";
+            PillButton {
+                icon: G.x.p;
+                symbol: G.x.m;
+                text: "Clear search";
                 clicked => {
                     field.text = "";
                     query = "";
@@ -1330,7 +1138,7 @@ component History inherits Rectangle {
         // (a click anywhere else closes it)
         clicked => { menu-for = ""; }
     }
-    if menu-for != "": MenuBox {
+    if menu-for != "": MenuPanel {
         x: parent.width - self.width - 6px;
         y: min(menu-y, parent.height - self.height);
         width: 200px;
@@ -1391,42 +1199,6 @@ export struct Lang {
     name: string,
 }
 
-component LangButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> open;
-    callback clicked();
-    border-radius: Theme.material ? (open ? self.height / 2 : 12px) : 15px;
-    animate border-radius { duration: Theme.motion(250ms); easing: spring(0.6); }
-    background: Theme.material ? (open ? Theme.m3-secondary-container : Theme.m3-surface-container-high.mix(Theme.m3-on-surface, t.pressed ? 0.9 : t.has-hover ? 0.92 : 1)) : t.has-hover || open ? Theme.fill-hover : Theme.fill;
-    accessible-role: combobox;
-    accessible-label: label;
-    accessible-expandable: true;
-    accessible-expanded: open;
-    accessible-action-default => { clicked(); }
-    HorizontalLayout {
-        alignment: center;
-        spacing: 6px;
-        Text {
-            text: label;
-            color: Theme.material && open ? Theme.m3-on-secondary-container : Theme.label;
-            font-size: Theme.material ? M.body : Theme.small;
-            font-weight: Theme.material ? 500 : 600;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-        SIcon {
-            g: Theme.material && open ? G.caret-up : G.caret-down;
-            bold: true;
-            size: Theme.material ? 12px : 10px;
-            color: Theme.material && open ? Theme.m3-on-secondary-container : Theme.secondary;
-        }
-    }
-    t := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 component Translate inherits Rectangle {
     in property <string> source-name;
     in property <string> target-name;
@@ -1456,13 +1228,17 @@ component Translate inherits Rectangle {
         triggered => { copied = false; }
     }
 
-    fb := LangButton {
+    fb := PillButton {
         x: 0;
         y: 0;
         height: bar-h;
         width: (parent.width - (Theme.material ? 56px : 44px)) / 2;
-        label: source-name;
-        open: list-open == 1;
+        text: source-name;
+        expandable: true;
+        expanded: list-open == 1;
+        icon-after: true;
+        icon: list-open == 1 && Theme.material ? G.caret-up.p : G.caret-down.p;
+        symbol: list-open == 1 && Theme.material ? G.caret-up.m : G.caret-down.m;
         clicked => { list-open = list-open == 1 ? 0 : 1; }
     }
     // (Material: a tonal icon button, squaring while pressed)
@@ -1488,13 +1264,17 @@ component Translate inherits Rectangle {
             clicked => { swap(); }
         }
     }
-    tb := LangButton {
+    tb := PillButton {
         x: parent.width - self.width;
         y: 0;
         height: bar-h;
         width: fb.width;
-        label: target-name;
-        open: list-open == 2;
+        text: target-name;
+        expandable: true;
+        expanded: list-open == 2;
+        icon-after: true;
+        icon: list-open == 2 && Theme.material ? G.caret-up.p : G.caret-down.p;
+        symbol: list-open == 2 && Theme.material ? G.caret-up.m : G.caret-down.m;
         clicked => { list-open = list-open == 2 ? 0 : 2; }
     }
 
@@ -1623,7 +1403,7 @@ component Translate inherits Rectangle {
     if list-open != 0: TouchArea {
         clicked => { list-open = 0; }
     }
-    if list-open != 0: MenuBox {
+    if list-open != 0: MenuPanel {
         x: list-open == 1 ? fb.x : tb.x;
         y: bar-h + 4px;
         width: fb.width;
@@ -2144,12 +1924,13 @@ export component Sidebar inherits Window {
                                 }
                             }
                         }
-                        if history-open: GhostButton {
+                        if history-open: IconButton {
                             x: -4px;
                             y: (parent.height - self.height) / 2;
                             width: Theme.material ? 40px : 30px;
                             height: self.width;
-                            icon: G.arrow-left;
+                            icon: G.arrow-left.p;
+                            symbol: G.arrow-left.m;
                             icon-size: Theme.material ? 20px : 16px;
                             icon-color: Theme.label;
                             label: "Back to chat";
@@ -2170,15 +1951,23 @@ export component Sidebar inherits Window {
                             x: parent.width - self.width;
                             width: self.preferred-width;
                             spacing: 8px;
-                            if can-history && !history-open: HeaderButton {
+                            if can-history && !history-open: IconButton {
+                                kind: 1;
+                                width: self.height;
                                 height: header.height;
-                                icon: G.history;
+                                icon-size: 15px;
+                                icon: G.history.p;
+                                symbol: G.history.m;
                                 label: "Show past chats";
                                 clicked => { model-menu = false; show-history(true); }
                             }
-                            if rows.length > 0: HeaderButton {
+                            if rows.length > 0: IconButton {
+                                kind: 1;
+                                width: self.height;
                                 height: header.height;
-                                icon: G.note-pencil;
+                                icon-size: 15px;
+                                icon: G.note-pencil.p;
+                                symbol: G.note-pencil.m;
                                 label: "Start a new chat";
                                 clicked => { model-menu = false; new-chat(); }
                             }
@@ -2358,15 +2147,17 @@ export component Sidebar inherits Window {
                         HorizontalLayout {
                             alignment: start;
                             spacing: 8px;
-                            ChatButton {
-                                primary: true;
-                                icon: switch-add ? G.plus : G.swap;
-                                label: switch-label;
+                            PillButton {
+                                kind: 1;
+                                icon: switch-add ? G.plus.p : G.swap.p;
+                                symbol: switch-add ? G.plus.m : G.swap.m;
+                                text: switch-label;
                                 clicked => { switch-vision(); }
                             }
-                            if blind-lens != "": ChatButton {
-                                icon: blind-lens-ok ? G.check : G.search;
-                                label: blind-lens-busy ? "Searching the web…" : "Search the web";
+                            if blind-lens != "": PillButton {
+                                icon: blind-lens-ok ? G.check.p : G.search.p;
+                                symbol: blind-lens-ok ? G.check.m : G.search.m;
+                                text: blind-lens-busy ? "Searching the web…" : "Search the web";
                                 busy: blind-lens-busy;
                                 clicked => { search-web(blind-lens); }
                             }
@@ -2441,38 +2232,43 @@ export component Sidebar inherits Window {
                             height: Theme.material ? 36px : 28px;
                             width: self.preferred-width;
                             spacing: 0px;
-                            GhostButton {
+                            IconButton {
                                 width: Theme.material ? 36px : 28px;
                                 height: self.width;
-                                icon: G.plus;
+                                icon: G.plus.p;
+                                symbol: G.plus.m;
                                 label: "Add pictures";
                                 enabled: can-attach;
                                 clicked => { add-pictures(); }
                             }
-                            GhostButton {
+                            IconButton {
                                 width: Theme.material ? 36px : 28px;
                                 height: self.width;
-                                icon: G.camera;
+                                icon: G.camera.p;
+                                symbol: G.camera.m;
                                 label: "Take a screenshot";
+                                holdable: true;
                                 enabled: can-attach;
                                 clicked => { shot-screen(); }
                                 right-clicked => { model-menu = false; shot-menu = !shot-menu; }
                                 long-pressed => { model-menu = false; shot-menu = true; }
                             }
-                            GhostButton {
+                            IconButton {
                                 width: 18px;
                                 height: Theme.material ? 36px : 28px;
-                                icon: G.caret-up;
+                                icon: G.caret-up.p;
+                                symbol: G.caret-up.m;
                                 icon-size: 10px;
                                 label: "More screenshot options";
                                 enabled: can-attach;
                                 clicked => { model-menu = false; shot-menu = !shot-menu; }
                             }
                             // Circle to search: circle anything on the screen, and it's asked about
-                            GhostButton {
+                            IconButton {
                                 width: Theme.material ? 36px : 28px;
                                 height: self.width;
-                                icon: G.lasso;
+                                icon: G.lasso.p;
+                                symbol: G.lasso.m;
                                 label: "Circle to search";
                                 enabled: can-attach;
                                 clicked => { circle(); }
@@ -2611,7 +2407,7 @@ export component Sidebar inherits Window {
                     if shot-menu: TouchArea {
                         clicked => { shot-menu = false; }
                     }
-                    if shot-menu: MenuBox {
+                    if shot-menu: MenuPanel {
                         x: 0;
                         y: composer-box.y - 6px - self.height;
                         width: 220px;
@@ -2642,7 +2438,7 @@ export component Sidebar inherits Window {
                     if model-menu: TouchArea {
                         clicked => { model-menu = false; }
                     }
-                    if model-menu: MenuBox {
+                    if model-menu: MenuPanel {
                         x: 0;
                         y: header.height + 6px;
                         width: 280px;
