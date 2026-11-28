@@ -1418,10 +1418,14 @@ component AsstMsgView inherits Rectangle {
     // 0 the island's, 2 the centre's (the island's type stays 15 / 14 px, 32 px controls)
     in property <int> size: 2;
     in property <bool> at-top;
+    // the pointer's y in the thread's list (AsstThread's hover; -1px: off it):
+    // the reply under it shows Copy and Read aloud
+    in property <length> hover-y: -1px;
     in property <bool> reduce-motion;
     in property <color> ink;
     in property <color> ink2;
     callback act(string, string);
+    property <bool> hovered: hover-y >= root.y && hover-y < root.y + root.height;
     property <bool> compact: size == 0;
     property <length> fs-q: 15px;
     property <length> fs-a: compact ? 14px : 15px;
@@ -1460,7 +1464,7 @@ component AsstMsgView inherits Rectangle {
         default-font-size: fs-a;
     }
     property <bool> settled-reply: m.kind == "reply" && m.state == "done";
-    property <length> act-h: 30px;
+    property <length> act-h: 28px;
     // the ask's buttons (AsstButton small: its words + 27 px, 6 px apart)
     t-no := Text {
         visible: false;
@@ -1550,11 +1554,10 @@ component AsstMsgView inherits Rectangle {
     }
 
     // ── a reply: plain text, light Markdown; Copy and Read aloud on hover ──
-    if m.kind == "reply": rt := TouchArea {
+    if m.kind == "reply": Rectangle {
         y: top;
         width: root.width;
         height: body-h;
-        mouse-cursor: default;
         StyledText {
             x: 2px;
             y: 0;
@@ -1572,7 +1575,7 @@ component AsstMsgView inherits Rectangle {
             y: r-meas.preferred-height + 2px;
             width: acts.preferred-width;
             height: 28px;
-            opacity: rt.has-hover || m.speaking ? 1 : 0;
+            opacity: root.hovered || m.speaking ? 1 : 0;
             animate opacity { duration: reduce-motion ? 0ms : 120ms; }
           acts := HorizontalLayout {
             spacing: 2px;
@@ -1877,6 +1880,18 @@ export component AsstThread inherits Rectangle {
         follow = true;
         to-end();
     }
+    // (the pointer over the thread, its rows and their buttons too: the
+    // reply under it shows its actions; the wheel scrolls it)
+    hov := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        scroll-event(e) => {
+            if flick.content-height > flick.height {
+                flick.content-y = max(root.end-y(), min(0px, flick.content-y + e.delta-y));
+                return accept;
+            }
+            reject
+        }
     flick := Flickable {
         width: parent.width;
         height: parent.height;
@@ -1899,12 +1914,14 @@ export component AsstThread inherits Rectangle {
                 a: root.a;
                 size: root.size;
                 at-top: i == 0;
+                hover-y: hov.has-hover ? hov.mouse-y - flick.content-y : -1px;
                 reduce-motion: root.reduce-motion;
                 ink: root.ink;
                 ink2: root.ink2;
                 act(w, x) => { root.act(w, x); }
             }
         }
+    }
     }
 }
 
