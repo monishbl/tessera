@@ -279,7 +279,7 @@ impl VoiceSvc {
         }
     }
 
-    fn clear_partial(&mut self, h: &Host) {
+    fn clear_partial(&mut self, h: &mut Host) {
         if !self.partial.is_empty() {
             self.partial.clear();
             tell_parts(h, json!({"voicePartial": ""}));
