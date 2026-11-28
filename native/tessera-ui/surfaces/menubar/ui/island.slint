@@ -2570,13 +2570,17 @@ component MusicMain inherits VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
-            Marquee {
-                text: card.title != "" ? card.title : "Nothing playing";
-                ink: ink;
-                size: 16px;
-                weight: 600;
-                max-w: 300px;
-                scroll: card.show-scroll;
+            // (in its own row: the Marquee's max width, the title's, would cap the artist's too)
+            HorizontalLayout {
+                alignment: start;
+                Marquee {
+                    text: card.title != "" ? card.title : "Nothing playing";
+                    ink: ink;
+                    size: 16px;
+                    weight: 600;
+                    max-w: 300px;
+                    scroll: card.show-scroll;
+                }
             }
             if card.artist != "": Text {
                 text: card.artist;
