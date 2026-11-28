@@ -7,7 +7,8 @@
 use super::super::super::model::{Ctx, Page, Row};
 
 pub fn voice(cx: &mut Ctx, p: &mut Page) {
-    let mode = super::super::ai::voice::talk_mode_row(cx);
+    let (labels, mi, set_mode, what) = super::super::ai::voice::talk_mode(cx);
+    let mode = Row::new("Talk mode").icon("microphone").detail(what).choice(&labels, mi, set_mode).width(200.0);
     let ai = cx.b("voice.ai");
     let at = cx.toggle("voice.ai");
     let ask = !cx.b("voice.cloudNoAsk");

@@ -134,6 +134,38 @@ class Listening(unittest.TestCase):
         self.assertEqual(len(a), (st.Session.PRE + 10 + 7) * st.FRAME)
         self.assertEqual(len(s.audio(False)), (st.Session.PRE + 30) * st.FRAME)
 
+    def test_partials_and_the_final_words_made_ahead(self):
+        s = st.Session(1, "parakeet", True)
+        f = [0.1] * st.FRAME
+        self.assertFalse(s.wants_partial())  # (nothing said yet)
+        for _ in range(4):
+            s.add(f, True)
+        self.assertFalse(s.wants_partial())
+        for _ in range(4):
+            s.add(f, True)
+        # (400 ms of speech: the words so far)
+        self.assertTrue(s.wants_partial())
+        s.busy, s.since_partial = True, 0
+        self.assertFalse(s.wants_partial())
+        s.busy, s.made, s.made_upto = False, "open", len(s.frames)
+        self.assertFalse(s.reusable())
+        # a pause of 250 ms: the partial that may be the final words, once
+        for _ in range(st.Session.SETTLE):
+            s.add(f, False)
+        self.assertTrue(s.wants_partial())
+        s.made, s.made_upto = "open firefox", len(s.frames)
+        self.assertTrue(s.reusable())
+        s.add(f, False)
+        self.assertFalse(s.wants_partial())
+        # speech again: not any more
+        s.add(f, True)
+        self.assertFalse(s.reusable())
+        # (no partials asked for: none)
+        n = st.Session(2, "parakeet", False)
+        for _ in range(20):
+            n.add(f, True)
+        self.assertFalse(n.wants_partial())
+
 
 if __name__ == "__main__":
     unittest.main()

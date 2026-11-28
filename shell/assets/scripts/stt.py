@@ -416,9 +416,13 @@ class Mic:
 
 class Session:
     """One listening: the audio since it began (a little before the first
-    speech kept), when speech was last heard, the partials sent."""
+    speech kept), when speech was last heard, the partials: the words so
+    far, worked out on a thread of their own while the frames go on (so the
+    end of speech is heard on time), the last one as soon as you pause."""
 
     PRE = 6  # frames before the first speech kept (300 ms)
+    TAIL = 8  # frames after the last speech the final words are made from
+    SETTLE = 5  # frames of quiet after speech: the partial that may be the final words
 
     def __init__(self, sid, model, partials):
         self.id = sid
@@ -428,8 +432,31 @@ class Session:
         self.first = None  # the frame where speech began
         self.last = None  # the last frame of speech
         self.partial = ""
+        # (the latest partial's words, and the frames it covered)
+        self.made, self.made_upto = "", -1
+        self.busy = False  # a partial is being worked out…
+        self.busy_upto = -1  # …from this many frames
         self.since_partial = 0
         self.decode_s = 0.2
+
+    def wants_partial(self):
+        """Time for the words so far: every so often while speaking (twice
+        as long as the last took, at least 400 ms), and once as soon as the
+        speech pauses (that one may well be the final words)"""
+        if not self.partials or self.busy or self.first is None:
+            return False
+        n = len(self.frames)
+        settle = self.last is not None and n - 1 - self.last >= self.SETTLE and self.made_upto <= self.last + self.SETTLE
+        return settle or self.since_partial * 0.05 >= max(0.4, 2 * self.decode_s)
+
+    def reusable(self):
+        """The final words are already made: a partial covered all the speech
+        and the quiet after it"""
+        return self.last is not None and self.made_upto >= self.last + self.SETTLE
+
+    def coming(self):
+        """…or are being made now (waiting for them is quicker than starting again)"""
+        return self.busy and self.last is not None and self.busy_upto >= self.last + self.SETTLE
 
     def add(self, frame, speech):
         self.frames.append(frame)
@@ -444,7 +471,7 @@ class Session:
         if self.first is None:
             return []
         a = max(0, self.first - self.PRE)
-        b = len(self.frames) if not final else min(len(self.frames), (self.last or 0) + 8)
+        b = len(self.frames) if not final else min(len(self.frames), (self.last or 0) + self.TAIL)
         return [v for f in self.frames[a:b] for v in f]
 
 
@@ -470,6 +497,8 @@ def serve():
     after_wake = []
     vad_buf = []
     speech = False
+    # (a listening stopped while its final words were being made: (session, when))
+    finishing = None
 
     def reader():
         for line in sys.stdin:
@@ -490,6 +519,14 @@ def serve():
     def want_mic():
         return sess is not None or spot_on
 
+    def partial_job(rec, sid, upto, samples):
+        t0 = time.time()
+        try:
+            text = decode(rec, samples)
+        except Exception:  # noqa: BLE001
+            text = None
+        q.put(("made", (sid, upto, text, time.time() - t0)))
+
     threading.Thread(target=reader, daemon=True).start()
     while True:
         try:
@@ -502,6 +539,26 @@ def serve():
             if mic:
                 mic.close()
             return
+        if kind == "made":
+            sid, upto, text, secs = m
+            # (stopped while the words that are the final ones were being made)
+            if finishing is not None and finishing[0].id == sid:
+                done, t0 = finishing
+                finishing = None
+                if text is None:
+                    a = done.audio(True)
+                    text = decode(rec_for(done.model), a) if a else ""
+                out({"id": sid, "final": text, "ms": int((time.time() - t0) * 1000), "audio_ms": len(done.audio(True)) * 1000 // RATE, "reused": True})
+                continue
+            if sess is not None and sess.id == sid:
+                sess.busy = False
+                sess.decode_s = secs
+                if text is not None:
+                    sess.made, sess.made_upto = text, upto
+                    if text and text != sess.partial:
+                        sess.partial = text
+                        out({"id": sid, "partial": text})
+            continue
         if kind == "micgone":
             if mic:
                 mic.close()
@@ -535,8 +592,13 @@ def serve():
                         if "stop" in m:
                             t0 = time.time()
                             a = done.audio(True)
-                            text = decode(rec_for(done.model), a) if a else ""
-                            out({"id": sid, "final": text, "ms": int((time.time() - t0) * 1000), "audio_ms": len(a) * 1000 // RATE})
+                            # (the partial made as you paused covered it all: those are the words)
+                            if done.coming():
+                                finishing = (done, t0)
+                            else:
+                                reused = done.reusable()
+                                text = done.made if reused else (decode(rec_for(done.model), a) if a else "")
+                                out({"id": sid, "final": text, "ms": int((time.time() - t0) * 1000), "audio_ms": len(a) * 1000 // RATE, "reused": reused})
                 elif "spot" in m:
                     spot_on = bool(m["spot"])
                     if spot_on and spotter is None:
@@ -564,14 +626,10 @@ def serve():
         if sess is not None:
             sess.add(frame, speech)
             out({"id": sess.id, "l": meter.frame(frame), "v": 1 if speech else 0})
-            if sess.partials and sess.first is not None and sess.since_partial * 0.05 >= max(0.4, 2 * sess.decode_s) and q.qsize() < 4:
-                t0 = time.time()
-                text = decode(rec_for(sess.model), sess.audio(False))
-                sess.decode_s = time.time() - t0
+            if sess.wants_partial() and sess.model in recs:
+                sess.busy, sess.busy_upto = True, len(sess.frames)
                 sess.since_partial = 0
-                if text and text != sess.partial:
-                    sess.partial = text
-                    out({"id": sess.id, "partial": text})
+                threading.Thread(target=partial_job, args=(recs[sess.model], sess.id, len(sess.frames), sess.audio(False)), daemon=True).start()
         elif spot_on and spot_stream is not None:
             after_wake.append(frame)
             del after_wake[:-40]

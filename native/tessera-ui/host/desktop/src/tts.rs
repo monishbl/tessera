@@ -110,6 +110,9 @@ pub struct Tts {
     expecting: Option<u64>,
     /// the thinking tone, looping while a voice question's answer is worked out
     tone: Option<Looper>,
+    /// you started to talk before the expected answer's first words: that
+    /// answer isn't begun when its words come (the next question's is)
+    hushed: bool,
     /// answers already begun (key + id), so a stopped one isn't begun again
     begun: VecDeque<String>,
     // what's here
@@ -356,6 +359,7 @@ impl Tts {
         if let Some(s) = &mut self.session.cur {
             s.open = true;
         }
+        self.hushed = false;
         self.expecting = Some(id);
         if talk::thinking_tone_on(h.cfg()) {
             util::later(h.sender(NAME), t::TONE_AFTER_MS, Box::new(Inner::ToneDue(id)));
@@ -391,7 +395,7 @@ impl Tts {
         let current = self.session.cur.as_ref().is_some_and(|s| s.key == key) && self.begun.back() == Some(&tag);
         if !current {
             // (begun once only: one stopped by barge-in isn't begun again)
-            if self.begun.contains(&tag) || !t::speaks_answer(h.cfg(), source) || text.trim().is_empty() {
+            if self.begun.contains(&tag) || !t::speaks_answer(h.cfg(), source) || text.trim().is_empty() || (self.hushed && key == "assistant") {
                 return;
             }
             // (the speech begun for it by tts.expect: its player goes on)
@@ -464,6 +468,9 @@ impl Tts {
     fn stop(&mut self, h: &mut Host, why: Why) {
         if !self.session.speaking() {
             return;
+        }
+        if why == Why::Talk && self.expecting.is_some() && self.session.key() == "assistant" {
+            self.hushed = true;
         }
         eprintln!("tessera-ui: tts: stopped ({})", why.word());
         self.end(h, why);

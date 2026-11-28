@@ -200,8 +200,9 @@ impl Default for Endpoint {
 
 impl Endpoint {
     pub const FRAME_MS: u32 = 50;
-    /// This much silence after speech ends it…
-    pub const QUIET_MS: u32 = 1000;
+    /// This much silence after speech ends it (measured end to end with the
+    /// recognizer's voice detection: ~1.2 s after the last word in a room)…
+    pub const QUIET_MS: u32 = 900;
     /// …a little more after only a word or two ("Open… Firefox")
     pub const SHORT_QUIET_MS: u32 = 1200;
     pub const SHORT_SPEECH_MS: u32 = 700;
@@ -421,9 +422,9 @@ mod tests {
         // a pause shorter than that keeps it going
         let mut e = Endpoint::default();
         run(&mut e, true, 1000);
-        assert_eq!(run(&mut e, false, 800), None);
+        assert_eq!(run(&mut e, false, 700), None);
         assert_eq!(run(&mut e, true, 500), None);
-        assert_eq!(run(&mut e, false, 950), None);
+        assert_eq!(run(&mut e, false, Endpoint::QUIET_MS - 50), None);
         assert_eq!(e.feed(false), Some(true));
         // after only a word: 1.2 s
         let mut e = Endpoint::default();

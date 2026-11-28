@@ -34,13 +34,14 @@ pub const TALK_MODES: [(&str, &str, &str); 3] = [
     ("wake", "“Hey Tessera”", "Say “Hey Tessera”, then what you want. It listens for those words all the time, on this computer, and nothing is kept or sent; the microphone indicator shows. Super+J works too."),
 ];
 
-/// The talk mode's row (here, and in Keyboard → Voice commands)
-pub fn talk_mode_row(cx: &mut Ctx) -> Row {
+/// The talk mode's choice (here, and in Keyboard → Voice commands): its
+/// labels, the one chosen, its action, and what it does
+pub fn talk_mode(cx: &mut Ctx) -> (Vec<String>, i32, String, &'static str) {
     let m = talk::Mode::from_word(&cx.s("voice.talkMode")).word();
     let i = TALK_MODES.iter().position(|x| x.0 == m).unwrap_or(0);
     let labels: Vec<String> = TALK_MODES.iter().map(|x| x.1.to_string()).collect();
     let set = cx.pick("voice.talkMode", &TALK_MODES.iter().map(|x| x.0).collect::<Vec<_>>());
-    Row::new("Talk mode").icon("microphone").detail(TALK_MODES[i].2).choice(&labels, i as i32, set).width(200.0)
+    (labels, i as i32, set, TALK_MODES[i].2)
 }
 
 /// A recognizer's line: here or not, and its size
@@ -143,7 +144,8 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     let stt_ready = rs["ready"].as_str().unwrap_or("").to_string();
     let chimes = cx.b("voice.chimes");
     let flip_chimes = cx.toggle("voice.chimes");
-    let mode = talk_mode_row(cx);
+    let (mlabels, mi, set_mode, what) = talk_mode(cx);
+    let mode = Row::new("Talk mode").icon("microphone").detail(what).choice(&mlabels, mi, set_mode).width(200.0);
     let wake = talk::Mode::from_word(&cx.s("voice.talkMode")) == talk::Mode::Wake;
     let first = talk::recognizer(&cx.s("voice.recognizer")).id;
     let get_stt = cx.on(move |cx, _| cx.ask("voice", "sttDownload", json!([first])));
