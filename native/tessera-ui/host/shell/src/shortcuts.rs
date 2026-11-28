@@ -28,7 +28,7 @@ const SNAPS: &[&str] = &["left", "right", "top", "bottom", "fill", "center"];
 const OTHERS: &[&str] = &[
     "reset", "lock", "reportBug", "appExpose", "showDesktop", "settings", "screenshotScreen", "screenshotRegion", "ocr", "screenTranslate", "record",
     "askScreen", "circleSearch", "circleSearchPointer", "lens", "searchSelection", "darkMode", "caffeine", "replyLatest", "shareSelection", "shelf", "pointerDown", "pointerUp", "dictate",
-    "dictateRelease", "dictateEscape", "voice", "voiceRelease", "assistant", "tabs", "pip", "snap-restore", "switcher", "switcherBack", "switcherCommit", "captions", "findPointer", "superTap",
+    "dictateRelease", "dictateEscape", "voice", "voiceRelease", "assistant", "spotlightRelease", "tabs", "pip", "snap-restore", "switcher", "switcherBack", "switcherCommit", "captions", "findPointer", "superTap",
     "superTapCancel", "superTapRelease", "closeFront", "dismiss", "reopenClosed", "volumeUp", "volumeDown", "volumeMute", "micMute", "brightnessUp", "brightnessDown",
 ];
 
@@ -163,6 +163,22 @@ impl Shortcuts {
 
     fn run(&mut self, h: &mut Host, name: &str) {
         let screen = focused(h);
+        // Super+Space: Search at once, as before; held down, Search fills its
+        // hold indicator and becomes the assistant (spotlight lib.rs; let go
+        // early, it stays Search). Open, it closes, as before.
+        if name == "spotlight" {
+            let open = h.state("open").as_str() == Some("spotlight");
+            h.ask("panels.toggle", json!([name, screen]));
+            if !open {
+                h.command("hold", "spotlight", Some(&screen), json!({}));
+            }
+            return;
+        }
+        // (the key let go: keybinds.lua binds Space's release, whatever else
+        // is down; Search ignores one it isn't holding for)
+        if name == "spotlightRelease" {
+            return h.command("holdUp", "spotlight", None, json!({}));
+        }
         if PANELS.contains(&name) {
             return h.ask("panels.toggle", json!([name, screen]));
         }
@@ -220,6 +236,8 @@ impl Shortcuts {
             "dictateEscape" => {
                 h.ask("dictation.escape", json!([]));
                 h.ask("voice.escape", json!([]));
+                // (and the assistant, open anywhere, closes: whatever has the keyboard)
+                h.ask("assistant.escape", json!([]));
             }
             // Voice commands (host/desktop voice.rs): held, or tapped twice
             "voice" => h.ask("voice.pressed", json!([])),

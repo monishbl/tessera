@@ -6,7 +6,8 @@
 //!     (embedding ones too), `pulled` (names, kept 30 s, for the features
 //!     that only ask what's there), `show` (/api/show: family, size,
 //!     quantisation, whether it can use tools);
-//!   - a chat turn with tools (/api/chat, not streamed: the answers are short
+//!   - a chat turn with tools (/api/chat; streamed, `chat_stream`, so the words show as they come;
+//!     `warm` reads the system prompt ahead; the answers are short
 //!     and each turn may be a tool call);
 //!   - a model's download (/api/pull, its progress streamed a line at a
 //!     time) and its removal (/api/delete);
@@ -584,7 +585,7 @@ fn calls_in_text(text: &str) -> Vec<Call> {
 pub fn parse_chat(status: u16, body: &str) -> Result<Reply, String> {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     if let Some(e) = v["error"].as_str() {
-        return Err(if e.contains("not found") { format!("The model isn't there: {e}. Choose another in Settings → AI & Sidebar → Models.") } else { e.to_string() });
+        return Err(error_words(e));
     }
     if status != 200 {
         return Err(format!("Ollama answered {status}."));
@@ -593,19 +594,40 @@ pub fn parse_chat(status: u16, body: &str) -> Result<Reply, String> {
     if !m.is_object() {
         return Err("Ollama's answer couldn't be read.".into());
     }
-    let mut content = m["content"].as_str().unwrap_or("").to_string();
-    let mut calls: Vec<Call> = m["tool_calls"].as_array().map(|l| l.iter().filter_map(call_of).collect()).unwrap_or_default();
+    let calls: Vec<Call> = m["tool_calls"].as_array().map(|l| l.iter().filter_map(call_of).collect()).unwrap_or_default();
+    Ok(reply_of(m["content"].as_str().unwrap_or(""), calls))
+}
+
+/// Ollama's error, said plainly
+fn error_words(e: &str) -> String {
+    if e.contains("not found") {
+        format!("The model isn't there: {e}. Choose another in Settings → AI & Sidebar → Models.")
+    } else {
+        e.to_string()
+    }
+}
+
+/// A turn's words and tool calls as the assistant takes them: tool calls a
+/// small model wrote as text are read as calls, a thinking model's thoughts
+/// are left out
+fn reply_of(content: &str, mut calls: Vec<Call>) -> Reply {
+    let mut content = content.to_string();
     if calls.is_empty() {
         calls = calls_in_text(&content);
         if !calls.is_empty() {
             content.clear();
         }
     }
-    // (a thinking model's thoughts are left out of the answer)
     if let Some(i) = content.find("</think>") {
         content = content[i + "</think>".len()..].to_string();
     }
-    Ok(Reply { content: content.trim().to_string(), calls })
+    Reply { content: content.trim().to_string(), calls }
+}
+
+/// The options every chat turn and the warm-up share (another `num_ctx`
+/// would make Ollama load the model again)
+fn chat_options() -> Value {
+    json!({"temperature": 0.2, "num_ctx": 8192})
 }
 
 /// The request: the turns so far, the tools it may ask for
@@ -615,8 +637,8 @@ pub fn chat_body(model: &str, messages: &[Value], tools: &Value) -> Value {
         "messages": messages,
         "stream": false,
         // (kept loaded a while for a follow-up, then out of memory)
-        "keep_alive": "5m",
-        "options": {"temperature": 0.2, "num_ctx": 8192},
+        "keep_alive": "10m",
+        "options": chat_options(),
     });
     if tools.as_array().is_some_and(|l| !l.is_empty()) {
         b["tools"] = tools.clone();
@@ -624,10 +646,152 @@ pub fn chat_body(model: &str, messages: &[Value], tools: &Value) -> Value {
     b
 }
 
+/// The same request, its answer streamed a few words at a time
+pub fn stream_body(model: &str, messages: &[Value], tools: &Value) -> Value {
+    let mut b = chat_body(model, messages, tools);
+    b["stream"] = json!(true);
+    b
+}
+
 pub fn chat(base: &str, body: &Value) -> Result<Reply, String> {
     // (a first answer loads the model: up to a minute on a slow disk)
     let (status, text) = post(&format!("{base}/api/chat"), body, Duration::from_secs(180)).map_err(|e| format!("Couldn't reach Ollama: {e}"))?;
     parse_chat(status, &text)
+}
+
+/// A streamed answer as its lines come in (/api/chat with "stream": true:
+/// one JSON object a line, the words in pieces, tool calls whole, `done`
+/// last with Ollama's timings)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatStream {
+    pub content: String,
+    pub calls: Vec<Call>,
+    pub done: bool,
+    pub error: String,
+    /// Ollama's own timings, on the last line (ms): the prompt read, the words written, the model loaded
+    pub prompt_ms: u64,
+    pub prompt_tokens: u64,
+    pub eval_ms: u64,
+    pub load_ms: u64,
+}
+
+impl ChatStream {
+    /// One line; true when it brought words
+    pub fn line(&mut self, l: &str) -> bool {
+        let l = l.trim();
+        if l.is_empty() {
+            return false;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(l) else { return false };
+        if let Some(e) = v["error"].as_str() {
+            self.error = error_words(e);
+            return false;
+        }
+        let m = &v["message"];
+        let piece = m["content"].as_str().unwrap_or("");
+        self.content.push_str(piece);
+        if let Some(l) = m["tool_calls"].as_array() {
+            self.calls.extend(l.iter().filter_map(call_of));
+        }
+        if v["done"].as_bool().unwrap_or(false) {
+            self.done = true;
+            let ms = |k: &str| v[k].as_u64().unwrap_or(0) / 1_000_000;
+            self.prompt_ms = ms("prompt_eval_duration");
+            self.eval_ms = ms("eval_duration");
+            self.load_ms = ms("load_duration");
+            self.prompt_tokens = v["prompt_eval_count"].as_u64().unwrap_or(0);
+        }
+        !piece.is_empty()
+    }
+
+    /// The words so far as they may show: none while they look like a tool
+    /// call being written as text (`{…}`, `<tool_call>`), nor a thinking
+    /// model's thoughts
+    pub fn shown(&self) -> Option<String> {
+        let t = self.content.trim_start();
+        if t.is_empty() || t.starts_with('{') || t.starts_with("```") || t.starts_with("<tool_call>") || !self.calls.is_empty() {
+            return None;
+        }
+        if t.starts_with("<think>") {
+            let i = t.find("</think>")?;
+            let rest = t[i + "</think>".len()..].trim_start();
+            return (!rest.is_empty()).then(|| rest.to_string());
+        }
+        Some(t.to_string())
+    }
+
+    /// The whole turn, once done
+    pub fn reply(&self) -> Result<Reply, String> {
+        if !self.error.is_empty() {
+            return Err(self.error.clone());
+        }
+        if !self.done {
+            return Err("Ollama's answer stopped before the end.".into());
+        }
+        Ok(reply_of(&self.content, self.calls.clone()))
+    }
+}
+
+/// One turn, streamed: `on` hears the words so far (at most every 50 ms,
+/// never what looks like a tool call); it gives up as soon as `stop` says
+/// so (the connection closed, so Ollama stops too). The first words may
+/// take a while: the prompt is read first (on a computer without a
+/// graphics card, some 15 words a second of what isn't cached yet).
+pub fn chat_stream(base: &str, body: &Value, stop: &dyn Fn() -> bool, on: &mut dyn FnMut(&str)) -> Result<ChatStream, String> {
+    let a: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(3)))
+        // (the first line comes once the prompt is read; the assistant's own
+        // watch gives up long before this)
+        .timeout_per_read(Some(Duration::from_secs(240)))
+        .build()
+        .into();
+    let resp = a
+        .post(&format!("{base}/api/chat"))
+        .header("Content-Type", "application/json")
+        .send(serde_json::to_vec(body).unwrap_or_default())
+        .map_err(|e| format!("Couldn't reach Ollama: {e}"))?;
+    let status = resp.status().as_u16();
+    let reader = resp.into_body().into_reader();
+    if status != 200 {
+        let text = read_body(reader, 64 << 10);
+        return Err(parse_chat(status, &text).err().unwrap_or_else(|| format!("Ollama answered {status}.")));
+    }
+    let mut s = ChatStream::default();
+    let mut last = Instant::now() - Duration::from_secs(1);
+    for line in BufReader::new(reader).lines() {
+        if stop() {
+            return Err("Stopped".into());
+        }
+        let Ok(line) = line else { break };
+        let words = s.line(&line);
+        if !s.error.is_empty() {
+            return Err(s.error.clone());
+        }
+        if words && last.elapsed() >= Duration::from_millis(50) {
+            if let Some(t) = s.shown() {
+                last = Instant::now();
+                on(&t);
+            }
+        }
+        if s.done {
+            break;
+        }
+    }
+    s.reply()?;
+    Ok(s)
+}
+
+/// The model loaded and the conversation's start (`messages`: the system
+/// prompt) read ahead, so the first question's answer starts at once
+/// (Ollama keeps what it has read of a prompt and reads only the rest)
+pub fn warm(base: &str, model: &str, messages: &[Value]) -> Result<(), String> {
+    let mut msgs = messages.to_vec();
+    msgs.push(json!({"role": "user", "content": "Hi"}));
+    let mut b = chat_body(model, &msgs, &json!([]));
+    b["options"]["num_predict"] = json!(1);
+    let (status, text) = post(&format!("{base}/api/chat"), &b, Duration::from_secs(240)).map_err(|e| format!("Couldn't reach Ollama: {e}"))?;
+    parse_chat(status, &text).map(|_| ())
 }
 
 /// A download's progress over its layers (/api/pull's lines)
@@ -976,5 +1140,71 @@ mod tests {
         assert_eq!(b["stream"], json!(false));
         assert_eq!(b["tools"].as_array().unwrap().len(), 1);
         assert!(chat_body("m", &[], &json!([])).get("tools").is_none());
+        let s = stream_body("m", &[], &json!([]));
+        assert_eq!(s["stream"], json!(true));
+        // (the same options as every turn: another num_ctx loads the model again)
+        assert_eq!(s["options"], b["options"]);
+    }
+
+    #[test]
+    fn a_streamed_answer_line_by_line() {
+        let mut s = ChatStream::default();
+        assert!(s.line(r#"{"message":{"role":"assistant","content":"Hel"},"done":false}"#));
+        assert_eq!(s.shown().as_deref(), Some("Hel"));
+        assert!(s.line(r#"{"message":{"role":"assistant","content":"lo!"},"done":false}"#));
+        assert!(!s.line(""));
+        assert!(!s.line("not json"));
+        assert!(s.reply().is_err(), "not done yet");
+        s.line(r#"{"message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":20,"prompt_eval_duration":250000000,"eval_duration":900000000,"load_duration":3000000}"#);
+        assert!(s.done);
+        assert_eq!((s.prompt_tokens, s.prompt_ms, s.eval_ms, s.load_ms), (20, 250, 900, 3));
+        assert_eq!(s.reply().unwrap(), Reply { content: "Hello!".into(), calls: vec![] });
+        // (tool calls come whole, and nothing of them shows as words)
+        let mut t = ChatStream::default();
+        t.line(r#"{"message":{"content":"","tool_calls":[{"function":{"name":"timer_start","arguments":{"seconds":600}}}]},"done":false}"#);
+        t.line(r#"{"message":{"content":""},"done":true}"#);
+        assert_eq!(t.shown(), None);
+        assert_eq!(t.reply().unwrap().calls[0].name, "timer_start");
+        // (a call written as text never shows, and is read as a call at the end)
+        let mut x = ChatStream::default();
+        x.line(r#"{"message":{"content":"{\"name\": \"weather_get\", "}}"#);
+        assert_eq!(x.shown(), None);
+        x.line(r#"{"message":{"content":"\"arguments\": {}}"},"done":true}"#);
+        assert_eq!(x.reply().unwrap().calls[0].name, "weather_get");
+        // (an error line)
+        let mut e = ChatStream::default();
+        e.line(r#"{"error":"model 'x' not found"}"#);
+        assert!(e.reply().unwrap_err().contains("Models"));
+        // (a thinking model: its thoughts never show)
+        let mut k = ChatStream::default();
+        k.line(r#"{"message":{"content":"<think>hmm"}}"#);
+        assert_eq!(k.shown(), None);
+        k.line(r#"{"message":{"content":"</think> Yes."}}"#);
+        assert_eq!(k.shown().as_deref(), Some("Yes."));
+    }
+
+    #[test]
+    fn a_streamed_turn_over_http() {
+        // (a stand-in for Ollama: three lines, a pause between them)
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut buf = [0u8; 65536];
+            let _ = c.read(&mut buf);
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n");
+            for l in [r#"{"message":{"content":"Hello"},"done":false}"#, r#"{"message":{"content":" there."},"done":false}"#, r#"{"message":{"content":""},"done":true}"#] {
+                let _ = c.write_all(l.as_bytes());
+                let _ = c.write_all(b"\n");
+                let _ = c.flush();
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        });
+        let mut seen = Vec::new();
+        let s = chat_stream(&format!("http://127.0.0.1:{port}"), &stream_body("m", &[], &json!([])), &|| false, &mut |t| seen.push(t.to_string())).unwrap();
+        assert_eq!(s.reply().unwrap().content, "Hello there.");
+        // (the words came as they were written, before the end)
+        assert_eq!(seen.first().map(String::as_str), Some("Hello"));
     }
 }

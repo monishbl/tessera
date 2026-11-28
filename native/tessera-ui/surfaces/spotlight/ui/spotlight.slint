@@ -4,8 +4,15 @@
 // at its place; a click outside closes it. Rust (src/surfaces/spotlight,
 // its controller in search.rs) owns the state; this draws it. The Overview
 // draws the same view (surfaces/overview).
+//
+// And the assistant (Super+Space held, or Settings → AI & Sidebar →
+// Assistant → Show the assistant): in the centre, the field becomes the
+// assistant's bar in place (AsstCentre: one container, the same place,
+// width and corners as the field; `ai`); in the island, Search shrinks and
+// flies up into the island (`fly`), which opens as the assistant.
 
 import { Theme } from "@tessera/theme.slint";
+import { AsstCentre, AsstView, AsstStep, AsstRow } from "@tessera/assistant.slint";
 import { SearchView, SearchState } from "search.slint";
 
 export component SpotlightPanel inherits Window {
@@ -47,6 +54,35 @@ export component SpotlightPanel inherits Window {
         sv.start-intro();
     }
 
+    // ── The assistant ──
+    // centre mode: the field becomes its bar (0..1 over 380 ms; Reduce motion: at once)
+    in property <bool> ai;
+    property <float> morph: ai ? 1 : 0;
+    animate morph { duration: Theme.reduce-motion ? 0ms : 380ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    // island mode: Search shrinks and flies up to the island's place (fly-x/y/w), fading as it lands
+    in property <bool> fly;
+    in property <length> fly-x;
+    in property <length> fly-y;
+    in property <length> fly-w: 200px;
+    property <float> flyv: fly ? 1 : 0;
+    animate flyv { duration: Theme.reduce-motion ? 0ms : 320ms; easing: cubic-bezier(0.3, 0, 0.2, 1); }
+    // (how much of Search shows as it flies: its glass fades with it)
+    out property <float> fly-o: 1 - flyv * flyv;
+    in property <AsstView> asst;
+    in property <[AsstStep]> asst-steps;
+    in property <[AsstRow]> asst-rows;
+    in property <int> asst-sel: -1;
+    callback asst-key(string);
+    callback asst-edited(string);
+    callback asst-act(string, string);
+    callback asst-pick(int);
+    // the container, for the glass (Rust): where it is, and how open
+    out property <length> asst-x: centre.x;
+    out property <length> asst-y: centre.y;
+    out property <length> asst-w: centre.width;
+    out property <length> asst-h: centre.height;
+    out property <bool> asst-on: centre.visible;
+
     callback dismissed(); // a click outside
     callback closed(); // the close animation ended
 
@@ -67,7 +103,7 @@ export component SpotlightPanel inherits Window {
     // Material's scrim
     Rectangle {
         visible: Theme.material;
-        background: SearchState.scrim.with-alpha(0.32 * max(0, min(1, openness)));
+        background: SearchState.scrim.with-alpha(0.32 * max(0, min(1, openness)) * (1 - flyv));
     }
     // A click outside closes it
     TouchArea {
@@ -79,5 +115,42 @@ export component SpotlightPanel inherits Window {
         width: 100%;
         height: 100%;
         openness: root.openness;
+        // (flying to the island: from Search's place to the island's)
+        dock: 1 - flyv;
+        rest-x: fly-x;
+        rest-y: fly-y;
+        rest-w: fly-w;
+        // (the assistant in its place: Search's field hands over to it at once)
+        opacity: max(0, 1 - morph * 4) * (1 - flyv * flyv);
+        visible: self.opacity > 0.001;
+    }
+
+    centre := AsstCentre {
+        x: sv.g-x;
+        y: sv.g-top;
+        width: sv.g-w;
+        visible: root.ai || root.morph > 0.001;
+        opacity: max(0, min(1, openness));
+        morph: root.morph;
+        active: root.ai && root.shown;
+        reduce-motion: Theme.reduce-motion;
+        a: root.asst;
+        rows: root.asst-rows;
+        steps: root.asst-steps;
+        sel: root.asst-sel;
+        // (Search's field, exactly: its fill, rim, type and glyph's place)
+        fill: Theme.material ? Theme.m3-surface-container-high.with-alpha(1 - 0.4 * (1 - Theme.panel-alpha) / 0.55) : SearchState.glass-fill;
+        rim: Theme.material ? transparent : Theme.separator;
+        rim-width: Theme.material ? 0 : 0.5px;
+        ink: Theme.material ? Theme.m3-on-surface : Theme.label;
+        ink2: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
+        placeholder-from: SearchState.placeholder;
+        font-size: Theme.material ? 18px : 22px;
+        lead-x: Theme.material ? 18px : 20px;
+        max-h: max(120px, min(480px, root.height - sv.g-top - 56px - 40px));
+        key(k) => { root.asst-key(k); }
+        edited(t) => { root.asst-edited(t); }
+        act(w, x) => { root.asst-act(w, x); }
+        pick(i) => { root.asst-pick(i); }
     }
 }

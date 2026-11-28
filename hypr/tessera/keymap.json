@@ -12,9 +12,10 @@
   "id": "spotlight",
   "keys": "$MOD + Space",
   "group": "Shell",
-  "label": "Search",
+  "label": "Search (hold for the assistant)",
   "action": {
-   "shell": "spotlight"
+   "shell": "spotlight",
+   "release": "spotlightRelease"
   }
  },
  {

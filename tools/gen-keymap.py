@@ -51,7 +51,7 @@ def space(op, n=None, step=None):
 # A lone Super tap: Overview, or what Settings chose (the shell decides;
 # skipped when another key was pressed)
 b("spotlight-tap", "$MOD + $MODKEY", "Shell", "Tap Super (Overview, or as set in Settings)", shell("superTap"))
-b("spotlight", "$MOD + Space", "Shell", "Search", shell("spotlight"))
+b("spotlight", "$MOD + Space", "Shell", "Search (hold for the assistant)", {"shell": "spotlight", "release": "spotlightRelease"})
 b("overview", "$MOD + Tab", "Shell", "Overview", shell("overview"))
 b("switcher", "ALT + Tab", "Shell", "Switch windows", shell("switcher"))
 b("switcher-back", "ALT + SHIFT + Tab", "Shell", "Switch windows backwards", shell("switcherBack"))
@@ -240,7 +240,7 @@ assert len(keys) == len(set(keys)), "two binds on one key: " + str({k for k in k
 # tests/test_keymap.py checks the file says this.
 DOC_KEYS = [
     (["spotlight-tap"], "Overview of spaces, with search (Super tapped alone; Settings can change it)"),
-    (["spotlight"], "Search"),
+    (["spotlight"], "Search (held down: the assistant)"),
     (["launchpad"], "App Drawer"),
     (["clipboard"], "Clipboard history"),
     (["overview", "mission-control"], "Overview / All Windows"),

@@ -89,7 +89,8 @@ pub fn derive(h: &Host, now: i64) -> Vec<(&'static str, Option<Value>)> {
     let stage = str_of(a, "stage");
     out.push((
         "assistant",
-        (!stage.is_empty()).then(|| {
+        // (shown in the centre, Spotlight's window has it: no pill in the island)
+        (!stage.is_empty() && str_of(a, "mode") != "centre").then(|| {
             let busy = matches!(stage.as_str(), "thinking" | "confirm" | "consent" | "listening");
             let title = match stage.as_str() {
                 "listening" => "Listening",

@@ -64,6 +64,8 @@ pub use slint as __slint;
 pub use tessera_core as __core;
 
 crate::search_view!(ui, SpotlightPanel);
+// (the assistant's view, steps and rows for this crate's ui types: its centre mode here)
+tessera_core::asst_view!(ui);
 
 use search::{Search, View};
 use tessera_core::services::hypr::Glass;
@@ -73,8 +75,12 @@ use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use smithay_client_toolkit::shell::WaylandSurface;
 use std::any::Any;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
+use tessera_core::assistant_ui::{self as asst, Nav, PanelRow};
+use tessera_core::rows::Rows;
+use tessera_core::services::bridge::ShellState;
 
 const NAME: &str = "spotlight";
 pub const NS: &str = "tessera:spotlight";
@@ -85,6 +91,96 @@ enum W {
     Closed,
     /// make the window ahead, so the first open draws at once
     Prepare,
+    /// Super+Space was held long enough: the assistant
+    HoldDone,
+    /// Search has flown up into the island (island mode): it closes
+    FlyDone,
+    /// the assistant's bar and rows (centre mode): a key, the words typed, a press, a row
+    AsstKey(String),
+    AsstDraft(String),
+    AsstAct(String, String),
+    AsstPick(i32),
+}
+
+/// How long Super+Space is held for the assistant (the indicator fills over it)
+pub const HOLD_MS: u64 = 450;
+
+/// The hold's length: HOLD_MS, or TESSERA_ASSIST_HOLD_MS (100-20000; a
+/// slower hold, for the sandbox's pictures of it filling)
+pub fn hold_ms() -> u64 {
+    static H: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *H.get_or_init(|| std::env::var("TESSERA_ASSIST_HOLD_MS").ok().and_then(|v| v.parse().ok()).filter(|v| (100..=20_000).contains(v)).unwrap_or(HOLD_MS))
+}
+
+/// A key press counts for a hold only if Search opens this soon after it
+const HOLD_OPEN_MS: u128 = 400;
+
+/// Where the assistant shows (Settings → AI & Sidebar → Assistant → Show the
+/// assistant): "centre" here, in Search's place, or else the island
+pub fn centre_mode(cfg: &serde_json::Value) -> bool {
+    matches!(cfg["assistant"]["show"].as_str().unwrap_or(""), "centre" | "center")
+}
+
+/// Super+Space's hold, as it goes: the key down (`down`, when) and Search
+/// open; the indicator runs from the key going down; let go before its end,
+/// it stops (Search stays); held to its end, it's the assistant
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hold {
+    pub down: Option<u128>,
+    pub filling: bool,
+}
+
+impl Hold {
+    /// The key went down (Search opening, or already open): true when the fill starts now
+    pub fn press(&mut self, now: u128, open: bool) -> bool {
+        self.down = Some(now);
+        self.filling = open;
+        self.filling
+    }
+    /// Search opened: a press just before it starts the fill
+    pub fn opened(&mut self, now: u128) -> bool {
+        if let Some(d) = self.down {
+            if !self.filling && now.saturating_sub(d) <= HOLD_OPEN_MS {
+                self.filling = true;
+                return true;
+            }
+            if !self.filling {
+                self.down = None;
+            }
+        }
+        false
+    }
+    /// What's left of the fill (ms) from `now`
+    pub fn left(&self, now: u128) -> u64 {
+        self.down.map_or(hold_ms(), |d| hold_ms().saturating_sub(now.saturating_sub(d) as u64))
+    }
+    /// The key let go: true when it stopped a fill (Search stays)
+    pub fn release(&mut self) -> bool {
+        let was = self.down.is_some();
+        *self = Hold::default();
+        was
+    }
+    /// The fill's end came: true when it's still held (the assistant now)
+    pub fn done(&mut self) -> bool {
+        let held = self.filling && self.down.is_some();
+        *self = Hold::default();
+        held
+    }
+}
+
+/// The assistant in this window (centre mode), and Search flying into the island
+#[derive(Default)]
+struct AsstHere {
+    /// centre mode on: the field is the assistant's bar
+    ai: bool,
+    flying: bool,
+    stage: String,
+    draft: String,
+    sel: i32,
+    panel: Vec<PanelRow>,
+    steps: Rows<ui::AsstStep>,
+    rows: Rows<ui::AsstRow>,
+    icons: HashMap<String, Option<slint::Image>>,
 }
 
 struct Win {
@@ -101,12 +197,29 @@ pub struct Spotlight {
     open: bool,
     search: Search,
     prep: slint::Timer,
+    hold: Hold,
+    hold_timer: slint::Timer,
+    fly_timer: slint::Timer,
+    asst: AsstHere,
 }
 
 impl Default for Spotlight {
     fn default() -> Self {
-        Self { win: None, open: false, search: Search::new(NAME), prep: slint::Timer::default() }
+        Self {
+            win: None,
+            open: false,
+            search: Search::new(NAME),
+            prep: slint::Timer::default(),
+            hold: Hold::default(),
+            hold_timer: slint::Timer::default(),
+            fly_timer: slint::Timer::default(),
+            asst: AsstHere { sel: -1, ..Default::default() },
+        }
     }
+}
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
 
 impl Spotlight {
@@ -151,6 +264,19 @@ impl Spotlight {
             let to = Self::send(st);
             ui.on_closed(move || to(Box::new(W::Closed)));
         }
+        // the assistant's bar and rows (centre mode)
+        {
+            let to = Self::send(st);
+            ui.on_asst_key(move |k| to(Box::new(W::AsstKey(k.to_string()))));
+            let to = Self::send(st);
+            ui.on_asst_edited(move |t| to(Box::new(W::AsstDraft(t.to_string()))));
+            let to = Self::send(st);
+            ui.on_asst_act(move |w, x| to(Box::new(W::AsstAct(w.to_string(), x.to_string()))));
+            let to = Self::send(st);
+            ui.on_asst_pick(move |i| to(Box::new(W::AsstPick(i))));
+            ui.set_asst_steps(self.asst.steps.model());
+            ui.set_asst_rows(self.asst.rows.model());
+        }
         ui.show().expect("show spotlight");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
         self.win = Some(Win { output: output.into(), surface, ui, view: view.clone(), a11y, glass_sent: String::new() });
@@ -169,11 +295,195 @@ impl Spotlight {
         self.open = true;
         self.search.activate(st);
         let w = self.win.as_ref().unwrap();
+        // (a fresh Search: not flying, no hold yet)
+        w.ui.set_fly(false);
+        w.ui.global::<ui::SearchState>().set_holding(false);
+        self.asst.flying = false;
         w.view.open();
         w.view.set_list_y(0.0);
         w.ui.set_shown(true);
         w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         w.surface.show(0, 0);
+        // (Super+Space went down just before: its hold fills now)
+        if self.hold.opened(now_ms()) {
+            self.start_fill(st);
+        }
+        // (the assistant open in the centre: it's drawn here)
+        self.asst_sync(st);
+    }
+
+    /// Super+Space down: Search opens (Panels), and the hold starts
+    fn hold_down(&mut self, st: &mut State) {
+        if self.asst.ai || self.asst.flying {
+            return;
+        }
+        if self.hold.press(now_ms(), self.open) {
+            self.start_fill(st);
+        }
+    }
+
+    /// The hold's indicator fills (search.slint's line along the field's
+    /// bottom edge); its end, still held, is the assistant
+    fn start_fill(&mut self, st: &State) {
+        let Some(w) = &self.win else { return };
+        w.ui.global::<ui::SearchState>().set_hold_time(self.hold.left(now_ms()) as i64);
+        w.ui.global::<ui::SearchState>().set_holding(true);
+        let to = Self::send(st);
+        self.hold_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(self.hold.left(now_ms()).max(1)), move || to(Box::new(W::HoldDone)));
+    }
+
+    /// The key let go: before the fill's end, Search stays as it is
+    fn hold_up(&mut self) {
+        if self.hold.release() {
+            self.hold_timer.stop();
+            if let Some(w) = &self.win {
+                w.ui.global::<ui::SearchState>().set_holding(false);
+            }
+        }
+    }
+
+    /// Held to the end: the assistant, where the setting says. In the centre
+    /// the field becomes its bar in place; in the island, Search shrinks and
+    /// flies up into the island, which opens as the assistant.
+    fn hold_done(&mut self, st: &mut State) {
+        if !self.hold.done() || !self.open {
+            return;
+        }
+        let Some(w) = &self.win else { return };
+        w.ui.global::<ui::SearchState>().set_holding(false);
+        if centre_mode(&st.shell.cfg) {
+            self.asst.ai = true;
+            w.ui.set_ai(true);
+            tessera_core::shell::ask("assistant.open", serde_json::json!(["hold"]));
+        } else {
+            // (to the island: the top of this screen, in the middle)
+            let (sw, _) = w.surface.logical_size();
+            let iw = 200.0f32;
+            w.ui.set_fly_w(iw);
+            w.ui.set_fly_x(((sw as f32 - iw) / 2.0).round());
+            w.ui.set_fly_y(3.0);
+            w.ui.set_fly(true);
+            self.asst.flying = true;
+            tessera_core::shell::ask("assistant.open", serde_json::json!(["hold"]));
+            let to = Self::send(st);
+            let ms = if st.shell.look.reduce_motion { 1 } else { 330 };
+            self.fly_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(ms), move || to(Box::new(W::FlyDone)));
+        }
+        eprintln!("tessera-ui: spotlight: Super+Space held: the assistant ({})", if self.asst.ai { "centre" } else { "island" });
+    }
+
+    fn asst_state(st: &State) -> serde_json::Value {
+        st.shell.get::<ShellState>().map(|s| s.get("assistant").clone()).unwrap_or_default()
+    }
+
+    /// The host's state `assistant` (centre mode): drawn here, or this
+    /// window closes with it
+    fn asst_sync(&mut self, st: &mut State) {
+        let a = Self::asst_state(st);
+        let stage = a["stage"].as_str().unwrap_or("").to_string();
+        let centre = asst::mode_of(&a) == "centre";
+        if centre && !stage.is_empty() && self.open && !self.asst.ai && !self.asst.flying {
+            // (opened by its shortcut, by voice, or from Settings: the field becomes its bar)
+            self.asst.ai = true;
+            if let Some(w) = &self.win {
+                w.ui.set_ai(true);
+            }
+        }
+        if !self.asst.ai {
+            return;
+        }
+        if stage.is_empty() {
+            // (closed elsewhere: Esc anywhere, its ✕, a row that opens elsewhere)
+            if self.asst.stage.is_empty() {
+                // (asked for, not open yet: it opens in a moment)
+                return;
+            }
+            self.asst.ai = false;
+            self.asst.stage.clear();
+            self.close(true);
+            return;
+        }
+        if stage != self.asst.stage {
+            if stage != "typing" {
+                self.asst.draft.clear();
+            }
+            self.asst.sel = -1;
+            self.asst.stage = stage;
+        }
+        self.asst_rows(&a);
+        self.asst.steps.set(asst_steps(&a));
+        if let Some(w) = &self.win {
+            w.ui.set_asst(asst_view(&a, true));
+            w.ui.set_asst_sel(self.asst.sel);
+        }
+    }
+
+    /// The rows for the state and the words typed (an app's icon looked up once by name)
+    fn asst_rows(&mut self, a: &serde_json::Value) {
+        let rows = asst::panel(a, &self.asst.draft);
+        let icons = &mut self.asst.icons;
+        let drawn = asst_rows(&rows, |name| icons.entry(name.to_string()).or_insert_with(|| tessera_core::icon_theme::find(name, None).and_then(|p| slint::Image::load_from_path(&p).ok())).clone());
+        if self.asst.sel >= rows.len() as i32 {
+            self.asst.sel = -1;
+        }
+        self.asst.panel = rows;
+        self.asst.rows.set(drawn);
+    }
+
+    /// A row run (Enter on it, or a click)
+    fn asst_run(&mut self, st: &State, i: usize) {
+        let Some(r) = self.asst.panel.get(i) else { return };
+        let a = Self::asst_state(st);
+        let busy = a["setup"]["installing"].as_bool().unwrap_or(false) || a["setup"]["pulling"].as_str().is_some_and(|p| !p.is_empty());
+        if let Some((call, args)) = asst::run_call(r, &self.asst.draft, busy) {
+            tessera_core::shell::ask(&call, args);
+        }
+    }
+
+    fn asst_message(&mut self, st: &mut State, m: W) {
+        match m {
+            W::AsstKey(k) => {
+                let selectable: Vec<bool> = self.asst.panel.iter().map(|r| r.selectable()).collect();
+                match asst::nav(&selectable, self.asst.sel, &k) {
+                    Nav::Move(i) => {
+                        self.asst.sel = i;
+                        if let Some(w) = &self.win {
+                            w.ui.set_asst_sel(i);
+                        }
+                    }
+                    Nav::Run(i) => self.asst_run(st, i),
+                    Nav::Ask => {
+                        if self.asst.stage == "typing" && !self.asst.draft.trim().is_empty() {
+                            tessera_core::shell::ask("assistant.ask", serde_json::json!([self.asst.draft.trim(), "centre"]));
+                        }
+                    }
+                    Nav::Close => tessera_core::shell::ask("assistant.close", serde_json::json!([])),
+                    Nav::None => {}
+                }
+            }
+            W::AsstDraft(text) => {
+                if text != self.asst.draft {
+                    self.asst.draft = text.clone();
+                    self.asst.sel = -1;
+                    let a = Self::asst_state(st);
+                    self.asst_rows(&a);
+                    if let Some(w) = &self.win {
+                        w.ui.set_asst_sel(-1);
+                    }
+                    tessera_core::shell::ask("assistant.draft", serde_json::json!([text]));
+                }
+            }
+            W::AsstAct(w, x) => {
+                let (call, args) = asst::call_for(&w, &x);
+                tessera_core::shell::ask(&call, args);
+            }
+            W::AsstPick(i) => {
+                if let Ok(i) = usize::try_from(i) {
+                    self.asst_run(st, i);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Close it (`tell`: it closed itself, so the shell's Panels follows)
@@ -182,6 +492,14 @@ impl Spotlight {
             return;
         }
         self.open = false;
+        self.hold = Hold::default();
+        self.hold_timer.stop();
+        // (the assistant in it closes with it: a click outside, Esc, the keyboard gone elsewhere)
+        if self.asst.ai {
+            self.asst.ai = false;
+            self.asst.stage.clear();
+            tessera_core::shell::ask("assistant.close", serde_json::json!([]));
+        }
         self.search.deactivate();
         if let Some(w) = &self.win {
             w.ui.set_shown(false);
@@ -201,7 +519,12 @@ impl Spotlight {
             w.surface.hide();
             st.shell.glass.set(&w.output, NS, &[]);
             w.glass_sent.clear();
+            // (Search as it was, for the next time)
+            w.ui.set_ai(false);
+            w.ui.set_fly(false);
+            w.ui.global::<ui::SearchState>().set_holding(false);
         }
+        self.asst.flying = false;
     }
 
     /// Search closed itself (a row run, Esc, a link opened)
@@ -248,6 +571,9 @@ impl Part for Spotlight {
                 }
             }
             "close" => self.close(false),
+            // Super+Space down, and let go (host-shell shortcuts.rs)
+            "hold" => self.hold_down(st),
+            "holdUp" => self.hold_up(),
             _ => {}
         }
     }
@@ -271,6 +597,9 @@ impl Part for Spotlight {
     }
 
     fn data(&mut self, st: &mut State, what: std::any::TypeId) {
+        if what == std::any::TypeId::of::<ShellState>() {
+            self.asst_sync(st);
+        }
         self.search.data(st, what);
     }
 
@@ -295,6 +624,14 @@ impl Part for Spotlight {
         match *m {
             W::Dismissed => self.close(true),
             W::Closed => self.closed(st),
+            W::HoldDone => self.hold_done(st),
+            W::FlyDone => {
+                // (landed in the island: Search closes behind it)
+                if self.asst.flying {
+                    self.close(true);
+                }
+            }
+            m @ (W::AsstKey(_) | W::AsstDraft(_) | W::AsstAct(..) | W::AsstPick(_)) => self.asst_message(st, m),
             W::Prepare => {
                 // (made, then hidden at once: left shown, its full-screen
                 // layer took every click on that screen)
@@ -347,7 +684,18 @@ impl Part for Spotlight {
             return;
         }
         let o = w.ui.get_openness().clamp(0.0, 1.0);
-        let shapes = search::glass_shapes(&*w.view, &st.shell.look);
+        let shapes = if w.ui.get_asst_on() {
+            // (the assistant in the centre: one container, one glass shape, Search's corners)
+            vec![tessera_core::theme::glass_shape(&st.shell.look, w.ui.get_asst_x(), w.ui.get_asst_y(), w.ui.get_asst_w(), w.ui.get_asst_h(), 28.0, o, 1.0)]
+        } else {
+            // (flying into the island: its glass fades as it lands)
+            let fade = w.ui.get_fly_o();
+            let mut s = search::glass_shapes(&*w.view, &st.shell.look);
+            for g in &mut s {
+                g[17] *= fade;
+            }
+            s
+        };
         let key = tessera_core::theme::glass_key(&shapes);
         if key != w.glass_sent {
             st.shell.glass.set(&w.output, NS, if o > 0.002 { &shapes } else { &[] });
@@ -370,5 +718,51 @@ impl Part for Spotlight {
         if let Some(w) = &self.win {
             Glass::clear_now(&w.output, NS);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tap_is_search_a_hold_is_the_assistant() {
+        // (pressed with Search closed: Panels opens it a moment later, and the fill starts then)
+        let mut h = Hold::default();
+        assert!(!h.press(1000, false));
+        assert!(h.opened(1030));
+        assert_eq!(h.left(1030), HOLD_MS - 30);
+        // let go early: Search stays
+        assert!(h.release());
+        assert_eq!(h, Hold::default());
+        assert!(!h.done(), "the fill's end after a release is nothing");
+        // held to the end: the assistant
+        let mut h = Hold::default();
+        h.press(2000, false);
+        h.opened(2010);
+        assert_eq!(h.left(2000 + HOLD_MS as u128 + 50), 0);
+        assert!(h.done());
+        assert!(!h.done(), "once");
+        // (a release with nothing held, every Space typed anywhere: nothing)
+        let mut h = Hold::default();
+        assert!(!h.release());
+        // (Search opened long after the press, by something else: no fill)
+        let mut h = Hold::default();
+        h.press(0, false);
+        assert!(!h.opened(5000));
+        assert!(!h.done());
+        // (already open when pressed: it fills at once)
+        let mut h = Hold::default();
+        assert!(h.press(10, true));
+        assert!(!h.opened(20), "a second start");
+        assert!(h.done());
+    }
+
+    #[test]
+    fn where_the_hold_leads() {
+        use serde_json::json;
+        assert!(!centre_mode(&json!({})));
+        assert!(centre_mode(&json!({"assistant": {"show": "centre"}})));
+        assert!(!centre_mode(&json!({"assistant": {"show": "island"}})));
     }
 }
