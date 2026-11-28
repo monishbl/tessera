@@ -289,6 +289,8 @@ pub struct TextActions {
     buttons: Vec<&'static str>,
     /// the model a request went to (its errors' words)
     model: Option<Model>,
+    /// the result read aloud (host tts.rs): 0 no, 1 asked, 2 reading
+    reading: u8,
     gen: u64,
     cancel: Arc<AtomicU64>,
 }
@@ -408,6 +410,10 @@ impl TextActions {
 
     fn show_list(&mut self, sub: bool) {
         self.stop();
+        if self.reading > 0 {
+            self.reading = 0;
+            shell::ask("tts.stop", json!(["close"]));
+        }
         self.job = None;
         self.pending = None;
         self.buttons.clear();
@@ -465,11 +471,29 @@ impl TextActions {
             Vec::new()
         } else if self.failed {
             vec!["Back"]
-        } else if self.src.editable == Editable::Yes && self.job.as_ref().is_some_and(Job::replaces) {
-            vec!["Copy", "Replace"]
         } else {
-            vec!["Copy"]
+            let mut v = vec!["Copy"];
+            if self.src.editable == Editable::Yes && self.job.as_ref().is_some_and(Job::replaces) {
+                v.push("Replace");
+            }
+            // (read aloud: Stop while it reads)
+            v.push(if self.reading > 0 { "Stop" } else { "Read aloud" });
+            v
         }
+    }
+
+    /// Read aloud / Stop (host tts.rs: a translation in its language's voice)
+    fn read_aloud(&mut self) {
+        if self.reading > 0 {
+            shell::ask("tts.stop", json!(["button"]));
+            self.reading = 0;
+        } else {
+            let lang = if matches!(self.job, Some(Job::Translate)) { self.lang_code.clone() } else { String::new() };
+            shell::ask("tts.toggle", json!(["textactions", self.answer, "textactions", lang]));
+            self.reading = 1;
+        }
+        self.settle_buttons();
+        self.push();
     }
 
     fn settle_buttons(&mut self) {
@@ -704,6 +728,7 @@ impl TextActions {
                 }
             }
             "Not now" | "Back" => self.show_list(false),
+            "Read aloud" | "Stop" => self.read_aloud(),
             _ => {}
         }
     }
@@ -732,6 +757,11 @@ impl TextActions {
         self.open = false;
         self.stop();
         self.pending = None;
+        // (what it read goes with it)
+        if self.reading > 0 {
+            self.reading = 0;
+            shell::ask("tts.stop", json!(["close"]));
+        }
         if let Some(w) = &self.win {
             // (closed before it showed: no animation will call closed())
             let never_shown = !w.ui.get_shown();
@@ -843,6 +873,24 @@ impl Part for TextActions {
         if let Some(w) = &mut self.win {
             st.shell.apply_theme(&w.ui.global::<ui::Theme>());
             w.glass_sent.clear();
+        }
+    }
+
+    // (read aloud: Stop back to Read aloud once it's said, host tts.rs's state)
+    fn data(&mut self, st: &mut State, what: std::any::TypeId) {
+        if self.reading == 0 || what != std::any::TypeId::of::<tessera_core::services::bridge::ShellState>() {
+            return;
+        }
+        let ours = st.shell.get::<tessera_core::services::bridge::ShellState>().is_some_and(|s| s.str("tts.key") == "textactions");
+        let was = self.reading;
+        self.reading = match (self.reading, ours) {
+            (_, true) => 2,
+            (2, false) => 0,
+            (r, false) => r,
+        };
+        if self.reading != was && self.reading == 0 && self.nav.screen == Screen::Result {
+            self.settle_buttons();
+            self.push();
         }
     }
 
@@ -972,11 +1020,15 @@ mod tests {
         assert_eq!(editable_of("unknown"), Editable::Unknown);
         let mut t = TextActions::default();
         t.job = Some(Job::Summarise);
-        assert_eq!(t.result_buttons(), vec!["Copy"]);
+        assert_eq!(t.result_buttons(), vec!["Copy", "Read aloud"]);
         t.src.editable = Editable::Yes;
-        assert_eq!(t.result_buttons(), vec!["Copy", "Replace"]);
+        assert_eq!(t.result_buttons(), vec!["Copy", "Replace", "Read aloud"]);
         t.job = Some(Job::Define("word".into()));
-        assert_eq!(t.result_buttons(), vec!["Copy"]);
+        assert_eq!(t.result_buttons(), vec!["Copy", "Read aloud"]);
+        // (while it reads: Stop)
+        t.reading = 2;
+        assert_eq!(t.result_buttons(), vec!["Copy", "Stop"]);
+        t.reading = 0;
         t.failed = true;
         assert_eq!(t.result_buttons(), vec!["Back"]);
         t.busy = true;
@@ -985,7 +1037,7 @@ mod tests {
         t.busy = false;
         t.failed = false;
         t.job = Some(Job::Rewrite(Rewrite::Shorter));
-        assert_eq!(t.result_buttons(), vec!["Copy"]);
+        assert_eq!(t.result_buttons(), vec!["Copy", "Read aloud"]);
     }
 
     #[test]

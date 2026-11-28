@@ -238,6 +238,8 @@ impl Shortcuts {
                 h.ask("voice.escape", json!([]));
                 // (and the assistant, open anywhere, closes: whatever has the keyboard)
                 h.ask("assistant.escape", json!([]));
+                // (and anything read aloud stops at once)
+                h.ask("tts.stop", json!(["esc"]));
             }
             // Voice commands (host/desktop voice.rs): held, or tapped twice
             "voice" => h.ask("voice.pressed", json!([])),

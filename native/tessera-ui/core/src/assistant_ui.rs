@@ -141,15 +141,16 @@ pub fn live(a: &Value) -> (String, &'static str) {
     }
 }
 
-/// The answer is being read aloud (the tts agent's state; EVENTS.md "TTS").
-/// TODO(tts): read the field the tts agent names there; until then the
-/// assistant's own `speaking`, or `tts.speaking`.
+/// The answer is being read aloud: the assistant's state `speaking` (host
+/// tts.rs tells it, `assistant.spoken`, while its answer is read: the key
+/// "assistant"); `tts.speaking` for a view given the speech's state itself
 pub fn speaking(a: &Value) -> bool {
     a["speaking"].as_bool().or_else(|| a["tts"]["speaking"].as_bool()).unwrap_or(false)
 }
 
-/// Read aloud and its Stop (the answer card's button), as the tts agent's calls.
-/// TODO(tts): the names in EVENTS.md "TTS" once the tts agent writes them.
+/// Read aloud and its Stop (the answer card's button): host tts.rs's
+/// `tts.speak [text, source]` (the card's answer, key "assistant") and
+/// `tts.stop [why]`
 pub const TTS_SPEAK: &str = "tts.speak";
 pub const TTS_STOP: &str = "tts.stop";
 
@@ -514,7 +515,7 @@ pub fn call_for(what: &str, arg: &str) -> (String, Value) {
         "openLink" | "link" => ("assistant.openLink".into(), json!([arg])),
         // the answer card's Read aloud (its words) and Stop: the tts agent's
         "speak" => (TTS_SPEAK.into(), json!([arg, "island"])),
-        "stopSpeaking" => (TTS_STOP.into(), json!([])),
+        "stopSpeaking" => (TTS_STOP.into(), json!(["button"])),
         // the card's New chat: ai-core's `assistant.newChat` (EVENTS.md
         // "Calls"; until that branch is in, the host ignores it)
         "newChat" => ("assistant.newChat".into(), json!([])),

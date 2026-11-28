@@ -258,6 +258,14 @@ impl Part for ScreenTools {
         self.config_changed(st, true);
     }
 
+    // (what's read aloud now, host tts.rs: Circle to Search's Read shows Stop)
+    fn data(&mut self, st: &mut State, what: std::any::TypeId) {
+        if what == std::any::TypeId::of::<tessera_core::services::bridge::ShellState>() {
+            let key = st.shell.get::<tessera_core::services::bridge::ShellState>().map(|s| s.str("tts.key").to_string()).unwrap_or_default();
+            self.circle.tts_key(&key);
+        }
+    }
+
     fn message(&mut self, st: &mut State, msg: Box<dyn Any + Send>) {
         let msg = match msg.downcast::<Value>() {
             Ok(v) => {

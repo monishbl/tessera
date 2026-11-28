@@ -1175,7 +1175,8 @@ impl Menubar {
             let t = st.shell.sender(NAME);
             // (a voice command lights it too: listening, then working out the words)
             let light_stage = if asst_speaking && (asst_open || asst_centre) {
-                // (read aloud: the light follows the voice, as while it listens)
+                // (read aloud: the light follows the voice, as while it listens;
+                // the assistant's `speaking`, host tts.rs)
                 "listening".to_string()
             } else if asst_open || (asst_centre && !asst_stage.is_empty()) {
                 asst_stage.clone()
@@ -3710,8 +3711,8 @@ impl Part for Menubar {
                     self.asst_level(st, l as f32);
                     return;
                 }
-                // the answer read aloud: its output level, for the same waveform and light
-                // (TODO(tts): the tts agent's name for it, EVENTS.md "TTS"; `ttsLevel` until then)
+                // the answer read aloud: its output level (host tts.rs, 20 a second
+                // while it plays), for the same waveform and light as your voice's
                 if let Some(l) = v.get("ttsLevel").and_then(|l| l.as_f64()) {
                     self.asst_level(st, l as f32);
                     return;

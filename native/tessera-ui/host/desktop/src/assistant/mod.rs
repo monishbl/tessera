@@ -48,6 +48,7 @@
 //!   assistant.stop | close | followUp | copy | sidebar | openLink [url]
 //!   assistant.stopFrom [source] stop the request only when it's that surface's
 //!   assistant.newChat          the one thread starts again (the card's New chat)
+//!   assistant.read             Read aloud / Stop (speak.rs; `spoken [key]` from tts.rs)
 //!   assistant.confirm [yes]    a changing tool's question answered
 //!   assistant.consent [yes, always]  "Send to <model>?" answered
 //!   assistant.setup | pull [model, "quiet"?] | cancelPull | refresh | useModel [model] | installDone [ok]
@@ -56,6 +57,7 @@
 //!                              suggestions (suggest.rs) for them, in the state
 //!   assistant.pick [id, text]  a suggestion or a "Search in apps" row picked
 
+mod speak;
 mod suggest;
 mod tools;
 mod turn;
@@ -271,7 +273,7 @@ fn local_model(base: &str, pref: &str) -> Option<String> {
 
 /// One local turn (a thread), streamed: `on` hears its words as they come;
 /// it stops when `stop` says so. Err(None) when there's no local model to ask
-fn local_turn(base: &str, pref: &str, messages: &[Value], tools: &Value, stop: &dyn Fn() -> bool, on: &mut dyn FnMut(&str)) -> Result<(String, Reply, Timing), (Option<String>, String)> {
+fn local_turn(base: &str, pref: &str, messages: &[Value], tools: &Value, options: &Value, stop: &dyn Fn() -> bool, on: &mut dyn FnMut(&str)) -> Result<(String, Reply, Timing), (Option<String>, String)> {
     let model = local_model(base, pref).ok_or((None, pref.to_string()))?;
     let t0 = std::time::Instant::now();
     let mut first_ms = 0u64;
@@ -281,7 +283,14 @@ fn local_turn(base: &str, pref: &str, messages: &[Value], tools: &Value, stop: &
         }
         on(w)
     };
-    let s = ollama::chat_stream(base, &ollama::stream_body(&model, messages, tools), stop, &mut hear).map_err(|e| (Some(e), model.clone()))?;
+    // (a voice question's own options: speak.rs voice_options)
+    let mut body = ollama::stream_body(&model, messages, tools);
+    if let Some(o) = options.as_object() {
+        for (k, v) in o {
+            body["options"][k] = v.clone();
+        }
+    }
+    let s = ollama::chat_stream(base, &body, stop, &mut hear).map_err(|e| (Some(e), model.clone()))?;
     let r = s.reply().map_err(|e| (Some(e), model.clone()))?;
     let t = Timing { ms: t0.elapsed().as_millis() as u64, first_ms, prompt_tokens: s.prompt_tokens, prompt_ms: s.prompt_ms, eval_ms: s.eval_ms, load_ms: s.load_ms };
     Ok((model, r, t))
@@ -381,6 +390,8 @@ pub struct Assistant {
     sent_steps: Vec<(String, &'static str)>,
     sent_stage: Stage,
     sent_answer: String,
+    /// the answer read aloud (speak.rs)
+    spoken: speak::Spoken,
 }
 
 pub fn services() -> Vec<Box<dyn Service>> {
@@ -496,6 +507,8 @@ impl Assistant {
                 "draft": self.draft,
                 "suggest": self.suggest.iter().map(suggest::Row::to_json).collect::<Vec<_>>(),
                 "private": self.private,
+                // (its Read aloud shows Stop while the answer is read: speak.rs)
+                "speaking": self.spoken.speaking,
                 "mode": if self.stage == Stage::Idle { "" } else { self.mode },
                 // (28 Nov, EVENTS.md: the live line, voice, the run, the one thread's size)
                 "status": self.status(),
@@ -506,6 +519,7 @@ impl Assistant {
                 "setup": self.setup_json(),
             }),
         );
+        self.speak_stream(h);
     }
 
     fn setup_json(&self) -> Value {
@@ -601,6 +615,8 @@ impl Assistant {
         }
         self.refresh(h);
         self.warm(h);
+        // (the voice loaded too, for a spoken answer: tts.rs)
+        h.ask("tts.warm", json!([]));
         self.publish(h);
     }
 
@@ -617,6 +633,10 @@ impl Assistant {
         if text.is_empty() {
             return;
         }
+        // (a new question: whatever was being read stops)
+        self.hush(h, "question");
+        // (asked by voice: its speech begins now, before the words: speak.rs)
+        self.expect_speech(h, source);
         if matches!(self.stage, Stage::Thinking | Stage::Confirm | Stage::Consent) {
             self.stop(h);
         }
@@ -670,6 +690,11 @@ impl Assistant {
         let (_, shared, _) = thread::snapshot();
         self.messages = turn::request_messages(sys, &shared, &text, &tessera_core::util::now("%H:%M"));
         self.turn_start = self.messages.len() - 2;
+        // (asked by voice: answer short and plain, to be heard: speak.rs;
+        // after the question, so everything before it stays Ollama's cached start)
+        if let Some(n) = speak::voice_note(&self.source) {
+            self.messages.push(n);
+        }
         self.waiting = text.clone();
         self.stage = Stage::Thinking;
         self.tools_now.clear();
@@ -718,6 +743,7 @@ impl Assistant {
         let base = ollama::base(h.cfg());
         let pref = ollama::preferred(h.cfg(), feature_of(&self.source));
         let msgs = self.messages.clone();
+        let options = speak::voice_options(&self.source);
         let tools = if with_tools {
             if self.tools_now.is_empty() {
                 let (schema, names) = tools::for_request(&self.request, &self.tools_before, self.clipboard_ok, self.private);
@@ -749,7 +775,7 @@ impl Assistant {
         std::thread::spawn(move || {
             let stop = || cancel.load(Ordering::SeqCst) != gen;
             let mut on = |w: &str| s2(Box::new(Inner::Partial { gen, text: w.to_string() }));
-            match local_turn(&base, &pref, &msgs, &tools, &stop, &mut on) {
+            match local_turn(&base, &pref, &msgs, &tools, &options, &stop, &mut on) {
                 Ok((model, r, t)) => send(Box::new(Inner::Reply { gen, turn, model, r: Ok(r), t })),
                 Err((Some(e), model)) => send(Box::new(Inner::Reply { gen, turn, model, r: Err(e), t: Timing::default() })),
                 Err((None, _)) => send(Box::new(Inner::NoLocal { gen, why: "no local model".into() })),
@@ -1067,6 +1093,7 @@ impl Assistant {
 
     /// Closed: the card's session goes (what was said stays in the one thread)
     fn close(&mut self, h: &mut Host) {
+        self.hush(h, "close");
         self.gen += 1;
         self.cloud_cancel.store(0, Ordering::SeqCst);
         self.local_cancel.store(0, Ordering::SeqCst);
@@ -1412,7 +1439,10 @@ impl Assistant {
                 let v = arg(0).parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0);
                 h.tell("menubar", json!({"assistantLevel": v}));
             }
-            "stop" => self.stop(h),
+            "stop" => {
+                self.hush(h, "button");
+                self.stop(h)
+            }
             // (Search closed or its text changed: its own request stops, never the island's)
             "stopFrom" => {
                 if self.origin() == Source::from_tag(&arg(0)) {
@@ -1420,6 +1450,15 @@ impl Assistant {
                 }
             }
             "close" | "notNow" => self.close(h),
+            // the card's Read aloud / Stop, and the speech saying what it reads (speak.rs)
+            "read" => self.read_aloud(h),
+            "spoken" => {
+                let on = arg(0) == "assistant";
+                if on != self.spoken.speaking {
+                    self.spoken.speaking = on;
+                    self.publish(h);
+                }
+            }
             "followUp" => {
                 if matches!(self.stage, Stage::Answer | Stage::Error) {
                     self.stage = Stage::Typing;

@@ -8,6 +8,7 @@
 //!   ai/      the AI chat (Ai.qml and its helpers)
 //!   screentime.rs  Screen time's recorder, limits and bedtime nudge (Rust only)
 //!   assistant/  the assistant in the island (local models, the allow-listed tools)
+//!   tts.rs   Read aloud: speech on this computer (Rust only)
 
 use tessera_core::host::Service;
 
@@ -16,6 +17,8 @@ mod assistant;
 mod screen;
 mod screentime;
 mod today;
+mod tts;
+mod tts_player;
 mod wm;
 
 /// Every service of this crate (the binary collects them: src/main.rs)
@@ -27,5 +30,6 @@ pub fn services() -> Vec<Box<dyn Service>> {
     v.extend(ai::services());
     v.extend(screentime::services());
     v.extend(assistant::services());
+    v.extend(tts::services());
     v
 }

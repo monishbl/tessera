@@ -203,6 +203,8 @@ pub trait View {
     fn scale(&self) -> f32;
     fn set_look(&self, l: LookView);
     fn set_placeholder(&self, p: &str);
+    /// Its answer card's answer is read aloud now (Read aloud shows Stop; host tts.rs's key "search")
+    fn set_speaking(&self, _on: bool) {}
     fn set_glass_fill(&self, c: Color);
     fn set_rows(&self, rows: Vec<RowView>, content_h: f32);
     /// An icon or picture that arrived, into row `i` if it has none yet
@@ -286,6 +288,11 @@ macro_rules! search_view {
             }
 
             impl $crate::search::View for SearchUi {
+                fn set_speaking(&self, on: bool) {
+                    if let Some(c) = self.comp.upgrade() {
+                        c.global::<$ui::SearchState>().set_quick_speaking(on);
+                    }
+                }
                 fn wire(&self, to: Rc<dyn Fn(Box<dyn Any + Send>)>, keys: Rc<dyn Fn(&str, bool, bool) -> bool>) {
                     let Some(c) = self.comp.upgrade() else { return };
                     let s = c.global::<$ui::SearchState>();
@@ -2244,6 +2251,13 @@ impl Search {
 
     /// A reading changed (the apps, the icon theme)
     pub fn data(&mut self, st: &mut State, what: std::any::TypeId) {
+        // (its answer read aloud: host tts.rs's state, the key "search")
+        if what == std::any::TypeId::of::<tessera_core::services::bridge::ShellState>() {
+            let on = st.shell.get::<tessera_core::services::bridge::ShellState>().is_some_and(|s| s.str("tts.key") == "search");
+            if let Some(v) = &self.view {
+                v.set_speaking(on);
+            }
+        }
         if what == std::any::TypeId::of::<Apps>() {
             self.apps_changed(st);
             if self.active {
@@ -2308,7 +2322,7 @@ impl Search {
                 use tessera_core::assistant_ui as au;
                 match w.as_str() {
                     "speak" => tessera_core::shell::ask(au::TTS_SPEAK, serde_json::json!([self.quick.answer, "search"])),
-                    "stopSpeaking" => tessera_core::shell::ask(au::TTS_STOP, serde_json::json!([])),
+                    "stopSpeaking" => tessera_core::shell::ask(au::TTS_STOP, serde_json::json!(["button"])),
                     "newChat" => tessera_core::shell::ask("assistant.newChat", serde_json::json!([])),
                     _ => {}
                 }

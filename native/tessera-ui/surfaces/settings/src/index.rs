@@ -20,7 +20,7 @@ pub const PAGE_IDS: &[&str] = &[
     "notifications", "notifications/island", "notifications/startup", "notifications/digest", "focus", "windowrules",
     "displays", "sound", "network", "phone",
     "mouse", "mouse/gestures", "shortcuts", "automations",
-    "accounts", "calendar", "ai", "ai/models", "ai/assistant", "ai/privacy", "ai/sidebar", "ai/writing", "ai/circle", "defaultapps",
+    "accounts", "calendar", "ai", "ai/models", "ai/assistant", "ai/privacy", "ai/sidebar", "ai/writing", "ai/circle", "ai/voice", "defaultapps",
     "security", "biometrics", "power", "power/cooldown", "accessibility", "health", "screentime",
     "update", "update/options", "update/back", "about", "about/backup", "about/bugreport", "about/loginitems",
 ];
@@ -349,6 +349,7 @@ const RUST_PAGES: &[(&str, &str, &[(&str, &str)])] = &[
     ("ai/privacy", include_str!("pages/ai/privacy.rs"), &[]),
     ("ai/writing", include_str!("pages/ai/writing.rs"), &[]),
     ("ai/circle", include_str!("pages/ai/circle.rs"), &[]),
+    ("ai/voice", include_str!("pages/ai/voice.rs"), &[]),
     // system
     ("security", include_str!("pages/system/security.rs"), &[("biometrics", "biometrics"), ("sheet", "biometrics"), ("camera_row", "biometrics")]),
     ("power", include_str!("pages/system/power.rs"), &[("cooldown", "power/cooldown")]),
