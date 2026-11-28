@@ -251,8 +251,9 @@ fn stop_server(base: &str) -> Result<(), String> {
 /// default local model), else the default once downloaded, else any
 fn choose(models: &[String], pref: &str) -> Option<String> {
     // (none chosen: the default, else another that uses tools well; never a
-    // vision model that can't, while one that can is there)
-    let usable: Vec<String> = models.iter().filter(|m| !look::FAMILIES.iter().any(|f| m.to_lowercase().starts_with(f)) || ollama::same_tag(m, pref)).cloned().collect();
+    // vision model that can't use tools (Gemma 3), while one that can is
+    // there; one that sees AND uses tools (Qwen3-VL, Ministral 3) is fine)
+    let usable: Vec<String> = models.iter().filter(|m| !look::NO_TOOLS.iter().any(|f| m.to_lowercase().starts_with(f)) || ollama::same_tag(m, pref)).cloned().collect();
     ollama::pick(&usable, &ollama::assistant_wanted(pref), &[]).or_else(|| ollama::pick(models, &[pref], &[]))
 }
 
@@ -266,19 +267,25 @@ fn feature_of(source: &str) -> ollama::Feature {
 }
 
 
-/// Whether a model takes tools (/api/show's capabilities, asked once a
-/// model): Gemma 3 doesn't, and Ollama refuses a request with tools for it
-fn takes_tools(base: &str, model: &str) -> bool {
-    static SEEN: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+/// What a model can do, by /api/show's capabilities (asked once a model):
+/// (it takes tools, it sees images). Not known (Ollama didn't answer):
+/// tools yes, images no
+fn abilities(base: &str, model: &str) -> (bool, bool) {
+    static SEEN: std::sync::Mutex<Vec<(String, (bool, bool))>> = std::sync::Mutex::new(Vec::new());
     if let Some(b) = SEEN.lock().ok().and_then(|l| l.iter().find(|x| x.0 == model).map(|x| x.1)) {
         return b;
     }
-    let Ok(d) = ollama::show(base, model) else { return true };
-    let b = d.tools.unwrap_or(true);
+    let Ok(d) = ollama::show(base, model) else { return (true, false) };
+    let b = (d.tools.unwrap_or(true), d.vision);
     if let Ok(mut l) = SEEN.lock() {
         l.push((model.to_string(), b));
     }
     b
+}
+
+/// Whether a model takes tools: Gemma 3 doesn't, and Ollama refuses a request with tools for it
+fn takes_tools(base: &str, model: &str) -> bool {
+    abilities(base, model).0
 }
 
 /// What the assistant calls you: Settings → About's name (`today.name`),
@@ -308,7 +315,11 @@ fn user_name(cfg: &Value) -> String {
 
 /// The system prompt every request starts with (the warm-up reads the same)
 fn system_message(cfg: &Value) -> Value {
-    json!({"role": "system", "content": turn::system_prompt(&tessera_core::util::now("%A %-d %B %Y"), &user_name(cfg))})
+    let mut s = turn::system_prompt(&tessera_core::util::now("%A %-d %B %Y"), &user_name(cfg));
+    if !tools::tools_on(cfg) {
+        s += tools::CHAT_ONLY;
+    }
+    json!({"role": "system", "content": s})
 }
 
 /// The model on this computer to ask (None: Ollama isn't here, or has no
@@ -379,6 +390,41 @@ pub fn to_sidebar_calls(private: bool) -> Vec<(&'static str, Value)> {
         return vec![];
     }
     vec![("sidebar.tab", json!([0])), ("panels.show", json!(["sidebar", ""]))]
+}
+
+/// Where a request goes when no model runs on this computer
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoModel {
+    /// asked from a private app: nothing sent, said so
+    Private,
+    /// a cloud model is set up: asked about first ("Send to …?")
+    Cloud,
+    /// the sidebar's or Search's request: an error row with the words
+    Error,
+    /// the island and centre: the setup (Download) with the words
+    Setup,
+}
+
+fn no_model_route(private: bool, cloud: bool, quiet: bool) -> NoModel {
+    if private {
+        NoModel::Private
+    } else if cloud {
+        NoModel::Cloud
+    } else if quiet {
+        NoModel::Error
+    } else {
+        NoModel::Setup
+    }
+}
+
+/// What's said when there's no model here: plainly, with the download
+pub fn no_model_words() -> String {
+    format!("No AI model is installed on this computer. Download {} ({:.1} GB) to use the assistant: here, or in Settings → AI & Sidebar → Models.", ollama::DEFAULT_MODEL_LABEL, ollama::DEFAULT_MODEL_GB)
+}
+
+/// The event a surface hears when it lands on the setup (its words)
+fn setup_event(run: u64) -> AssistEvent {
+    AssistEvent::Error { run, message: no_model_words() }
 }
 
 /// The log's word for a request: its length only (what was asked stays
@@ -542,6 +588,8 @@ impl Assistant {
                 source: self.origin().tag().into(),
             }),
             Stage::Error if changed => out.push(AssistEvent::Error { run, message: self.error.clone() }),
+            // (no model here: said plainly, the download offered; never silence)
+            Stage::Setup if changed => out.push(setup_event(run)),
             _ => {}
         }
         self.sent_stage = self.stage;
@@ -699,11 +747,13 @@ impl Assistant {
         WARM_AT.store(now, Ordering::Relaxed);
         let pref = ollama::preferred(h.cfg(), feature_of(&self.source));
         let sys = vec![system_message(h.cfg())];
+        // (the same tools every turn will send: none when they're off)
+        let tools = tools::plan(h.cfg()).0;
         let send = h.sender(NAME);
         std::thread::spawn(move || {
             let Some(model) = local_model(&base, &pref) else { return };
             let t0 = std::time::Instant::now();
-            let tools = if takes_tools(&base, &model) { tools::schema().clone() } else { json!([]) };
+            let tools = if takes_tools(&base, &model) { tools } else { json!([]) };
             let r = ollama::warm(&base, &model, &sys, &tools);
             send(Box::new(Inner::Warmed { model, ms: t0.elapsed().as_millis() as u64, r }));
         });
@@ -849,7 +899,7 @@ impl Assistant {
         self.stage = Stage::Thinking;
         // (the fast path: what intent.rs understands runs at once, without the
         // model; typed or said: voice's own rules ran first for what was said)
-        if self.fast(h, &text) {
+        if tools::tools_on(h.cfg()) && self.fast(h, &text) {
             return;
         }
         // (a cloud model chosen on purpose, in the one picker: asked about, then sent)
@@ -909,7 +959,8 @@ impl Assistant {
         let pref = ollama::preferred(h.cfg(), feature_of(&self.source));
         let msgs = self.messages.clone();
         let options = speak::voice_options(&self.source);
-        let tools = tools::schema().clone();
+        // (none when "Let the assistant use tools" is off: it only chats)
+        let tools = tools::plan(h.cfg()).0;
         self.turn += 1;
         self.turn_at = Some(std::time::Instant::now());
         let (gen, turn) = (self.gen, self.turn);
@@ -965,16 +1016,14 @@ impl Assistant {
     /// No model here: the sidebar's, after asking; or setting one up
     fn no_local(&mut self, h: &mut Host) {
         let m = registry::cloud(h.cfg());
-        eprintln!(
-            "tessera-ui: assistant: no model on this computer; route={}",
-            if self.private { "none (private app)" } else if m.configured() { "cloud (asks first)" } else { "setup" }
-        );
-        if self.private {
+        let route = no_model_route(self.private, m.configured(), self.quiet());
+        eprintln!("tessera-ui: assistant: no model on this computer; route={route:?}");
+        if route == NoModel::Private {
             // (asked from an app marked private: never to the cloud, not even asked)
-            self.answer = "Nothing was sent: this was asked from an app marked private, and there's no local model here.".into();
+            self.answer = format!("Nothing was sent: this was asked from an app marked private. {}", no_model_words());
             self.stage = Stage::Answer;
             self.messages.truncate(self.turn_start);
-        } else if m.configured() {
+        } else if route == NoModel::Cloud {
             // (the one question: cloud_ask.rs; each feature keeps its own "Don't ask again")
             if !cloud_ask::needs_ask(h.cfg(), cloud_ask::Feature::of_source(&self.source), &m, false) {
                 self.send_cloud(h);
@@ -982,12 +1031,15 @@ impl Assistant {
                 self.consent = m.name.clone();
                 self.stage = Stage::Consent;
             }
-        } else if self.quiet() {
+        } else if route == NoModel::Error {
             // (the sidebar and Search show it as an error row: the island offers the setup)
-            self.error = "There's no model on this computer yet. Download one in Settings → AI & Sidebar → Models, or add a cloud model there.".into();
+            self.error = format!("{} Or add a cloud model there.", no_model_words());
             self.stage = Stage::Error;
             self.messages.truncate(self.turn_start);
         } else {
+            // (the setup: its Download button; the words go with it, so no
+            // surface is left waiting in silence)
+            self.error = no_model_words();
             self.stage = Stage::Setup;
             self.refresh(h);
         }
@@ -1195,17 +1247,25 @@ impl Assistant {
             let done = |got: exec::Got| send(Box::new(Inner::ToolDone { gen, got }));
             let pulled = ollama::pulled(&base).unwrap_or_default();
             let chat_model = local_model(&base, &chat).unwrap_or_default();
-            let Some(model) = look::pick(&pulled, &chosen, &chat_model) else {
+            // (one model for everything: the chat model looks too when it can see)
+            let chat_sees = !chat_model.is_empty() && abilities(&base, &chat_model).1;
+            let Some(model) = look::pick(&pulled, &chosen, &chat_model, chat_sees) else {
                 return done(exec::Got::fail(format!("There's no model here that can see. Download {} in Settings → AI & Sidebar → Models.", ollama::pretty(look::DEFAULT))));
             };
             // (the centre moves into the island first, out of the picture)
             std::thread::sleep(std::time::Duration::from_millis(600));
-            let (class, geo, output) = look::front().unwrap_or_default();
-            if tessera_core::services::ai::private::is_private(&cfg, &class) {
-                let name = tessera_core::util::desktop_name(&class).unwrap_or(class);
+            let f = look::front().unwrap_or_default();
+            if tessera_core::services::ai::private::is_private(&cfg, &f.class) {
+                let name = tessera_core::util::desktop_name(&f.class).unwrap_or(f.class);
                 return done(exec::Got::fail(format!("I can't look at {name}: it's marked private.")));
             }
-            let jpeg = match look::capture(&look::grim_args(window.then_some(geo.as_str()).filter(|g| !g.is_empty()), &output)) {
+            // (shrunk by grim itself to MAX_SIDE on its longest side: in memory, and a
+            // vision model's time grows with the pixels)
+            let whole = !window || f.geo.is_empty();
+            let (w, hh) = if whole { f.output_size } else { f.window_size };
+            let scale = look::scale_for(w, hh, look::max_side());
+            let t0 = std::time::Instant::now();
+            let jpeg = match look::capture(&look::grim_args((!whole).then_some(f.geo.as_str()), &f.output, scale)) {
                 Ok(j) => j,
                 Err(e) => return done(exec::Got::fail(e)),
             };
@@ -1221,7 +1281,7 @@ impl Assistant {
             };
             match look::ask(&base, &model, &question, window, &jpeg, &stop, &mut on) {
                 Ok((text, ms)) => {
-                    eprintln!("tessera-ui: assistant: look answered by {model} in {ms} ms ({} chars)", text.chars().count());
+                    eprintln!("tessera-ui: assistant: look answered by {model} in {ms} ms ({} chars; captured {:.0}x{:.0} at scale {scale:.2}, {} KB, {} ms in all)", text.chars().count(), w * scale, hh * scale, jpeg.len() / 1024, t0.elapsed().as_millis());
                     done(if text.is_empty() { exec::Got::fail("The vision model gave no answer.") } else { exec::Got::ok(text) })
                 }
                 Err(e) => done(exec::Got::fail(e)),
@@ -1274,6 +1334,24 @@ impl Assistant {
     fn finish(&mut self, h: &mut Host, text: String) {
         let done: Vec<(String, bool)> = self.steps.iter().map(|s| (s.text.clone(), s.state == "done")).collect();
         let text = if text.trim().is_empty() { turn::report(&done, self.budget.limit, self.budget.finishing) } else { turn::tidy(&text) };
+        // (a claim with nothing done: "Wi-Fi is now disabled" with no tool
+        // called (Ministral 3, 28 Nov). What the fast path understands is
+        // done for real; anything else is said honestly)
+        let text = match (self.backend == "local" && !self.direct && self.steps.is_empty()).then(|| turn::dishonest(&self.request, &text)).flatten() {
+            Some(true) => {
+                eprintln!("tessera-ui: assistant: the model claimed an action it didn't call; {}", if tools::tools_on(h.cfg()) { "the fast path tries it" } else { "said it wasn't done" });
+                let request = self.request.clone();
+                if tools::tools_on(h.cfg()) && self.fast(h, &request) {
+                    return;
+                }
+                turn::NOT_DONE.to_string()
+            }
+            Some(false) => {
+                eprintln!("tessera-ui: assistant: the model made up what only a tool knows; said it didn't check");
+                turn::NOT_CHECKED.to_string()
+            }
+            None => text,
+        };
         self.messages.push(turn::assistant_turn(&text, &[]));
         for u in turn::links_in(&text) {
             if !self.links.iter().any(|x| x.1 == u) {
@@ -2080,6 +2158,23 @@ mod tests {
         assert_eq!(Source::from_tag("search").part(), "spotlight");
         assert_eq!(cloud_ask::Feature::of_source("sidebar"), cloud_ask::Feature::Sidebar);
         assert_eq!(user_name(&json!({"today": {"name": "  "}})).contains(' '), false);
+    }
+
+    #[test]
+    fn no_model_here_is_said_plainly_with_the_download() {
+        // (every way without a model ends in words, never silence)
+        assert_eq!(no_model_route(true, true, false), NoModel::Private);
+        assert_eq!(no_model_route(false, true, true), NoModel::Cloud);
+        assert_eq!(no_model_route(false, false, true), NoModel::Error);
+        assert_eq!(no_model_route(false, false, false), NoModel::Setup);
+        let w = no_model_words();
+        assert!(w.starts_with("No AI model is installed on this computer."), "{w}");
+        assert!(w.contains("Download") && w.contains(ollama::DEFAULT_MODEL_LABEL), "{w}");
+        // (the setup is told to the surface as words too)
+        match setup_event(7) {
+            AssistEvent::Error { run, message } => assert_eq!((run, message), (7, w)),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

@@ -90,6 +90,7 @@ hover-island-stats | ptr move 960 400 glide 960 14 300 sleep 900 glide 1010 60 3
 # tools/visual-fixtures/qa.sh (qa …: fixtures; reset runs `qa restore`)
 settings-ai-models | ipc panels settings ai/models; sleep 2
 settings-ai-assistant | ipc panels settings ai/assistant; sleep 2
+settings-ai-assistant-tools | ipc panels settings ai/assistant "Let the assistant use tools"; sleep 2
 settings-ai-privacy | ipc panels settings ai/privacy; sleep 2
 settings-ai-writing | ipc panels settings ai/writing; sleep 2
 settings-ai-circle | ipc panels settings ai/circle; sleep 2

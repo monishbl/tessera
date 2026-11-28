@@ -64,7 +64,7 @@ pub fn details(m: &Value) -> String {
         }
     }
     if m["vision"].as_bool().unwrap_or(false) {
-        parts.push("reads pictures".into());
+        parts.push("sees images".into());
     }
     parts.join(" · ")
 }
@@ -75,6 +75,9 @@ pub fn offer_line(o: &Offer, ram: u64) -> String {
     let mut s = format!("{:.1} GB · {}", o.gb, o.good_for);
     if o.tools {
         s += " · uses tools";
+    }
+    if o.vision {
+        s += " · sees images";
     }
     match ollama::fit(o, ram) {
         Fit::Good => {}
@@ -379,7 +382,7 @@ mod tests {
         assert_eq!(details(&m), "1.9 GB · qwen2 · 3.1B · Q4_K_M · uses tools");
         assert_eq!(details(&json!({"bytes": 274302450u64, "family": "nomic-bert", "embedding": true, "tools": false})), "274 MB · nomic-bert · for embeddings: it can't answer");
         // (tools not said: nothing said)
-        assert_eq!(details(&json!({"family": "gemma3", "tools": null, "vision": true})), "gemma3 · reads pictures");
+        assert_eq!(details(&json!({"family": "gemma3", "tools": null, "vision": true})), "gemma3 · sees images");
         assert_eq!(size(0), "");
     }
 
@@ -389,7 +392,7 @@ mod tests {
         assert!(offer_line(q7, 32_000_000_000).ends_with("uses tools"));
         assert!(offer_line(q7, 12_000_000_000).ends_with("may be slow on this computer"));
         assert!(offer_line(q7, 8_000_000_000).ends_with("needs about 16 GB of memory"));
-        assert!(memory_words(16_300_000_000, 52_000_000_000, ollama::suggest(16_300_000_000)).starts_with("This computer has 16 GB of memory and 52.0 GB free for models: Qwen 2.5 7B suits it best."));
+        assert!(memory_words(16_300_000_000, 52_000_000_000, ollama::suggest(16_300_000_000)).starts_with("This computer has 16 GB of memory and 52.0 GB free for models: Gemma 4 E4B suits it best."));
         assert!(memory_words(0, 0, ollama::suggest(0)).starts_with("Bigger models"));
     }
 

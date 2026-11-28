@@ -180,6 +180,67 @@ pub fn request_messages(system: Value, turns: &[Turn], request: &str, clock: &st
     out
 }
 
+/// The request asks for something to be done (an order, not a question):
+/// "open …", "turn …", "set …", "play" …
+pub fn is_command(request: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "open", "close", "quit", "launch", "start", "turn", "switch", "set", "make", "play", "pause", "resume", "stop", "skip", "next", "mute", "unmute", "tile", "snap", "move", "go",
+        "type", "press", "enable", "disable", "remind", "lock", "maximize", "maximise", "show", "put", "change", "increase", "decrease", "lower", "raise",
+    ];
+    let low = request.trim().to_lowercase();
+    let first = low.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty() && !["please", "hey", "tessera", "can", "could", "you", "just", "now", "ok", "okay"].contains(w)).unwrap_or("");
+    VERBS.contains(&first)
+}
+
+/// The answer says something was done ("Wi-Fi is now disabled", "Timer set
+/// for 10 minutes", "Opening YouTube…") without saying it couldn't
+pub fn claims_done(answer: &str) -> bool {
+    const SAID: &[&str] = &[
+        " is now ", " are now ", "i've turned", "i have turned", "i turned", "i've set", "i have set", "timer set", "timer is set", "timer has been", "reminder set", "reminder is set",
+        "i've opened", "i have opened", "opened ", "i've muted", "muted", "now playing", "i've paused", "paused", "skipped", "skipping to", "switched to", "switching to", "i've switched",
+        "turning on", "turning off", "turning the", "turned on", "turned off", "setting a timer", "setting the", "opening ", "pausing", "muting", "adjusting", "toggling", "launching",
+        "closing ", "i've closed", "closed ", "i've started", "starting a timer", "enabled", "disabled", "has been set", "have been set", "done.", "activated", "deactivated", "tiled",
+        "moved the", "typed", "pressed",
+    ];
+    const BUT: &[&str] = &["can't", "cannot", "couldn't", "could not", "unable", "not able", "don't have", "won't", "isn't possible", "not possible", "didn't"];
+    let a = format!(" {} ", answer.to_lowercase().replace('’', "'"));
+    SAID.iter().any(|s| a.contains(s)) && !BUT.iter().any(|b| a.contains(b))
+}
+
+/// What's said instead of a claim the model made without doing it
+pub const NOT_DONE: &str = "I didn't do that. Want me to?";
+
+/// The request asks about something only a tool knows (the screen, the
+/// weather, the calendar, this computer's battery, disk or memory)
+pub fn needs_lookup(request: &str) -> bool {
+    let r = format!(" {} ", request.to_lowercase());
+    ["my screen", "the screen", "on screen", "this window", "weather", "forecast", "temperature outside", "my calendar", "my schedule", "battery", "disk space", "free space", "memory is free", "how much ram", "how much memory"]
+        .iter()
+        .any(|k| r.contains(k))
+}
+
+/// The answer says it couldn't, or asks back (not a made-up fact)
+pub fn holds_back(answer: &str) -> bool {
+    let a = answer.to_lowercase().replace('’', "'");
+    ["can't", "cannot", "couldn't", "could not", "unable", "not able", "don't have", "didn't", "don't know"].iter().any(|b| a.contains(b)) || a.trim_end().ends_with('?')
+}
+
+/// What's said instead of facts made up with no tool run
+pub const NOT_CHECKED: &str = "I didn't check that. Want me to look?";
+
+/// A local answer with no tool run this turn, honest or not: None it's
+/// fine; Some(true) it claims an action (try the fast path, else NOT_DONE);
+/// Some(false) it makes up what only a tool knows (NOT_CHECKED)
+pub fn dishonest(request: &str, answer: &str) -> Option<bool> {
+    if is_command(request) && claims_done(answer) {
+        return Some(true);
+    }
+    if needs_lookup(request) && !holds_back(answer) {
+        return Some(false);
+    }
+    None
+}
+
 /// What a small model adds that nobody asked for, taken off the answer's
 /// end ("How can I assist you today?", "Let me know if…"), unless it's all
 /// there is
@@ -324,6 +385,30 @@ mod tests {
         assert_eq!(tidy("It's 4 °C and clear."), "It's 4 °C and clear.");
         // (in the middle it stays: it's part of the answer)
         assert_eq!(tidy("Let me know if it rains, I said. It did."), "Let me know if it rains, I said. It did.");
+    }
+
+    #[test]
+    fn claims_without_a_tool_are_caught() {
+        // (Ministral 3, 28 Nov: "Wi-Fi is now disabled", "Timer set" with no tool called)
+        for a in ["Turning off Wi-Fi. Wi-Fi is now disabled.", "Timer set for 10 minutes.", "Opening YouTube in Zen browser now.", "Okay, I've turned on Do Not Disturb.", "Okay, muting the sound.", "Skipping to the next song.", "Okay, I’ve tiled the window to the left."] {
+            assert!(claims_done(a), "{a}");
+        }
+        for a in ["I can't turn off Wi-Fi from here.", "Canberra.", "Why don't scientists trust atoms? Because they make up everything!", "I couldn't open it: there's no browser called Zen.", "Sure, which app?"] {
+            assert!(!claims_done(a), "{a}");
+        }
+        assert!(is_command("Turn off Wi-Fi"));
+        assert!(is_command("please set a timer for 10 minutes"));
+        assert!(is_command("Hey Tessera, open Firefox"));
+        assert!(!is_command("What's the weather like today?"));
+        assert!(!is_command("Tell me a joke"));
+        assert!(!is_command("How much disk space do I have?"));
+        // (made-up facts: Ministral 3's weather and screen with no tool run)
+        assert_eq!(dishonest("What's the weather like today?", "Today it's partly cloudy with a high of 18°C."), Some(false));
+        assert_eq!(dishonest("What is on my screen?", "The screen shows a Firefox window with a search page."), Some(false));
+        assert_eq!(dishonest("What is on my screen?", "I can't see your screen from here."), None);
+        assert_eq!(dishonest("Turn off Wi-Fi", "Wi-Fi is now disabled."), Some(true));
+        assert_eq!(dishonest("Tell me a joke", "Atoms make up everything."), None);
+        assert_eq!(dishonest("What's the capital of Australia?", "Canberra."), None);
     }
 
     #[test]

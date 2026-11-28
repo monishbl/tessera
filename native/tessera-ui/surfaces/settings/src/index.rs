@@ -647,7 +647,7 @@ mod tests {
                     "Sidebar", "GIFs", "KLIPY app key", "Content filter", "Anime", "Show Anime tab", "Allow explicit results", "Overlay", "Gaming overlays",
                 ],
             ),
-            ("assistant", &["Model on this computer", "Requests", "Steps per request", "Assistant light", "Without a model here", "Ask before sending"]),
+            ("assistant", &["Model on this computer", "Requests", "Let the assistant use tools", "Most tool calls per answer", "Assistant light", "Without a model here", "Ask before sending"]),
             ("sidebar", &["GIFs", "Content filter", "Anime", "Overlay"]),
             ("appearance", &["Circle to Search", "Edge light", "Search the web"]),
             ("notifications/digest", &["AI", "Ask before sending to a cloud model", "Local model", "Private apps"]),
@@ -688,7 +688,7 @@ mod tests {
         assert!(found("reads pictures", "ai/models"));
         assert!(found("your models", "ai/models"));
         assert!(found("download a model", "ai/models"));
-        assert!(found("steps per request", "ai/assistant"));
+        assert!(found("most tool calls per answer", "ai/assistant"));
         // (the wake word is a talk mode now: voice2)
         assert!(found("talk mode", "ai/assistant") && found("talk mode", "shortcuts") && found("talk mode", "ai/voice"));
         assert!(found("speech recognition", "ai/voice") && found("chimes", "ai/voice"));
