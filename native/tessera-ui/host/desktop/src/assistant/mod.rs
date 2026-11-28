@@ -1337,15 +1337,20 @@ impl Assistant {
         // (a claim with nothing done: "Wi-Fi is now disabled" with no tool
         // called (Ministral 3, 28 Nov). What the fast path understands is
         // done for real; anything else is said honestly)
-        let text = if self.backend == "local" && !self.direct && self.steps.is_empty() && turn::is_command(&self.request) && turn::claims_done(&text) {
-            eprintln!("tessera-ui: assistant: the model claimed an action it didn't call; {}", if tools::tools_on(h.cfg()) { "the fast path tries it" } else { "said it wasn't done" });
-            let request = self.request.clone();
-            if tools::tools_on(h.cfg()) && self.fast(h, &request) {
-                return;
+        let text = match (self.backend == "local" && !self.direct && self.steps.is_empty()).then(|| turn::dishonest(&self.request, &text)).flatten() {
+            Some(true) => {
+                eprintln!("tessera-ui: assistant: the model claimed an action it didn't call; {}", if tools::tools_on(h.cfg()) { "the fast path tries it" } else { "said it wasn't done" });
+                let request = self.request.clone();
+                if tools::tools_on(h.cfg()) && self.fast(h, &request) {
+                    return;
+                }
+                turn::NOT_DONE.to_string()
             }
-            turn::NOT_DONE.to_string()
-        } else {
-            text
+            Some(false) => {
+                eprintln!("tessera-ui: assistant: the model made up what only a tool knows; said it didn't check");
+                turn::NOT_CHECKED.to_string()
+            }
+            None => text,
         };
         self.messages.push(turn::assistant_turn(&text, &[]));
         for u in turn::links_in(&text) {

@@ -210,6 +210,37 @@ pub fn claims_done(answer: &str) -> bool {
 /// What's said instead of a claim the model made without doing it
 pub const NOT_DONE: &str = "I didn't do that. Want me to?";
 
+/// The request asks about something only a tool knows (the screen, the
+/// weather, the calendar, this computer's battery, disk or memory)
+pub fn needs_lookup(request: &str) -> bool {
+    let r = format!(" {} ", request.to_lowercase());
+    ["my screen", "the screen", "on screen", "this window", "weather", "forecast", "temperature outside", "my calendar", "my schedule", "battery", "disk space", "free space", "memory is free", "how much ram", "how much memory"]
+        .iter()
+        .any(|k| r.contains(k))
+}
+
+/// The answer says it couldn't, or asks back (not a made-up fact)
+pub fn holds_back(answer: &str) -> bool {
+    let a = answer.to_lowercase().replace('’', "'");
+    ["can't", "cannot", "couldn't", "could not", "unable", "not able", "don't have", "didn't", "don't know"].iter().any(|b| a.contains(b)) || a.trim_end().ends_with('?')
+}
+
+/// What's said instead of facts made up with no tool run
+pub const NOT_CHECKED: &str = "I didn't check that. Want me to look?";
+
+/// A local answer with no tool run this turn, honest or not: None it's
+/// fine; Some(true) it claims an action (try the fast path, else NOT_DONE);
+/// Some(false) it makes up what only a tool knows (NOT_CHECKED)
+pub fn dishonest(request: &str, answer: &str) -> Option<bool> {
+    if is_command(request) && claims_done(answer) {
+        return Some(true);
+    }
+    if needs_lookup(request) && !holds_back(answer) {
+        return Some(false);
+    }
+    None
+}
+
 /// What a small model adds that nobody asked for, taken off the answer's
 /// end ("How can I assist you today?", "Let me know if…"), unless it's all
 /// there is
@@ -371,6 +402,13 @@ mod tests {
         assert!(!is_command("What's the weather like today?"));
         assert!(!is_command("Tell me a joke"));
         assert!(!is_command("How much disk space do I have?"));
+        // (made-up facts: Ministral 3's weather and screen with no tool run)
+        assert_eq!(dishonest("What's the weather like today?", "Today it's partly cloudy with a high of 18°C."), Some(false));
+        assert_eq!(dishonest("What is on my screen?", "The screen shows a Firefox window with a search page."), Some(false));
+        assert_eq!(dishonest("What is on my screen?", "I can't see your screen from here."), None);
+        assert_eq!(dishonest("Turn off Wi-Fi", "Wi-Fi is now disabled."), Some(true));
+        assert_eq!(dishonest("Tell me a joke", "Atoms make up everything."), None);
+        assert_eq!(dishonest("What's the capital of Australia?", "Canberra."), None);
     }
 
     #[test]
