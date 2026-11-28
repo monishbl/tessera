@@ -490,8 +490,8 @@ export component AsstCard inherits Rectangle {
                 if status-icon != "": SymIcon {
                     text: status-icon;
                     font-size: fs-head + 1px;
-                    color: accent;
-                    opacity: reduce-motion ? 1 : 0.6 + 0.4 * Math.sin(animation-tick() / 900ms * 360deg);
+                    color: Theme.material ? Theme.m3-primary : Theme.accent-ink;
+                    opacity: reduce-motion ? 1 : 0.7 + 0.3 * Math.sin(animation-tick() / 900ms * 360deg);
                 }
                 Text {
                     text: status;

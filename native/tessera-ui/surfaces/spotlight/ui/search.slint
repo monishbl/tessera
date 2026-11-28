@@ -107,8 +107,8 @@ component HoldGlow {
     if still: Path {
         width: root.width;
         height: root.height;
-        viewbox-width: W;
-        viewbox-height: H;
+        // (its own coordinates as they are: px in the field, no fitting)
+        fit: preserve;
         commands: seg(0, len);
         stroke: accent.with-alpha(0.85 * max(0, min(1, p)));
         stroke-width: 2px;
@@ -117,10 +117,10 @@ component HoldGlow {
     if !still && head - tail > 0.5: Path {
         width: root.width;
         height: root.height;
-        viewbox-width: W;
-        viewbox-height: H;
+        // (its own coordinates as they are: px in the field, no fitting)
+        fit: preserve;
         commands: seg(0, head - tail);
-        stroke: accent.with-alpha(0.3);
+        stroke: accent.with-alpha(0.38);
         stroke-width: 2px;
     }
     // the tail: n pieces, brighter towards the head, each with a wide soft halo
@@ -130,8 +130,8 @@ component HoldGlow {
         property <float> k: (i + 1) / n;
         width: root.width;
         height: root.height;
-        viewbox-width: W;
-        viewbox-height: H;
+        // (its own coordinates as they are: px in the field, no fitting)
+        fit: preserve;
         commands: seg(a, b);
         stroke: accent.with-alpha(0.12 * k * k);
         stroke-width: 7px;
@@ -142,8 +142,8 @@ component HoldGlow {
         property <float> k: (i + 1) / n;
         width: root.width;
         height: root.height;
-        viewbox-width: W;
-        viewbox-height: H;
+        // (its own coordinates as they are: px in the field, no fitting)
+        fit: preserve;
         commands: seg(a, b);
         stroke: accent.with-alpha(0.3 + 0.65 * k * k);
         stroke-width: 2px;
