@@ -2567,6 +2567,7 @@ component MusicMain inherits VerticalLayout {
             }
         }
         VerticalLayout {
+            horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
             Marquee {
@@ -2808,7 +2809,7 @@ component MoreSheet inherits Rectangle {
     callback stat-hover(string, bool, length, length);
     out property <length> want-h: col.preferred-height;
     border-radius: radius;
-    background: Theme.material ? Theme.m3-surface-container-highest : #1d1d1ff7;
+    background: Theme.material ? Theme.m3-surface-container-highest : #1d1d1f;
     border-width: Theme.material ? 0 : 1px;
     border-color: #ffffff1f;
     drop-shadow-blur: Theme.material ? 10px : 0;
@@ -3490,7 +3491,7 @@ export component Island inherits Rectangle {
             // title, the playhead and the controls, so they read on a bright cover
             Rectangle {
                 border-radius: radius;
-                background: @linear-gradient(180deg, #00000038 0%, #00000059 22%, #00000094 55%, #000000b8 100%);
+                background: @linear-gradient(180deg, #00000059 0%, #00000085 28%, #000000a6 55%, #000000c2 100%);
                 opacity: expanded && !event-inside && !recent-over && !pinned-rest ? 1 : 0;
                 animate opacity { duration: Theme.popover; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
             }
@@ -3724,7 +3725,7 @@ export component Island inherits Rectangle {
                                     image-fit: cover;
                                 }
                                 Rectangle {
-                                    background: @linear-gradient(180deg, Theme.m3-surface-container-highest.with-alpha(0.74) 0%, Theme.m3-surface-container-highest.with-alpha(0.84) 55%, Theme.m3-surface-container-highest.with-alpha(0.92) 100%);
+                                    background: @linear-gradient(180deg, Theme.m3-surface-container-highest.with-alpha(0.82) 0%, Theme.m3-surface-container-highest.with-alpha(0.88) 50%, Theme.m3-surface-container-highest.with-alpha(0.94) 100%);
                                 }
                             }
                             // (Glass, "faded": the art behind the panel, melting out at its edges)
