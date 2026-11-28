@@ -172,10 +172,11 @@ pub fn request_messages(system: Value, turns: &[Turn], request: &str, clock: &st
     }
     let mut out = vec![system];
     out.extend(thread::context(&t));
-    if needs_clock(request) {
-        out.push(time_note(clock));
-    }
-    out.push(json!({"role": "user", "content": request}));
+    // (the time inside the question, never as a system message: Ollama
+    // gathers every system message into the prompt's very start, before
+    // the tools, so a note there made it read the whole prompt again)
+    let content = if needs_clock(request) { format!("{request}\n\n({})", time_note(clock)["content"].as_str().unwrap_or("")) } else { request.to_string() };
+    out.push(json!({"role": "user", "content": content}));
     out
 }
 
@@ -344,11 +345,15 @@ mod tests {
         // (the prompt first, the same as every surface's; a summary line, the
         // window (30 turns: from 24), the request; no time note: not needed)
         assert_eq!(m[0], sys);
-        assert_eq!(m.len(), 1 + 1 + 6 + 1);
+        assert_eq!(m.len(), 1 + 2 + 6 + 1);
         assert_eq!(m.last().unwrap()["content"], "And then?");
-        // (asked about the time: the note just before the request)
+        // (only the first message is a system one: Ollama moves every system
+        // message to the start, before the tools)
+        assert!(m[1..].iter().all(|x| x["role"] != "system"));
+        // (asked about the time: it's said inside the question)
         let m = request_messages(sys.clone(), &turns, "What time is it?", "18:05");
-        assert_eq!(m[m.len() - 2], time_note("18:05"));
+        assert_eq!(m.last().unwrap()["content"], "What time is it?\n\n(The time is 18:05.)");
+        assert!(m[1..].iter().all(|x| x["role"] != "system"));
         // (asked in the sidebar: its question, already in the thread, isn't sent twice)
         let mut t = turns[..4].to_vec();
         t.push(Turn::new("user", "Hello.", "sidebar"));

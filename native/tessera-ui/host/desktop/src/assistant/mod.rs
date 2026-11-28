@@ -811,12 +811,18 @@ impl Assistant {
         let sys = system_message(h.cfg());
         let (_, shared, _) = thread::snapshot();
         self.messages = turn::request_messages(sys, &shared, &text, &tessera_core::util::now("%H:%M"));
-        // (where this request's own turns begin: its time note, if it has one, or its question)
-        self.turn_start = self.messages.len() - if turn::needs_clock(&text) { 2 } else { 1 };
-        // (asked by voice: answer short and plain, to be heard: speak.rs;
-        // after the question, so everything before it stays Ollama's cached start)
+        // (where this request's own turns begin: its question)
+        self.turn_start = self.messages.len() - 1;
+        // (asked by voice: answer short and plain, to be heard: speak.rs's
+        // note, said inside the question: as a system message Ollama would
+        // have put it at the prompt's start, before the tools, and every
+        // voice turn read the whole prompt again)
         if let Some(n) = speak::voice_note(&self.source) {
-            self.messages.push(n);
+            let note = n["content"].as_str().unwrap_or("").to_string();
+            if let Some(q) = self.messages.last_mut() {
+                let with = format!("{}\n\n({note})", q["content"].as_str().unwrap_or(""));
+                q["content"] = json!(with);
+            }
         }
         self.waiting = text.clone();
         self.stage = Stage::Thinking;

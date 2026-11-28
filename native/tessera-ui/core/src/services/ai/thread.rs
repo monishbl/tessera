@@ -138,13 +138,20 @@ pub fn context(turns: &[Turn]) -> Vec<Value> {
     let mut out = Vec::new();
     let s = summary(&older);
     if !s.is_empty() {
-        out.push(json!({"role": "system", "content": s}));
+        // (as a turn of the user's, answered, never a system message: Ollama
+        // gathers every system message into the prompt's very start, before
+        // the tools, so one changing here made it read everything again)
+        out.push(json!({"role": "user", "content": s}));
+        out.push(json!({"role": "assistant", "content": SUMMARY_ACK}));
     }
     for t in &turns[start..] {
         out.push(json!({"role": t.role, "content": cut(&t.text, TURN_CHARS)}));
     }
     out
 }
+
+/// The answer to the summary line
+pub const SUMMARY_ACK: &str = "Noted.";
 
 /// The same for a cloud model (models.rs's turns: {role, text})
 pub fn cloud_turns(turns: &[Turn]) -> Vec<Value> {
@@ -193,16 +200,18 @@ mod tests {
         // summary line, then turns 32-39)
         let c = context(&conv(40));
         assert_eq!(window_start(40), 32);
-        assert_eq!(c.len(), 1 + 8);
-        assert_eq!(c[0]["role"], "system");
+        assert_eq!(c.len(), 2 + 8);
+        assert_eq!((c[0]["role"].as_str(), c[1]["content"].as_str()), (Some("user"), Some(SUMMARY_ACK)));
         let s = c[0]["content"].as_str().unwrap();
         assert!(s.starts_with("Earlier in this chat, the user asked about: question 15; question 14"), "{s}");
         assert!(s.chars().count() <= SUMMARY_CHARS + 1);
-        assert_eq!(c[1]["content"], "question 16");
-        assert_eq!(c[8]["content"], "answer 19");
+        assert_eq!(c[2]["content"], "question 16");
+        assert_eq!(c[9]["content"], "answer 19");
         // (however long it grows, never more than KEEP turns)
         for n in 0..200 {
-            assert!(context(&conv(n)).iter().filter(|m| m["role"] != "system").count() <= KEEP, "{n}");
+            assert!(context(&conv(n)).len() <= KEEP + 2, "{n}");
+            // (never a system message: Ollama would move it to the start)
+            assert!(context(&conv(n)).iter().all(|m| m["role"] != "system"), "{n}");
         }
         // (a long turn is cut)
         let mut t = conv(2);
@@ -248,8 +257,8 @@ mod tests {
             } else {
                 moves += 1;
                 // (it moved: the newest CARRY turns kept, the rest in the line)
-                assert_eq!(b[0]["role"], "system");
-                assert_eq!(b.len(), 1 + CARRY, "{n}");
+                assert_eq!(b[1]["content"], SUMMARY_ACK);
+                assert_eq!(b.len(), 2 + CARRY, "{n}");
             }
         }
         // (in 30 exchanges it moved 7 times, at 12, 20, … 60 turns)
