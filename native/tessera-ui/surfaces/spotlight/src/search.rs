@@ -333,6 +333,10 @@ macro_rules! search_view {
                     }
                     {
                         let to = to.clone();
+                        s.on_card_act(move |w| to(Box::new(Msg::CardAct(w.to_string()))));
+                    }
+                    {
+                        let to = to.clone();
                         s.on_link(move |l| to(Box::new(Msg::Link(l.to_string()))));
                     }
                     {
@@ -609,6 +613,8 @@ pub enum Msg {
     Back,
     Continue,
     CopyAnswer,
+    /// the answer card's Read aloud, its Stop, New chat
+    CardAct(String),
     Link(String),
     AskAnswer,
     Answered(u64, Answer),
@@ -2296,6 +2302,16 @@ impl Search {
             Msg::CopyAnswer => {
                 tessera_core::util::pipe_to(&["wl-copy"], self.quick.answer.clone().into_bytes());
                 self.close_self();
+            }
+            // (the answer card's, as on every surface: tessera_core assistant_ui)
+            Msg::CardAct(w) => {
+                use tessera_core::assistant_ui as au;
+                match w.as_str() {
+                    "speak" => tessera_core::shell::ask(au::TTS_SPEAK, serde_json::json!([self.quick.answer, "search"])),
+                    "stopSpeaking" => tessera_core::shell::ask(au::TTS_STOP, serde_json::json!([])),
+                    "newChat" => tessera_core::shell::ask("assistant.newChat", serde_json::json!([])),
+                    _ => {}
+                }
             }
             // (a link in the answer: where Settings says, tessera-web or your browser)
             Msg::Link(l) => tessera_core::shell::ask("launch.openLink", serde_json::json!([l])),

@@ -32,6 +32,9 @@ macro_rules! asst_view {
                 long: d.long,
                 footer: d.footer.into(),
                 here,
+                status: d.status.into(),
+                status_icon: d.status_icon.into(),
+                speaking: d.speaking,
                 setup_title: d.setup_title.into(),
                 setup_detail: d.setup_detail.into(),
                 busy_setup: d.busy_setup,
@@ -100,6 +103,119 @@ pub struct ViewData {
     pub progress: f32,
     pub words: String,
     pub setup_error: String,
+    /// the live status: the running step's words and its glyph (`live`)
+    pub status: String,
+    pub status_icon: String,
+    /// the answer read aloud now (`speaking`)
+    pub speaking: bool,
+}
+
+/// The live status line while it works (the island's live activity, the
+/// answer card's header): the running step's words and its glyph, "" when
+/// no step runs (the card shows "Thinking" then).
+///
+/// The thin adapter over the turn's events: ai-core's state field `status`
+/// (EVENTS.md: "the running step's label") when it's there, else the newest
+/// step still running or asking (`steps`, what turn.rs already sends). The
+/// glyph is that step's.
+pub fn live(a: &Value) -> (String, &'static str) {
+    use crate::icons::glyph;
+    if !matches!(a["stage"].as_str(), Some("thinking") | Some("confirm")) {
+        return (String::new(), "");
+    }
+    // (once the answer streams, the words are the answer's: no step line)
+    if a["answer"].as_str().is_some_and(|t| !t.is_empty()) {
+        return (String::new(), "");
+    }
+    let steps = a["steps"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let running = steps.iter().rev().find(|x| matches!(x["state"].as_str(), Some("run") | Some("ask")));
+    let status = a["status"].as_str().map(str::trim).filter(|t| !t.is_empty());
+    match (status, running) {
+        (Some(t), r) => {
+            // (its glyph: the step of those words, else the running one's)
+            let of = steps.iter().rev().find(|x| x["text"].as_str() == Some(t)).or(r);
+            (t.to_string(), of.map_or(glyph("sparkle"), |x| crate::icons::glyph_or(x["icon"].as_str().unwrap_or(""), "sparkle")))
+        }
+        (None, Some(r)) => (s(r, "text"), crate::icons::glyph_or(r["icon"].as_str().unwrap_or(""), "sparkle")),
+        (None, None) => (String::new(), ""),
+    }
+}
+
+/// The answer is being read aloud (the tts agent's state; EVENTS.md "TTS").
+/// TODO(tts): read the field the tts agent names there; until then the
+/// assistant's own `speaking`, or `tts.speaking`.
+pub fn speaking(a: &Value) -> bool {
+    a["speaking"].as_bool().or_else(|| a["tts"]["speaking"].as_bool()).unwrap_or(false)
+}
+
+/// Read aloud and its Stop (the answer card's button), as the tts agent's calls.
+/// TODO(tts): the names in EVENTS.md "TTS" once the tts agent writes them.
+pub const TTS_SPEAK: &str = "tts.speak";
+pub const TTS_STOP: &str = "tts.stop";
+
+/// A press in the card that the surface handles itself (no host call):
+/// "fold" (the island's pill), "expand" (Show more: the surface grows)
+pub fn local_act(what: &str) -> bool {
+    matches!(what, "fold" | "expand")
+}
+
+/// The island's assistant, folded to the island's small live activity (a
+/// pill: the sparkle and three dots while it works, a waveform while it
+/// listens) or open. Typing, a question for you (confirm, consent), setting
+/// it up and an error are never folded: they need you. Working, it folds
+/// when you ask (its fold button); answered, it folds by itself when the
+/// pointer leaves it. Folded, the pointer over it opens it for a look (the
+/// island's own hover: it folds again as the pointer leaves); a click on
+/// the pill opens it for good (until the pointer leaves once the answer has
+/// come). A new question, or a follow-up, opens it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fold {
+    folded: bool,
+    over: bool,
+    stage: String,
+}
+
+impl Fold {
+    fn foldable(stage: &str) -> bool {
+        matches!(stage, "thinking" | "answer" | "listening")
+    }
+    /// The assistant's stage now (every refresh): a stage that needs you opens it
+    pub fn stage(&mut self, stage: &str) {
+        if stage == self.stage {
+            return;
+        }
+        // (a new question after an answer: open again)
+        let asked_again = self.stage == "answer" && stage == "thinking";
+        self.stage = stage.to_string();
+        if !Self::foldable(stage) || asked_again {
+            self.folded = false;
+        }
+    }
+    /// The pointer came onto the island or left it
+    pub fn hover(&mut self, on: bool) {
+        let left = self.over && !on;
+        self.over = on;
+        if left && self.stage == "answer" {
+            self.folded = true;
+        }
+    }
+    /// Its fold button: the pill now (only while it works or has answered)
+    pub fn minimize(&mut self) {
+        if Self::foldable(&self.stage) {
+            self.folded = true;
+        }
+    }
+    /// A click on the pill: open
+    pub fn open(&mut self) {
+        self.folded = false;
+    }
+    pub fn folded(&self) -> bool {
+        self.folded && Self::foldable(&self.stage)
+    }
+    /// Folded but the pointer on it: shown open for a look, without the keyboard
+    pub fn peeking(&self) -> bool {
+        self.folded() && self.over
+    }
 }
 
 impl ViewData {
@@ -135,6 +251,9 @@ impl ViewData {
             progress: if installing { -1.0 } else { setup["progress"].as_f64().unwrap_or(0.0) as f32 },
             words: if installing { "Installing Ollama…".to_string() } else { s(setup, "words") },
             setup_error: s(setup, "error"),
+            status: live(a).0,
+            status_icon: live(a).1.to_string(),
+            speaking: speaking(a),
         }
     }
 }
@@ -392,7 +511,13 @@ pub fn call_for(what: &str, arg: &str) -> (String, Value) {
         "ask" => ("assistant.ask".into(), json!([arg, "island"])),
         "confirm" => ("assistant.confirm".into(), json!([arg == "yes"])),
         "consent" => ("assistant.consent".into(), json!([arg != "no", arg == "always"])),
-        "openLink" => ("assistant.openLink".into(), json!([arg])),
+        "openLink" | "link" => ("assistant.openLink".into(), json!([arg])),
+        // the answer card's Read aloud (its words) and Stop: the tts agent's
+        "speak" => (TTS_SPEAK.into(), json!([arg, "island"])),
+        "stopSpeaking" => (TTS_STOP.into(), json!([])),
+        // the card's New chat: ai-core's `assistant.newChat` (EVENTS.md
+        // "Calls"; until that branch is in, the host ignores it)
+        "newChat" => ("assistant.newChat".into(), json!([])),
         w => (format!("assistant.{w}"), json!([])),
     }
 }
@@ -551,6 +676,109 @@ mod tests {
         assert_eq!(call_for("consent", "always"), ("assistant.consent".to_string(), json!([true, true])));
         assert_eq!(call_for("consent", "no"), ("assistant.consent".to_string(), json!([false, false])));
         assert_eq!(call_for("stop", ""), ("assistant.stop".to_string(), json!([])));
+    }
+
+    #[test]
+    fn the_card_actions() {
+        assert_eq!(call_for("newChat", ""), ("assistant.newChat".to_string(), json!([])));
+        assert_eq!(call_for("speak", "Sunny."), (TTS_SPEAK.to_string(), json!(["Sunny.", "island"])));
+        assert_eq!(call_for("stopSpeaking", "").0, TTS_STOP);
+        assert_eq!(call_for("link", "https://a.org"), ("assistant.openLink".to_string(), json!(["https://a.org"])));
+        assert!(local_act("fold") && local_act("expand"));
+        assert!(!local_act("copy") && !local_act("newChat"));
+    }
+
+    #[test]
+    fn the_live_status_line() {
+        // thinking, no step yet: no line (the card says "Thinking")
+        assert_eq!(live(&json!({"stage": "thinking"})), (String::new(), ""));
+        // a step running: its words and glyph
+        let a = json!({"stage": "thinking", "steps": [
+            {"icon": "cloud-sun", "text": "Checking the weather", "state": "done"},
+            {"icon": "globe", "text": "Searching the web…", "state": "run"}]});
+        assert_eq!(live(&a), ("Searching the web…".to_string(), crate::icons::glyph("globe")));
+        // every step done: none running, no line
+        let a = json!({"stage": "thinking", "steps": [{"icon": "globe", "text": "Searching the web…", "state": "done"}]});
+        assert_eq!(live(&a).0, "");
+        // ai-core's `status` comes first (EVENTS.md), with its step's glyph
+        let a = json!({"stage": "thinking", "status": "Opening Firefox", "steps": [{"icon": "app-window", "text": "Opening Firefox", "state": "run"}]});
+        assert_eq!(live(&a), ("Opening Firefox".to_string(), crate::icons::glyph("app-window")));
+        let a = json!({"stage": "thinking", "status": "Opening Firefox"});
+        assert_eq!(live(&a), ("Opening Firefox".to_string(), crate::icons::glyph("sparkle")));
+        // streaming, or answered: the answer, no step line
+        assert_eq!(live(&json!({"stage": "thinking", "status": "x", "answer": "Part"})).0, "");
+        assert_eq!(live(&json!({"stage": "answer", "status": "x"})).0, "");
+        // (into the view)
+        let v = ViewData::of(&json!({"stage": "thinking", "status": "Opening Firefox"}));
+        assert_eq!(v.status, "Opening Firefox");
+        assert!(!v.speaking);
+        assert!(ViewData::of(&json!({"stage": "answer", "speaking": true})).speaking);
+    }
+
+    #[test]
+    fn the_island_folds_to_its_pill() {
+        let mut f = Fold::default();
+        // typing: never folded, not even asked to
+        f.stage("typing");
+        f.minimize();
+        assert!(!f.folded());
+        // working: the pointer leaving doesn't fold it
+        f.stage("thinking");
+        f.hover(true);
+        f.hover(false);
+        assert!(!f.folded(), "it keeps showing what it's doing");
+        // its fold button does
+        f.minimize();
+        assert!(f.folded());
+        // folded, the pointer on it: a look (open, without the keyboard); off, folded again
+        f.hover(true);
+        assert!(f.peeking());
+        f.hover(false);
+        assert!(f.folded() && !f.peeking());
+        // the answer comes while folded: still the pill
+        f.stage("answer");
+        assert!(f.folded());
+        // a click on the pill opens it
+        f.open();
+        assert!(!f.folded());
+        // answered, the pointer leaving folds it by itself
+        f.hover(true);
+        assert!(!f.folded());
+        f.hover(false);
+        assert!(f.folded());
+        // a follow-up: typing opens it
+        f.stage("typing");
+        assert!(!f.folded());
+        // asked again after an answer: open for the new one
+        let mut f = Fold::default();
+        f.stage("answer");
+        f.minimize();
+        f.stage("thinking");
+        assert!(!f.folded());
+        // a question for you, or an error, opens it
+        let mut f = Fold::default();
+        f.stage("thinking");
+        f.minimize();
+        f.stage("confirm");
+        assert!(!f.folded());
+        f.stage("thinking");
+        assert!(!f.folded(), "back to working: still open");
+        // the pointer never on it after the answer: it stays open
+        let mut f = Fold::default();
+        f.stage("thinking");
+        f.stage("answer");
+        f.hover(false);
+        assert!(!f.folded());
+        // listening by voice: the pill with its waveform when asked, kept through the answer
+        let mut f = Fold::default();
+        f.stage("listening");
+        f.minimize();
+        f.stage("thinking");
+        f.stage("answer");
+        assert!(f.folded());
+        // closed: nothing folded
+        f.stage("");
+        assert!(!f.folded());
     }
 
     #[test]

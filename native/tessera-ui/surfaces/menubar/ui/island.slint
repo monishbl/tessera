@@ -10,7 +10,7 @@ import { Theme } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { Symbols, SymIcon } from "@tessera/symbols.slint";
 import { ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
-import { AsstBar, AsstPanel, AsstView, AsstStep, AsstRow } from "assistant.slint";
+import { AsstBar, AsstPanel, AsstView, AsstStep, AsstRow, AsstDots } from "assistant.slint";
 
 // The drawn battery (BatteryGlyph): a capsule, its fill, the nub; a bolt or
 // plug when on power; the number inside when asked
@@ -2490,13 +2490,17 @@ component LiveInfo inherits HorizontalLayout {
     in property <[float]> bars;
     in property <color> wave-tint;
     in property <bool> warn;
+    // the assistant's pill: three dots after the sparkle while it works
+    // (its waveform while it listens comes as `bars`, as dictation's)
+    in property <bool> dots;
+    in property <bool> reduce-motion;
     // the room it has (IslandView's maxWidth: "beside" the spaces), and the
     // time's width (measured outside this layout): the title gets what's left
     in property <length> room: 100000px;
     in property <length> time-w;
     alignment: start;
     spacing: 7px;
-    property <bool> waving: live.kind == "dictation" && bars.length > 0;
+    property <bool> waving: (live.kind == "dictation" || live.kind == "assistant") && bars.length > 0;
     if live.show-lead: VerticalLayout {
         alignment: center;
         Rectangle {
@@ -2550,7 +2554,15 @@ component LiveInfo inherits HorizontalLayout {
             }
         }
     }
-    if live.show-title && live.title != "": Marquee {
+    if dots: VerticalLayout {
+        alignment: center;
+        AsstDots {
+            ink: root.ink;
+            dot: 3.5px;
+            reduce-motion: root.reduce-motion;
+        }
+    }
+    if live.show-title && live.title != "" && !dots: Marquee {
         // (what's left after the other pieces, at most 132 for a song, 90 otherwise)
         max-w: max(0px, min(live.kind == "music" ? 132px : 90px, root.room - (live.show-lead ? (waving ? 28px : Theme.material ? 20px : 18px) + 7px : 0) - (live.show-time && live.time != "" ? root.time-w + 7px : 0) - (live.show-bars && live.kind == "music" && live.playing ? 11.5px + 7px : 0)));
         text: live.title;
@@ -2653,10 +2665,10 @@ export component Island inherits Rectangle {
     in property <int> recent-n;
     // the island has the keyboard (an alert was clicked): Esc dismisses the newest
     // (the assistant open here: Esc, the arrows and Enter once it's clicked, OnDemand)
-    out property <bool> wants-keys: (hovering && event-inside) || wants-typing || (asst-mode && asst.here);
+    out property <bool> wants-keys: (hovering && event-inside) || wants-typing || (asst-mode && asst.here && !asst-folded);
     // the assistant is open on this screen's island, whatever it's doing: it takes the keyboard
     // (Exclusive: menubar lib.rs), so Esc, the arrows and typing a follow-up reach it; closed, it lets go
-    out property <bool> wants-typing: asst-mode && asst.here;
+    out property <bool> wants-typing: asst-mode && asst.here && !asst-folded;
     in property <int> live-index;
     in property <[AlertRow]> alerts;
     in property <string> pill-text; // over a fullscreen app (compact)
@@ -2715,14 +2727,23 @@ export component Island inherits Rectangle {
     in property <styled-text> asst-hint;
     in property <float> asst-glow-alpha;
     in property <length> asst-glow-blur;
+    // folded to the island's pill (menubar assistant.rs Fold): open only for
+    // a look while the pointer is on it, then without the keyboard or the
+    // screen-wide window
+    in property <bool> asst-folded;
+    // listening (or reading aloud): the voice's newest levels, the bar's
+    // waveform (12) and the pill's (5)
+    in property <[float]> asst-wave;
+    in property <[float]> asst-pill-bars;
     callback asst-act(string, string);
     callback asst-key(string);
     callback asst-pick(int);
     callback asst-edited(string);
     callback ask();
-    // the assistant open: the island is its bar (as wide as the room allows, 620 px at most)
+    // the assistant open: the island is its bar, as wide as its other live
+    // activities open (392 px; 620 until 28 Nov: "not active enough, fonts far too big")
     property <bool> asst-mode: card-on && card.kind == "assistant" && expanded && !event-inside;
-    property <length> asst-w: min(620px, root.width - 32px);
+    property <length> asst-w: min(392px, root.width - 32px);
     // the panel and the bar: where (for the glass and the input region), and
     // the window's height they need (menubar lib.rs grows the surface)
     out property <length> apanel-x: apanel.x;
@@ -2732,9 +2753,9 @@ export component Island inherits Rectangle {
     out property <float> apanel-o: apanel.opacity;
     // (open here: the whole screen, so a press anywhere outside the island
     // lands on this window and closes it; Rust caps it at the screen)
-    out property <length> asst-need-h: asst-mode && asst.here ? 100000px : apanel.opacity > 0.01 ? shape.y + abar.want-h + 1px + apanel.content-h + 24px : 0px;
+    out property <length> asst-need-h: asst-mode && asst.here && !asst-folded ? 100000px : apanel.opacity > 0.01 ? shape.y + abar.want-h + 1px + apanel.content-h + 24px : 0px;
     // the rows under the bar, inside the island (one container): their height, the hairline's pixel with it
-    property <bool> asst-rows-on: asst-mode && asst.here && asst-rows.length > 0;
+    property <bool> asst-rows-on: asst-mode && (asst.here || asst-folded) && asst-rows.length > 0;
     property <length> asst-room: min(560px, max(0px, root.height - 3px - abar.want-h - 1px - 24px));
     property <length> asst-body-h: asst-rows-on ? 1px + min(apanel.content-h, asst-room) : 0px;
     property <bool> long-pressed;
@@ -2872,7 +2893,7 @@ export component Island inherits Rectangle {
 
     // The assistant open here: a press anywhere outside the island closes it
     // (the window covers the screen meanwhile: asst-need-h)
-    if asst-mode && asst.here: TouchArea {
+    if asst-mode && asst.here && !asst-folded: TouchArea {
         clicked => { root.asst-act("close", ""); }
     }
 
@@ -2994,7 +3015,7 @@ export component Island inherits Rectangle {
             }
             clicked => {
                 // (the press that was held for "Ask" isn't a click too)
-                if long-pressed { long-pressed = false; } else if mode == 3 { root.open-pill(); } else if compact { hover-open = true; root.hover(true); }
+                if long-pressed { long-pressed = false; } else if mode == 3 { root.open-pill(); } else if compact { if live.kind == "assistant" { root.asst-act("fold", "open"); } hover-open = true; root.hover(true); }
             }
             scroll-event(e) => {
                 if (compact || (expanded && !event-inside)) && !asst-mode {
@@ -3060,8 +3081,10 @@ export component Island inherits Rectangle {
                     live: root.live;
                     ink: root.ink;
                     tick: root.tick;
-                    bars: root.dict-bars; // (empty unless listening: menubar lib.rs)
+                    bars: live.kind == "assistant" ? root.asst-pill-bars : root.dict-bars; // (empty unless listening: menubar lib.rs)
                     warn: root.dict.warn;
+                    dots: live.kind == "assistant" && asst.stage == "thinking";
+                    reduce-motion: root.reduce-motion;
                     wave-tint: Theme.accent;
                     // (a swap: it shrinks away, then grows back from its side)
                     property <float> shown: compact ? 1 : 0;
@@ -3764,9 +3787,12 @@ export component Island inherits Rectangle {
                     clip: true;
                     visible: asst-mode;
                     opacity: content-in;
-                    active: asst-mode;
+                    active: asst-mode && !asst-folded;
                     a: root.asst;
                     hint: root.asst-hint;
+                    compact: true;
+                    wave: root.asst-wave;
+                    can-fold: !asst-folded && (asst.stage == "thinking" || asst.stage == "answer" || asst.stage == "listening");
                     reduce-motion: root.reduce-motion;
                     ink: root.ink;
                     ink2: root.ink2;
@@ -3851,6 +3877,7 @@ export component Island inherits Rectangle {
         height: max(0px, min(shape.height - abar.want-h - 1px, self.content-h));
         max-h: asst-room;
         flat: true;
+        compact: true;
         opacity: on ? 1 : 0;
         animate opacity { duration: reduce-motion ? 0ms : on ? 220ms : 120ms; }
         visible: self.opacity > 0.01 && self.height > 1px;

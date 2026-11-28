@@ -102,8 +102,9 @@ enum W {
     AsstPick(i32),
 }
 
-/// How long Super+Space is held for the assistant (the indicator fills over it)
-pub const HOLD_MS: u64 = 450;
+/// How long Super+Space is held for the assistant (the glow goes once round
+/// the field over it; 450 ms until 28 Nov: too quick to tell from a tap)
+pub const HOLD_MS: u64 = 800;
 
 /// The hold's length: HOLD_MS, or TESSERA_ASSIST_HOLD_MS (100-20000; a
 /// slower hold, for the sandbox's pictures of it filling)
@@ -322,8 +323,8 @@ impl Spotlight {
         }
     }
 
-    /// The hold's indicator fills (search.slint's line along the field's
-    /// bottom edge); its end, still held, is the assistant
+    /// The hold's glow starts round the field's outline (search.slint
+    /// HoldGlow); its end, still held, is the assistant
     fn start_fill(&mut self, st: &State) {
         let Some(w) = &self.win else { return };
         w.ui.global::<ui::SearchState>().set_hold_time(self.hold.left(now_ms()) as i64);
@@ -474,6 +475,12 @@ impl Spotlight {
                 }
             }
             W::AsstAct(w, x) => {
+                // (Show more and the island's fold: nothing for the host; the centre grows by itself)
+                if asst::local_act(&w) {
+                    return;
+                }
+                // (Read aloud: the answer's words)
+                let x = if w == "speak" && x.is_empty() { Self::asst_state(st)["answer"].as_str().unwrap_or("").to_string() } else { x };
                 let (call, args) = asst::call_for(&w, &x);
                 tessera_core::shell::ask(&call, args);
             }
@@ -756,6 +763,32 @@ mod tests {
         assert!(h.press(10, true));
         assert!(!h.opened(20), "a second start");
         assert!(h.done());
+    }
+
+    #[test]
+    fn the_hold_is_800_ms_and_a_tap_is_shorter() {
+        assert_eq!(HOLD_MS, 800);
+        // (the sandbox's slower hold aside, the hold is HOLD_MS)
+        if std::env::var("TESSERA_ASSIST_HOLD_MS").is_err() {
+            assert_eq!(hold_ms(), 800);
+        }
+        // the old 450 ms is now a tap: let go then, Search stays
+        let mut h = Hold::default();
+        assert!(h.press(0, true));
+        assert_eq!(h.left(450), hold_ms() - 450);
+        assert!(h.left(450) > 0, "450 ms is not yet a hold");
+        assert!(h.release(), "let go before the end: a tap, Search stays");
+        assert!(!h.done());
+        // held a moment past 800 ms: the assistant
+        let mut h = Hold::default();
+        h.press(0, true);
+        assert_eq!(h.left(hold_ms() as u128), 0);
+        assert!(h.done());
+        // just short of it: still a tap
+        let mut h = Hold::default();
+        h.press(0, true);
+        assert_eq!(h.left(hold_ms() as u128 - 1), 1);
+        assert!(h.release());
     }
 
     #[test]
