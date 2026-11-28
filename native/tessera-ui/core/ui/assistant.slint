@@ -435,6 +435,14 @@ export component AsstCard inherits Rectangle {
     property <length> text-h: use-rich ? m-rich.preferred-height : m-plain.preferred-height;
     property <length> view-h: capped ? cap-h : min(text-h, max-h);
     property <bool> has-text: use-rich ? (state == "streaming" || settled) : answer != "";
+    // streaming: the newest lines in view; capped, whole lines (the view
+    // starts on a line, not through one)
+    pure function follow-y(h: length, ch: length) -> length {
+        if max-lines > 0 && !open-all {
+            return min(0px, -max(0, round(ch / line-h) - max-lines) * line-h);
+        }
+        return min(0px, h - ch);
+    }
 
     col := VerticalLayout {
         spacing: gap;
@@ -568,10 +576,10 @@ export component AsstCard inherits Rectangle {
             // (streaming: the newest line in view; answered: from the top)
             property <bool> follow: state == "streaming";
             changed content-height => {
-                if follow { self.content-y = min(0px, self.height - self.content-height); }
+                if follow { self.content-y = root.follow-y(self.height, self.content-height); }
             }
             changed height => {
-                if follow { self.content-y = min(0px, self.height - self.content-height); }
+                if follow { self.content-y = root.follow-y(self.height, self.content-height); }
             }
             changed follow => {
                 if !follow { self.content-y = 0; }
