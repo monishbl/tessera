@@ -639,7 +639,8 @@ impl Chat {
         }
         let i = self.reply();
         match ev {
-            E::Thinking { .. } => return false,
+            // (acting moves the island's chat; the sidebar stays as it is)
+            E::Thinking { .. } | E::Acted { .. } => return false,
             E::Step { index, label, .. } => {
                 let Some(i) = i else { return false };
                 let mut lines: Vec<String> = self.rows[i].steps.lines().map(String::from).collect();

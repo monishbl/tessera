@@ -223,7 +223,7 @@ pub fn run(h: &mut Host, t: &Tool, front: &str, done: impl FnOnce(Got) + Send + 
             let what = st["title"].as_str().unwrap_or("").to_string();
             let call = match cmd.as_str() {
                 "pause" if !playing => return Out::Now(Got::ok("Nothing is playing right now.")),
-                "play" if playing => return Out::Now(Got::ok(format!("{} is already playing.", if what.is_empty() { "It" } else { &what }))),
+                "play" if playing => return Out::Now(Got::ok(format!("{} is already playing.", if what.is_empty() { "It" } else { what.as_str() }))),
                 "next" => "next",
                 "previous" => "previous",
                 _ => "playPause",
