@@ -1728,7 +1728,7 @@ impl Assistant {
                     "confirm" => {
                         let chip = if arg(3).is_empty() { "Closing Firefox".to_string() } else { arg(3) };
                         self.steps.push(Step { icon: "app-window", text: chip, state: "ask" });
-                        self.confirm = Some((Action::Weather, "weather".into(), arg(2), "Allow".into()));
+                        self.confirm = Some((Tool::Act(Action::Weather), "weather".into(), arg(2), "Allow".into()));
                         self.stage = Stage::Confirm;
                     }
                     // (it acts on the desktop: the centre flies into the island)
