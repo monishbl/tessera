@@ -647,7 +647,7 @@ mod tests {
                     "Sidebar", "GIFs", "KLIPY app key", "Content filter", "Anime", "Show Anime tab", "Allow explicit results", "Overlay", "Gaming overlays",
                 ],
             ),
-            ("assistant", &["Model on this computer", "Requests", "Steps per request", "Assistant light", "Without a model here", "Ask before sending"]),
+            ("assistant", &["Model on this computer", "Requests", "Let the assistant use tools", "Most tool calls per answer", "Assistant light", "Without a model here", "Ask before sending"]),
             ("sidebar", &["GIFs", "Content filter", "Anime", "Overlay"]),
             ("appearance", &["Circle to Search", "Edge light", "Search the web"]),
             ("notifications/digest", &["AI", "Ask before sending to a cloud model", "Local model", "Private apps"]),
