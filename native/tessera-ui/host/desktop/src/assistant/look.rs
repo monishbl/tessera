@@ -22,14 +22,16 @@ use std::process::{Command, Stdio};
 use tessera_core::services::ai::ollama;
 
 /// Models that can see, best first (the benchmark's: models.md)
-pub const FAMILIES: &[&str] = &["gemma3", "qwen3-vl", "ministral-3", "qwen2.5vl", "llama3.2-vision", "minicpm-v", "llava", "granite3.2-vision", "moondream", "mistral-small3"];
+pub const FAMILIES: &[&str] = &["gemma4", "qwen3.5", "gemma3", "qwen3-vl", "ministral-3", "qwen2.5vl", "llama3.2-vision", "minicpm-v", "llava", "granite3.2-vision", "moondream", "mistral-small3"];
 /// Of those, the ones that can't use tools (never the chat model unless chosen)
 pub const NO_TOOLS: &[&str] = &["gemma3", "qwen2.5vl", "llama3.2-vision", "minicpm-v", "llava", "granite3.2-vision", "moondream"];
 /// The vision model offered for download, and used when it's there
-pub const DEFAULT: &str = "gemma3:4b";
+pub const DEFAULT: &str = "gemma4:e4b-it-qat";
 /// The longest side of what the model is shown, in pixels (TESSERA_LOOK_PX
-/// for trying others: models.md, 768 and 1024 measured)
-pub const MAX_SIDE: u32 = 1024;
+/// for trying others). models.md: 768 halved every model's look against
+/// 1024 (Gemma 4 E4B 12 s, Qwen3-VL 77 s against 149 s) and read every test
+/// screen right
+pub const MAX_SIDE: u32 = 768;
 
 /// The longest side to shrink to
 pub fn max_side() -> u32 {
@@ -243,7 +245,7 @@ mod tests {
         // (a 2880x1800 display at 1.5 is 1920x1200 logical; on its side, 1200x1920)
         assert_eq!(logical(2880.0, 1800.0, 1.5, 0), (1920.0, 1200.0));
         assert_eq!(logical(2880.0, 1800.0, 1.5, 1), (1200.0, 1920.0));
-        assert_eq!(MAX_SIDE, 1024);
+        assert_eq!(MAX_SIDE, 768);
         assert!(std::path::Path::new("/etc/passwd").exists(), "only its own thumbnails are removed");
     }
 }

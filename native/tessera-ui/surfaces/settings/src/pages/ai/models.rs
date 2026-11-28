@@ -392,7 +392,7 @@ mod tests {
         assert!(offer_line(q7, 32_000_000_000).ends_with("uses tools"));
         assert!(offer_line(q7, 12_000_000_000).ends_with("may be slow on this computer"));
         assert!(offer_line(q7, 8_000_000_000).ends_with("needs about 16 GB of memory"));
-        assert!(memory_words(16_300_000_000, 52_000_000_000, ollama::suggest(16_300_000_000)).starts_with("This computer has 16 GB of memory and 52.0 GB free for models: Qwen 2.5 7B suits it best."));
+        assert!(memory_words(16_300_000_000, 52_000_000_000, ollama::suggest(16_300_000_000)).starts_with("This computer has 16 GB of memory and 52.0 GB free for models: Gemma 4 E4B suits it best."));
         assert!(memory_words(0, 0, ollama::suggest(0)).starts_with("Bigger models"));
     }
 

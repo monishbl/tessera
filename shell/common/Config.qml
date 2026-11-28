@@ -435,7 +435,7 @@ Singleton {
                 property list<string> privateApps: []
                 // (Rust shell) the default model on this computer (Ollama) for every AI feature without its own; "" picks what suits each (Settings → AI & Sidebar → Models)
                 property string localModel: ""
-                // (Rust shell) the Ollama model the assistant looks at the screen with ("What's on my screen?"); "" = the chat model if it can see, else gemma3:4b, else any vision model pulled
+                // (Rust shell) the Ollama model the assistant looks at the screen with ("What's on my screen?"); "" = the chat model if it can see, else gemma4:e4b-it-qat, else any vision model pulled
                 property string visionModel: ""
                 // (Rust shell, 28 Nov: one model system) `model` above may also be
                 // "local:<Ollama name>" (a model on this computer; "" automatic, local

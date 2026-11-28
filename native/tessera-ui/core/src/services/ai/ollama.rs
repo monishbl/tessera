@@ -29,18 +29,19 @@ use std::io::{BufRead, BufReader, Read};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The small model offered on first use: tool calling, about 2.5 GB.
-/// Qwen3 4B Instruct (2507), the one without thinking: the 28 Nov benchmark's
-/// best at choosing tools on the laptop (~/tessera-verify/ai-best/models.md);
-/// before it, qwen2.5:3b
-pub const DEFAULT_MODEL: &str = "qwen3:4b-instruct";
-pub const DEFAULT_MODEL_LABEL: &str = "Qwen3 4B Instruct";
-pub const DEFAULT_MODEL_GB: f32 = 2.5;
+/// The model offered on first use: one model for chat, tools and the
+/// screen. Gemma 4 E4B (quantization-aware, 6.2 GB): the 28 Nov benchmark's
+/// best on the laptop, every tool call right, the fastest answers and looks,
+/// no made-up actions (~/tessera-verify/ai-best/models.md). Before it,
+/// qwen3:4b-instruct with gemma3:4b for looks, and before that qwen2.5:3b
+pub const DEFAULT_MODEL: &str = "gemma4:e4b-it-qat";
+pub const DEFAULT_MODEL_LABEL: &str = "Gemma 4 E4B";
+pub const DEFAULT_MODEL_GB: f32 = 6.2;
 
 /// The assistant's model when none is chosen, best first: the default, then
 /// the others that use tools well (the old default first, so a computer
 /// that has only it keeps it)
-pub const ASSISTANT_ORDER: &[&str] = &[DEFAULT_MODEL, "qwen2.5:3b", "qwen2.5:7b", "llama3.2:3b", "phi4-mini", "qwen3:4b", "llama3.2:1b"];
+pub const ASSISTANT_ORDER: &[&str] = &[DEFAULT_MODEL, "qwen3:4b-instruct", "qwen3-vl:4b-instruct", "qwen3.5:4b", "qwen2.5:3b", "qwen2.5:7b", "llama3.2:3b", "phi4-mini", "qwen3:4b", "llama3.2:1b"];
 
 /// What `pick` is asked for the assistant: its choice, then ASSISTANT_ORDER
 pub fn assistant_wanted(pref: &str) -> Vec<&str> {
@@ -445,13 +446,15 @@ pub const CATALOG: &[Offer] = &[
     Offer { name: "qwen2.5:3b", label: "Qwen 2.5 3B", gb: 1.9, ram_gb: 8.0, tools: true, vision: false, good_for: "Quick, and good with tools (the default before Qwen3)" },
     Offer { name: "llama3.2:3b", label: "Llama 3.2 3B", gb: 2.0, ram_gb: 8.0, tools: true, vision: false, good_for: "Summaries, rewriting and text actions" },
     Offer { name: "phi3.5", label: "Phi 3.5 Mini", gb: 2.2, ram_gb: 8.0, tools: false, vision: false, good_for: "Reasoning and English text" },
-    Offer { name: DEFAULT_MODEL, label: DEFAULT_MODEL_LABEL, gb: DEFAULT_MODEL_GB, ram_gb: 8.0, tools: true, vision: false, good_for: "The assistant's default: the best with tools, answers at once" },
+    Offer { name: "qwen3:4b-instruct", label: "Qwen3 4B Instruct", gb: 2.5, ram_gb: 8.0, tools: true, vision: false, good_for: "Good with tools and quick, for 8 GB computers; no screen" },
     Offer { name: "qwen3:4b", label: "Qwen3 4B Thinking", gb: 2.5, ram_gb: 8.0, tools: true, vision: false, good_for: "Thinks before it answers: better reasoning, much slower" },
     Offer { name: "phi4-mini", label: "Phi-4 Mini", gb: 2.5, ram_gb: 8.0, tools: true, vision: false, good_for: "Reasoning and English text, with tools" },
     Offer { name: "ministral-3:3b", label: "Ministral 3 3B", gb: 3.0, ram_gb: 8.0, tools: true, vision: true, good_for: "One model for everything: chat, tools and the screen (Mistral, Dec 2025)" },
     Offer { name: "qwen2.5vl:3b", label: "Qwen 2.5 VL 3B", gb: 3.2, ram_gb: 8.0, tools: false, vision: true, good_for: "Sees the screen (vision), for “What's on my screen?”" },
+    Offer { name: "qwen3.5:4b", label: "Qwen3.5 4B", gb: 3.3, ram_gb: 8.0, tools: true, vision: true, good_for: "Every tool call right and sharp eyes, but slow here: it reads its whole prompt again each turn" },
     Offer { name: "qwen3-vl:4b-instruct", label: "Qwen3-VL 4B Instruct", gb: 3.3, ram_gb: 8.0, tools: true, vision: true, good_for: "One model for everything: chat, tools and the screen" },
     Offer { name: "gemma3:4b", label: "Gemma 3 4B", gb: 3.3, ram_gb: 8.0, tools: false, vision: true, good_for: "Sees the screen (vision) and writes well; no tools" },
+    Offer { name: DEFAULT_MODEL, label: DEFAULT_MODEL_LABEL, gb: DEFAULT_MODEL_GB, ram_gb: 10.0, tools: true, vision: true, good_for: "The assistant's default: one model for chat, tools and the screen, the fastest and most reliable" },
     Offer { name: "qwen2.5:7b", label: "Qwen 2.5 7B", gb: 4.7, ram_gb: 16.0, tools: true, vision: false, good_for: "Better answers and tools, with the memory for it" },
 ];
 
@@ -479,7 +482,7 @@ pub fn fit(o: &Offer, ram_bytes: u64) -> Fit {
 
 /// The model to suggest for this computer: the best one with tools that fits
 pub fn suggest(ram_bytes: u64) -> &'static Offer {
-    const ORDER: [&str; 3] = ["qwen2.5:7b", DEFAULT_MODEL, "llama3.2:1b"];
+    const ORDER: [&str; 3] = [DEFAULT_MODEL, "qwen3:4b-instruct", "llama3.2:1b"];
     let by = |n: &str| CATALOG.iter().find(|o| o.name == n).unwrap_or(&CATALOG[0]);
     ORDER.iter().map(|n| by(n)).find(|o| fit(o, ram_bytes) == Fit::Good).unwrap_or_else(|| by("llama3.2:1b"))
 }
@@ -1092,7 +1095,8 @@ mod tests {
     fn the_catalogue_fits_the_memory() {
         let gb = |g: f64| (g * 1e9) as u64;
         let q7 = CATALOG.iter().find(|o| o.name == "qwen2.5:7b").unwrap();
-        let q3 = CATALOG.iter().find(|o| o.name == DEFAULT_MODEL).unwrap();
+        let q3 = CATALOG.iter().find(|o| o.name == "qwen3:4b-instruct").unwrap();
+        let def = CATALOG.iter().find(|o| o.name == DEFAULT_MODEL).unwrap();
         // (a 16 GB laptop reports a little under 16e9 bytes)
         assert_eq!(fit(q7, 15_600_000_000), Fit::Good);
         assert_eq!(fit(q7, gb(12.0)), Fit::Tight);
@@ -1100,10 +1104,14 @@ mod tests {
         assert_eq!(fit(q3, gb(8.0)), Fit::Good);
         assert_eq!(fit(q3, gb(6.0)), Fit::Tight);
         assert_eq!(fit(q3, gb(4.0)), Fit::TooBig);
+        assert_eq!(fit(def, 15_600_000_000), Fit::Good);
+        assert_eq!(fit(def, gb(8.0)), Fit::TooBig);
         assert_eq!(fit(q7, 0), Fit::Good);
-        assert_eq!(suggest(gb(32.0)).name, "qwen2.5:7b");
-        assert_eq!(suggest(15_600_000_000).name, "qwen2.5:7b");
-        assert_eq!(suggest(gb(8.0)).name, DEFAULT_MODEL);
+        // (the one model for everything where it fits; Qwen3 4B on 8 GB)
+        assert_eq!(suggest(gb(32.0)).name, DEFAULT_MODEL);
+        assert_eq!(suggest(15_600_000_000).name, DEFAULT_MODEL);
+        assert_eq!(suggest(gb(8.0)).name, "qwen3:4b-instruct");
+        assert!(def.tools && def.vision);
         assert_eq!(suggest(gb(4.0)).name, "llama3.2:1b");
         assert_eq!(suggest(gb(2.0)).name, "llama3.2:1b");
         // (each has words and a name Ollama takes; the default is there)
