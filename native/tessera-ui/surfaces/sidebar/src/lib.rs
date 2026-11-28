@@ -484,7 +484,7 @@ impl Sidebar {
 
     /// A line from the host: the assistant's loop answering a question asked
     /// here (`{"assist": …}`, core assist.rs)
-    fn told(&mut self, st: &mut State, v: Value) {
+    fn told(&mut self, _st: &mut State, v: Value) {
         let Some(ev) = ai::assist::AssistEvent::from_json(&v["assist"]) else { return };
         let delta = matches!(ev, ai::assist::AssistEvent::Delta { .. });
         if !self.chat.assist(&ev) {

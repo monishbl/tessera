@@ -32,6 +32,9 @@ export component CloudAsk inherits Rectangle {
         HorizontalLayout {
             spacing: 10px;
             Text {
+                width: 24px;
+                horizontal-stretch: 0;
+                horizontal-alignment: center;
                 text: Theme.material ? symbol : glyph;
                 font-family: Theme.material ? "Tessera Symbols" : "Phosphor";
                 font-size: Theme.material ? 22px : 18px;

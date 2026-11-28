@@ -666,7 +666,8 @@ impl Chat {
                 self.assisting = false;
                 self.confirm = None;
                 self.cloud_ask = None;
-                if let Some(i) = i {
+                // (a command run at once has no model: the row keeps the chosen one's name)
+                if let Some(i) = i.filter(|_| !model.is_empty()) {
                     self.rows[i].model = if backend == "local" { ollama::pretty(model) } else { model.clone() };
                 }
                 let mut p = sse::Parser::default();

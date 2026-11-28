@@ -332,6 +332,20 @@ mod tests {
     }
 
     #[test]
+    fn search_names_the_chosen_model_without_asking_ollama() {
+        let (c, _g, _l, mut cfg) = setup();
+        cfg["ai"]["model"] = json!("local:qwen2.5:3b");
+        assert_eq!(shown(&cfg, true), (true, "Qwen2.5 3b".into()));
+        cfg["ai"]["model"] = json!(c);
+        assert_eq!(shown(&cfg, false), (true, "Claude".into()));
+        // (automatic, Ollama installed: the local default; not installed: theirs)
+        cfg["ai"]["model"] = json!("");
+        assert_eq!(shown(&cfg, true).1, "Qwen2.5 3b");
+        assert_eq!(shown(&cfg, false).1, "Claude");
+        assert_eq!(shown(&json!({}), false), (false, "Add a model".into()));
+    }
+
+    #[test]
     fn the_old_keys_move_once() {
         // (the sidebar had Gemini, the assistant qwen: qwen everywhere, Gemini kept)
         let (_c, g, l, cfg) = setup();
