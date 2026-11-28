@@ -37,7 +37,7 @@ pub struct Ctx {
 /// One suggestion
 #[derive(Clone, Debug, PartialEq)]
 pub struct Starter {
-    /// sel | clip | app | today | plan | timer
+    /// sel | clip | app | today | plan | write | timer
     pub id: &'static str,
     pub title: String,
     /// a Phosphor name
@@ -75,6 +75,8 @@ pub fn starters(c: &Ctx) -> Vec<Starter> {
     out.push(Starter { id: "today", title: "What's on today?".into(), icon: "calendar-blank" });
     if c.hour < 15 {
         out.push(Starter { id: "plan", title: "Help me plan my day".into(), icon: "list-checks" });
+    } else {
+        out.push(Starter { id: "write", title: "Help me write a message".into(), icon: "note-pencil" });
     }
     out.push(Starter { id: "timer", title: "Set a 10-minute timer".into(), icon: "timer" });
     out.truncate(MOST);
@@ -93,6 +95,7 @@ pub fn prompt(id: &str, c: &Ctx) -> String {
         "app" if !c.private && !c.app.trim().is_empty() => format!("Give me three short tips for using {}.", c.app.trim()),
         "today" => "What's on my calendar today?".into(),
         "plan" => "Help me plan the rest of my day.".into(),
+        "write" => "Help me write a short, friendly message.".into(),
         "timer" => "Set a timer for 10 minutes".into(),
         _ => String::new(),
     }
@@ -145,7 +148,7 @@ mod tests {
         let s = starters(&Ctx { hour: 9, ..Default::default() });
         assert_eq!(s.iter().map(|s| s.id).collect::<Vec<_>>(), ["today", "plan", "timer"]);
         let s = starters(&Ctx { hour: 19, ..Default::default() });
-        assert_eq!(s.iter().map(|s| s.id).collect::<Vec<_>>(), ["today", "timer"]);
+        assert_eq!(s.iter().map(|s| s.id).collect::<Vec<_>>(), ["today", "write", "timer"]);
         // (the same text selected and copied: once)
         let c = Ctx { selection: "same".into(), clipboard: "same".into(), hour: 19, ..Default::default() };
         assert_eq!(starters(&c).iter().filter(|s| s.id == "clip").count(), 0);

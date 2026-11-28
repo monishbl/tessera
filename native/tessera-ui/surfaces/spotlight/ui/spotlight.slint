@@ -108,7 +108,8 @@ export component SpotlightPanel inherits Window {
         triggered => { rp-on = false; }
     }
     property <float> rp: rp-on ? min(1, (animation-tick() - rp-t0) / max(1ms, ripple-time)) : 1;
-    property <float> re: 1 - (1 - rp) * (1 - rp) * (1 - rp);
+    // (ease-out, gentle: it visibly travels, slowing as it lands)
+    property <float> re: 1 - (1 - rp) * (1 - rp);
     property <length> rcx: sv.g-x + sv.g-w / 2;
     property <length> rcy: sv.g-top + 28px;
     property <float> rdx: max(rcx, root.width - rcx) / 1px;
