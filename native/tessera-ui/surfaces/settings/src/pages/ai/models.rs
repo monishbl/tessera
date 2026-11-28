@@ -123,7 +123,7 @@ pub fn effective(cfg: &Value, f: Feature, names: &[String]) -> Option<String> {
     let list = tessera_core::services::ai::models::read(&cfg["ai"]["models"]);
     let sidebar = list.iter().find(|m| m.key == cfg["ai"]["model"].as_str().unwrap_or("")).or(list.first()).filter(|m| m.provider == "ollama").map(|m| m.id.clone()).unwrap_or_default();
     match f {
-        Feature::Assistant | Feature::Voice => ollama::pick(names, &[&pref, ollama::DEFAULT_MODEL], &[]),
+        Feature::Assistant | Feature::Voice => ollama::pick(names, &ollama::assistant_wanted(&pref), &[]),
         Feature::Translate => ollama::pick(names, &[&pref, &sidebar], ollama::TRANSLATE_FAMILIES),
         Feature::TextActions | Feature::Digest => ollama::pick(names, &[&pref, &sidebar], &[]),
     }

@@ -96,6 +96,11 @@ pub enum AssistEvent {
     Done { run: u64, text: String, model: String, backend: String, links: Vec<(String, String)>, voice: bool, source: String },
     /// it failed, or was given up
     Error { run: u64, message: String },
+    /// a tool is about to act on the desktop (an app, a window, a space, a
+    /// link, typing, media): the centre moves into the island, pinned. Once
+    /// a run, before the tool runs; `tool` the action ("web.open"), `label`
+    /// its step as said while it runs ("Opening Zen…")
+    Acted { run: u64, tool: String, label: String },
 }
 
 impl AssistEvent {
@@ -107,7 +112,8 @@ impl AssistEvent {
             | AssistEvent::Confirm { run, .. }
             | AssistEvent::CloudAsk { run, .. }
             | AssistEvent::Done { run, .. }
-            | AssistEvent::Error { run, .. } => *run,
+            | AssistEvent::Error { run, .. }
+            | AssistEvent::Acted { run, .. } => *run,
         }
     }
 
@@ -123,6 +129,7 @@ impl AssistEvent {
                 "links": links.iter().map(|(t, u)| json!({"title": t, "url": u})).collect::<Vec<_>>(), "voice": voice, "source": source,
             }),
             AssistEvent::Error { run, message } => json!({"kind": "error", "run": run, "message": message}),
+            AssistEvent::Acted { run, tool, label } => json!({"kind": "acted", "run": run, "tool": tool, "label": label}),
         }
     }
 
@@ -145,6 +152,7 @@ impl AssistEvent {
                 source: s("source"),
             },
             "error" => AssistEvent::Error { run, message: s("message") },
+            "acted" => AssistEvent::Acted { run, tool: s("tool"), label: s("label") },
             _ => return None,
         })
     }
@@ -164,6 +172,8 @@ pub fn running_label(chip: &str) -> String {
         ("Lock ", "Locking "), ("Take ", "Taking "), ("Keep ", "Keeping "), ("Cancel ", "Cancelling "), ("Remind ", "Reminding "),
         ("Raise ", "Raising "), ("Lower ", "Lowering "), ("Start ", "Starting "), ("Stop ", "Stopping "), ("Read ", "Reading "),
         ("Search ", "Searching "), ("Show ", "Showing "), ("Change ", "Changing "), ("Make ", "Making "),
+        ("Tile ", "Tiling "), ("Type ", "Typing "), ("Press ", "Pressing "), ("Play ", "Playing "), ("Pause ", "Pausing "),
+        ("Skip ", "Skipping "), ("Look ", "Looking "), ("Check ", "Checking "), ("Run ", "Running "),
     ];
     for (a, b) in VERBS {
         if let Some(rest) = chip.strip_prefix(a) {
@@ -192,6 +202,7 @@ mod tests {
             AssistEvent::CloudAsk { run: 3, model: "Claude".into(), feature: "Assistant".into(), never: "Don't ask again for the assistant".into() },
             AssistEvent::Done { run: 3, text: "It's 4 °C and clear.".into(), model: "qwen2.5:3b".into(), backend: "local".into(), links: vec![("bbc.co.uk".into(), "https://bbc.co.uk".into())], voice: true, source: "voice".into() },
             AssistEvent::Error { run: 3, message: "Ollama didn't start.".into() },
+            AssistEvent::Acted { run: 3, tool: "web.open".into(), label: "Opening YouTube in Zen Browser".into() },
         ];
         for e in evs {
             assert_eq!(AssistEvent::from_json(&e.to_json()).as_ref(), Some(&e));

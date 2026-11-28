@@ -2,6 +2,7 @@
  "ai.cloudModel": "",
  "ai.model": "",
  "ai.ollamaUrl": "http://localhost:11434",
+ "ai.visionModel": "",
  "appearance.appTheme": "off",
  "appearance.cursor": "bibata",
  "appearance.decorations": "none",
