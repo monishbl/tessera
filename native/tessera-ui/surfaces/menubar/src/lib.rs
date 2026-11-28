@@ -342,6 +342,9 @@ pub struct Menubar {
     /// app icons by name; its light (assistant.rs)
     asst_steps: Rows<ui::AsstStep>,
     asst_rows: Rows<ui::AsstRow>,
+    /// the pinned island's chat (assistant_ui::chat_rows) and the words last sent to Read aloud
+    asst_msgs: Rows<ui::AsstMsg>,
+    asst_spoken: String,
     asst_panel: Vec<assistant::PanelRow>,
     asst_sel: i32,
     asst_draft: String,
@@ -1148,9 +1151,13 @@ impl Menubar {
         let asst_centre = assistant::mode_of(&asst) == "centre";
         let asst_open = !asst_stage.is_empty() && !asst_centre && self.island.activities.iter().any(|a| a.kind == "assistant");
         self.asst_steps.set(assistant::steps(&asst));
-        // (a new stage: the words typed and the choice start over)
+        if !assistant::speaking(&asst) {
+            self.asst_spoken.clear();
+        }
+        self.asst_msgs.set(assistant::asst_msgs(&asst, &self.asst_spoken));
+        // (a new stage: the choice starts over; the composer keeps what's typed until it's sent)
         if asst_stage != self.asst_stage {
-            if asst_stage != "typing" {
+            if asst_stage.is_empty() {
                 self.asst_draft.clear();
             }
             // (it stays on the screen it opened on, the focused one then, as
@@ -2399,6 +2406,9 @@ impl Menubar {
             self.asst_pill_rows.set(dictation::bars(&self.asst_wave, dictation::PILL_BARS));
         }
         self.asst_light.level(raw);
+        for b in &self.bars {
+            b.ui.set_asst_level(raw);
+        }
         let still = spring::still(&st.shell.cfg, tessera_core::saver::on());
         let (blur, alpha) = self.asst_light.island_glow(&st.shell.cfg, still);
         for b in &self.bars {
@@ -2410,8 +2420,10 @@ impl Menubar {
     /// The assistant's panel: its rows for the host's state and the words
     /// typed (assistant::panel), drawn (an app's icon looked up once by name)
     fn asst_panel_rows(&mut self, asst: &serde_json::Value) {
-        // (the island's: its own rows only, never Search's "Search in apps")
-        let rows = assistant::panel_in(asst, &self.asst_draft, true);
+        // (the island's: none since it's a chat (28 Nov evening): Enter sends, the
+        // questions for you are inline in the conversation)
+        let _ = asst;
+        let rows: Vec<assistant::PanelRow> = Vec::new();
         let mut drawn = Vec::with_capacity(rows.len());
         let mut last_section = "";
         for r in &rows {
@@ -2924,12 +2936,22 @@ impl Menubar {
                     self.island_size(st);
                     return;
                 }
-                // (Read aloud: the answer's words)
+                // (a reply's Copy: its words, here)
+                if w == "copyText" {
+                    if !x.is_empty() {
+                        tessera_core::util::pipe_to(&["wl-copy"], x.into_bytes());
+                    }
+                    return;
+                }
+                // (Read aloud: that reply's words, else the answer's)
                 let x = if w == "speak" && x.is_empty() {
                     st.shell.get::<ShellState>().and_then(|s| s.get("assistant")["answer"].as_str().map(String::from)).unwrap_or_default()
                 } else {
                     x
                 };
+                if w == "speak" {
+                    self.asst_spoken = x.clone();
+                }
                 let (call, args) = assistant::call_for(&w, &x);
                 tessera_core::shell::ask(&call, args);
             }
@@ -2959,9 +2981,9 @@ impl Menubar {
                     }
                     assistant::Nav::Run(i) => self.asst_run(st, i),
                     assistant::Nav::Ask => {
-                        // (Enter with no row chosen: what's typed is asked)
-                        if self.asst_stage == "typing" && !self.asst_draft.trim().is_empty() {
-                            tessera_core::shell::ask("assistant.ask", serde_json::json!([self.asst_draft.trim(), "island"]));
+                        // (the composer's Enter: what's typed is asked, at any stage)
+                        if let Some((call, args)) = assistant::send_call(&self.asst_draft, "island") {
+                            tessera_core::shell::ask(&call, args);
                         }
                     }
                     assistant::Nav::Close => tessera_core::shell::ask("assistant.close", serde_json::json!([])),
@@ -3465,6 +3487,7 @@ impl Part for Menubar {
         ui.set_dict_bottom(self.dict_bottom.model());
         ui.set_asst_steps(self.asst_steps.model());
         ui.set_asst_rows(self.asst_rows.model());
+        ui.set_asst_msgs(self.asst_msgs.model());
         ui.set_asst_wave(self.asst_wave_rows.model());
         ui.set_asst_pill_bars(self.asst_pill_rows.model());
         ui.show().expect("show bar");
@@ -3709,7 +3732,11 @@ impl Part for Menubar {
                 if let Some(d) = v.get("dictation") {
                     let level = d["level"].as_f64().unwrap_or(0.0) as f32;
                     self.dict_level(st, level);
-                    // (voice commands listen with dictation's meter: the assistant's light follows it too)
+                    // (voice commands listen with dictation's meter: the assistant's light follows it too,
+                    // and the centre's orb, mic and waveform while it listens there)
+                    if self.asst_stage == "listening" {
+                        let _ = st.tx.send(crate::Msg::Part("spotlight", Box::new(serde_json::json!({"assistantLevel": level}))));
+                    }
                     self.asst_level(st, level);
                     return;
                 }

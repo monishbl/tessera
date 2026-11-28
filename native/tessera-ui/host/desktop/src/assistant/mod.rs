@@ -412,6 +412,13 @@ pub struct Assistant {
     sent_answer: String,
     /// the answer read aloud (speak.rs)
     spoken: speak::Spoken,
+    // ── The chat (chat-ui, 28 Nov evening: EVENTS.md "Chat UI") ──
+    /// the session's earlier turns, published as the state's `chat`
+    chat: tessera_core::assistant_ui::ChatLog,
+    /// the words heard so far while it listens (`assistant.partial`, voice2's recognizer)
+    partial: String,
+    /// the demo's screen look thumbnail: (the question it's for, the file)
+    demo_image: (String, String),
 }
 
 pub fn services() -> Vec<Box<dyn Service>> {
@@ -507,9 +514,11 @@ impl Assistant {
         let steps: Vec<Value> = self.steps.iter().map(|s| json!({"icon": s.icon, "text": s.text, "state": s.state})).collect();
         let links: Vec<Value> = self.links.iter().take(4).map(|(t, u)| json!({"title": t, "url": u})).collect();
         let (confirm, yes) = self.confirm.as_ref().map(|c| (c.2.clone(), c.3.clone())).unwrap_or_default();
-        h.set_state(
-            "assistant",
-            json!({
+        // (the words heard are only while it listens)
+        if self.stage != Stage::Listening {
+            self.partial.clear();
+        }
+        let mut state = json!({
                 "stage": self.stage.word(),
                 "session": self.session,
                 "source": self.source,
@@ -541,9 +550,21 @@ impl Assistant {
                 "pinned": self.pinned,
                 "home": if self.stage == Stage::Typing { home::to_json(&self.home, &thread::snapshot().1) } else { Value::Null },
                 "models": if self.stage == Stage::Typing { self.models_json(h) } else { Value::Null },
-            }),
-        );
+                "partial": self.partial,
+            });
+        self.chat_publish(&mut state);
+        h.set_state("assistant", state);
         self.speak_stream(h);
+    }
+
+    /// The chat (chat-ui): the session's earlier turns into the state (`chat`),
+    /// the live one staying in its own fields (core assistant_ui::ChatLog)
+    fn chat_publish(&mut self, state: &mut Value) {
+        if !self.demo_image.1.is_empty() && self.demo_image.0 == self.request && state["image"].is_null() {
+            state["image"] = json!(self.demo_image.1);
+        }
+        self.chat.observe(state);
+        state["chat"] = self.chat.to_json();
     }
 
     /// The models the picker offers (registry.rs), the chosen one marked
@@ -1387,6 +1408,35 @@ impl Assistant {
     }
 
 
+    /// chat-ui's demo stages over the turn shown (true: handled):
+    /// `partial [_, words]` listening with the words heard so far,
+    /// `speaking` the answer read aloud, `image [_, file]` the screen look's
+    /// thumbnail on the turn shown, `level [_, 0..1]` the voice's level
+    fn demo_chat(&mut self, h: &mut Host, a: &[String]) -> bool {
+        let arg = |i: usize| a.get(i).cloned().unwrap_or_default();
+        match arg(0).as_str() {
+            "partial" => {
+                self.stage = Stage::Listening;
+                self.partial = arg(2);
+            }
+            "speaking" => {
+                if self.stage == Stage::Listening || self.stage == Stage::Typing {
+                    self.stage = Stage::Answer;
+                }
+                self.spoken.speaking = true;
+            }
+            "image" => self.demo_image = (self.request.clone(), arg(2)),
+            "level" => {
+                let v = arg(2).parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0);
+                h.tell("menubar", json!({"assistantLevel": v}));
+                return true;
+            }
+            _ => return false,
+        }
+        self.publish(h);
+        true
+    }
+
     fn act(&mut self, h: &mut Host, f: &str, a: &[String]) {
         let arg = |i: usize| a.get(i).cloned().unwrap_or_default();
         let yes = |i: usize| a.get(i).is_some_and(|s| s == "true" || s == "yes" || s == "1");
@@ -1499,6 +1549,10 @@ impl Assistant {
                     self.fresh("demo");
                     self.place(h);
                 }
+                // (chat-ui's: states over the turn shown, kept as it is)
+                if self.demo_chat(h, a) {
+                    return;
+                }
                 self.gen += 1;
                 self.request = arg(1);
                 self.answer.clear();
@@ -1521,11 +1575,37 @@ impl Assistant {
                     }
                     "listening" => self.stage = Stage::Listening,
                     "typing" => self.stage = Stage::Typing,
+                    // (an inline Allow: a changing tool's question; Allow runs the weather, harmless)
+                    "confirm" => {
+                        let chip = if arg(3).is_empty() { "Closing Firefox".to_string() } else { arg(3) };
+                        self.steps.push(Step { icon: "app-window", text: chip, state: "ask" });
+                        self.confirm = Some((Action::Weather, "weather".into(), arg(2), "Allow".into()));
+                        self.stage = Stage::Confirm;
+                    }
+                    // (it acts on the desktop: the centre flies into the island)
+                    "acted" => {
+                        self.steps.push(Step { icon: "app-window", text: if arg(2).is_empty() { "Opening Zen…".into() } else { arg(2) }, state: "run" });
+                        self.stage = Stage::Thinking;
+                    }
                     _ => {
                         self.answer = arg(2);
                         self.backend = "local";
                         self.model_name = ollama::DEFAULT_MODEL.into();
                         self.stage = Stage::Answer;
+                        // (a step done before it: `demo answer <q> <a> <step words> [icon]`)
+                        if !arg(3).is_empty() {
+                            let icon: &'static str = match arg(4).as_str() {
+                                "globe" => "globe",
+                                "timer" => "timer",
+                                "magnifying-glass" => "magnifying-glass",
+                                "cloud-sun" => "cloud-sun",
+                                "calendar-blank" => "calendar-blank",
+                                "speaker-high" => "speaker-high",
+                                "monitor" => "monitor",
+                                _ => "app-window",
+                            };
+                            self.steps.push(Step { icon, text: arg(3), state: "done" });
+                        }
                     }
                 }
                 self.publish(h);
@@ -1542,6 +1622,13 @@ impl Assistant {
                     }
                 } else {
                     self.ask(h, &t, "voice");
+                }
+            }
+            // the words heard so far while it listens (voice2's streaming recognizer: EVENTS.md "Chat UI")
+            "partial" => {
+                if self.stage == Stage::Listening {
+                    self.partial = arg(0).chars().filter(|c| !c.is_control()).take(MOST).collect();
+                    self.publish(h);
                 }
             }
             "level" => {

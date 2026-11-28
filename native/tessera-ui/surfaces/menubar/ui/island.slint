@@ -10,7 +10,7 @@ import { Theme } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { Symbols, SymIcon } from "@tessera/symbols.slint";
 import { ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
-import { AsstBar, AsstPanel, AsstView, AsstStep, AsstRow, AsstDots } from "assistant.slint";
+import { AsstIslandChat, AsstPanel, AsstView, AsstStep, AsstRow, AsstDots, AsstMsg } from "assistant.slint";
 
 // The drawn battery (BatteryGlyph): a capsule, its fill, the nub; a bolt or
 // plug when on power; the number inside when asked
@@ -2735,6 +2735,9 @@ export component Island inherits Rectangle {
     // waveform (12) and the pill's (5)
     in property <[float]> asst-wave;
     in property <[float]> asst-pill-bars;
+    // the chat's rows (core assistant_ui::chat_rows) and the voice's level (the orb, the mic)
+    in property <[AsstMsg]> asst-msgs;
+    in property <float> asst-level;
     callback asst-act(string, string);
     callback asst-key(string);
     callback asst-pick(int);
@@ -2757,9 +2760,10 @@ export component Island inherits Rectangle {
     out property <float> apanel-o: apanel.opacity;
     // (open here: the whole screen, so a press anywhere outside the island
     // lands on this window and closes it; Rust caps it at the screen)
-    out property <length> asst-need-h: asst-mode && asst.here && !asst-folded ? 100000px : apanel.opacity > 0.01 ? shape.y + abar.want-h + 1px + apanel.content-h + 24px : 0px;
+    out property <length> asst-need-h: asst-mode && asst.here && !asst-folded ? 100000px : asst-mode ? shape.y + abar.want-h + 24px : 0px;
     // the rows under the bar, inside the island (one container): their height, the hairline's pixel with it
-    property <bool> asst-rows-on: asst-mode && (asst.here || asst-folded) && asst-rows.length > 0;
+    // (the pinned island is a chat now: its rows aren't drawn; kept for the input region's sake)
+    property <bool> asst-rows-on: false && asst-mode && (asst.here || asst-folded) && asst-rows.length > 0;
     property <length> asst-room: min(560px, max(0px, root.height - 3px - abar.want-h - 1px - 24px));
     property <length> asst-body-h: asst-rows-on ? 1px + min(apanel.content-h, asst-room) : 0px;
     property <bool> long-pressed;
@@ -3787,7 +3791,9 @@ export component Island inherits Rectangle {
                 // while it's open), shown only then.
                 // (as wide as the island is now: it grows out of the island's
                 // own shape on its springs, nothing of it past the island's edge)
-                abar := AsstBar {
+                // (28 Nov evening: the pinned island is a compact chat, AsstIslandChat:
+                // its header, the conversation, the composer at the bottom)
+                abar := AsstIslandChat {
                     x: 0;
                     y: 0;
                     width: shape.width;
@@ -3796,16 +3802,17 @@ export component Island inherits Rectangle {
                     clip: true;
                     visible: asst-mode;
                     opacity: content-in;
-                    active: asst-mode && !asst-folded;
+                    active: asst-mode && !asst-folded && asst.here;
                     a: root.asst;
-                    hint: root.asst-hint;
-                    compact: true;
+                    msgs: root.asst-msgs;
                     wave: root.asst-wave;
+                    level: root.asst-level;
+                    room: max(80px, min(520px, root.height - 3px - 48px - 1px - 64px - 24px));
                     extra-end: asst-badge-on ? asst-badge-el.width + 8px : 0px;
                     can-fold: !asst-folded && (asst.stage == "thinking" || asst.stage == "answer" || asst.stage == "listening");
                     reduce-motion: root.reduce-motion;
-                    ink: root.ink;
-                    ink2: root.ink2;
+                    ink: Theme.material ? Theme.m3-on-surface : #F5F5F7;
+                    ink2: Theme.material ? Theme.m3-on-surface-variant : #ffffff8c;
                     key(k) => { root.asst-key(k); }
                     edited(t) => { root.asst-edited(t); }
                     act(w, x) => { root.asst-act(w, x); }
@@ -3911,7 +3918,7 @@ export component Island inherits Rectangle {
         opacity: content-in;
         width: brow.preferred-width;
         height: 26px;
-        x: shape.x + shape.width - 12px - 32px - (fold-shown ? 36px : 0px) - 8px - self.width;
+        x: shape.x + shape.width - 12px - 32px - (fold-shown ? 36px : 0px) - 36px - 8px - self.width;
         y: shape.y + 11px;
         border-radius: 13px;
         background: Theme.material ? Theme.m3-surface-container-highest : #ffffff17;

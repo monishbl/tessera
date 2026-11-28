@@ -88,6 +88,28 @@ export struct AsstView {
     // the model picker: the models, and the chosen one's name
     models: [AsstModel],
     model-name: string,
+    // a chat, not the home (assistant_ui::has_chat); the words heard so far
+    // (voice2's partial); idle | listening | thinking | speaking
+    chat: bool,
+    partial: string,
+    mode: string,
+}
+
+// One row of the chat (core assistant_ui::chat_rows)
+export struct AsstMsg {
+    kind: string, // user | partial | step | ask | cloud | setup | thinking | reply | error | image
+    text: string,
+    rich: styled-text, // a reply's light Markdown
+    icon: string, // a step's glyph
+    state: string, // a step's run | done | fail | no; a reply's streaming | done
+    mark: string, // a step's ✓ / ✕ / –
+    yes: string, // an ask's yes ("Allow", "Send")
+    extra: string, // a reply's footer; a cloud ask's "Don't ask again"
+    img: image,
+    has-img: bool,
+    live: bool, // the turn going now
+    speaking: bool, // this reply is read aloud now
+    first: bool, // a turn's first row
 }
 
 export struct AsstStep {
@@ -1273,18 +1295,1000 @@ component AsstStarterChip inherits Rectangle {
     }
 }
 
-// The assistant in the middle of the screen (Settings → AI & Sidebar →
-// Assistant → Show the assistant: In the centre), in Spotlight's window:
-// Spotlight's field becomes the assistant's bar, in the same place with the
-// same width and corners, and its answer and sections grow in under it.
-// It's all one container (one background, one glass shape, a hairline
-// between the bar and the rows), as the island's is. `morph` (0..1) takes
-// the field from Spotlight's (the search glyph, "Search") to the
-// assistant's (its glyph, "Ask Tessera", the close button).
+// ── The chat (28 Nov evening: "like a chatbot, as Siri or any chat assistant") ──
+//
+// The centre panel (AsstCentre) and the pinned island (AsstIslandChat) show
+// the session as a conversation (AsstThread): your bubbles on the right, the
+// replies on the left as plain text with light Markdown (no card per reply),
+// each tool step inline as a small chip (a spinner while it runs, then ✓ or
+// ✕), a question for you inline as a compact row (Allow / Not now, "Send
+// to …?"), a screen look's thumbnail inline. It scrolls, following the
+// newest unless you scroll up to read. The composer (AsstComposer) is
+// always at the bottom: the field, the mic, send (Stop while it thinks).
+// Copy and Read aloud show on a reply as the pointer rests on it.
+//
+// The states look different: listening (the mic glows and pulses, the orb
+// swells with your voice, a waveform and the words heard so far, lighter,
+// in the composer), thinking (the orb swirls, send becomes Stop), speaking
+// (the reply read shows it, with Stop). Reduce motion: all still.
+
+// A spinner: Phosphor's circle-notch turning (Reduce motion: still)
+component AsstSpinner {
+    in property <length> size: 13px;
+    in property <color> ink;
+    in property <bool> reduce-motion;
+    width: size;
+    height: size;
+    accessible-role: progress-indicator;
+    Text {
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        text: "\u{eb44}"; // circle-notch
+        font-family: "Phosphor-Bold";
+        font-size: root.size;
+        color: root.ink;
+        transform-rotation: root.reduce-motion ? 0deg : mod(animation-tick() / 900ms, 1) * 360deg;
+        accessible-role: none;
+    }
+}
+
+// Speaking: three small bars rising and falling (Reduce motion: still)
+component AsstSpeakBars {
+    in property <color> ink;
+    in property <bool> reduce-motion;
+    in property <length> most: 12px;
+    width: 13px;
+    height: most;
+    accessible-role: none;
+    for i in 3: Rectangle {
+        property <float> v: root.reduce-motion ? 0.6 : 0.3 + 0.7 * abs(Math.sin(animation-tick() / 640ms * 180deg + i * 55deg));
+        x: i * 5px;
+        width: 3px;
+        height: max(3px, root.most * self.v);
+        y: (root.height - self.height) / 2;
+        border-radius: 1.5px;
+        background: root.ink;
+    }
+}
+
+// One tool step, inline: its glyph (a spinner while it runs), what it does, ✓ or ✕
+component AsstStepChip inherits Rectangle {
+    in property <AsstMsg> m;
+    in property <length> most-w: 400px;
+    in property <bool> reduce-motion;
+    in property <color> ink;
+    in property <color> ink2;
+    property <color> warn: Theme.material ? Theme.m3-error : Theme.danger;
+    property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent-ink;
+    property <color> good: Theme.material ? Theme.m3-primary : #30d158;
+    property <bool> running: m.state == "run" || m.state == "ask";
+    width: min(row.preferred-width, most-w);
+    height: 28px;
+    border-radius: 14px;
+    background: Theme.material ? Theme.m3-surface-container-highest : ink.with-alpha(0.08);
+    border-width: Theme.material ? 0 : 1px;
+    border-color: ink.with-alpha(0.08);
+    accessible-role: text;
+    accessible-label: m.text + (m.state == "done" ? ", done" : m.state == "fail" ? ", failed" : m.state == "no" ? ", not done" : "");
+    // (it fades in as it's added; Reduce motion: there at once)
+    property <float> shown: 0;
+    init => { shown = 1; }
+    animate shown { duration: reduce-motion ? 0ms : Theme.motion(200ms); easing: ease-out; }
+    opacity: shown;
+    row := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 11px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            if running: AsstSpinner {
+                size: 13px;
+                ink: accent;
+                reduce-motion: root.reduce-motion;
+            }
+            if !running: SymIcon {
+                text: m.icon;
+                font-size: 13px;
+                color: m.state == "fail" ? warn : ink2;
+            }
+        }
+        Text {
+            text: m.text;
+            font-size: 13px;
+            font-weight: 500;
+            color: m.state == "no" ? ink2.with-alpha(0.6) : running ? ink : ink2;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if m.mark != "": SymIcon {
+            text: m.mark;
+            font-size: 12px;
+            bold: true;
+            color: m.state == "fail" ? warn : m.state == "done" ? good : ink2;
+        }
+    }
+}
+
+// One row of the chat (its height from its width: measured, not laid out)
+component AsstMsgView inherits Rectangle {
+    in property <AsstMsg> m;
+    in property <AsstView> a;
+    // 0 the island's, 2 the centre's (the island's type stays 15 / 14 px, 32 px controls)
+    in property <int> size: 2;
+    in property <bool> at-top;
+    in property <bool> reduce-motion;
+    in property <color> ink;
+    in property <color> ink2;
+    callback act(string, string);
+    property <bool> compact: size == 0;
+    property <length> fs-q: 15px;
+    property <length> fs-a: compact ? 14px : 15px;
+    property <length> btn: 32px;
+    property <length> top: m.first && !at-top ? (compact ? 10px : 14px) : 0px;
+    property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
+    property <color> warn: Theme.material ? Theme.m3-error : Theme.danger;
+    property <color> bub: Theme.material ? Theme.m3-primary-container : Theme.accent;
+    property <color> bub-ink: Theme.material ? Theme.m3-on-primary-container : #ffffff;
+    property <bool> mine: m.kind == "user" || m.kind == "partial";
+    property <bool> heard-none: m.kind == "partial" && m.text == "";
+    accessible-role: text;
+    accessible-label: m.kind == "user" ? "You: " + m.text : m.kind == "reply" ? "Tessera: " + m.text : m.text;
+
+    // ── measuring ──
+    property <string> q-text: heard-none ? "Listening…" : m.text;
+    q-meas := Text {
+        visible: false;
+        text: q-text;
+        font-size: fs-q;
+    }
+    property <length> bpx: compact ? 12px : 14px;
+    property <length> bpy: compact ? 7px : 8px;
+    property <length> bw: min(q-meas.preferred-width + 2 * bpx + 1px, root.width * 0.82);
+    q-wrap := Text {
+        visible: false;
+        width: max(10px, bw - 2 * bpx);
+        text: q-text;
+        font-size: fs-q;
+        wrap: word-wrap;
+    }
+    r-meas := StyledText {
+        visible: false;
+        width: max(10px, root.width - 4px);
+        text: m.rich;
+        default-font-size: fs-a;
+    }
+    property <bool> settled-reply: m.kind == "reply" && m.state == "done";
+    property <length> act-h: 32px;
+    // the ask's buttons (AsstButton small: its words + 27 px, 6 px apart)
+    t-no := Text {
+        visible: false;
+        text: "Not now";
+        font-size: 13px;
+        font-weight: 600;
+    }
+    t-yes := Text {
+        visible: false;
+        text: m.yes;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    t-extra := Text {
+        visible: false;
+        text: m.extra;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    property <length> ask-btns-w: t-no.preferred-width + 27px + 6px + t-yes.preferred-width + 27px + (m.kind == "cloud" ? t-extra.preferred-width + 27px + 6px : 0px);
+    property <bool> ask-stacked: root.width - 12px - 10px - 8px - ask-btns-w < 140px;
+    property <length> ask-text-w: max(40px, ask-stacked ? root.width - 24px : root.width - 12px - 10px - 8px - ask-btns-w);
+    ask-meas := Text {
+        visible: false;
+        width: ask-text-w;
+        text: m.text;
+        font-size: 14px;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    err-meas := Text {
+        visible: false;
+        width: max(10px, root.width - 30px);
+        text: m.text;
+        font-size: fs-a;
+        wrap: word-wrap;
+    }
+    // setting it up: the title, the words, the bar, the buttons
+    s-title := Text {
+        visible: false;
+        width: max(10px, root.width - 24px);
+        text: a.setup-title;
+        font-size: 14px;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    s-detail := Text {
+        visible: false;
+        width: max(10px, root.width - 24px);
+        text: a.setup-error != "" ? a.setup-error : a.busy-setup ? a.words : a.setup-detail;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    property <length> setup-h: 12px + s-title.preferred-height + 4px + s-detail.preferred-height + (a.busy-setup && a.progress >= 0 ? 16px : 4px) + 6px + btn + 12px;
+    property <length> ask-h: ask-stacked ? 10px + ask-meas.preferred-height + 8px + btn + 8px : max(btn + 12px, ask-meas.preferred-height + 20px);
+    property <length> body-h: mine ? q-wrap.preferred-height + 2 * bpy
+        : m.kind == "reply" ? r-meas.preferred-height + (settled-reply || m.speaking ? act-h : 4px)
+        : m.kind == "step" ? 28px
+        : m.kind == "thinking" ? 28px
+        : m.kind == "image" ? 112px
+        : m.kind == "error" ? max(20px, err-meas.preferred-height)
+        : m.kind == "ask" || m.kind == "cloud" ? ask-h
+        : m.kind == "setup" ? setup-h
+        : 0px;
+    height: top + body-h;
+
+    // ── your words: a bubble on the right (heard so far: lighter, until asked) ──
+    if mine: Rectangle {
+        x: root.width - bw;
+        y: top;
+        width: bw;
+        height: body-h;
+        border-radius: min(18px, self.height / 2);
+        background: m.kind == "partial" ? bub.with-alpha(Theme.material ? 0.45 : 0.3) : bub;
+        Text {
+            x: bpx;
+            y: bpy;
+            width: max(10px, bw - 2 * bpx);
+            height: q-wrap.preferred-height;
+            text: q-text;
+            wrap: word-wrap;
+            font-size: fs-q;
+            font-italic: heard-none;
+            color: m.kind == "partial" ? (Theme.material ? Theme.m3-on-primary-container.with-alpha(0.7) : #ffffffb3) : bub-ink;
+            opacity: heard-none && !reduce-motion ? 0.55 + 0.45 * Math.sin(animation-tick() / 1200ms * 360deg) : 1;
+        }
+    }
+
+    // ── a reply: plain text, light Markdown; Copy and Read aloud on hover ──
+    if m.kind == "reply": rt := TouchArea {
+        y: top;
+        width: root.width;
+        height: body-h;
+        mouse-cursor: default;
+        StyledText {
+            x: 2px;
+            y: 0;
+            width: max(10px, parent.width - 4px);
+            height: r-meas.preferred-height;
+            text: m.rich;
+            default-color: ink;
+            default-font-size: fs-a;
+            link-color: Theme.material ? Theme.m3-primary : Theme.accent-ink;
+            link-clicked(l) => { root.act("link", l); }
+        }
+        if settled-reply || m.speaking: HorizontalLayout {
+            x: -4px;
+            y: r-meas.preferred-height + 2px;
+            height: 28px;
+            spacing: 2px;
+            alignment: start;
+            // (the pointer on it shows them; while it's read they stay)
+            opacity: rt.has-hover || m.speaking ? 1 : 0;
+            animate opacity { duration: reduce-motion ? 0ms : 120ms; }
+            if m.speaking: Rectangle {
+                width: sp-row.preferred-width;
+                height: 28px;
+                border-radius: 14px;
+                background: accent.with-alpha(0.14);
+                sp-row := HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 2px;
+                    spacing: 7px;
+                    VerticalLayout {
+                        alignment: center;
+                        AsstSpeakBars {
+                            ink: Theme.material ? Theme.m3-primary : Theme.accent-ink;
+                            reduce-motion: root.reduce-motion;
+                        }
+                    }
+                    Text {
+                        text: "Reading aloud";
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.material ? Theme.m3-primary : Theme.accent-ink;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        AsstIconBtn {
+                            size: 24px;
+                            icon: "\u{e46c}"; // stop
+                            label: "Stop reading";
+                            ink: Theme.material ? Theme.m3-primary : Theme.accent-ink;
+                            clicked => { root.act("stopSpeaking", ""); }
+                        }
+                    }
+                }
+            }
+            if !m.speaking: AsstIconBtn {
+                size: 28px;
+                icon: "\u{e44a}"; // speaker-high
+                label: "Read aloud";
+                ink: root.ink2;
+                clicked => { root.act("speak", m.text); }
+            }
+            AsstIconBtn {
+                size: 28px;
+                icon: "\u{e1ca}"; // copy
+                label: "Copy";
+                ink: root.ink2;
+                clicked => { root.act("copyText", m.text); }
+            }
+            if m.extra != "": Text {
+                text: m.extra;
+                font-size: 12px;
+                color: ink2;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+
+    // ── a tool step: its chip ──
+    if m.kind == "step": AsstStepChip {
+        x: 0;
+        y: top;
+        m: root.m;
+        most-w: root.width;
+        reduce-motion: root.reduce-motion;
+        ink: root.ink;
+        ink2: root.ink2;
+    }
+
+    // ── thinking: the dots ──
+    if m.kind == "thinking": HorizontalLayout {
+        x: 2px;
+        y: top;
+        height: 28px;
+        spacing: 8px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            AsstDots {
+                ink: accent;
+                dot: 5px;
+                reduce-motion: root.reduce-motion;
+            }
+        }
+        Text {
+            text: "Thinking";
+            color: ink2;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    // ── a question for you: inline, compact ──
+    if m.kind == "ask" || m.kind == "cloud": Rectangle {
+        y: top;
+        width: root.width;
+        height: body-h;
+        border-radius: Theme.material ? 20px : 16px;
+        background: Theme.material ? Theme.m3-secondary-container : ink.with-alpha(0.08);
+        border-width: Theme.material ? 0 : 1px;
+        border-color: accent.with-alpha(0.35);
+        Text {
+            x: 12px;
+            y: ask-stacked ? 10px : (parent.height - self.height) / 2;
+            width: ask-text-w;
+            height: ask-meas.preferred-height;
+            text: m.text;
+            wrap: word-wrap;
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.material ? Theme.m3-on-secondary-container : ink;
+        }
+        HorizontalLayout {
+            x: parent.width - ask-btns-w - 8px + 6px;
+            y: ask-stacked ? parent.height - btn - 8px : (parent.height - btn) / 2;
+            width: ask-btns-w - 6px;
+            height: btn;
+            spacing: 6px;
+            if m.kind == "cloud": AsstButton {
+                small: true;
+                text: m.extra;
+                ink: root.ink;
+                clicked => { root.act("consent", "always"); }
+            }
+            AsstButton {
+                small: true;
+                text: "Not now";
+                ink: root.ink;
+                clicked => { root.act(m.kind == "cloud" ? "consent" : "confirm", "no"); }
+            }
+            AsstButton {
+                small: true;
+                primary: true;
+                text: m.yes;
+                ink: root.ink;
+                clicked => { root.act(m.kind == "cloud" ? "consent" : "confirm", "yes"); }
+            }
+        }
+    }
+
+    // ── setting it up: Ollama and a small model, one click ──
+    if m.kind == "setup": Rectangle {
+        y: top;
+        width: root.width;
+        height: body-h;
+        border-radius: Theme.material ? 20px : 16px;
+        background: Theme.material ? Theme.m3-secondary-container : ink.with-alpha(0.08);
+        VerticalLayout {
+            padding: 12px;
+            spacing: 4px;
+            Text {
+                text: a.setup-title;
+                font-size: 14px;
+                font-weight: 600;
+                color: ink;
+                wrap: word-wrap;
+            }
+            Text {
+                text: s-detail.text;
+                font-size: 13px;
+                color: a.setup-error != "" ? warn : ink2;
+                wrap: word-wrap;
+            }
+            if a.busy-setup && a.progress >= 0: Rectangle {
+                height: 12px;
+                Rectangle {
+                    y: 6px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: ink.with-alpha(0.14);
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * max(0.02, min(1, a.progress));
+                        border-radius: 2px;
+                        background: accent;
+                        animate width { duration: reduce-motion ? 0ms : 240ms; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-top: 6px;
+                spacing: 8px;
+                alignment: end;
+                AsstButton {
+                    small: true;
+                    text: a.busy-setup ? "Stop" : "Not now";
+                    ink: root.ink;
+                    clicked => { root.act(a.busy-setup ? "cancelPull" : "notNow", ""); }
+                }
+                if !a.busy-setup: AsstButton {
+                    small: true;
+                    text: "Download";
+                    primary: true;
+                    ink: root.ink;
+                    clicked => { root.act("setup", ""); }
+                }
+            }
+        }
+    }
+
+    // ── what it saw: the screen look's thumbnail (never stored) ──
+    if m.kind == "image": Rectangle {
+        x: 0;
+        y: top + 4px;
+        width: 168px;
+        height: 104px;
+        border-radius: 12px;
+        clip: true;
+        background: ink.with-alpha(0.08);
+        border-width: 1px;
+        border-color: ink.with-alpha(0.12);
+        if m.has-img: Image {
+            width: 100%;
+            height: 100%;
+            source: m.img;
+            image-fit: cover;
+            accessible-role: image;
+            accessible-label: m.text;
+        }
+        if !m.has-img: SymIcon {
+            text: "\u{e32e}"; // monitor
+            font-size: 28px;
+            color: ink2;
+        }
+        Rectangle {
+            x: 6px;
+            y: parent.height - self.height - 6px;
+            width: cap.preferred-width + 14px;
+            height: 20px;
+            border-radius: 10px;
+            background: #000000a0;
+            cap := Text {
+                text: "Your screen";
+                font-size: 11px;
+                font-weight: 600;
+                color: #ffffff;
+            }
+        }
+    }
+
+    // ── it couldn't ──
+    if m.kind == "error": HorizontalLayout {
+        y: top;
+        width: root.width;
+        height: body-h;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 2px;
+            SymIcon {
+                text: "\u{e4e0}"; // warning
+                font-size: 16px;
+                color: warn;
+            }
+        }
+        Text {
+            text: m.text;
+            color: warn;
+            font-size: fs-a;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+// The conversation: it scrolls, and follows the newest (assistant_ui
+// follow_y / at_latest) unless you scroll up to read; a new message takes
+// it to the end again
+export component AsstThread inherits Rectangle {
+    in property <[AsstMsg]> msgs;
+    in property <AsstView> a;
+    in property <int> size: 2;
+    in property <length> max-h: 400px;
+    in property <length> pad-x: 18px;
+    in property <length> pad-top: 12px;
+    in property <length> pad-bottom: 6px;
+    in property <bool> reduce-motion;
+    in property <color> ink;
+    in property <color> ink2;
+    callback act(string, string);
+    out property <length> content-h: msgs.length == 0 ? 0px : list.preferred-height;
+    height: min(content-h, max-h);
+    clip: true;
+    accessible-role: list;
+    accessible-label: "Conversation";
+    property <bool> follow: true;
+    property <int> count: msgs.length;
+    pure function end-y() -> length {
+        return min(0px, flick.height - flick.content-height);
+    }
+    function to-end() {
+        flick.content-y = end-y();
+    }
+    changed count => {
+        follow = true;
+        to-end();
+    }
+    flick := Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-width: self.width;
+        content-height: list.preferred-height;
+        interactive: self.content-height > self.height;
+        changed content-height => { if root.follow { root.to-end(); } }
+        changed height => { if root.follow { root.to-end(); } }
+        changed content-y => { root.follow = self.content-y <= root.end-y() + 24px; }
+        list := VerticalLayout {
+            width: flick.width;
+            height: self.preferred-height;
+            padding-left: root.pad-x;
+            padding-right: root.pad-x;
+            padding-top: root.pad-top;
+            padding-bottom: root.pad-bottom;
+            spacing: root.size == 0 ? 6px : 8px;
+            for m[i] in root.msgs: AsstMsgView {
+                m: m;
+                a: root.a;
+                size: root.size;
+                at-top: i == 0;
+                reduce-motion: root.reduce-motion;
+                ink: root.ink;
+                ink2: root.ink2;
+                act(w, x) => { root.act(w, x); }
+            }
+        }
+    }
+}
+
+// The composer, always at the bottom: the field (what you type; while it
+// listens, the words heard so far, lighter, and a live waveform), the mic
+// (glowing and pulsing while it listens, its ring swelling with your
+// voice) and send (Stop while it thinks). Enter sends, Shift+Enter a new
+// line, Esc closes; Up/Down/Tab reach the home's rows (`key`).
+export component AsstComposer inherits Rectangle {
+    in property <AsstView> a;
+    in property <bool> active;
+    in property <int> size: 2;
+    in property <[float]> wave;
+    in property <float> level;
+    in property <bool> reduce-motion;
+    in property <color> ink;
+    in property <color> ink2;
+    in property <string> placeholder: "Ask Tessera";
+    callback key(string);
+    callback edited(string);
+    callback act(string, string);
+    property <bool> listening: a.mode == "listening";
+    property <bool> thinking: a.mode == "thinking";
+    property <length> btn: 32px;
+    property <length> fs: 15px;
+    property <length> pad-y: size == 0 ? 8px : 10px;
+    property <length> pad-x: size == 0 ? 10px : 14px;
+    property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
+    property <color> on-accent: Theme.material ? Theme.m3-on-primary : #ffffff;
+    property <bool> has-text: field.text != "";
+    property <bool> stop: thinking && !has-text;
+    property <float> lv: listening && !reduce-motion ? max(0, min(1, level)) : 0;
+    animate lv { duration: 90ms; easing: ease-out; }
+    property <float> pulse: listening && !reduce-motion ? 0.5 + 0.5 * Math.sin(animation-tick() / 1000ms * 360deg) : 0;
+    probe := Text {
+        visible: false;
+        text: "Ag";
+        font-size: fs;
+    }
+    property <length> line-h: probe.preferred-height;
+    property <length> wave-w: listening && wave.length > 0 ? wv.preferred-width + 10px : 0px;
+    property <length> field-w: max(40px, pill.width - 16px - 2 * btn - 10px - wave-w);
+    property <length> box-h: max(line-h, min(field.preferred-height, 4 * line-h));
+    height: max(btn, box-h) + 10px + 2 * pad-y;
+    accessible-role: groupbox;
+    accessible-label: "Message";
+
+    public function focus-field() {
+        field.focus();
+    }
+    changed active => { if active { field.focus(); } }
+    init => { if active { field.focus(); } }
+
+    function send() {
+        if field.text != "" {
+            root.key("enter");
+            field.text = "";
+            root.edited("");
+        }
+    }
+
+    pill := Rectangle {
+        x: pad-x;
+        y: pad-y;
+        width: root.width - 2 * pad-x;
+        height: root.height - 2 * pad-y;
+        border-radius: Theme.material ? min(24px, self.height / 2) : min(20px, self.height / 2);
+        background: Theme.material ? Theme.m3-surface-container-highest : ink.with-alpha(0.08);
+        border-width: Theme.material ? (listening ? 2px : 0) : 1px;
+        border-color: listening ? accent.with-alpha(0.5 + 0.3 * pulse) : ink.with-alpha(0.12);
+        animate border-color { duration: 160ms; }
+
+        keys := FocusScope {
+            x: 16px;
+            y: (parent.height - box-h) / 2;
+            width: field-w;
+            height: box-h;
+            focus-on-click: false;
+            capture-key-pressed(e) => {
+                if !root.active { return reject; }
+                if e.text == Key.Escape { root.key("escape"); return accept; }
+                if e.text == Key.UpArrow { root.key("up"); return accept; }
+                if e.text == Key.DownArrow { root.key("down"); return accept; }
+                if e.text == Key.Tab { root.key(e.modifiers.shift ? "backtab" : "tab"); return accept; }
+                if e.text == Key.Backtab { root.key("backtab"); return accept; }
+                if e.text == Key.Return {
+                    if e.modifiers.shift { return reject; }
+                    root.send();
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                clip: true;
+                // nothing typed: the placeholder; listening: the words heard, lighter, or "Listening…"
+                Text {
+                    x: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    visible: !listening && field.text == "";
+                    text: a.here ? root.placeholder : "Type on the other screen";
+                    color: ink2;
+                    font-size: fs;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                if listening: Text {
+                    x: 0;
+                    y: min(0px, parent.height - self.preferred-height);
+                    width: parent.width;
+                    height: max(parent.height, self.preferred-height);
+                    text: a.partial != "" ? a.partial : "Listening…";
+                    color: a.partial != "" ? ink.with-alpha(0.55) : ink2;
+                    font-size: fs;
+                    font-italic: a.partial == "";
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    opacity: a.partial == "" && !reduce-motion ? 0.6 + 0.4 * Math.sin(animation-tick() / 1200ms * 360deg) : 1;
+                }
+                field := TextInput {
+                    x: 0;
+                    y: min(0px, parent.height - self.preferred-height);
+                    width: parent.width;
+                    height: max(parent.height, self.preferred-height);
+                    opacity: listening ? 0 : 1;
+                    enabled: root.active && a.here;
+                    font-size: fs;
+                    color: ink;
+                    vertical-alignment: center;
+                    selection-background-color: accent.with-alpha(0.4);
+                    single-line: false;
+                    wrap: word-wrap;
+                    accessible-role: text-input;
+                    accessible-label: "Ask Tessera";
+                    edited => { root.edited(self.text); }
+                }
+            }
+        }
+
+        // listening: your voice, live
+        wv := AsstWave {
+            visible: listening && wave.length > 0;
+            x: parent.width - 4px - 2 * btn - 6px - self.width - 8px;
+            y: (parent.height - self.height) / 2;
+            width: self.preferred-width;
+            height: 20px;
+            most: 20px;
+            bar-w: 3px;
+            gap: 2px;
+            bars: root.wave;
+            ink: accent;
+            reduce-motion: root.reduce-motion;
+        }
+
+        // the mic: glowing and pulsing while it listens
+        mic := Rectangle {
+            x: parent.width - 4px - 2 * btn - 6px;
+            y: parent.height - 5px - btn;
+            width: btn;
+            height: btn;
+            border-radius: btn / 2;
+            background: listening ? accent : mt.pressed ? ink.with-alpha(0.2) : mt.has-hover ? ink.with-alpha(0.12) : transparent;
+            drop-shadow-blur: listening ? 6px + 10px * max(0.5 * pulse, lv) : 0;
+            drop-shadow-color: listening ? accent.with-alpha(0.55 + 0.3 * lv) : transparent;
+            accessible-role: button;
+            accessible-label: listening ? "Stop listening" : "Speak";
+            accessible-action-default => { root.act("mic", ""); }
+            if listening: Rectangle {
+                width: btn + 6px + 12px * max(0.35 * pulse, lv);
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: self.width / 2;
+                border-width: 2px;
+                border-color: accent.with-alpha(0.55 - 0.3 * pulse);
+            }
+            SymIcon {
+                text: a.icon-mic;
+                font-size: 17px;
+                fill: listening;
+                color: listening ? on-accent : ink;
+            }
+            mt := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.act("mic", ""); }
+            }
+        }
+
+        // send, or Stop while it thinks
+        sendb := Rectangle {
+            x: parent.width - 4px - btn;
+            y: parent.height - 5px - btn;
+            width: btn;
+            height: btn;
+            border-radius: btn / 2;
+            property <bool> on: root.stop || root.has-text;
+            background: on ? (st.pressed ? accent.darker(0.15) : st.has-hover ? accent.brighter(0.08) : accent) : ink.with-alpha(0.1);
+            animate background { duration: 120ms; }
+            accessible-role: button;
+            accessible-label: root.stop ? "Stop" : "Send";
+            accessible-action-default => {
+                if root.stop { root.act("stop", ""); } else { root.send(); }
+            }
+            SymIcon {
+                text: root.stop ? a.icon-stop : a.icon-send;
+                font-size: 16px;
+                fill: root.stop;
+                bold: !root.stop;
+                color: parent.on ? on-accent : ink2;
+            }
+            st := TouchArea {
+                enabled: parent.on;
+                mouse-cursor: parent.on ? MouseCursor.pointer : MouseCursor.default;
+                clicked => {
+                    if root.stop { root.act("stop", ""); } else { root.send(); }
+                }
+            }
+        }
+    }
+}
+
+// The pinned island as a compact chat: its header (Tessera, what it's doing,
+// Open in sidebar, Fold, Close), the conversation, the composer. The
+// island's sizes stay: 15 / 14 px type, 32 px controls. It stays open
+// until it's closed (Fold makes it the island's small pill).
+export component AsstIslandChat inherits Rectangle {
+    in property <AsstView> a;
+    in property <[AsstMsg]> msgs;
+    in property <[float]> wave;
+    in property <float> level;
+    in property <bool> active;
+    in property <bool> can-fold;
+    // the island's badge of its other activities, drawn beside the buttons
+    in property <length> extra-end;
+    // the most the conversation may take (the screen's room)
+    in property <length> room: 520px;
+    in property <bool> reduce-motion;
+    in property <color> ink;
+    in property <color> ink2;
+    callback key(string);
+    callback edited(string);
+    callback act(string, string);
+    property <length> head-h: 48px;
+    property <length> btn: 32px;
+    out property <length> want-h: head-h + (msgs.length > 0 ? 1px + thread.height : 0px) + comp.height;
+    accessible-role: groupbox;
+    accessible-label: "Assistant";
+
+    // a soft glow along the top edge, inside
+    Rectangle {
+        y: 0;
+        height: 18px;
+        background: @linear-gradient(180deg, (Theme.material ? Theme.m3-primary.with-alpha(0.08) : #ffffff1c) 0%, #ffffff00 100%);
+    }
+    if !Theme.material: Rectangle {
+        x: 28px;
+        y: 0;
+        width: parent.width - 56px;
+        height: 1px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff66 50%, #ffffff00 100%);
+    }
+
+    // ── the header ──
+    AsstOrb {
+        x: 14px;
+        y: (head-h - self.height) / 2;
+        size: 26px;
+        mode: a.mode;
+        level: root.level;
+        running: root.visible;
+        reduce-motion: root.reduce-motion;
+    }
+    property <length> buttons-w: (can-fold ? 3 : 2) * (btn + 4px) + 12px + (extra-end > 0 ? extra-end : 0px);
+    HorizontalLayout {
+        x: 50px;
+        y: 0;
+        width: max(0px, parent.width - 50px - buttons-w - 8px);
+        height: head-h;
+        spacing: 8px;
+        Text {
+            text: "Tessera";
+            color: ink;
+            font-size: 15px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            text: a.mode == "listening" ? "Listening…" : a.mode == "thinking" ? (a.status != "" ? a.status : "Thinking…") : a.mode == "speaking" ? "Reading aloud" : "";
+            color: a.mode == "listening" ? (Theme.material ? Theme.m3-primary : Theme.accent-ink) : ink2;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+    AsstClose {
+        x: parent.width - self.width - 12px;
+        y: (head-h - self.height) / 2;
+        size: btn;
+        icon: a.icon-close;
+        ink: root.ink;
+        clicked => { root.act("close", ""); }
+    }
+    if can-fold: AsstClose {
+        x: parent.width - 2 * btn - 4px - 12px;
+        y: (head-h - self.height) / 2;
+        size: btn;
+        icon: "\u{e13c}"; // caret-up
+        label: "Make it small";
+        ink: root.ink;
+        clicked => { root.act("fold", "min"); }
+    }
+    AsstClose {
+        x: parent.width - (can-fold ? 3 : 2) * (btn + 4px) - 8px;
+        y: (head-h - self.height) / 2;
+        size: btn;
+        icon: a.icon-sidebar;
+        label: "Open in sidebar";
+        ink: root.ink;
+        clicked => { root.act("toSidebar", ""); }
+    }
+
+    // ── the conversation ──
+    Rectangle {
+        x: 16px;
+        y: head-h;
+        width: parent.width - 32px;
+        height: 1px;
+        visible: msgs.length > 0;
+        background: Theme.material ? Theme.m3-outline-variant : #ffffff24;
+    }
+    thread := AsstThread {
+        x: 0;
+        y: head-h + 1px;
+        width: parent.width;
+        visible: msgs.length > 0;
+        size: 0;
+        pad-x: 16px;
+        pad-top: 10px;
+        pad-bottom: 4px;
+        max-h: root.room;
+        msgs: root.msgs;
+        a: root.a;
+        reduce-motion: root.reduce-motion;
+        ink: root.ink;
+        ink2: root.ink2;
+        act(w, x) => { root.act(w, x); }
+    }
+
+    // ── the composer ──
+    comp := AsstComposer {
+        x: 0;
+        y: root.head-h + (msgs.length > 0 ? 1px + thread.height : 0px);
+        width: parent.width;
+        size: 0;
+        a: root.a;
+        active: root.active;
+        wave: root.wave;
+        level: root.level;
+        reduce-motion: root.reduce-motion;
+        ink: root.ink;
+        ink2: root.ink2;
+        key(k) => { root.key(k); }
+        edited(t) => { root.edited(t); }
+        act(w, x) => { root.act(w, x); }
+    }
+}
+
+
+// The assistant in the middle of the screen, in Spotlight's window, as a
+// chat: Spotlight's field becomes its header in place (the same width and
+// corners; `morph` 0..1 takes the search glyph to Tessera's orb and
+// "Search" to "Tessera"), and under it the home before anything is asked
+// (the orb, a greeting, suggestions, the last exchanges, the model), or the
+// conversation, growing downward to `max-h` and then scrolling; the
+// composer always at the bottom. One container (one background, one glass
+// shape). What you type at the home offers the suggestions and "Search in
+// apps" (`rows`); asked, it's the chat. When it acts on the desktop it
+// flies into the island (spotlight lib.rs).
 export component AsstCentre inherits Rectangle {
     in property <AsstView> a;
     in property <[AsstRow]> rows;
     in property <[AsstStep]> steps;
+    in property <[AsstMsg]> msgs;
+    in property <[float]> wave;
     in property <int> sel: -1;
     in property <float> morph: 1;
     in property <bool> active; // open, with the keyboard
@@ -1298,29 +2302,28 @@ export component AsstCentre inherits Rectangle {
     in property <length> font-size: 22px;
     in property <length> lead-x: 20px;
     in property <length> max-h: 480px;
-    // the voice's level (listening) or the answer's (read aloud): the orb
+    // the voice's level (listening) or the answer's (read aloud): the orb, the mic
     in property <float> level;
     // up | down | tab | backtab | enter | escape
     callback key(string);
     callback edited(string);
     callback act(string, string);
     callback pick(int);
-    property <bool> typing: a.stage == "typing";
-    // nothing asked yet, nothing typed: the home (greeting, suggestions,
-    // the last exchanges, the mic and the model)
-    property <bool> show-home: typing && rows.length == 0 && morph > 0.5;
+    property <bool> chat: a.chat;
+    property <bool> show-rows: !chat && rows.length > 0;
+    property <bool> show-home: !chat && !show-rows && morph > 0.5;
     property <bool> models-open;
     changed show-home => { if !show-home { models-open = false; } }
-    property <bool> settled: a.stage == "answer" || a.stage == "error";
-    property <bool> listening: a.stage == "listening";
     property <length> bar-h: 56px;
-    // the rows under the bar, and the hairline over them
-    property <length> body-want: rows.length > 0 ? min(panel.content-h, max-h) + 1px : show-home ? min(home.preferred-height, max-h) + 1px : 0px;
-    property <length> body-h: body-want;
-    animate body-h { duration: reduce-motion ? 0ms : Theme.motion(320ms); easing: cubic-bezier(0.2, 0, 0, 1); }
+    // the conversation (or the home, or the rows) under the header, and the composer under them
+    property <length> body-want: chat ? min(thread.content-h, max-h) : show-rows ? min(panel.content-h, max-h) : show-home ? min(home.preferred-height, max-h) : 0px;
+    property <length> grow-want: morph > 0.5 ? 1px + body-want + comp.height : 0px;
+    property <length> grow: grow-want;
+    animate grow { duration: reduce-motion ? 0ms : Theme.motion(320ms); easing: cubic-bezier(0.2, 0, 0, 1); }
+    property <length> body-h: max(0px, grow - 1px - comp.height);
     // the whole container's height (Rust reads it for the glass)
-    out property <length> want-h: bar-h + body-h;
-    height: bar-h + body-h;
+    out property <length> want-h: bar-h + grow;
+    height: bar-h + grow;
     border-radius: 28px;
     background: fill;
     border-width: rim-width;
@@ -1329,24 +2332,11 @@ export component AsstCentre inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: "Assistant";
 
-    // the field has the keyboard while it's open
-    changed active => { if active { field.focus(); } }
-    changed typing => {
-        if typing {
-            field.focus();
-            field.set-selection-offsets(field.text.character-count, field.text.character-count);
-            if field.text != "" { root.edited(field.text); }
-        } else {
-            field.text = "";
-        }
-    }
-    init => { if active { field.focus(); } }
-
     // (a click in it isn't a click outside)
     TouchArea { }
 
-    // ── The bar: Spotlight's field, becoming the assistant's ──
-    // the glyph: Spotlight's search glyph, then Tessera's
+    // ── The header: Spotlight's field, becoming the assistant's ──
+    // the glyph: Spotlight's search glyph, then Tessera's orb
     SymIcon {
         x: lead-x;
         y: (bar-h - self.height) / 2;
@@ -1357,108 +2347,50 @@ export component AsstCentre inherits Rectangle {
         color: ink2;
         opacity: max(0, 1 - morph * 2);
     }
-    Rectangle {
-        x: lead-x - 2px;
+    AsstOrb {
+        x: lead-x - 3px;
         y: (bar-h - self.height) / 2;
-        width: 26px;
-        height: 26px;
-        border-radius: 13px;
+        size: 28px;
         opacity: max(0, min(1, morph * 2 - 0.6));
-        transform-scale: 0.6 + 0.4 * morph;
-        background: @linear-gradient(135deg, (Theme.material ? Theme.m3-primary : #5ac8fa) 0%, (Theme.material ? Theme.m3-tertiary : #bf5af2) 100%);
-        // (while it works, it breathes; Reduce motion holds it still)
-        property <bool> moving: a.stage == "thinking" || a.stage == "listening";
-        Rectangle {
-            width: 20px;
-            height: 20px;
-            border-radius: 10px;
-            background: Theme.material ? Theme.m3-surface-container-high : #1c1c22;
-            opacity: parent.moving && !reduce-motion ? 0.75 + 0.25 * Math.sin(animation-tick() / 1100ms * 360deg) : 1;
-        }
-        SymIcon {
-            text: a.icon-sparkle;
-            fill: true;
-            font-size: 12px;
-            color: Theme.material ? Theme.m3-on-surface : #ffffff;
-        }
+        mode: a.mode;
+        level: root.level;
+        running: root.active;
+        reduce-motion: root.reduce-motion;
     }
-
-    keys := FocusScope {
-        x: 56px;
+    // "Search" becoming "Tessera" and what it's doing
+    Text {
+        x: 58px;
         y: 0;
-        width: parent.width - 56px - 52px - 2 * 36px;
         height: bar-h;
-        focus-on-click: false;
-        capture-key-pressed(e) => {
-            if !active { return reject; }
-            if e.text == Key.Escape { root.key("escape"); return accept; }
-            if e.text == Key.UpArrow { root.key("up"); return accept; }
-            if e.text == Key.DownArrow { root.key("down"); return accept; }
-            if e.text == Key.Tab { root.key(e.modifiers.shift ? "backtab" : "tab"); return accept; }
-            if e.text == Key.Backtab { root.key("backtab"); return accept; }
-            if e.text == Key.Return { root.key("enter"); return accept; }
-            reject
+        text: root.placeholder-from;
+        color: ink2;
+        font-size: root.font-size;
+        vertical-alignment: center;
+        opacity: max(0, 1 - morph * 2);
+        accessible-role: none;
+    }
+    HorizontalLayout {
+        x: 58px;
+        y: 0;
+        width: max(0px, parent.width - 58px - 3 * 36px - 13px - (chat ? 36px : 0px) - 8px);
+        height: bar-h;
+        spacing: 10px;
+        opacity: max(0, min(1, morph * 2 - 0.6));
+        Text {
+            text: "Tessera";
+            color: ink;
+            font-size: 17px;
+            font-weight: 600;
+            vertical-alignment: center;
         }
-        Rectangle {
-            clip: true;
-            // not typing: the words asked or heard
-            Text {
-                x: 2px;
-                width: parent.width - 2px;
-                height: 100%;
-                visible: !typing;
-                text: listening && a.request == "" ? "Listening…" : a.request;
-                color: listening && a.request == "" ? ink2 : ink;
-                font-size: root.font-size;
-                vertical-alignment: center;
-                overflow: elide;
-                opacity: listening && a.request == "" && !reduce-motion ? 0.6 + 0.4 * Math.sin(animation-tick() / 1200ms * 360deg) : 1;
-            }
-            // typing, nothing yet: "Search" becoming "Ask Tessera"
-            if typing && field.text == "": Text {
-                x: 2px;
-                width: parent.width - 2px;
-                height: 100%;
-                text: root.placeholder-from;
-                color: ink2;
-                font-size: root.font-size;
-                vertical-alignment: center;
-                opacity: max(0, 1 - morph * 2);
-                accessible-role: none;
-            }
-            if typing && field.text == "": Text {
-                x: 2px;
-                width: parent.width - 2px;
-                height: 100%;
-                text: "Ask Tessera";
-                color: ink2;
-                font-size: root.font-size;
-                vertical-alignment: center;
-                opacity: max(0, min(1, morph * 2 - 0.6));
-                accessible-role: none;
-            }
-            field := TextInput {
-                width: 100%;
-                height: 100%;
-                // (focused even when hidden: after an answer, typing starts a follow-up)
-                opacity: typing ? 1 : 0;
-                read-only: !(typing || settled);
-                enabled: active;
-                font-size: root.font-size;
-                color: ink;
-                selection-background-color: (Theme.material ? Theme.m3-primary : Theme.accent).with-alpha(0.4);
-                vertical-alignment: center;
-                single-line: true;
-                accessible-role: text-input;
-                accessible-label: "Ask Tessera";
-                edited => {
-                    if typing {
-                        root.edited(self.text);
-                    } else if settled && self.text != "" {
-                        root.act("followUp", "");
-                    }
-                }
-            }
+        Text {
+            text: a.mode == "listening" ? "Listening…" : a.mode == "thinking" ? (a.status != "" ? a.status : "Thinking…") : a.mode == "speaking" ? "Reading aloud" : "";
+            color: a.mode == "listening" ? (Theme.material ? Theme.m3-primary : Theme.accent-ink) : ink2;
+            font-size: 14px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
         }
     }
 
@@ -1471,8 +2403,8 @@ export component AsstCentre inherits Rectangle {
         ink: root.ink;
         clicked => { root.act("close", ""); }
     }
-    // beside it: Open in sidebar (the one thread there; this closes) and
-    // Pin to island (the conversation moves there and stays open)
+    // beside it: Open in sidebar (the one thread there; this closes), Pin to
+    // island (the conversation moves there and stays open), New chat
     AsstClose {
         x: parent.width - 2 * self.width - 13px - 6px;
         y: (bar-h - self.height) / 2;
@@ -1493,21 +2425,46 @@ export component AsstCentre inherits Rectangle {
         ink: root.ink;
         clicked => { root.act("pin", ""); }
     }
+    if chat: AsstClose {
+        x: parent.width - 4 * self.width - 13px - 18px;
+        y: (bar-h - self.height) / 2;
+        opacity: morph;
+        icon: "\u{e34c}"; // note-pencil
+        label: "New chat";
+        ink: root.ink;
+        clicked => { root.act("newChat", ""); }
+    }
 
-    // ── The hairline, and the answer and sections under it ──
+    // ── The hairline, and the conversation, the home or the rows under it ──
     Rectangle {
         x: 20px;
         y: bar-h;
         width: parent.width - 40px;
         height: 1px;
-        visible: body-h > 0.5px;
+        visible: grow > 0.5px;
         background: Theme.material ? Theme.m3-outline-variant : ink.with-alpha(0.14);
+    }
+    thread := AsstThread {
+        x: 0;
+        y: bar-h + 1px;
+        width: parent.width;
+        max-h: min(root.max-h, root.body-h);
+        visible: chat;
+        size: 2;
+        pad-x: 20px;
+        msgs: root.msgs;
+        a: root.a;
+        reduce-motion: root.reduce-motion;
+        ink: root.ink;
+        ink2: root.ink2;
+        act(w, x) => { root.act(w, x); }
     }
     panel := AsstPanel {
         x: 0;
         y: bar-h + 1px;
         width: parent.width;
-        height: max(0px, root.body-h - 1px);
+        height: root.body-h;
+        visible: show-rows;
         max-h: root.max-h;
         flat: true;
         rows: root.rows;
@@ -1531,14 +2488,14 @@ export component AsstCentre inherits Rectangle {
         padding-left: 20px;
         padding-right: 20px;
         padding-top: 16px;
-        padding-bottom: 14px;
+        padding-bottom: 6px;
         spacing: 14px;
         // the orb and the greeting
         HorizontalLayout {
             spacing: 14px;
             AsstOrb {
                 size: 44px;
-                mode: a.speaking ? "speaking" : listening ? "listening" : a.stage == "thinking" ? "thinking" : "idle";
+                mode: a.mode;
                 level: root.level;
                 running: show-home && root.active;
                 reduce-motion: root.reduce-motion;
@@ -1574,14 +2531,69 @@ export component AsstCentre inherits Rectangle {
                 clicked => { root.act("starter", st.id); }
             }
         }
-        // the last exchanges of the one thread, to pick up again
-        if a.recent.length > 0: VerticalLayout {
+        // the last exchanges of the one thread, to pick up again; the model (its picker)
+        if a.recent.length > 0 || a.model-name != "": VerticalLayout {
             spacing: 2px;
-            Text {
-                text: "Recent";
-                color: ink2;
-                font-size: 12px;
-                font-weight: 600;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: a.recent.length > 0 ? "Recent" : "";
+                    color: ink2;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if a.model-name != "": AsstButton {
+                    icon: "\u{e136}"; // caret-down
+                    text: a.model-name;
+                    ink: root.ink;
+                    clicked => { root.models-open = !root.models-open; }
+                }
+            }
+            if models-open: VerticalLayout {
+                spacing: 2px;
+                padding-top: 4px;
+                padding-bottom: 6px;
+                for m in a.models: Rectangle {
+                    height: 34px;
+                    border-radius: 10px;
+                    background: mt.has-hover ? ink.with-alpha(0.07) : m.chosen ? ink.with-alpha(0.05) : transparent;
+                    accessible-role: button;
+                    accessible-label: m.name;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        Text {
+                            text: m.name;
+                            color: ink;
+                            font-size: 13px;
+                            font-weight: m.chosen ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: m.local ? "On this computer" : "Cloud: asks first";
+                            color: ink2;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        if m.chosen: SymIcon {
+                            text: "\u{e182}"; // check
+                            font-size: 14px;
+                            color: Theme.material ? Theme.m3-primary : Theme.accent-ink;
+                        }
+                    }
+                    mt := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.models-open = false;
+                            root.act("model", m.key);
+                        }
+                    }
+                }
             }
             for r in a.recent: Rectangle {
                 height: rl.preferred-height;
@@ -1624,68 +2636,29 @@ export component AsstCentre inherits Rectangle {
                 }
             }
         }
-        // the bar: speak, and the model (its picker)
-        HorizontalLayout {
-            spacing: 8px;
-            AsstButton {
-                icon: a.icon-mic;
-                text: "Speak";
-                primary: true;
-                ink: root.ink;
-                clicked => { root.act("mic", ""); }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            if a.model-name != "": AsstButton {
-                icon: "\u{e136}"; // caret-down
-                text: a.model-name;
-                ink: root.ink;
-                clicked => { root.models-open = !root.models-open; }
-            }
-        }
-        if models-open: VerticalLayout {
-            spacing: 2px;
-            for m in a.models: Rectangle {
-                height: 34px;
-                border-radius: 10px;
-                background: mt.has-hover ? ink.with-alpha(0.07) : m.chosen ? ink.with-alpha(0.05) : transparent;
-                accessible-role: button;
-                accessible-label: m.name;
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 8px;
-                    Text {
-                        text: m.name;
-                        color: ink;
-                        font-size: 13px;
-                        font-weight: m.chosen ? 600 : 400;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                    }
-                    Text {
-                        text: m.local ? "On this computer" : "Cloud: asks first";
-                        color: ink2;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-                    if m.chosen: SymIcon {
-                        text: "\u{e182}"; // check
-                        font-size: 14px;
-                        color: Theme.material ? Theme.m3-primary : Theme.accent-ink;
-                    }
-                }
-                mt := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.models-open = false;
-                        root.act("model", m.key);
-                    }
-                }
-            }
-        }
+    }
+
+    // ── The composer, always at the bottom ──
+    comp := AsstComposer {
+        x: 0;
+        y: max(bar-h, root.height - self.height);
+        width: parent.width;
+        opacity: max(0, min(1, morph * 2 - 0.6));
+        visible: morph > 0.5;
+        size: 2;
+        a: root.a;
+        active: root.active && morph > 0.5;
+        wave: root.wave;
+        level: root.level;
+        reduce-motion: root.reduce-motion;
+        ink: root.ink;
+        ink2: root.ink2;
+        key(k) => { root.key(k); }
+        edited(t) => { root.edited(t); }
+        act(w, x) => { root.act(w, x); }
     }
 }
+
 
 // One edge's glow: Circle to Search's (screentools circle.slint EdgeBand,
 // the same bands and falloff): thin bands from the edge inwards, each a

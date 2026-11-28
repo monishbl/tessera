@@ -12,7 +12,7 @@
 // flies up into the island (`fly`), which opens as the assistant.
 
 import { Theme } from "@tessera/theme.slint";
-import { AsstCentre, AsstView, AsstStep, AsstRow } from "@tessera/assistant.slint";
+import { AsstCentre, AsstView, AsstStep, AsstRow, AsstMsg } from "@tessera/assistant.slint";
 import { SearchView, SearchState } from "search.slint";
 
 export component SpotlightPanel inherits Window {
@@ -72,6 +72,9 @@ export component SpotlightPanel inherits Window {
     in property <[AsstStep]> asst-steps;
     in property <[AsstRow]> asst-rows;
     in property <int> asst-sel: -1;
+    // the chat's rows (core assistant_ui::chat_rows) and the voice's newest levels (the composer's waveform)
+    in property <[AsstMsg]> asst-msgs;
+    in property <[float]> asst-wave;
     callback asst-key(string);
     callback asst-edited(string);
     callback asst-act(string, string);
@@ -167,7 +170,8 @@ export component SpotlightPanel inherits Window {
         y: sv.g-top;
         width: sv.g-w;
         visible: root.ai || root.morph > 0.001;
-        opacity: max(0, min(1, openness));
+        // (flying into the island when it acts: it fades as it lands)
+        opacity: max(0, min(1, openness)) * root.fly-o;
         morph: root.morph;
         active: root.ai && root.shown;
         reduce-motion: Theme.reduce-motion;
@@ -175,6 +179,8 @@ export component SpotlightPanel inherits Window {
         rows: root.asst-rows;
         steps: root.asst-steps;
         sel: root.asst-sel;
+        msgs: root.asst-msgs;
+        wave: root.asst-wave;
         // (Search's field, exactly: its fill, rim, type and glyph's place)
         fill: Theme.material ? Theme.m3-surface-container-high.with-alpha(1 - 0.4 * (1 - Theme.panel-alpha) / 0.55) : SearchState.glass-fill;
         rim: Theme.material ? transparent : Theme.separator;
@@ -184,7 +190,8 @@ export component SpotlightPanel inherits Window {
         placeholder-from: SearchState.placeholder;
         font-size: Theme.material ? 18px : 22px;
         lead-x: Theme.material ? 18px : 20px;
-        max-h: max(120px, min(480px, root.height - sv.g-top - 56px - 40px));
+        // (the conversation grows downward to this, then scrolls; the composer under it)
+        max-h: max(120px, min(560px, root.height - sv.g-top - 56px - 64px - 48px));
         level: root.asst-level;
         key(k) => { root.asst-key(k); }
         edited(t) => { root.asst-edited(t); }

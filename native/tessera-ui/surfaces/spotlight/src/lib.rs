@@ -177,6 +177,14 @@ struct AsstHere {
     steps: Rows<ui::AsstStep>,
     rows: Rows<ui::AsstRow>,
     icons: HashMap<String, Option<slint::Image>>,
+    /// the chat's rows; the words last sent to Read aloud (that reply shows it speaks)
+    msgs: Rows<ui::AsstMsg>,
+    spoken: String,
+    /// the voice's newest levels (the composer's waveform)
+    wave: Option<asst::LevelBars>,
+    wave_rows: Rows<f32>,
+    /// when it acts on the desktop it moves into the island (once a run)
+    mover: asst::MoveOnAct,
 }
 
 struct Win {
@@ -272,6 +280,8 @@ impl Spotlight {
             ui.on_asst_pick(move |i| to(Box::new(W::AsstPick(i))));
             ui.set_asst_steps(self.asst.steps.model());
             ui.set_asst_rows(self.asst.rows.model());
+            ui.set_asst_msgs(self.asst.msgs.model());
+            ui.set_asst_wave(self.asst.wave_rows.model());
         }
         ui.show().expect("show spotlight");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
@@ -380,12 +390,17 @@ impl Spotlight {
         if !self.asst.ai {
             return;
         }
-        // (pinned to the island: the conversation moves there; this closes)
+        // (pinned to the island, by its button or because it acted: the
+        // conversation flies there, the existing centre-to-island morph; this
+        // closes as it lands)
         if !centre && !stage.is_empty() {
-            self.asst.ai = false;
-            self.asst.stage.clear();
-            self.close(true);
+            self.fly_to_island(st);
             return;
+        }
+        // (it acts on the desktop: it moves into the island, pinned, and stays open there)
+        if self.asst.mover.check(&a) {
+            eprintln!("tessera-ui: spotlight: the assistant acted: into the island");
+            tessera_core::shell::ask("assistant.pin", serde_json::json!([]));
         }
         if stage.is_empty() {
             // (closed elsewhere: Esc anywhere, its ✕, a row that opens elsewhere)
@@ -399,23 +414,69 @@ impl Spotlight {
             return;
         }
         if stage != self.asst.stage {
-            if stage != "typing" {
-                self.asst.draft.clear();
-            }
+            // (the composer keeps what's typed until it's sent: the draft too)
             self.asst.sel = -1;
             self.asst.stage = stage;
         }
         self.asst_rows(&a);
         self.asst.steps.set(asst_steps(&a));
+        if !asst::speaking(&a) {
+            self.asst.spoken.clear();
+        }
+        self.asst.msgs.set(asst_msgs(&a, &self.asst.spoken));
+        if a["stage"].as_str() != Some("listening") && !asst::speaking(&a) {
+            if let Some(w) = self.asst.wave.as_mut() {
+                w.clear();
+                self.asst.wave_rows.set(w.bars());
+            }
+        }
         if let Some(w) = &self.win {
             w.ui.set_asst(asst_view(&a, true));
             w.ui.set_asst_sel(self.asst.sel);
         }
     }
 
+    /// Into the island (pinned, or it acted): Search's place docks at the
+    /// island's (the top of this screen, in the middle, the island chat's
+    /// width), the centre fading as it lands; then this closes
+    fn fly_to_island(&mut self, st: &mut State) {
+        if self.asst.flying {
+            return;
+        }
+        self.asst.ai = false;
+        self.asst.stage.clear();
+        if self.win.is_none() {
+            self.close(true);
+            return;
+        }
+        let w = self.win.as_ref().unwrap();
+        let (sw, _) = w.surface.logical_size();
+        let iw = 480f32.min(sw as f32 - 32.0).max(200.0);
+        w.ui.set_fly_w(iw);
+        w.ui.set_fly_x(((sw as f32 - iw) / 2.0).round());
+        w.ui.set_fly_y(3.0);
+        w.ui.set_fly(true);
+        self.asst.flying = true;
+        let to = Self::send(st);
+        let ms = if st.shell.look.reduce_motion { 1 } else { 340 };
+        self.fly_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(ms), move || to(Box::new(W::FlyDone)));
+        eprintln!("tessera-ui: spotlight: the assistant flies into the island");
+    }
+
+    /// The voice's level (listening) or the answer's (read aloud): the orb, the mic, the waveform
+    fn asst_level(&mut self, l: f32) {
+        let w = self.asst.wave.get_or_insert_with(|| asst::LevelBars::new(16));
+        w.push(l);
+        self.asst.wave_rows.set(w.bars());
+        if let Some(win) = &self.win {
+            win.ui.set_asst_level(l);
+        }
+    }
+
     /// The rows for the state and the words typed (an app's icon looked up once by name)
     fn asst_rows(&mut self, a: &serde_json::Value) {
-        let rows = asst::panel(a, &self.asst.draft);
+        // (the home's: what you type offers suggestions and "Search in apps"; a chat has none)
+        let rows = asst::home_rows(a, &self.asst.draft);
         let icons = &mut self.asst.icons;
         let drawn = asst_rows(&rows, |name| icons.entry(name.to_string()).or_insert_with(|| tessera_core::icon_theme::find(name, None).and_then(|p| slint::Image::load_from_path(&p).ok())).clone());
         if self.asst.sel >= rows.len() as i32 {
@@ -448,8 +509,9 @@ impl Spotlight {
                     }
                     Nav::Run(i) => self.asst_run(st, i),
                     Nav::Ask => {
-                        if self.asst.stage == "typing" && !self.asst.draft.trim().is_empty() {
-                            tessera_core::shell::ask("assistant.ask", serde_json::json!([self.asst.draft.trim(), "centre"]));
+                        // (the composer's Enter, at any stage: no Follow-up any more)
+                        if let Some((call, args)) = asst::send_call(&self.asst.draft, "centre") {
+                            tessera_core::shell::ask(&call, args);
                         }
                     }
                     Nav::Close => tessera_core::shell::ask("assistant.close", serde_json::json!([])),
@@ -473,8 +535,18 @@ impl Spotlight {
                 if asst::local_act(&w) {
                     return;
                 }
-                // (Read aloud: the answer's words)
+                // (a reply's Copy: its words, here)
+                if w == "copyText" {
+                    if !x.is_empty() {
+                        tessera_core::util::pipe_to(&["wl-copy"], x.into_bytes());
+                    }
+                    return;
+                }
+                // (Read aloud: that reply's words, else the answer's)
                 let x = if w == "speak" && x.is_empty() { Self::asst_state(st)["answer"].as_str().unwrap_or("").to_string() } else { x };
+                if w == "speak" {
+                    self.asst.spoken = x.clone();
+                }
                 let (call, args) = asst::call_for(&w, &x);
                 tessera_core::shell::ask(&call, args);
             }
@@ -610,8 +682,14 @@ impl Part for Spotlight {
             Ok(v) => {
                 // (the voice's or the answer's level, from the menu bar: the centre's orb)
                 if let Some(l) = v.get("assistantLevel").and_then(|l| l.as_f64()) {
-                    if let Some(w) = &self.win {
-                        w.ui.set_asst_level(l as f32);
+                    self.asst_level(l as f32);
+                    return;
+                }
+                // (ai-brain's "acted on the desktop", as an event: EVENTS.md "Chat UI")
+                if v["assist"]["kind"].as_str() == Some("acted") {
+                    let a = Self::asst_state(st);
+                    if self.asst.ai && self.asst.mover.event(&a, v["assist"]["run"].as_u64().unwrap_or(0)) {
+                        tessera_core::shell::ask("assistant.pin", serde_json::json!([]));
                     }
                     return;
                 }
@@ -657,6 +735,10 @@ impl Part for Spotlight {
     }
 
     fn keyboard_left(&mut self, _st: &mut State, s: &Rc<Surface>) {
+        // (flying into the island: the app it opened takes the keyboard; it lands first)
+        if self.asst.flying {
+            return;
+        }
         if self.open && self.win.as_ref().is_some_and(|w| Rc::ptr_eq(&w.surface, s)) {
             self.close(true);
         }
@@ -694,7 +776,7 @@ impl Part for Spotlight {
         let o = w.ui.get_openness().clamp(0.0, 1.0);
         let shapes = if w.ui.get_asst_on() {
             // (the assistant in the centre: one container, one glass shape, Search's corners)
-            vec![tessera_core::theme::glass_shape(&st.shell.look, w.ui.get_asst_x(), w.ui.get_asst_y(), w.ui.get_asst_w(), w.ui.get_asst_h(), 28.0, o, 1.0)]
+            vec![tessera_core::theme::glass_shape(&st.shell.look, w.ui.get_asst_x(), w.ui.get_asst_y(), w.ui.get_asst_w(), w.ui.get_asst_h(), 28.0, o * w.ui.get_fly_o(), 1.0)]
         } else {
             // (flying into the island: its glass fades as it lands)
             let fade = w.ui.get_fly_o();
