@@ -29,10 +29,25 @@ use std::io::{BufRead, BufReader, Read};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The small model offered on first use: tool calling, about 2 GB
-pub const DEFAULT_MODEL: &str = "qwen2.5:3b";
-pub const DEFAULT_MODEL_LABEL: &str = "Qwen 2.5 3B Instruct";
-pub const DEFAULT_MODEL_GB: f32 = 1.9;
+/// The small model offered on first use: tool calling, about 2.5 GB.
+/// Qwen3 4B Instruct (2507), the one without thinking: the 28 Nov benchmark's
+/// best at choosing tools on the laptop (~/tessera-verify/ai-best/models.md);
+/// before it, qwen2.5:3b
+pub const DEFAULT_MODEL: &str = "qwen3:4b-instruct";
+pub const DEFAULT_MODEL_LABEL: &str = "Qwen3 4B Instruct";
+pub const DEFAULT_MODEL_GB: f32 = 2.5;
+
+/// The assistant's model when none is chosen, best first: the default, then
+/// the others that use tools well (the old default first, so a computer
+/// that has only it keeps it)
+pub const ASSISTANT_ORDER: &[&str] = &[DEFAULT_MODEL, "qwen2.5:3b", "qwen2.5:7b", "llama3.2:3b", "phi4-mini", "qwen3:4b", "llama3.2:1b"];
+
+/// What `pick` is asked for the assistant: its choice, then ASSISTANT_ORDER
+pub fn assistant_wanted(pref: &str) -> Vec<&str> {
+    let mut v = vec![pref];
+    v.extend(ASSISTANT_ORDER.iter().copied());
+    v
+}
 
 /// The server (`ai.ollamaUrl`, Settings → AI), without a trailing slash
 pub fn base(cfg: &Value) -> String {
@@ -421,13 +436,18 @@ pub struct Offer {
     pub good_for: &'static str,
 }
 
-/// Good small models, smallest first
+/// Good small models, smallest first (the sizes are Ollama's downloads, 28 Nov)
 pub const CATALOG: &[Offer] = &[
     Offer { name: "llama3.2:1b", label: "Llama 3.2 1B", gb: 1.3, ram_gb: 4.0, tools: true, good_for: "The smallest: quick on older computers, for simple requests" },
     Offer { name: "gemma2:2b", label: "Gemma 2 2B", gb: 1.6, ram_gb: 6.0, tools: false, good_for: "Writing and translation, fast" },
-    Offer { name: DEFAULT_MODEL, label: "Qwen 2.5 3B", gb: DEFAULT_MODEL_GB, ram_gb: 8.0, tools: true, good_for: "The assistant's default: good with tools, quick" },
+    Offer { name: "qwen2.5:3b", label: "Qwen 2.5 3B", gb: 1.9, ram_gb: 8.0, tools: true, good_for: "Quick, and good with tools (the default before Qwen3)" },
     Offer { name: "llama3.2:3b", label: "Llama 3.2 3B", gb: 2.0, ram_gb: 8.0, tools: true, good_for: "Summaries, rewriting and text actions" },
     Offer { name: "phi3.5", label: "Phi 3.5 Mini", gb: 2.2, ram_gb: 8.0, tools: false, good_for: "Reasoning and English text" },
+    Offer { name: DEFAULT_MODEL, label: DEFAULT_MODEL_LABEL, gb: DEFAULT_MODEL_GB, ram_gb: 8.0, tools: true, good_for: "The assistant's default: the best with tools, answers at once" },
+    Offer { name: "qwen3:4b", label: "Qwen3 4B Thinking", gb: 2.5, ram_gb: 8.0, tools: true, good_for: "Thinks before it answers: better reasoning, much slower" },
+    Offer { name: "phi4-mini", label: "Phi-4 Mini", gb: 2.5, ram_gb: 8.0, tools: true, good_for: "Reasoning and English text, with tools" },
+    Offer { name: "qwen2.5vl:3b", label: "Qwen 2.5 VL 3B", gb: 3.2, ram_gb: 8.0, tools: false, good_for: "Sees the screen (vision), for “What's on my screen?”" },
+    Offer { name: "gemma3:4b", label: "Gemma 3 4B", gb: 3.3, ram_gb: 8.0, tools: false, good_for: "Sees the screen (vision) and writes well; no tools" },
     Offer { name: "qwen2.5:7b", label: "Qwen 2.5 7B", gb: 4.7, ram_gb: 16.0, tools: true, good_for: "Better answers and tools, with the memory for it" },
 ];
 
@@ -639,14 +659,21 @@ fn chat_options() -> Value {
     json!({"temperature": 0.2, "num_ctx": 8192})
 }
 
+/// How long a chat model stays loaded after a turn (the warm-up too)
+pub const KEEP_ALIVE: &str = "30m";
+
 /// The request: the turns so far, the tools it may ask for
 pub fn chat_body(model: &str, messages: &[Value], tools: &Value) -> Value {
     let mut b = json!({
         "model": model,
         "messages": messages,
         "stream": false,
-        // (kept loaded a while for a follow-up, then out of memory)
-        "keep_alive": "10m",
+        // (kept loaded while the assistant may be asked again: a model read
+        // from disk again costs 2-80 s on the laptop; then out of memory)
+        "keep_alive": KEEP_ALIVE,
+        // (a thinking model answers at once: its thoughts cost seconds a
+        // turn on a CPU; models that don't think ignore it)
+        "think": false,
         "options": chat_options(),
     });
     if tools.as_array().is_some_and(|l| !l.is_empty()) {
@@ -679,7 +706,9 @@ pub struct ChatStream {
     pub error: String,
     /// Ollama's own timings, on the last line (ms): the prompt read, the words written, the model loaded
     pub prompt_ms: u64,
+    /// the whole prompt's tokens, and how many of them were already read (Ollama's cache)
     pub prompt_tokens: u64,
+    pub cached_tokens: u64,
     pub eval_ms: u64,
     pub load_ms: u64,
 }
@@ -709,6 +738,7 @@ impl ChatStream {
             self.eval_ms = ms("eval_duration");
             self.load_ms = ms("load_duration");
             self.prompt_tokens = v["prompt_eval_count"].as_u64().unwrap_or(0);
+            self.cached_tokens = v["prompt_eval_cached_count"].as_u64().unwrap_or(0);
         }
         !piece.is_empty()
     }
@@ -727,6 +757,11 @@ impl ChatStream {
             return (!rest.is_empty()).then(|| rest.to_string());
         }
         Some(t.to_string())
+    }
+
+    /// The prompt's tokens read for this turn (not cached)
+    pub fn new_tokens(&self) -> u64 {
+        self.prompt_tokens.saturating_sub(self.cached_tokens)
     }
 
     /// The whole turn, once done
@@ -794,10 +829,11 @@ pub fn chat_stream(base: &str, body: &Value, stop: &dyn Fn() -> bool, on: &mut d
 /// The model loaded and the conversation's start (`messages`: the system
 /// prompt) read ahead, so the first question's answer starts at once
 /// (Ollama keeps what it has read of a prompt and reads only the rest)
-pub fn warm(base: &str, model: &str, messages: &[Value]) -> Result<(), String> {
+pub fn warm(base: &str, model: &str, messages: &[Value], tools: &Value) -> Result<(), String> {
     let mut msgs = messages.to_vec();
     msgs.push(json!({"role": "user", "content": "Hi"}));
-    let mut b = chat_body(model, &msgs, &json!([]));
+    // (the same tools as every turn: they're part of the start that's read)
+    let mut b = chat_body(model, &msgs, tools);
     b["options"]["num_predict"] = json!(1);
     let (status, text) = post(&format!("{base}/api/chat"), &b, Duration::from_secs(240)).map_err(|e| format!("Couldn't reach Ollama: {e}"))?;
     parse_chat(status, &text).map(|_| ())
@@ -1154,6 +1190,20 @@ mod tests {
         assert_eq!(s["stream"], json!(true));
         // (the same options as every turn: another num_ctx loads the model again)
         assert_eq!(s["options"], b["options"]);
+        // (no thinking, and kept loaded while the assistant may be asked again)
+        assert_eq!(b["think"], json!(false));
+        assert_eq!(b["keep_alive"], json!(KEEP_ALIVE));
+    }
+
+    #[test]
+    fn the_new_prompt_tokens_are_the_ones_not_cached() {
+        // (Ollama 0.40: prompt_eval_count is the whole prompt; the cached part is said apart)
+        let mut k = ChatStream::default();
+        k.line(r#"{"message":{"content":"Hi"},"done":true,"prompt_eval_count":1250,"prompt_eval_cached_count":1212,"prompt_eval_duration":900000000}"#);
+        assert_eq!((k.prompt_tokens, k.cached_tokens, k.new_tokens(), k.prompt_ms), (1250, 1212, 38, 900));
+        let mut old = ChatStream::default();
+        old.line(r#"{"message":{"content":"Hi"},"done":true,"prompt_eval_count":40}"#);
+        assert_eq!(old.new_tokens(), 40);
     }
 
     #[test]

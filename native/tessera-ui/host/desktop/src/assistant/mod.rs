@@ -16,12 +16,16 @@
 //! dialog: never a script from the web), then the model through Ollama's
 //! own API (/api/pull), its progress in the island and in Settings.
 //!
-//! Tools: voice commands' actions (screen/voice_intent.rs: one allow-list,
-//! one schema) and their one executor (screen/voice_exec.rs); tools.rs
-//! offers them to the model and keeps the policy. What voice's rules know
-//! runs at once without a model (voice.rs); the rest of what's said comes
-//! here (`assistant.heard`). At most `assistant.maxSteps` (1–10, 5) tool
-//! calls a request (turn.rs); then one turn without tools for the answer.
+//! Tools (28 Nov evening): one compact set, always the same (tools.rs: the
+//! model's tools, the policy, the chips): voice commands' actions
+//! (screen/voice_intent.rs, run by screen/voice_exec.rs) and the
+//! assistant's own (act.rs: a link in a named browser, tiling, media,
+//! typing and keys, read-only commands (shell.rs); look.rs: a look at the
+//! screen). The fast path (intent.rs) runs what it understands at once,
+//! without the model ("Open YouTube on Zen browser"); the rest goes to the
+//! model. At most `assistant.maxSteps` (1–10, 5) tool calls a request
+//! (turn.rs); then one more turn for the answer. A tool that acts on the
+//! desktop moves the conversation into the island, pinned (`acted`).
 //!
 //! One engine for every surface (28 Nov): the sidebar (`ask [text,
 //! "sidebar"]`, when its model runs here) and Search's Ask AI (`"search"`)
@@ -57,7 +61,11 @@
 //!                              suggestions (suggest.rs) for them, in the state
 //!   assistant.pick [id, text]  a suggestion or a "Search in apps" row picked
 
+mod act;
 mod home;
+mod intent;
+mod look;
+mod shell;
 mod speak;
 mod suggest;
 mod tools;
@@ -74,7 +82,7 @@ use tessera_core::services::ai::models::{self, Opts, Settings};
 use tessera_core::services::ai::ollama::{self, Call, Reply};
 use crate::screen::voice_exec as exec;
 use crate::screen::voice_intent::{site, web_link, Action};
-use tools::Decision;
+use tools::{Decision, Tool};
 use tessera_core::services::ai::{prompt, stream, Event};
 use tessera_core::services::ai::assist::{self, AssistEvent, Source};
 use tessera_core::services::ai::{cloud_ask, registry, thread};
@@ -136,8 +144,10 @@ struct Timing {
     /// from the request sent to its end, and to its first words shown (0: none)
     ms: u64,
     first_ms: u64,
-    /// Ollama's: the prompt's tokens read (not cached), reading them, writing, loading the model
+    /// Ollama's: the prompt's tokens (all of them, and those read again:
+    /// not in its cache), reading them, writing, loading the model
     prompt_tokens: u64,
+    new_tokens: u64,
     prompt_ms: u64,
     eval_ms: u64,
     load_ms: u64,
@@ -154,6 +164,9 @@ enum Inner {
     /// no local model to ask (why, for the log)
     NoLocal { gen: u64, why: String },
     ToolDone { gen: u64, got: exec::Got },
+    /// a look at the screen: its thumbnail (look.rs), its words so far
+    LookImage { gen: u64, path: String },
+    LookPartial { gen: u64, text: String },
     Cloud(Event),
     CloudFailed(u64, String),
     Status(Info),
@@ -237,7 +250,10 @@ fn stop_server(base: &str) -> Result<(), String> {
 /// The model to use: the one chosen (for the assistant, for voice, or the
 /// default local model), else the default once downloaded, else any
 fn choose(models: &[String], pref: &str) -> Option<String> {
-    ollama::pick(models, &[pref, ollama::DEFAULT_MODEL], &[])
+    // (none chosen: the default, else another that uses tools well; never a
+    // vision model that can't, while one that can is there)
+    let usable: Vec<String> = models.iter().filter(|m| !look::FAMILIES.iter().any(|f| m.to_lowercase().starts_with(f)) || ollama::same_tag(m, pref)).cloned().collect();
+    ollama::pick(&usable, &ollama::assistant_wanted(pref), &[]).or_else(|| ollama::pick(models, &[pref], &[]))
 }
 
 /// The feature a request is for: voice has its own model and its own "ask before the cloud"
@@ -250,10 +266,49 @@ fn feature_of(source: &str) -> ollama::Feature {
 }
 
 
-/// What only reads (a search, a page, the weather…): the model says it in
-/// words, so a typed one goes to the model, not straight to its result
-fn reads(a: &Action) -> bool {
-    matches!(a, Action::WebSearch { .. } | Action::ReadPage { .. } | Action::Weather | Action::Calendar { .. } | Action::ReadClipboard)
+/// Whether a model takes tools (/api/show's capabilities, asked once a
+/// model): Gemma 3 doesn't, and Ollama refuses a request with tools for it
+fn takes_tools(base: &str, model: &str) -> bool {
+    static SEEN: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+    if let Some(b) = SEEN.lock().ok().and_then(|l| l.iter().find(|x| x.0 == model).map(|x| x.1)) {
+        return b;
+    }
+    let Ok(d) = ollama::show(base, model) else { return true };
+    let b = d.tools.unwrap_or(true);
+    if let Ok(mut l) = SEEN.lock() {
+        l.push((model.to_string(), b));
+    }
+    b
+}
+
+/// What the assistant calls you: Settings → About's name (`today.name`),
+/// else the account's full name; its first word ("" none, never the login)
+fn user_name(cfg: &Value) -> String {
+    let set = cfg["today"]["name"].as_str().unwrap_or("").trim().to_string();
+    let full = if set.is_empty() {
+        let (gecos, login) = unsafe {
+            let pw = libc::getpwuid(libc::getuid());
+            if pw.is_null() {
+                (String::new(), String::new())
+            } else {
+                (std::ffi::CStr::from_ptr((*pw).pw_gecos).to_string_lossy().into_owned(), std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned())
+            }
+        };
+        let g = gecos.split(',').next().unwrap_or("").trim().to_string();
+        if g.eq_ignore_ascii_case(&login) {
+            String::new()
+        } else {
+            g
+        }
+    } else {
+        set
+    };
+    full.split_whitespace().next().unwrap_or("").to_string()
+}
+
+/// The system prompt every request starts with (the warm-up reads the same)
+fn system_message(cfg: &Value) -> Value {
+    json!({"role": "system", "content": turn::system_prompt(&tessera_core::util::now("%A %-d %B %Y"), &user_name(cfg))})
 }
 
 /// The model on this computer to ask (None: Ollama isn't here, or has no
@@ -278,6 +333,8 @@ fn local_model(base: &str, pref: &str) -> Option<String> {
 /// it stops when `stop` says so. Err(None) when there's no local model to ask
 fn local_turn(base: &str, pref: &str, messages: &[Value], tools: &Value, options: &Value, stop: &dyn Fn() -> bool, on: &mut dyn FnMut(&str)) -> Result<(String, Reply, Timing), (Option<String>, String)> {
     let model = local_model(base, pref).ok_or((None, pref.to_string()))?;
+    let none = json!([]);
+    let tools = if takes_tools(base, &model) { tools } else { &none };
     let t0 = std::time::Instant::now();
     let mut first_ms = 0u64;
     let mut hear = |w: &str| {
@@ -295,7 +352,7 @@ fn local_turn(base: &str, pref: &str, messages: &[Value], tools: &Value, options
     }
     let s = ollama::chat_stream(base, &body, stop, &mut hear).map_err(|e| (Some(e), model.clone()))?;
     let r = s.reply().map_err(|e| (Some(e), model.clone()))?;
-    let t = Timing { ms: t0.elapsed().as_millis() as u64, first_ms, prompt_tokens: s.prompt_tokens, prompt_ms: s.prompt_ms, eval_ms: s.eval_ms, load_ms: s.load_ms };
+    let t = Timing { ms: t0.elapsed().as_millis() as u64, first_ms, prompt_tokens: s.prompt_tokens, new_tokens: s.new_tokens(), prompt_ms: s.prompt_ms, eval_ms: s.eval_ms, load_ms: s.load_ms };
     Ok((model, r, t))
 }
 
@@ -352,17 +409,20 @@ pub struct Assistant {
     gen: u64,
     budget: turn::Budget,
     queue: VecDeque<Call>,
-    /// the tool running: its name and its step
-    current: Option<(String, usize)>,
-    /// a changing tool waiting for your yes: the action, its call's name, the question, the yes button
-    confirm: Option<(Action, String, String, String)>,
+    /// the tool running: its name, its step, the tool
+    current: Option<(String, usize, Tool)>,
+    /// a changing tool waiting for your yes: the tool, its call's name, the question, the yes button
+    confirm: Option<(Tool, String, String, String)>,
     /// "Send to <model>?"
     consent: String,
     /// a request waiting for consent or for the model's download
     waiting: String,
     backend: &'static str,
     model_name: String,
-    clipboard_ok: bool,
+    /// this run acted on the desktop (EVENTS.md `acted`: the centre moves into the island)
+    acted: bool,
+    /// the last look's thumbnail (look.rs; "" none)
+    image: String,
     /// the app in front when last asked (not Tessera's own windows)
     front: String,
     /// this session began in, or went through, an app marked private
@@ -395,12 +455,9 @@ pub struct Assistant {
     pinned: bool,
     /// what's around as it opened (the centre's suggestions: home.rs)
     home: home::Ctx,
-    /// the local model's turns: which (the watch's), when it began, its tools
+    /// the local model's turns: which (the watch's), when it began
     turn: u64,
     turn_at: Option<std::time::Instant>,
-    tools_now: Vec<&'static str>,
-    /// the tools the last request used (a short follow-up keeps them)
-    tools_before: Vec<&'static str>,
     /// the request a local turn belongs to while it runs (0: stop reading it)
     local_cancel: Arc<AtomicU64>,
     // ── The events every surface reads (core assist.rs, EVENTS.md) ──
@@ -539,6 +596,9 @@ impl Assistant {
                 "setup": self.setup_json(),
                 // (28 Nov: pinned to the island; the centre's home and its model picker)
                 "pinned": self.pinned,
+                // (28 Nov evening, EVENTS.md: this run acted on the desktop; the last look's thumbnail)
+                "acted": self.acted,
+                "image": self.image,
                 "home": if self.stage == Stage::Typing { home::to_json(&self.home, &thread::snapshot().1) } else { Value::Null },
                 "models": if self.stage == Stage::Typing { self.models_json(h) } else { Value::Null },
             }),
@@ -587,9 +647,9 @@ impl Assistant {
         self.private = false;
         self.draft.clear();
         self.suggest.clear();
-        self.tools_now.clear();
-        self.tools_before.clear();
         self.turn_at = None;
+        self.acted = false;
+        look::forget(&std::mem::take(&mut self.image));
         self.pinned = false;
         self.home = home::Ctx::default();
     }
@@ -617,12 +677,13 @@ impl Assistant {
         }
         WARM_AT.store(now, Ordering::Relaxed);
         let pref = ollama::preferred(h.cfg(), feature_of(&self.source));
-        let sys = vec![json!({"role": "system", "content": turn::system_prompt(&tessera_core::util::now("%A %-d %B %Y"), false)})];
+        let sys = vec![system_message(h.cfg())];
         let send = h.sender(NAME);
         std::thread::spawn(move || {
             let Some(model) = local_model(&base, &pref) else { return };
             let t0 = std::time::Instant::now();
-            let r = ollama::warm(&base, &model, &sys);
+            let tools = if takes_tools(&base, &model) { tools::schema().clone() } else { json!([]) };
+            let r = ollama::warm(&base, &model, &sys, &tools);
             send(Box::new(Inner::Warmed { model, ms: t0.elapsed().as_millis() as u64, r }));
         });
     }
@@ -735,7 +796,7 @@ impl Assistant {
         self.current = None;
         // (marked private: for the rest of this session)
         self.private |= tessera_core::services::ai::private::is_private(h.cfg(), &self.front);
-        self.clipboard_ok = !self.private && tools::clipboard_allowed(&text);
+        self.acted = false;
         self.budget = turn::Budget::new(tools::max_steps(h.cfg()));
         self.gen += 1;
         // (a new run: its surface hears it from the start)
@@ -747,11 +808,11 @@ impl Assistant {
         // (the conversation: the prompt first, the same all day so Ollama
         // reads it once; then the one thread every surface shares, bounded
         // (thread.rs); the time in a note just before the request)
-        let today = tessera_core::util::now("%A %-d %B %Y");
-        let sys = json!({"role": "system", "content": turn::system_prompt(&today, self.clipboard_ok)});
+        let sys = system_message(h.cfg());
         let (_, shared, _) = thread::snapshot();
         self.messages = turn::request_messages(sys, &shared, &text, &tessera_core::util::now("%H:%M"));
-        self.turn_start = self.messages.len() - 2;
+        // (where this request's own turns begin: its time note, if it has one, or its question)
+        self.turn_start = self.messages.len() - if turn::needs_clock(&text) { 2 } else { 1 };
         // (asked by voice: answer short and plain, to be heard: speak.rs;
         // after the question, so everything before it stays Ollama's cached start)
         if let Some(n) = speak::voice_note(&self.source) {
@@ -759,31 +820,10 @@ impl Assistant {
         }
         self.waiting = text.clone();
         self.stage = Stage::Thinking;
-        self.tools_now.clear();
-        // (typed: a command voice's rules know runs at once, without a model;
-        // what was said went through them already in voice.rs)
-        if source != "voice" {
-            if let Some(a) = crate::screen::voice_intent::parse(&text).filter(|a| !reads(a)) {
-                if let Ok(a) = exec::resolve(h, &a) {
-                    self.direct = true;
-                    let name = tools::tool_name(crate::screen::voice_intent::to_json(&a)["action"].as_str().unwrap_or(""));
-                    eprintln!("tessera-ui: assistant: ask source={} {} route=direct action={name}", self.source, gist(&text));
-                    return match tools::decide_for(&a, &self.request, self.private) {
-                        Decision::Run => self.exec(h, a, name),
-                        Decision::Ask(q, yes) => {
-                            self.steps.push(Step { icon: tools::icon(&a), text: tools::chip(&a), state: "ask" });
-                            self.confirm = Some((a, name, q, yes.to_string()));
-                            self.stage = Stage::Confirm;
-                            self.publish(h)
-                        }
-                        Decision::Refuse(_) => {
-                            self.direct = false;
-                            self.local(h, true);
-                            self.publish(h)
-                        }
-                    };
-                }
-            }
+        // (the fast path: what intent.rs understands runs at once, without the
+        // model; typed or said: voice's own rules ran first for what was said)
+        if self.fast(h, &text) {
+            return;
         }
         // (a cloud model chosen on purpose, in the one picker: asked about, then sent)
         if registry::wants_cloud(h.cfg()) {
@@ -794,30 +834,55 @@ impl Assistant {
         self.publish(h);
     }
 
+    /// The fast path (intent.rs): true when it took the request
+    fn fast(&mut self, h: &mut Host, text: &str) -> bool {
+        let t = {
+            let apps = h.st.shell.get::<tessera_core::services::apps::Apps>().map(|a| a.entries.clone()).unwrap_or_default();
+            let has_app = |n: &str| intent::find_app(&apps, n).is_some() || exec::app_entry(h, n).is_some();
+            intent::parse(text, &has_app)
+        };
+        let Some(t) = t else { return false };
+        let t = match act::resolve(h, &t) {
+            Ok(t) => t,
+            // (a browser that isn't here: said at once; an app that isn't: the model's)
+            Err(e) if matches!(t, Tool::WebOpen { .. }) => {
+                self.direct = true;
+                eprintln!("tessera-ui: assistant: ask source={} {} route=direct action=web.open (no such browser)", self.source, gist(text));
+                self.finish(h, e);
+                return true;
+            }
+            Err(_) => return false,
+        };
+        let name = tools::action_name(&t);
+        eprintln!("tessera-ui: assistant: ask source={} {} route=direct action={name}", self.source, gist(text));
+        self.direct = true;
+        match tools::decide(&t, &self.request, self.private) {
+            Decision::Run => self.exec(h, t, tools::tool_name(&name)),
+            Decision::Ask(q, yes) => {
+                self.steps.push(Step { icon: tools::icon(&t), text: tools::chip(&t), state: "ask" });
+                self.confirm = Some((t, tools::tool_name(&name), q, yes.to_string()));
+                self.stage = Stage::Confirm;
+                self.publish(h)
+            }
+            Decision::Refuse(why) => self.finish(h, why),
+        }
+        true
+    }
+
     /// The next turn of the local model (a thread)
     ///
-    /// Streamed: its words show as they come (`Inner::Partial`). Only the
-    /// tools the request's words call for go with it (tools::for_request;
-    /// none for small talk). A watch gives it up after turn::TURN_LIMIT_S
-    /// with an error row. Each turn is logged: the route, the model, the
-    /// request's size, the timings and what went wrong.
+    /// Streamed: its words show as they come (`Inner::Partial`). The same
+    /// tools go with every turn, the last one too (tools.rs: a list that
+    /// changed made Ollama read the whole prompt again). A watch gives it up
+    /// after turn::TURN_LIMIT_S with an error row. Each turn is logged: the
+    /// route, the model, the request's size, the timings (the prompt's new
+    /// tokens: what Ollama read again) and what went wrong.
     fn local(&mut self, h: &mut Host, with_tools: bool) {
         let base = ollama::base(h.cfg());
         let pref = ollama::preferred(h.cfg(), feature_of(&self.source));
         let msgs = self.messages.clone();
         let options = speak::voice_options(&self.source);
-        let tools = if with_tools {
-            if self.tools_now.is_empty() {
-                let (schema, names) = tools::for_request(&self.request, &self.tools_before, self.clipboard_ok, self.private);
-                self.tools_now = names;
-                schema
-            } else {
-                // (a later turn of the same request: the same tools, so its prompt's start is the one already read)
-                tools::schema_named(&self.tools_now, self.clipboard_ok, self.private).0
-            }
-        } else {
-            json!([])
-        };
+        let tools = tools::schema().clone();
         self.turn += 1;
         self.turn_at = Some(std::time::Instant::now());
         let (gen, turn) = (self.gen, self.turn);
@@ -827,7 +892,7 @@ impl Assistant {
             self.source,
             gist(&self.request),
             if pref.is_empty() { "(default)" } else { pref.as_str() },
-            if with_tools { self.tools_now.join(",") } else { "none: the answer".into() },
+            if with_tools { format!("all {}", tools::names().len()) } else { "all, for the answer".into() },
             msgs.len(),
         );
         self.local_cancel.store(gen, Ordering::SeqCst);
@@ -970,10 +1035,11 @@ impl Assistant {
         self.model_name = model;
         match &r {
             Ok(rep) => eprintln!(
-                "tessera-ui: assistant: turn {turn} done model={} in {} ms (first words {} ms; Ollama: {} new prompt tokens read in {} ms, writing {} ms, loading {} ms) -> {}",
+                "tessera-ui: assistant: turn {turn} done model={} in {} ms (first words {} ms; Ollama: {} new prompt tokens of {} read in {} ms, writing {} ms, loading {} ms) -> {}",
                 self.model_name,
                 t.ms,
                 t.first_ms,
+                t.new_tokens,
                 t.prompt_tokens,
                 t.prompt_ms,
                 t.eval_ms,
@@ -1016,14 +1082,14 @@ impl Assistant {
     /// The next tool call of this turn; none left: the model's next turn
     fn run_next(&mut self, h: &mut Host) {
         while let Some(c) = self.queue.pop_front() {
-            let action = match tools::parse(&c.name, &c.args) {
+            let action = match tools::parse(&c.name, &c.args).and_then(|t| act::resolve(h, &t)) {
                 Ok(a) => a,
                 Err(e) => {
                     self.messages.push(turn::tool_turn(&c.name, &format!("Error: {e}")));
                     continue;
                 }
             };
-            match tools::decide_for(&action, &self.request, self.private) {
+            match tools::decide(&action, &self.request, self.private) {
                 Decision::Run => return self.exec(h, action, c.name),
                 Decision::Ask(q, yes) => {
                     self.steps.push(Step { icon: tools::icon(&action), text: tools::chip(&action), state: "ask" });
@@ -1047,20 +1113,97 @@ impl Assistant {
         self.publish(h);
     }
 
-    fn exec(&mut self, h: &mut Host, action: Action, name: String) {
+    fn exec(&mut self, h: &mut Host, tool: Tool, name: String) {
         self.stage = Stage::Thinking;
-        self.steps.push(Step { icon: tools::icon(&action), text: tools::chip(&action), state: "run" });
-        self.current = Some((name, self.steps.len() - 1));
+        self.steps.push(Step { icon: tools::icon(&tool), text: tools::chip(&tool), state: "run" });
+        self.current = Some((name, self.steps.len() - 1, tool.clone()));
+        // (it acts on the desktop: the conversation moves into the island,
+        // pinned, before it runs; once a run: EVENTS.md `acted`)
+        if tools::acts(&tool) && !self.acted {
+            self.acted = true;
+            let label = assist::running_label(&tools::chip(&tool));
+            let e = AssistEvent::Acted { run: self.run, tool: tools::action_name(&tool), label };
+            h.tell(self.origin().part(), json!({"assist": e.to_json()}));
+        }
         let gen = self.gen;
         let send = h.sender(NAME);
-        match exec::answer(h, &action, move |got| send(Box::new(Inner::ToolDone { gen, got }))) {
+        if let Tool::Look { question, window } = &tool {
+            self.publish(h);
+            return self.look(h, question.clone(), *window);
+        }
+        let front = self.front.to_lowercase();
+        match act::run(h, &tool, &front, move |got| send(Box::new(Inner::ToolDone { gen, got }))) {
             exec::Out::Now(got) => self.tool_done(h, got),
             exec::Out::Later => self.publish(h),
         }
     }
 
+    /// A look at the screen (look.rs): captured in memory once the centre
+    /// has moved out of the way, shown to a vision model here, its words
+    /// streamed (the answer itself on the fast path)
+    fn look(&mut self, h: &mut Host, question: String, window: bool) {
+        let gen = self.gen;
+        let cfg = h.cfg().clone();
+        let fail = |h: &mut Host, me: &mut Assistant, why: String| me.tool_done(h, exec::Got::fail(why));
+        let front = self.front.to_lowercase();
+        if tessera_core::services::ai::private::is_private(&cfg, &front) {
+            let name = tessera_core::util::desktop_name(&self.front).unwrap_or_else(|| self.front.clone());
+            return fail(h, self, format!("I can't look at {name}: it's marked private."));
+        }
+        if h.state("locked").as_bool().unwrap_or(false) {
+            return fail(h, self, "The screen is locked, so I don't look at it.".into());
+        }
+        let base = ollama::base(&cfg);
+        if !ollama::is_local(&base) {
+            return fail(h, self, "Looking at the screen needs a model on this computer (Ollama), and it isn't local.".into());
+        }
+        let chat = ollama::preferred(&cfg, feature_of(&self.source));
+        let chosen = cfg["ai"]["visionModel"].as_str().unwrap_or("").to_string();
+        let (run, direct) = (self.run, self.direct);
+        self.local_cancel.store(gen, Ordering::SeqCst);
+        let cancel = self.local_cancel.clone();
+        let send = h.sender(NAME);
+        eprintln!("tessera-ui: assistant: look window={window} (the capture stays in memory)");
+        std::thread::spawn(move || {
+            let done = |got: exec::Got| send(Box::new(Inner::ToolDone { gen, got }));
+            let pulled = ollama::pulled(&base).unwrap_or_default();
+            let chat_model = local_model(&base, &chat).unwrap_or_default();
+            let Some(model) = look::pick(&pulled, &chosen, &chat_model) else {
+                return done(exec::Got::fail(format!("There's no model here that can see. Download {} in Settings → AI & Sidebar → Models.", ollama::pretty(look::DEFAULT))));
+            };
+            // (the centre moves into the island first, out of the picture)
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            let (class, geo, output) = look::front().unwrap_or_default();
+            if tessera_core::services::ai::private::is_private(&cfg, &class) {
+                let name = tessera_core::util::desktop_name(&class).unwrap_or(class);
+                return done(exec::Got::fail(format!("I can't look at {name}: it's marked private.")));
+            }
+            let jpeg = match look::capture(&look::grim_args(window.then_some(geo.as_str()).filter(|g| !g.is_empty()), &output)) {
+                Ok(j) => j,
+                Err(e) => return done(exec::Got::fail(e)),
+            };
+            if let Some(p) = look::thumbnail(&jpeg, run) {
+                send(Box::new(Inner::LookImage { gen, path: p }));
+            }
+            let stop = || cancel.load(Ordering::SeqCst) != gen;
+            let s2 = send.clone();
+            let mut on = |w: &str| {
+                if direct {
+                    s2(Box::new(Inner::LookPartial { gen, text: w.to_string() }))
+                }
+            };
+            match look::ask(&base, &model, &question, window, &jpeg, &stop, &mut on) {
+                Ok((text, ms)) => {
+                    eprintln!("tessera-ui: assistant: look answered by {model} in {ms} ms ({} chars)", text.chars().count());
+                    done(if text.is_empty() { exec::Got::fail("The vision model gave no answer.") } else { exec::Got::ok(text) })
+                }
+                Err(e) => done(exec::Got::fail(e)),
+            }
+        });
+    }
+
     fn tool_done(&mut self, h: &mut Host, got: exec::Got) {
-        let Some((name, i)) = self.current.take() else { return };
+        let Some((name, i, tool)) = self.current.take() else { return };
         if let Some(s) = self.steps.get_mut(i) {
             s.state = if got.ok { "done" } else { "fail" };
         }
@@ -1070,8 +1213,10 @@ impl Assistant {
             }
         }
         if std::mem::take(&mut self.direct) {
-            // (a command run at once: its own words are the answer, no model asked)
-            return self.finish(h, got.text);
+            // (a command run at once: its own words are the answer, no model
+            // asked; what reads (a look) says what it found)
+            let words = if got.ok && !tools::reads(&tool) && !matches!(tool, Tool::Look { .. }) { tools::done_words(&tool) } else { got.text };
+            return self.finish(h, words);
         }
         self.messages.push(turn::tool_turn(&name, if got.text.is_empty() { "(nothing)" } else { &got.text }));
         self.run_next(h);
@@ -1101,7 +1246,7 @@ impl Assistant {
     /// The answer
     fn finish(&mut self, h: &mut Host, text: String) {
         let done: Vec<(String, bool)> = self.steps.iter().map(|s| (s.text.clone(), s.state == "done")).collect();
-        let text = if text.trim().is_empty() { turn::report(&done, self.budget.limit, self.budget.finishing) } else { text.trim().to_string() };
+        let text = if text.trim().is_empty() { turn::report(&done, self.budget.limit, self.budget.finishing) } else { turn::tidy(&text) };
         self.messages.push(turn::assistant_turn(&text, &[]));
         for u in turn::links_in(&text) {
             if !self.links.iter().any(|x| x.1 == u) {
@@ -1109,9 +1254,6 @@ impl Assistant {
             }
         }
         self.exchanges.push((self.request.clone(), text.clone()));
-        if !self.tools_now.is_empty() {
-            self.tools_before = std::mem::take(&mut self.tools_now);
-        }
         eprintln!("tessera-ui: assistant: answered ({} chars, {} step(s)) {} ms after it was asked", text.chars().count(), self.steps.len(), self.turn_at.map_or(0, |t| t.elapsed().as_millis()));
         // (into the one thread, tagged with where it was asked: the sidebar
         // adds its own; nothing from an app marked private)
@@ -1410,7 +1552,7 @@ impl Assistant {
             "newChat" => {
                 h.command("newChat", "sidebar", None, json!({}));
                 self.exchanges.clear();
-                self.tools_before.clear();
+                look::forget(&std::mem::take(&mut self.image));
                 if matches!(self.stage, Stage::Answer | Stage::Error) {
                     self.stage = Stage::Typing;
                     self.request.clear();
@@ -1699,6 +1841,20 @@ impl Service for Assistant {
                     self.tool_done(h, got);
                 }
             }
+            Inner::LookImage { gen, path } => {
+                if gen == self.gen && self.stage != Stage::Idle {
+                    look::forget(&std::mem::replace(&mut self.image, path));
+                    self.publish(h);
+                } else {
+                    look::forget(&path);
+                }
+            }
+            Inner::LookPartial { gen, text } => {
+                if gen == self.gen && self.stage == Stage::Thinking && text != self.answer {
+                    self.answer = text;
+                    self.publish(h);
+                }
+            }
             Inner::Cloud(Event::Update { gen, text, .. }) => {
                 if gen == self.gen && self.stage == Stage::Thinking {
                     self.answer = text;
@@ -1802,56 +1958,32 @@ mod tests {
     }
 
     #[test]
-    fn hello_is_asked_without_tools_and_a_small_prompt() {
-        // The bug "It kept thinking" for "Hello.": the request carried every
-        // tool (~1,340 prompt tokens with the system prompt, whose clock
-        // changed each minute so nothing was cached); on the laptop's CPU
-        // Ollama read it for 105-115 s before the first word, unstreamed.
-        let sys = json!({"role": "system", "content": turn::system_prompt("Friday 28 November 2026", false)});
-        let msgs = vec![sys, turn::time_note("03:30"), json!({"role": "user", "content": "Hello."})];
-        let (tools, names) = tools::for_request("Hello.", &[], false, false);
-        assert!(names.is_empty());
-        let body = ollama::stream_body("qwen2.5:3b", &msgs, &tools);
-        assert!(body.get("tools").is_none(), "no tools for small talk");
-        assert_eq!(body["stream"], json!(true), "streamed: the words show as they come");
-        // (about 1 KB in all, against ~6.5 KB before)
-        assert!(serde_json::to_string(&body).unwrap().len() < 1200);
-        // (and the old request, for the record: every tool)
-        let all = tools::schema(false);
-        assert!(serde_json::to_string(&all).unwrap().len() > 3000);
-    }
-
-    #[test]
-    fn the_sidebar_asks_hello_through_the_same_loop_without_tools() {
-        // (28 Nov: the sidebar's local model goes through this loop: the same
-        // prompt as the island's, no tools for small talk, streamed, and the
-        // one thread bounded before it; its own question isn't sent twice)
+    fn every_request_starts_the_same_so_ollama_reads_it_once() {
+        // (28 Nov: 233-423 "new prompt tokens" a turn, 3-8 s, because the
+        // tools offered changed with the words, and small talk had none; now
+        // every request of every surface starts with the same system prompt
+        // and the same tools, and the warm-up reads exactly that start)
         use tessera_core::services::ai::thread::Turn;
-        let sys = json!({"role": "system", "content": turn::system_prompt("Friday 28 November 2026", false)});
-        let shared = vec![Turn::new("user", "What's the capital of France?", "island"), Turn::new("assistant", "Paris.", "island"), Turn::new("user", "Hello.", "sidebar")];
-        let msgs = turn::request_messages(sys.clone(), &shared, "Hello.", "03:30");
-        assert_eq!(msgs[0], sys, "the same cached start as the island's");
-        assert_eq!(msgs.iter().filter(|m| m["content"] == "Hello.").count(), 1);
-        let (tools, names) = tools::for_request("Hello.", &[], false, false);
-        assert!(names.is_empty());
-        let body = ollama::stream_body("qwen2.5:3b", &msgs, &tools);
-        assert!(body.get("tools").is_none(), "no tools for small talk");
-        assert_eq!(body["stream"], json!(true));
-        // (the island's request and two turns of the thread: still about 1.3 KB)
-        assert!(serde_json::to_string(&body).unwrap().len() < 1400);
+        let cfg = json!({"today": {"name": "Monish Kumar"}});
+        let sys = system_message(&cfg);
+        assert!(sys["content"].as_str().unwrap().contains("You're talking with Monish."));
+        let hello = ollama::stream_body("qwen3:4b-instruct", &turn::request_messages(sys.clone(), &[], "Hello.", "03:30"), tools::schema());
+        let shared = vec![Turn::new("user", "Open YouTube on Zen browser.", "centre"), Turn::new("assistant", "Opened YouTube in Zen.", "centre")];
+        let weather = ollama::stream_body("qwen3:4b-instruct", &turn::request_messages(sys.clone(), &shared, "What's the weather like?", "03:31"), tools::schema());
+        assert_eq!(hello["tools"], weather["tools"], "the same tools, small talk too");
+        assert_eq!(hello["messages"][0], weather["messages"][0], "the same system prompt");
+        assert_eq!(hello["options"], weather["options"], "the same options: another num_ctx reloads the model");
+        assert_eq!(hello["think"], json!(false));
+        // (a sidebar question already in the thread isn't sent twice)
+        let mut t = shared.clone();
+        t.push(Turn::new("user", "Hello.", "sidebar"));
+        let m = turn::request_messages(sys.clone(), &t, "Hello.", "03:30");
+        assert_eq!(m.iter().filter(|x| x["content"] == "Hello.").count(), 1);
         // (and its runs stay out of the island: the events go to the sidebar)
         assert_eq!(Source::from_tag("sidebar").part(), "sidebar");
         assert_eq!(Source::from_tag("search").part(), "spotlight");
         assert_eq!(cloud_ask::Feature::of_source("sidebar"), cloud_ask::Feature::Sidebar);
-    }
-
-    #[test]
-    fn a_sidebar_request_with_a_tool_gets_only_that_tool() {
-        // (the same routing for the sidebar as for the island: only the tools
-        // its words call for)
-        let (tools, names) = tools::for_request("What's the weather like?", &[], false, false);
-        assert!(!names.is_empty() && names.len() <= 3, "{names:?}");
-        assert!(serde_json::to_string(&tools).unwrap().len() < serde_json::to_string(&tools::schema(false)).unwrap().len() / 3);
+        assert_eq!(user_name(&json!({"today": {"name": "  "}})).contains(' '), false);
     }
 
     #[test]

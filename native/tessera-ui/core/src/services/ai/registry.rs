@@ -92,7 +92,7 @@ pub fn list(cfg: &Value, pulled: &[String]) -> Vec<Entry> {
     let url = ollama::base(cfg);
     let records = models::read(&cfg["ai"]["models"]);
     let mut names: Vec<&String> = pulled.iter().filter(|n| ollama::usable(n)).collect();
-    names.sort_by_key(|n| (!ollama::same_tag(n, ollama::DEFAULT_MODEL), n.to_string()));
+    names.sort_by_key(|n| (ollama::ASSISTANT_ORDER.iter().position(|d| ollama::same_tag(n, d)).unwrap_or(usize::MAX), n.to_string()));
     let mut out: Vec<Entry> = names.iter().map(|n| pulled_entry(n)).collect();
     let mut local_records = Vec::new();
     let mut cloud = Vec::new();
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(shown(&cfg, false), (true, "Claude".into()));
         // (automatic, Ollama installed: the local default; not installed: theirs)
         cfg["ai"]["model"] = json!("");
-        assert_eq!(shown(&cfg, true).1, "Qwen2.5 3b");
+        assert_eq!(shown(&cfg, true).1, ollama::pretty(ollama::DEFAULT_MODEL));
         assert_eq!(shown(&cfg, false).1, "Claude");
         assert_eq!(shown(&json!({}), false), (false, "Add a model".into()));
     }

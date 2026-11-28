@@ -14,20 +14,29 @@
 //! `append` command (`append_line`), and the sidebar adds it and saves.
 //!
 //! What goes to the model (`context`): bounded, for speed with small local
-//! models. The last `KEEP` turns (three questions and their answers) go as
-//! they were, each cut to `TURN_CHARS`; the ones before them go as one
-//! short line ("Earlier in this chat, the user asked about: …") of their
-//! questions' starts, at most `SUMMARY_CHARS`. No model writes the summary
-//! (that would cost a turn of the model before every answer). Ollama keeps
-//! what it read of the start of a request, and the start stays the same
-//! while the thread grows within the window, so a follow-up reads only its
-//! new turns.
+//! models, and with a start that stays the same from one request to the
+//! next (28 Nov evening). Ollama keeps what it has read of a request and
+//! reads only what differs after the longest common start, so a window
+//! that slid by one exchange every turn (the old "last 6 turns") changed
+//! the start every time and the whole thread was read again (3–8 s a turn
+//! on the laptop). Now the window only grows: it starts at a block boundary
+//! (`BLOCK` turns) and moves only once it has grown by a whole block,
+//! keeping the newest `CARRY` turns; what's before it is one short line
+//! ("Earlier in this chat, the user asked about: …", at most
+//! `SUMMARY_CHARS`), which changes only when the window moves. So most
+//! follow-ups only append: the last answer and the new question are read.
+//! Each turn is cut to `TURN_CHARS`. No model writes the summary (that
+//! would cost a turn of the model before every answer).
 
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
-/// Turns sent as they were (3 exchanges)
-pub const KEEP: usize = 6;
+/// The window moves in blocks of this many turns (4 exchanges)…
+pub const BLOCK: usize = 8;
+/// …keeping this many of the newest turns when it moves (2 exchanges)
+pub const CARRY: usize = 4;
+/// The most turns the window holds (just before it moves)
+pub const KEEP: usize = BLOCK + CARRY - 1;
 /// Each of those cut to this many characters
 pub const TURN_CHARS: usize = 700;
 /// The line for the turns before them
@@ -107,13 +116,20 @@ pub fn summary(older: &[Turn]) -> String {
     s
 }
 
+/// Where the window starts for a thread of `n` turns: a block boundary,
+/// with at least `CARRY` turns after it (0 while the thread is short). It
+/// moves only every `BLOCK` turns, so between moves the start stays put
+pub fn window_start(n: usize) -> usize {
+    (n.saturating_sub(CARRY) / BLOCK) * BLOCK
+}
+
 /// The thread as the model reads it before a new request: the summary line
-/// (a system message, when there are turns before the window), then the last
-/// `KEEP` turns as user and assistant messages. Turns with no words (a
+/// (a system message, when there are turns before the window), then the
+/// window's turns as user and assistant messages. Turns with no words (a
 /// stopped answer) are left out
 pub fn context(turns: &[Turn]) -> Vec<Value> {
     let turns: Vec<&Turn> = turns.iter().filter(|t| (t.role == "user" || t.role == "assistant") && !t.text.trim().is_empty()).collect();
-    let mut start = turns.len().saturating_sub(KEEP);
+    let mut start = window_start(turns.len());
     // (the window starts with a question, not an answer on its own)
     if turns.get(start).is_some_and(|t| t.role == "assistant") {
         start += 1;
@@ -173,15 +189,21 @@ mod tests {
 
     #[test]
     fn a_long_thread_is_bounded() {
+        // (40 turns: the window starts at turn 32, a block boundary; a
+        // summary line, then turns 32-39)
         let c = context(&conv(40));
-        // (a summary line and the last six turns, however long it grows)
-        assert_eq!(c.len(), 1 + KEEP);
+        assert_eq!(window_start(40), 32);
+        assert_eq!(c.len(), 1 + 8);
         assert_eq!(c[0]["role"], "system");
         let s = c[0]["content"].as_str().unwrap();
-        assert!(s.starts_with("Earlier in this chat, the user asked about: question 16; question 15"), "{s}");
+        assert!(s.starts_with("Earlier in this chat, the user asked about: question 15; question 14"), "{s}");
         assert!(s.chars().count() <= SUMMARY_CHARS + 1);
-        assert_eq!(c[1]["content"], "question 17");
-        assert_eq!(c[KEEP]["content"], "answer 19");
+        assert_eq!(c[1]["content"], "question 16");
+        assert_eq!(c[8]["content"], "answer 19");
+        // (however long it grows, never more than KEEP turns)
+        for n in 0..200 {
+            assert!(context(&conv(n)).iter().filter(|m| m["role"] != "system").count() <= KEEP, "{n}");
+        }
         // (a long turn is cut)
         let mut t = conv(2);
         t[1].text = "word ".repeat(500);
@@ -210,6 +232,29 @@ mod tests {
         assert!(ct[0]["text"].as_str().unwrap().starts_with("Earlier in this chat"));
         assert_eq!(ct[1]["role"], "assistant");
         assert!(ct.iter().all(|m| m.get("text").is_some()));
+    }
+
+    #[test]
+    fn the_start_stays_the_same_while_the_thread_grows() {
+        // (the context for n turns is the start of the one for n + 2, except
+        // when the window moves: once every BLOCK turns)
+        let mut moves = 0;
+        for n in (0..60).step_by(2) {
+            let a = context(&conv(n));
+            let b = context(&conv(n + 2));
+            if b.len() >= a.len() && b[..a.len()] == a[..] {
+                // (only appended: the last answer and the new question)
+                assert_eq!(b.len(), a.len() + 2, "{n}");
+            } else {
+                moves += 1;
+                // (it moved: the newest CARRY turns kept, the rest in the line)
+                assert_eq!(b[0]["role"], "system");
+                assert_eq!(b.len(), 1 + CARRY, "{n}");
+            }
+        }
+        // (in 30 exchanges it moved 7 times, at 12, 20, … 60 turns)
+        assert_eq!(moves, 7);
+        assert_eq!((window_start(0), window_start(11), window_start(12), window_start(19), window_start(20)), (0, 0, 8, 8, 16));
     }
 
     #[test]
