@@ -369,6 +369,18 @@ pub fn parse(text: &str, has_app: &dyn Fn(&str) -> bool) -> Option<Tool> {
         // ("open zen browser" / "open the files app": an app, below)
         break;
     }
+    // Typing and keys: "type hello world (and press enter)", "press ctrl t"
+    if w[0] == "type" && w.len() > 1 && !["of", "in", "is", "a"].contains(&w[1]) {
+        if let Some(t) = typed(text) {
+            return Some(t);
+        }
+    }
+    if w[0] == "press" && w.len() > 1 {
+        let keys = w[1..].join(" ");
+        if super::act::combos(&keys).is_ok() {
+            return Some(Tool::Keys { keys });
+        }
+    }
     // Tiling, full screen
     if let Some(to) = tile(w) {
         return Some(Tool::Tile { to: to.into() });
@@ -393,6 +405,27 @@ pub fn parse(text: &str, has_app: &dyn Fn(&str) -> bool) -> Option<Tool> {
         Action::SwitchApp { app } => Some(Tool::Act(Action::OpenApp { app })),
         other => Some(Tool::Act(other)),
     }
+}
+
+/// "Type Hello World and press enter" → the words as written (their case
+/// kept, quotes off), Enter after them when asked
+fn typed(text: &str) -> Option<Tool> {
+    let t = text.trim();
+    // (the first "type " as a word, any case; byte offsets of the text itself)
+    let i = t.char_indices().map(|(i, _)| i).find(|&i| t.get(i..i + 5).is_some_and(|s| s.eq_ignore_ascii_case("type ")) && (i == 0 || !t[..i].ends_with(char::is_alphanumeric)))?;
+    let mut rest = t[i + 5..].trim().to_string();
+    let mut enter = false;
+    for tail in [" and press enter", " then press enter", " and hit enter", " and press return", ", then enter", " and enter"] {
+        let r = rest.trim_end_matches('.');
+        let n = tail.len();
+        if r.len() > n && r.is_char_boundary(r.len() - n) && r[r.len() - n..].eq_ignore_ascii_case(tail) {
+            rest = r[..r.len() - n].trim_end().trim_end_matches(',').to_string();
+            enter = true;
+            break;
+        }
+    }
+    let rest = rest.trim().trim_matches(['"', '“', '”', '\'']).trim().to_string();
+    (!rest.is_empty() && rest.chars().count() <= 2000).then_some(Tool::Type { text: rest, enter })
 }
 
 /// Edit distance (short names only)
@@ -589,6 +622,18 @@ mod tests {
     }
 
     #[test]
+    fn typing_and_keys() {
+        assert_eq!(p("Type hello world"), Some(Tool::Type { text: "hello world".into(), enter: false }));
+        // (the words as written: their case kept, quotes off)
+        assert_eq!(p("type \"Dear Anna,\""), Some(Tool::Type { text: "Dear Anna,".into(), enter: false }));
+        assert_eq!(p("Please type See you at 5 and press enter."), Some(Tool::Type { text: "See you at 5".into(), enter: true }));
+        assert_eq!(p("Press control T"), Some(Tool::Keys { keys: "control t".into() }));
+        assert_eq!(p("press enter"), Some(Tool::Keys { keys: "enter".into() }));
+        assert_eq!(p("press super l"), None);
+        assert_eq!(p("what type of dog is this"), None);
+    }
+
+    #[test]
     fn mishearings_put_right() {
         // (the recognizer's "Awesome, my screen." for "What's on my screen", 28 Nov)
         assert_eq!(p("Awesome, my screen."), Some(Tool::Look { question: "Awesome, my screen.".into(), window: false }));
@@ -612,7 +657,7 @@ mod tests {
     #[test]
     fn the_rest_goes_to_the_model() {
         for t in ["Hello!", "How are you?", "Tell me a joke", "What's the capital of Australia?", "Summarize what you can do.", "How much disk space do I have?", "What's the weather like today?",
-            "search the web for rust", "remind me to call mum at 6 pm", "Type hello world", "Press control T", "Delete my Downloads folder", "what time is it", "why is the sky blue",
+            "search the web for rust", "remind me to call mum at 6 pm", "what type of dog is this", "press the big red button", "Delete my Downloads folder", "what time is it", "why is the sky blue",
             "can you focus on the second paragraph", "open the pod bay doors", "show me how to cook rice", "start a new project in rust", "", "   "] {
             assert!(!matches!(p(t), Some(Tool::Act(Action::Dnd { .. })) | Some(Tool::Media { .. }) | Some(Tool::WebOpen { .. }) | Some(Tool::Tile { .. })), "{t}: {:?}", p(t));
             if !t.starts_with("remind") {
