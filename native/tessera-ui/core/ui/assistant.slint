@@ -416,6 +416,13 @@ export component AsstCard inherits Rectangle {
         text: "Ag";
         font-size: fs-a;
     }
+    // (two lines: the line spacing as wrapped text has it, wider than one
+    // line's height in some fonts: Material's)
+    probe2 := Text {
+        visible: false;
+        text: "Ag\nAg";
+        font-size: fs-a;
+    }
     // (the answer measured at the card's width, outside the layout)
     m-plain := Text {
         visible: false;
@@ -430,8 +437,9 @@ export component AsstCard inherits Rectangle {
         text: rich;
         default-font-size: fs-a;
     }
-    property <length> line-h: probe.preferred-height;
-    property <length> cap-h: max-lines * line-h;
+    property <length> first-h: probe.preferred-height;
+    property <length> line-h: max(1px, probe2.preferred-height - probe.preferred-height);
+    property <length> cap-h: first-h + (max-lines - 1) * line-h;
     property <length> text-h: use-rich ? m-rich.preferred-height : m-plain.preferred-height;
     property <length> view-h: capped ? cap-h : min(text-h, max-h);
     property <bool> has-text: use-rich ? (state == "streaming" || settled) : answer != "";
@@ -439,7 +447,7 @@ export component AsstCard inherits Rectangle {
     // starts on a line, not through one)
     pure function follow-y(h: length, ch: length) -> length {
         if max-lines > 0 && !open-all {
-            return min(0px, -max(0, round(ch / line-h) - max-lines) * line-h);
+            return min(0px, -max(0, round((ch - first-h) / line-h) + 1 - max-lines) * line-h);
         }
         return min(0px, h - ch);
     }

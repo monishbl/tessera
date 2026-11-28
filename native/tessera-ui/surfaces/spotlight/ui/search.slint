@@ -59,7 +59,7 @@ component HoldGlow {
     property <float> head: max(0, min(1, p)) * len;
     // the tail: about a sixth of the way round, shorter at the start
     property <float> tail: min(head, min(150, len * 0.17));
-    property <int> n: 7;
+    property <int> n: 10;
 
     pure function px(s: float) -> float {
         if s <= e0 { return x0; }
@@ -113,39 +113,33 @@ component HoldGlow {
         stroke: accent.with-alpha(0.85 * max(0, min(1, p)));
         stroke-width: 2px;
     }
-    // the way it came, faintly lit
-    if !still && head - tail > 0.5: Path {
+    // the way it came, faintly lit (under the tail too)
+    if !still && head > 0.5: Path {
         width: root.width;
         height: root.height;
         // (its own coordinates as they are: px in the field, no fitting)
         fit: preserve;
-        commands: seg(0, head - tail);
-        stroke: accent.with-alpha(0.38);
+        commands: seg(0, head);
+        stroke: accent.with-alpha(0.3);
         stroke-width: 2px;
     }
-    // the tail: n pieces, brighter towards the head, each with a wide soft halo
+    // the tail: n layers, each from further back to the head, stacked, so
+    // it brightens smoothly towards the head (pieces end to end left seams);
+    // and a wide soft halo the same way
     for i in (still || tail < 0.5 ? 0 : n): Path {
-        property <float> a: head - tail * (n - i) / n;
-        property <float> b: head - tail * (n - i - 1) / n;
-        property <float> k: (i + 1) / n;
         width: root.width;
         height: root.height;
-        // (its own coordinates as they are: px in the field, no fitting)
         fit: preserve;
-        commands: seg(a, b);
-        stroke: accent.with-alpha(0.12 * k * k);
+        commands: seg(head - tail * (n - i) / n, head);
+        stroke: accent.with-alpha(0.045);
         stroke-width: 7px;
     }
     for i in (still || tail < 0.5 ? 0 : n): Path {
-        property <float> a: head - tail * (n - i) / n;
-        property <float> b: head - tail * (n - i - 1) / n;
-        property <float> k: (i + 1) / n;
         width: root.width;
         height: root.height;
-        // (its own coordinates as they are: px in the field, no fitting)
         fit: preserve;
-        commands: seg(a, b);
-        stroke: accent.with-alpha(0.3 + 0.65 * k * k);
+        commands: seg(head - tail * (n - i) / n, head);
+        stroke: accent.with-alpha(0.2);
         stroke-width: 2px;
     }
     // the head: a bright dot in a soft bloom
