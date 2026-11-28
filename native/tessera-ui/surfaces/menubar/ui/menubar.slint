@@ -503,6 +503,10 @@ export component Bar inherits Window {
     in property <styled-text> asst-hint;
     in property <float> asst-glow-alpha;
     in property <length> asst-glow-blur;
+    // folded to the island's pill; the voice's waveform (the bar's, the pill's)
+    in property <bool> asst-folded;
+    in property <[float]> asst-wave;
+    in property <[float]> asst-pill-bars;
     callback asst-act(string, string);
     callback asst-key(string);
     callback asst-pick(int);
@@ -840,6 +844,9 @@ export component Bar inherits Window {
         asst-edited(t) => { root.asst-edited(t); }
         asst-glow-alpha: root.asst-glow-alpha;
         asst-glow-blur: root.asst-glow-blur;
+        asst-folded: root.asst-folded;
+        asst-wave: root.asst-wave;
+        asst-pill-bars: root.asst-pill-bars;
         asst-act(w, x) => { root.asst-act(w, x); }
         ask => { root.ask(); }
         live-index: root.live-index;
