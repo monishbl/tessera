@@ -842,6 +842,11 @@ impl Endpoint {
             self.elapsed_ms >= Self::NOTHING_MS
         }
     }
+
+    /// Was anything said (more than a cough)?
+    pub fn spoke(&self) -> bool {
+        self.spoke_ms >= Self::MIN_SPEECH_MS
+    }
 }
 
 #[cfg(test)]

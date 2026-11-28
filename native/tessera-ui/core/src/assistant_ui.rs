@@ -43,6 +43,8 @@ macro_rules! asst_view {
                 icon_close: $crate::icons::glyph("x").into(),
                 icon_stop: $crate::icons::glyph("stop").into(),
                 icon_copy: $crate::icons::glyph("copy").into(),
+                speaking: d.speaking,
+                icon_speaker: $crate::icons::glyph("speaker-high").into(),
                 icon_sidebar: $crate::icons::glyph("sidebar-simple").into(),
                 icon_link: $crate::icons::glyph("arrow-square-out").into(),
                 icon_mic: $crate::icons::glyph("microphone").into(),
@@ -100,6 +102,8 @@ pub struct ViewData {
     pub progress: f32,
     pub words: String,
     pub setup_error: String,
+    /// its answer read aloud now (Read aloud shows Stop: the tts agent's)
+    pub speaking: bool,
 }
 
 impl ViewData {
@@ -117,6 +121,7 @@ impl ViewData {
         };
         ViewData {
             stage: s(a, "stage"),
+            speaking: a["speaking"].as_bool().unwrap_or(false),
             request: s(a, "request"),
             answer: s(a, "answer"),
             error: s(a, "error"),

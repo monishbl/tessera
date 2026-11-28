@@ -9,7 +9,9 @@
 //!     history, GIFs and the sidebar's tabs;
 //!   - Writing & translation (writing.rs): text actions and Live Translate;
 //!   - Circle to Search (circle.rs): its AI parts (the edge light is
-//!     Appearance's, linked).
+//!     Appearance's, linked);
+//!   - Voice (voice.rs): Read aloud's engine, voice, speed, when answers
+//!     are spoken, and the voices downloaded (host tts.rs).
 //! The digest stays under Notifications (people look for it there), linked
 //! from here; its private apps and model are here.
 //! What Ollama is doing comes from the host's assistant (its state
@@ -19,6 +21,7 @@
 pub mod circle;
 pub mod models;
 pub mod privacy;
+pub mod voice;
 pub mod writing;
 
 use super::super::model::{Ctx, Page, Row};
@@ -34,6 +37,7 @@ pub fn build(page: &str, cx: &mut Ctx, p: &mut Page) -> bool {
         "ai/sidebar" => super::accounts::ai::sidebar_page(cx, p),
         "ai/writing" => writing::page(cx, p),
         "ai/circle" => circle::page(cx, p),
+        "ai/voice" => voice::page(cx, p),
         _ => return false,
     }
     true
@@ -88,6 +92,7 @@ fn overview(cx: &mut Ctx, p: &mut Page) {
         .row(Row::link("Sidebar", "ai/sidebar").icon("sidebar-simple").detail("How it answers, chat history, GIFs and the sidebar's tabs"))
         .row(Row::link("Writing & translation", "ai/writing").icon("translate").detail("Text actions on a selection, and Live Translate"))
         .row(Row::link("Circle to Search", "ai/circle").icon("selection").detail("Searching and translating what you circle"))
+        .row(Row::link("Voice", "ai/voice").icon("speaker-high").detail("Read aloud: its voice and speed, and spoken answers to voice questions"))
         .row(Row::link("Notification digest", "notifications/digest").icon("bell").detail("Quiet notifications summed up, in Notifications"));
 }
 

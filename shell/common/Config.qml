@@ -646,6 +646,15 @@ Singleton {
                 property string show: "island" // where it shows: island (the island at the top) | centre (where Search opens; Super+Space held turns Search into it)
                 property bool cloudNoAsk: false // no local model: send to the AI sidebar's model without asking each time
             }
+            // (the Rust shell's only, kept for the same reason: Read aloud,
+            // speech on this computer, tessera-ui host/desktop tts.rs)
+            property JsonObject tts: JsonObject {
+                property string engine: "kokoro" // kokoro (the most natural) | piper (the fastest) | kitten (small)
+                property string voice: "af_heart" // the engine's voice (tessera-ui core services/tts.rs); another engine's: its first
+                property real speed: 1.0 // 0.7 to 1.5
+                property bool speakAnswers: true // the assistant's answer to a question asked by voice is read aloud (typed: never)
+                property bool conversation: false // after a spoken answer, voice commands listen a moment for a follow-up
+            }
             property JsonObject keyboard: JsonObject {
                 property string superTap: "overview" // tapping Super alone: overview | spotlight | none
                 // the on-screen keyboard's button beside password fields (lock,

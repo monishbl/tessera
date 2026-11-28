@@ -50,6 +50,8 @@ pub mod radio;
 pub mod notify;
 pub mod status;
 pub mod tray;
+/// Read aloud's text, voices and barge-in (the host's speech: host/desktop tts.rs)
+pub mod tts;
 pub mod wallpaper;
 pub mod calendar;
 pub mod capture;

@@ -36,6 +36,7 @@
 //!   assistant.listen [source] / assistant.heard [text] / assistant.level [0..1]
 //!                              voice: listening (the light follows the level), then the words
 //!   assistant.stop | close | followUp | copy | sidebar | openLink [url]
+//!   assistant.read             Read aloud / Stop (speak.rs; `spoken [key]` from tts.rs)
 //!   assistant.confirm [yes]    a changing tool's question answered
 //!   assistant.consent [yes, always]  "Send to <model>?" answered
 //!   assistant.setup | pull [model, "quiet"?] | cancelPull | refresh | useModel [model] | installDone [ok]
@@ -44,6 +45,7 @@
 //!                              suggestions (suggest.rs) for them, in the state
 //!   assistant.pick [id, text]  a suggestion or a "Search in apps" row picked
 
+mod speak;
 mod suggest;
 mod tools;
 mod turn;
@@ -370,6 +372,8 @@ pub struct Assistant {
     tools_before: Vec<&'static str>,
     /// the request a local turn belongs to while it runs (0: stop reading it)
     local_cancel: Arc<AtomicU64>,
+    /// the answer read aloud (speak.rs)
+    spoken: speak::Spoken,
 }
 
 pub fn services() -> Vec<Box<dyn Service>> {
@@ -401,6 +405,8 @@ impl Assistant {
                 "draft": self.draft,
                 "suggest": self.suggest.iter().map(suggest::Row::to_json).collect::<Vec<_>>(),
                 "private": self.private,
+                // (its Read aloud shows Stop while the answer is read: speak.rs)
+                "speaking": self.spoken.speaking,
                 "mode": if self.stage == Stage::Idle { "" } else { self.mode },
                 "setup": {
                     "hasOllama": self.info.has_binary, "running": self.info.running, "models": self.info.models,
@@ -410,6 +416,7 @@ impl Assistant {
                 },
             }),
         );
+        self.speak_stream(h);
     }
 
     /// A new session: nothing of the last one is kept
@@ -512,6 +519,8 @@ impl Assistant {
         if text.is_empty() {
             return;
         }
+        // (a new question: whatever was being read stops)
+        self.hush(h, "question");
         if matches!(self.stage, Stage::Thinking | Stage::Confirm) {
             self.stop(h);
         }
@@ -933,6 +942,7 @@ impl Assistant {
 
     /// Closed: the conversation goes with it
     fn close(&mut self, h: &mut Host) {
+        self.hush(h, "close");
         self.gen += 1;
         self.cloud_cancel.store(0, Ordering::SeqCst);
         self.local_cancel.store(0, Ordering::SeqCst);
@@ -1243,8 +1253,20 @@ impl Assistant {
                 let v = arg(0).parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0);
                 h.tell("menubar", json!({"assistantLevel": v}));
             }
-            "stop" => self.stop(h),
+            "stop" => {
+                self.hush(h, "button");
+                self.stop(h)
+            }
             "close" | "notNow" => self.close(h),
+            // the card's Read aloud / Stop, and the speech saying what it reads (speak.rs)
+            "read" => self.read_aloud(h),
+            "spoken" => {
+                let on = arg(0) == "assistant";
+                if on != self.spoken.speaking {
+                    self.spoken.speaking = on;
+                    self.publish(h);
+                }
+            }
             "followUp" => {
                 if matches!(self.stage, Stage::Answer | Stage::Error) {
                     self.stage = Stage::Typing;

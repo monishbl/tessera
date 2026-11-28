@@ -47,6 +47,9 @@ export struct AsstView {
     icon-close: string,
     icon-stop: string,
     icon-copy: string,
+    // its answer read aloud now: Read aloud shows Stop (host tts.rs)
+    speaking: bool,
+    icon-speaker: string,
     icon-sidebar: string,
     icon-link: string,
     icon-mic: string,
@@ -430,6 +433,13 @@ component AsstRowView inherits Rectangle {
                             text: "Copy";
                             ink: root.ink;
                             clicked => { root.act("copy", ""); }
+                        }
+                        // Read aloud, Stop while it reads (the tts agent's)
+                        if r.kind == "answer": AsstButton {
+                            icon: a.speaking ? a.icon-stop : a.icon-speaker;
+                            text: a.speaking ? "Stop" : "Read aloud";
+                            ink: root.ink;
+                            clicked => { root.act("read", ""); }
                         }
                         AsstButton {
                             icon: a.icon-follow;

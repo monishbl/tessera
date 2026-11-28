@@ -229,6 +229,8 @@ pub enum Cm {
     /// Show original / Show translation
     TrToggle,
     TrCopy,
+    /// Read the translation aloud / Stop (host tts.rs)
+    TrRead,
     Hide(u64),
 }
 
@@ -617,6 +619,7 @@ impl Circle {
         ui.on_status_act2(cb(|| Cm::StatusAct2));
         ui.on_tr_toggle(cb(|| Cm::TrToggle));
         ui.on_tr_copy(cb(|| Cm::TrCopy));
+        ui.on_tr_read(cb(|| Cm::TrRead));
         ui.on_answer_act(cb(|| Cm::AnswerAct));
         ui.on_copy_answer(cb(|| Cm::CopyAnswer));
         ui.on_continue_sidebar(cb(|| Cm::Continue));
@@ -638,6 +641,8 @@ impl Circle {
     fn icons(ui: &ui::CircleSearch, m: bool) {
         ui.set_ic_send(ic("arrow-up", m));
         ui.set_ic_copy(ic("copy", m));
+        ui.set_ic_speaker(ic("speaker-high", m));
+        ui.set_ic_stop(ic("stop", m));
         ui.set_ic_close(ic("x", m));
         ui.set_ic_sidebar(ic("sidebar-simple", m));
         ui.set_ic_sparkle(ic("sparkle", m));
@@ -753,6 +758,10 @@ impl Circle {
         self.hide_gen += 1;
         self.later.stop();
         let Some(w) = &self.win else { return };
+        // (its translation read aloud goes with it)
+        if w.ui.get_tr_speaking() {
+            crate::shell::ask("tts.stop", json!(["close"]));
+        }
         w.ui.set_open(false);
         w.ui.set_busy(false);
         w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -1279,6 +1288,13 @@ impl Circle {
         });
     }
 
+    /// What's read aloud now (host tts.rs's `tts.key`): the translation's Read shows Stop
+    pub fn tts_key(&mut self, key: &str) {
+        if let Some(w) = &self.win {
+            w.ui.set_tr_speaking(key == "circle");
+        }
+    }
+
     pub fn message(&mut self, st: &mut State, m: Cm, b: &Bridge) {
         self.langs = if b.ocr_langs.is_empty() { "eng".into() } else { b.ocr_langs.clone() };
         match m {
@@ -1457,6 +1473,15 @@ impl Circle {
                     crate::util::pipe_to(&["wl-copy"], t.clone().into_bytes());
                     self.status_fix = Fix::None;
                     self.set_status(&copied(&t), false);
+                }
+            }
+            Cm::TrRead => {
+                let texts: Vec<String> = if self.tr_show { self.tr_out.clone() } else { self.tr_blocks.iter().map(|b| b.text.clone()).collect() };
+                let t = tr::copy_text(&texts);
+                // (the translation in its language's voice; the original in the default one)
+                let lang = if self.tr_show { lt::target(&st.shell.cfg) } else { String::new() };
+                if !t.is_empty() {
+                    crate::shell::ask("tts.toggle", json!(["circle", t, "circle", lang]));
                 }
             }
             Cm::AnswerAct => match self.answer_fix {

@@ -112,6 +112,9 @@ enum M {
     TrTarget(String),
     TrSwap,
     TrCopy,
+    /// Read aloud / Stop: an answer's (its row), the translation (host tts.rs)
+    Read(i32, String),
+    TrRead,
     TrNow(u64),
     Translated(u64, Result<String, String>),
     BooruPick(i32),
@@ -290,6 +293,11 @@ fn run_with_input(cmd: &[&str], input: &str) -> std::io::Result<std::process::Ou
         let _ = i.write_all(input.as_bytes());
     }
     child.wait_with_output()
+}
+
+/// The chat row read aloud now, from host tts.rs's key ("sidebar:3"); -1 none
+fn speaking_row(key: &str) -> i32 {
+    key.strip_prefix("sidebar:").and_then(|n| n.parse().ok()).unwrap_or(-1)
 }
 
 fn copy_text(text: &str) {
@@ -737,6 +745,8 @@ impl Sidebar {
         on!(on_tr_target, |c| M::TrTarget(c.to_string()));
         on!(on_tr_swap, M::TrSwap);
         on!(on_tr_copy, M::TrCopy);
+        on!(on_read_aloud, |i, t| M::Read(i, t.to_string()));
+        on!(on_tr_read, M::TrRead);
         on!(on_booru_pick, |i| M::BooruPick(i));
         on!(on_booru_search, |t| M::BooruSearch(t.to_string()));
         on!(on_booru_explicit, M::BooruExplicit);
@@ -1229,6 +1239,14 @@ impl Part for Sidebar {
     }
 
     fn data(&mut self, st: &mut State, what: TypeId) {
+        // (what's read aloud now: its button shows Stop; host tts.rs's state)
+        if what == TypeId::of::<tessera_core::services::bridge::ShellState>() {
+            if let (Some(w), Some(s)) = (&self.win, st.shell.get::<tessera_core::services::bridge::ShellState>()) {
+                let key = s.str("tts.key");
+                w.ui.set_speaking_row(speaking_row(key));
+                w.ui.set_tr_speaking(key == "translate");
+            }
+        }
         if what == TypeId::of::<Keys>() {
             if let Some(k) = st.shell.get::<Keys>() {
                 self.chat.keys.merge(k.clone());
@@ -1271,11 +1289,15 @@ impl Part for Sidebar {
                 }
             }
             M::Send(t) => {
+                // (a new question: whatever is read aloud stops)
+                shell::ask("tts.stop", json!(["question"]));
                 let s = self.chat.submit(&t);
                 return self.run_submitted(st, s);
             }
             M::Stop => self.chat.stop(),
             M::NewChat => {
+                // (a row read aloud goes with its chat)
+                shell::ask("tts.stop", json!(["close"]));
                 self.chat.new_chat();
                 self.history_open = false;
                 if let Some(w) = &self.win {
@@ -1478,6 +1500,8 @@ impl Part for Sidebar {
                 }
             }
             M::TrCopy => copy_text(&self.tr.result),
+            M::Read(i, t) => shell::ask("tts.toggle", json!([format!("sidebar:{i}"), t, "sidebar", ""])),
+            M::TrRead => shell::ask("tts.toggle", json!(["translate", self.tr.result, "sidebar", self.tr.target])),
             M::BooruPick(i) => {
                 let id = booru::PROVIDERS[(i.max(0) as usize).min(booru::PROVIDERS.len() - 1)].0;
                 settings::write(&["sidebar", "booruProvider"], json!(id));
@@ -1655,6 +1679,13 @@ impl Part for Sidebar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_row_read_aloud() {
+        assert_eq!(speaking_row("sidebar:3"), 3);
+        assert_eq!(speaking_row("assistant"), -1);
+        assert_eq!(speaking_row(""), -1);
+    }
 
     #[test]
     fn base64_as_coreutils() {

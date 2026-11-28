@@ -895,6 +895,8 @@ impl Panels {
                     "about" | "system" => h.ask(&format!("{group}.{what}"), Value::Array(rest)),
                     // Settings → Assistant (host-desktop's assistant: assistant.<what>)
                     "assistant" => h.ask(&format!("assistant.{what}"), Value::Array(rest)),
+                    // Settings → AI & Sidebar → Voice (host-desktop's tts.rs: tts.<what>)
+                    "tts" => h.ask(&format!("tts.{what}"), Value::Array(rest)),
                     other => eprintln!("tessera-ui: host: settings: no page group {other}"),
                 }
             }

@@ -192,6 +192,9 @@ export component CircleSearch inherits Window {
     in property <string> model-name;
     in property <StIc> ic-send;
     in property <StIc> ic-copy;
+    in property <StIc> ic-speaker;
+    in property <StIc> ic-stop;
+    in property <bool> tr-speaking; // the translation read aloud now
     in property <StIc> ic-close;
     in property <StIc> ic-sidebar;
     in property <StIc> ic-sparkle;
@@ -208,6 +211,7 @@ export component CircleSearch inherits Window {
     callback status-act2();
     callback tr-toggle();
     callback tr-copy();
+    callback tr-read();
     callback answer-act();
     callback copy-answer();
     callback continue-sidebar();
@@ -967,6 +971,15 @@ export component CircleSearch inherits Window {
                         height: Theme.material ? 40px : 30px;
                         text: tr-show ? "Show original" : "Show translation";
                         clicked => { root.tr-toggle(); }
+                    }
+                    // Read the translation aloud, Stop while it reads (host tts.rs)
+                    PillButton {
+                        horizontal-stretch: 0;
+                        height: Theme.material ? 40px : 30px;
+                        text: tr-speaking ? "Stop" : "Read";
+                        icon: tr-speaking ? ic-stop.t : ic-speaker.t;
+                        symbol: (tr-speaking ? ic-stop.s : ic-speaker.s) ? (tr-speaking ? ic-stop.t : ic-speaker.t) : "";
+                        clicked => { root.tr-read(); }
                     }
                     PillButton {
                         horizontal-stretch: 0;

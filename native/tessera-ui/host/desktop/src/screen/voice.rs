@@ -98,8 +98,8 @@ struct Transcribed(String);
 struct Limit(u64);
 /// a phase's time is up (for that turn of `gen`)
 struct PhaseEnd(u64);
-/// the wake word's listening heard the speech end
-struct SpeechEnd(u64);
+/// the wake word's listening heard the speech end (and whether anything was said)
+struct SpeechEnd(u64, bool);
 struct WakeHeard(String);
 /// a screenshot after the island has gone
 struct Later(Action);
@@ -268,6 +268,10 @@ impl VoiceSvc {
             self.pressed_at = 0;
             return;
         }
+        // (you start to talk: anything read aloud stops at once; and the
+        // voice is loaded ahead, for the answer: tts.rs)
+        h.ask("tts.stop", json!(["talk"]));
+        h.ask("tts.warm", json!([]));
         // (a question asked: what's said now may be its answer)
         self.awaiting = if self.phase == Phase::Confirm { self.pending.take() } else { None };
         self.pending = None;
@@ -286,19 +290,21 @@ impl VoiceSvc {
         self.session += 1;
         self.started_at = tessera_core::util::now_ms();
         self.heard.clear();
-        self.set(h, Phase::Listening, "microphone", "", if self.awaiting.is_some() { "Say yes or no" } else if mode == "wake" { "Listening · Esc to cancel" } else { "Say what to do" });
+        self.set(h, Phase::Listening, "microphone", "", if self.awaiting.is_some() { "Say yes or no" } else if mode == "wake" { "Listening · Esc to cancel" } else if mode == "follow" { "Listening for a follow-up · Esc to stop" } else { "Say what to do" });
         // (the levels go straight to the menu bar's card, as dictation's do;
         // with the wake word nothing is held, so the end of speech stops it)
         let tx = h.st.tx.clone();
         let send = h.sender("Voice");
         let session = self.session;
         let endpoint = Mutex::new(Endpoint::default());
-        let ended = AtomicBool::new(mode != "wake");
+        let ended = AtomicBool::new(mode != "wake" && mode != "follow");
         let level_to = move |l: f32| {
             let _ = tx.send(tessera_core::Msg::Part("menubar", Box::new(json!({"dictation": {"level": l}}))));
-            if !ended.load(Ordering::Relaxed) && endpoint.lock().map(|mut e| e.feed(l)).unwrap_or(false) {
-                ended.store(true, Ordering::Relaxed);
-                send(Box::new(SpeechEnd(session)));
+            if !ended.load(Ordering::Relaxed) {
+                if let Some(spoke) = endpoint.lock().ok().and_then(|mut e| e.feed(l).then(|| e.spoke())) {
+                    ended.store(true, Ordering::Relaxed);
+                    send(Box::new(SpeechEnd(session, spoke)));
+                }
             }
         };
         self.tap = Some(Tap::spawn(self.wav.clone(), level_to));
@@ -572,6 +578,13 @@ impl Service for VoiceSvc {
             "pressed" => self.pressed(h),
             "released" => self.released(h),
             "start" => self.start(h, "toggle"),
+            // Conversation mode (tts.rs): after a spoken answer, a moment's
+            // listening for a follow-up; nothing said, it ends quietly
+            "follow" => {
+                if self.phase == Phase::Idle {
+                    self.start(h, "follow");
+                }
+            }
             "stop" => self.stop(h),
             "cancel" => self.cancel(h),
             "escape" => {
@@ -644,6 +657,10 @@ impl Service for VoiceSvc {
         let msg = match msg.downcast::<SpeechEnd>() {
             Ok(s) => {
                 if s.0 == self.session && self.phase == Phase::Listening {
+                    // (a follow-up listened for, and nothing said: over, quietly)
+                    if !s.1 && self.mode == "follow" {
+                        return self.cancel(h);
+                    }
                     self.stop(h);
                 }
                 return;

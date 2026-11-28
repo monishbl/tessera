@@ -31,6 +31,7 @@ export global G {
     out property <Glyph> stop: { p: "\u{e46c}", m: "\u{e047}" };
     out property <Glyph> x: { p: "\u{e4f6}", m: "\u{e5cd}" };
     out property <Glyph> copy: { p: "\u{e1ca}", m: "\u{e14d}" };
+    out property <Glyph> speaker: { p: "\u{e44a}", m: "\u{e050}" };
     out property <Glyph> check: { p: "\u{e182}", m: "\u{e668}" };
     out property <Glyph> brain: { p: "\u{e74e}", m: "\u{ea4a}" };
     out property <Glyph> warning: { p: "\u{e4e2}", m: "\u{f8b6}" };
@@ -338,6 +339,9 @@ export struct ChatRow {
 component Message inherits VerticalLayout {
     in property <ChatRow> msg;
     in property <length> list-width;
+    // read aloud now (host tts.rs): its button shows Stop (the tts agent's)
+    in property <bool> speaking;
+    callback read-aloud(string);
     callback copy(string);
     callback link(string);
     callback search-web(string);
@@ -556,6 +560,25 @@ component Message inherits VerticalLayout {
                         copy(msg.text);
                         copied = true;
                     }
+                }
+            }
+            // Read aloud (Stop while it reads)
+            Rectangle {
+                width: Theme.material ? 28px : 22px;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(ra.pressed ? 0.1 : ra.has-hover || speaking ? 0.08 : 0) : ra.has-hover || speaking ? Theme.fill : transparent;
+                accessible-role: button;
+                accessible-label: speaking ? "Stop reading" : "Read aloud";
+                accessible-action-default => { read-aloud(msg.text); }
+                SIcon {
+                    g: speaking ? G.stop : G.speaker;
+                    size: Theme.material ? 14px : 12px;
+                    color: speaking ? (Theme.material ? Theme.m3-primary : Theme.accent) : Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
+                }
+                ra := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { read-aloud(msg.text); }
                 }
             }
         }
@@ -1212,6 +1235,9 @@ component Translate inherits Rectangle {
     callback target(string);
     callback swap();
     callback copy-result();
+    // Read the translation (Stop while it reads)
+    in property <bool> speaking;
+    callback read-result();
     in-out property <int> list-open: 0; // 1 from, 2 to
     property <bool> copied;
     property <length> bar-h: Theme.material ? 40px : 30px;
@@ -1395,6 +1421,39 @@ component Translate inherits Rectangle {
                     copy-result();
                     copied = true;
                 }
+            }
+        }
+        // Read the translation aloud (Stop while it reads), at the other corner
+        if result != "" && error == "": Rectangle {
+            x: Theme.material ? 12px : 10px;
+            y: parent.height - self.height - (Theme.material ? 12px : 10px);
+            width: rl.preferred-width + (Theme.material ? 32px : 24px);
+            height: Theme.material ? 36px : 28px;
+            border-radius: self.height / 2;
+            background: Theme.material ? Theme.m3-on-secondary-container.with-alpha(rt.pressed ? 0.16 : rt.has-hover || speaking ? 0.12 : 0.08) : rt.has-hover ? Theme.fill-hover : Theme.fill;
+            accessible-role: button;
+            accessible-label: speaking ? "Stop reading" : "Read the translation";
+            accessible-action-default => { read-result(); }
+            rl := HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                SIcon {
+                    g: speaking ? G.stop : G.speaker;
+                    size: 13px;
+                    color: Theme.material ? Theme.m3-on-secondary-container : Theme.label;
+                }
+                Text {
+                    text: speaking ? "Stop" : "Read";
+                    color: Theme.material ? Theme.m3-on-secondary-container : Theme.label;
+                    font-size: Theme.small;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+            rt := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { read-result(); }
             }
         }
     }
@@ -1678,6 +1737,11 @@ export component Sidebar inherits Window {
     in property <string> credential-label: "api key"; // (lower case, in a sentence)
     in property <string> credential-name: "API key"; // (the key field's)
     in property <[ChatRow]> rows;
+    // the row read aloud now (-1 none), and the translation (host tts.rs)
+    in property <int> speaking-row: -1;
+    in property <bool> tr-speaking;
+    callback read-aloud(int, string);
+    callback tr-read();
     in property <bool> busy;
     in property <[image]> pictures;
     in property <bool> can-attach: true;
@@ -1997,9 +2061,11 @@ export component Sidebar inherits Window {
                         msgs := VerticalLayout {
                             width: chat.width;
                             spacing: 14px;
-                            for r in rows: Message {
+                            for r[i] in rows: Message {
                                 msg: r;
                                 list-width: chat.width;
+                                speaking: i == root.speaking-row;
+                                read-aloud(t) => { root.read-aloud(i, t); }
                                 copy(t) => { root.copy(t); }
                                 link(u) => { root.open-link(u); }
                                 search-web(p) => { root.search-web(p); }
@@ -2501,6 +2567,8 @@ export component Sidebar inherits Window {
                     target(c) => { tr-target(c); }
                     swap => { tr-swap(); }
                     copy-result => { tr-copy(); }
+                    speaking: root.tr-speaking;
+                    read-result => { tr-read(); }
                 }
 
                 // ── Anime
