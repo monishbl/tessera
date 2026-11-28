@@ -116,11 +116,6 @@ pub fn hold_ms() -> u64 {
 /// A key press counts for a hold only if Search opens this soon after it
 const HOLD_OPEN_MS: u128 = 400;
 
-/// Where the assistant shows (Settings → AI & Sidebar → Assistant → Show the
-/// assistant): "centre" here, in Search's place, or else the island
-pub fn centre_mode(cfg: &serde_json::Value) -> bool {
-    matches!(cfg["assistant"]["show"].as_str().unwrap_or(""), "centre" | "center")
-}
 
 /// Super+Space's hold, as it goes: the key down (`down`, when) and Search
 /// open; the indicator runs from the key going down; let go before its end,
@@ -343,34 +338,26 @@ impl Spotlight {
         }
     }
 
-    /// Held to the end: the assistant, where the setting says. In the centre
-    /// the field becomes its bar in place; in the island, Search shrinks and
-    /// flies up into the island, which opens as the assistant.
+    /// Held to the end: the assistant, always in the centre (28 Nov): the
+    /// glow's loop closes and bursts into a ring that crosses the screen and
+    /// lands as the edge light (menubar assistant.rs), while the field
+    /// becomes the assistant's bar in place, ready to type into at once
     fn hold_done(&mut self, st: &mut State) {
         if !self.hold.done() || !self.open {
             return;
         }
         let Some(w) = &self.win else { return };
         w.ui.global::<ui::SearchState>().set_holding(false);
-        if centre_mode(&st.shell.cfg) {
-            self.asst.ai = true;
-            w.ui.set_ai(true);
-            tessera_core::shell::ask("assistant.open", serde_json::json!(["hold"]));
-        } else {
-            // (to the island: the top of this screen, in the middle)
-            let (sw, _) = w.surface.logical_size();
-            let iw = 200.0f32;
-            w.ui.set_fly_w(iw);
-            w.ui.set_fly_x(((sw as f32 - iw) / 2.0).round());
-            w.ui.set_fly_y(3.0);
-            w.ui.set_fly(true);
-            self.asst.flying = true;
-            tessera_core::shell::ask("assistant.open", serde_json::json!(["hold"]));
-            let to = Self::send(st);
-            let ms = if st.shell.look.reduce_motion { 1 } else { 330 };
-            self.fly_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(ms), move || to(Box::new(W::FlyDone)));
-        }
-        eprintln!("tessera-ui: spotlight: Super+Space held: the assistant ({})", if self.asst.ai { "centre" } else { "island" });
+        self.asst.ai = true;
+        w.ui.set_ai(true);
+        tessera_core::shell::ask("assistant.open", serde_json::json!(["hold"]));
+        let reduce = st.shell.look.reduce_motion;
+        let ms = tessera_core::edgefx::assist::ripple_ms(std::env::var("TESSERA_ASSIST_RIPPLE_MS").ok().as_deref(), reduce || tessera_core::saver::on());
+        w.ui.set_ripple_time(ms as i64);
+        w.ui.set_ripple_fade(reduce);
+        w.ui.set_ripple_n(w.ui.get_ripple_n() + 1);
+        let _ = st.tx.send(tessera_core::Msg::Part("menubar", Box::new(serde_json::json!({"assistantRipple": {"screen": w.output, "ms": ms, "still": reduce}}))));
+        eprintln!("tessera-ui: spotlight: Super+Space held: the assistant (centre, ripple {ms} ms)");
     }
 
     fn asst_state(st: &State) -> serde_json::Value {
@@ -391,6 +378,13 @@ impl Spotlight {
             }
         }
         if !self.asst.ai {
+            return;
+        }
+        // (pinned to the island: the conversation moves there; this closes)
+        if !centre && !stage.is_empty() {
+            self.asst.ai = false;
+            self.asst.stage.clear();
+            self.close(true);
             return;
         }
         if stage.is_empty() {
@@ -614,6 +608,13 @@ impl Part for Spotlight {
         // A line from the shell: its rows for a query, the AI's progress
         let msg = match msg.downcast::<serde_json::Value>() {
             Ok(v) => {
+                // (the voice's or the answer's level, from the menu bar: the centre's orb)
+                if let Some(l) = v.get("assistantLevel").and_then(|l| l.as_f64()) {
+                    if let Some(w) = &self.win {
+                        w.ui.set_asst_level(l as f32);
+                    }
+                    return;
+                }
                 self.search.shell_line(st, &v);
                 return;
             }
@@ -792,10 +793,9 @@ mod tests {
     }
 
     #[test]
-    fn where_the_hold_leads() {
-        use serde_json::json;
-        assert!(!centre_mode(&json!({})));
-        assert!(centre_mode(&json!({"assistant": {"show": "centre"}})));
-        assert!(!centre_mode(&json!({"assistant": {"show": "island"}})));
+    fn the_hold_ripples_about_half_a_second() {
+        use tessera_core::edgefx::assist::{ripple_ms, RIPPLE_SHORT_MS};
+        assert_eq!(ripple_ms(None, false), 500);
+        assert_eq!(ripple_ms(None, true), RIPPLE_SHORT_MS);
     }
 }

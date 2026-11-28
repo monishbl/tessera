@@ -507,6 +507,9 @@ export component Bar inherits Window {
     in property <bool> asst-folded;
     in property <[float]> asst-wave;
     in property <[float]> asst-pill-bars;
+    // the other live activities while the assistant is in the island: a badge beside it
+    in property <Live> asst-badge;
+    in property <bool> asst-badge-on;
     callback asst-act(string, string);
     callback asst-key(string);
     callback asst-pick(int);
@@ -847,6 +850,8 @@ export component Bar inherits Window {
         asst-folded: root.asst-folded;
         asst-wave: root.asst-wave;
         asst-pill-bars: root.asst-pill-bars;
+        asst-badge: root.asst-badge;
+        asst-badge-on: root.asst-badge-on;
         asst-act(w, x) => { root.asst-act(w, x); }
         ask => { root.ask(); }
         live-index: root.live-index;

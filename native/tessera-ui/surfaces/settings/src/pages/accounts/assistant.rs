@@ -93,14 +93,12 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     let speak = keys_of(cx, "voice", "Super J");
     let typed = keys_of(cx, "assistant", "Super Shift J");
     let search = keys_of(cx, "spotlight", "Super Space");
-    // (where it shows: every way of asking follows it)
-    let centre = if matches!(cx.s("assistant.show").as_str(), "centre" | "center") { 1 } else { 0 };
-    let set_show = cx.pick("assistant.show", &["island", "centre"]);
+    // (28 Nov: it always opens in the centre, where Search opens; its pin
+    // button moves a conversation to the island. The island/centre choice is gone.)
     p.group("Asking")
-        .row(Row::new("Show the assistant").detail("In the island at the top, or in the centre where Search opens").segmented(&["In the island", "In the centre"], centre, set_show))
         .row(Row::new("Hold Search").icon("magnifying-glass").detail(format!("Hold {search}: Search turns into the assistant. Tap it for Search")))
         .row(Row::new("Speak").icon("microphone").detail(format!("{speak}: hold while you speak, or tap to start and stop")))
-        .row(Row::new("Type").icon("keyboard").detail(format!("{typed}, or Ask in the island (or hold the island)")))
+        .row(Row::new("Type").icon("keyboard").detail(format!("{typed}, or Ask in Search. Pin a conversation to the island to keep it there")))
         .row(Row::link("Change the keys", "shortcuts").target("Ask the assistant (type)").icon("keyboard").detail("In Keyboard"));
 
     // ── Requests: how far one goes, and its light ──

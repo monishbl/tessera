@@ -79,6 +79,7 @@ fn phase_u8(p: Phase) -> u8 {
         Phase::Listening => 1,
         Phase::Thinking => 2,
         Phase::Done => 3,
+        Phase::Ripple => 4,
     }
 }
 
@@ -87,6 +88,7 @@ fn phase_of(v: u8) -> Phase {
         1 => Phase::Listening,
         2 => Phase::Thinking,
         3 => Phase::Done,
+        4 => Phase::Ripple,
         _ => Phase::Off,
     }
 }
@@ -106,12 +108,55 @@ pub struct Light {
     since: Option<Instant>,
     level: f32,
     end: Option<slint::Timer>,
+    /// the hold's ripple landing as the light: until when, and its end
+    ripple_until: Option<Instant>,
+    ripple_end: Option<slint::Timer>,
 }
 
 impl Light {
+    /// Super+Space held to its end (spotlight's ring crossing the screen,
+    /// told by the host: `assistantRipple`): the light comes in as the ring
+    /// lands at the edges, holds a moment and fades (AsstLight
+    /// `ripple-glow`), unless the assistant works by then (listening,
+    /// thinking), when it stays as it does
+    pub fn ripple(&mut self, st: &mut State, output: &str, ms: u64, still: bool, end: impl FnMut() + 'static) {
+        if !full_light(&st.shell.cfg) {
+            return;
+        }
+        if self.win.as_ref().is_some_and(|w| w.output != output) {
+            self.drop_win(st);
+        }
+        let last = Duration::from_millis(ms) + Duration::from_secs_f32(assist::RIPPLE_S);
+        self.ripple_until = Some(Instant::now() + last);
+        if matches!(self.phase, Phase::Off | Phase::Done | Phase::Ripple) {
+            self.phase = Phase::Ripple;
+            self.since = Some(Instant::now());
+            self.end = None;
+        }
+        if self.win.is_none() {
+            self.make(st, output, still);
+        }
+        if let Some(w) = &self.win {
+            w.run.phase.store(phase_u8(self.phase), Ordering::Relaxed);
+            w.ui.set_ripple_time(ms as i64);
+            w.ui.set_ripple_n(w.ui.get_ripple_n() + 1);
+        }
+        let t = slint::Timer::default();
+        t.start(slint::TimerMode::SingleShot, last, end);
+        self.ripple_end = Some(t);
+    }
+
+    fn rippling(&self) -> bool {
+        self.ripple_until.is_some_and(|t| Instant::now() < t)
+    }
+
     /// The assistant's stage, the screen its island is on (the focused one)
     pub fn follow(&mut self, st: &mut State, stage: &str, output: &str, still: bool, end: impl FnMut() + 'static) {
         let phase = Phase::from_stage(stage);
+        // (the ripple's light still landing and fading, the assistant not working: it stays)
+        if matches!(phase, Phase::Off | Phase::Done) && self.phase == Phase::Ripple && self.rippling() && self.win.is_some() {
+            return;
+        }
         if phase != self.phase {
             self.phase = phase;
             self.since = Some(Instant::now());
@@ -177,6 +222,10 @@ impl Light {
     /// Done fading (or gone): the window goes
     pub fn ended(&mut self, st: &mut State) {
         self.end = None;
+        if self.phase == Phase::Ripple && !self.rippling() {
+            self.phase = Phase::Off;
+            self.ripple_end = None;
+        }
         if matches!(self.phase, Phase::Done | Phase::Off) {
             self.drop_win(st);
         }

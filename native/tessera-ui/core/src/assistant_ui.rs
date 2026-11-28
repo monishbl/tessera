@@ -51,6 +51,12 @@ macro_rules! asst_view {
                 icon_mic: $crate::icons::glyph("microphone").into(),
                 icon_follow: $crate::icons::glyph("arrow-bend-down-right").into(),
                 icon_search: $crate::icons::glyph("magnifying-glass").into(),
+                pinned: d.pinned,
+                greeting: d.greeting.into(),
+                starters: slint::ModelRc::new(slint::VecModel::from(d.starters.iter().map(|(id, title, icon)| $ui::AsstStarter { id: id.as_str().into(), title: title.as_str().into(), icon: $crate::icons::glyph_or(icon, "sparkle").into() }).collect::<Vec<_>>())),
+                recent: slint::ModelRc::new(slint::VecModel::from(d.recent.iter().map(|(i, q, a)| $ui::AsstRecent { i: *i, question: q.as_str().into(), answer: a.as_str().into() }).collect::<Vec<_>>())),
+                models: slint::ModelRc::new(slint::VecModel::from(d.models.iter().map(|(key, name, local, chosen)| $ui::AsstModel { key: key.as_str().into(), name: name.as_str().into(), local: *local, chosen: *chosen }).collect::<Vec<_>>())),
+                model_name: d.model_name.into(),
             }
         }
 
@@ -108,6 +114,17 @@ pub struct ViewData {
     pub status_icon: String,
     /// the answer read aloud now (`speaking`)
     pub speaking: bool,
+    /// pinned to the island (the centre's Pin to island)
+    pub pinned: bool,
+    /// the centre's home before anything is asked (host home.rs): its
+    /// greeting, suggestions (id, title, Phosphor name), the last exchanges
+    /// (index, question, answer), the models to pick (key, name, local,
+    /// chosen) and the chosen one's name
+    pub greeting: String,
+    pub starters: Vec<(String, String, String)>,
+    pub recent: Vec<(i32, String, String)>,
+    pub models: Vec<(String, String, bool, bool)>,
+    pub model_name: String,
 }
 
 /// The live status line while it works (the island's live activity, the
@@ -163,12 +180,13 @@ pub fn local_act(what: &str) -> bool {
 /// The island's assistant, folded to the island's small live activity (a
 /// pill: the sparkle and three dots while it works, a waveform while it
 /// listens) or open. Typing, a question for you (confirm, consent), setting
-/// it up and an error are never folded: they need you. Working, it folds
-/// when you ask (its fold button); answered, it folds by itself when the
-/// pointer leaves it. Folded, the pointer over it opens it for a look (the
-/// island's own hover: it folds again as the pointer leaves); a click on
-/// the pill opens it for good (until the pointer leaves once the answer has
-/// come). A new question, or a follow-up, opens it.
+/// it up and an error are never folded: they need you. Since 28 Nov the
+/// island holds only a conversation pinned there (the centre's Pin to
+/// island), and a pinned one stays open until it's closed: it folds only
+/// by its fold button, never by itself, never by the pointer leaving (or
+/// hovering a button inside it). Folded, the pointer over it opens it for a
+/// look; a click on the pill opens it. A new question, or a follow-up,
+/// opens it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fold {
     folded: bool,
@@ -192,13 +210,9 @@ impl Fold {
             self.folded = false;
         }
     }
-    /// The pointer came onto the island or left it
+    /// The pointer came onto the island or left it (never folds it: pinned)
     pub fn hover(&mut self, on: bool) {
-        let left = self.over && !on;
         self.over = on;
-        if left && self.stage == "answer" {
-            self.folded = true;
-        }
     }
     /// Its fold button: the pill now (only while it works or has answered)
     pub fn minimize(&mut self) {
@@ -217,6 +231,17 @@ impl Fold {
     pub fn peeking(&self) -> bool {
         self.folded() && self.over
     }
+}
+
+/// One line of at most `most` characters (an ellipsis when cut)
+pub fn one_line(t: &str, most: usize) -> String {
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.chars().count() <= most {
+        return t;
+    }
+    let mut out: String = t.chars().take(most.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 impl ViewData {
@@ -255,6 +280,12 @@ impl ViewData {
             status: live(a).0,
             status_icon: live(a).1.to_string(),
             speaking: speaking(a),
+            pinned: a["pinned"].as_bool().unwrap_or(false),
+            greeting: s(&a["home"], "greeting"),
+            starters: a["home"]["starters"].as_array().map(|l| l.iter().map(|x| (s(x, "id"), s(x, "title"), s(x, "icon"))).filter(|x| !x.0.is_empty()).take(4).collect()).unwrap_or_default(),
+            recent: a["home"]["recent"].as_array().map(|l| l.iter().map(|x| (x["i"].as_i64().unwrap_or(0) as i32, one_line(&s(x, "question"), 90), one_line(&s(x, "answer"), 140))).take(2).collect()).unwrap_or_default(),
+            models: a["models"].as_array().map(|l| l.iter().map(|x| (s(x, "key"), s(x, "name"), x["local"].as_bool().unwrap_or(false), x["chosen"].as_bool().unwrap_or(false))).filter(|x| !x.0.is_empty()).collect()).unwrap_or_default(),
+            model_name: a["models"].as_array().and_then(|l| l.iter().find(|x| x["chosen"].as_bool() == Some(true))).map(|x| s(x, "name")).unwrap_or_default(),
         }
     }
 }
@@ -330,6 +361,21 @@ impl PanelRow {
 /// you), the answer's links, then (typing) the suggestions and "Search in
 /// apps". Nothing while it's closed, listening, or with nothing typed yet.
 pub fn panel(a: &Value, draft: &str) -> Vec<PanelRow> {
+    panel_in(a, draft, false)
+}
+
+/// The panel's rows for a surface: in the island (`island`), only the
+/// assistant's own (its Tessera row, the answer, its links); Search's rows
+/// ("Search in apps", the suggestions) are the centre's, Spotlight's place
+pub fn panel_in(a: &Value, draft: &str, island: bool) -> Vec<PanelRow> {
+    let rows = panel_all(a, draft);
+    if island {
+        return rows.into_iter().filter(|r| r.section == TESSERA).collect();
+    }
+    rows
+}
+
+fn panel_all(a: &Value, draft: &str) -> Vec<PanelRow> {
     let stage = a["stage"].as_str().unwrap_or("");
     let mut rows = Vec::new();
     match stage {
@@ -519,6 +565,11 @@ pub fn call_for(what: &str, arg: &str) -> (String, Value) {
         // the card's New chat: ai-core's `assistant.newChat` (EVENTS.md
         // "Calls"; until that branch is in, the host ignores it)
         "newChat" => ("assistant.newChat".into(), json!([])),
+        // the centre's home: a suggestion, an exchange again, a model picked
+        "starter" => ("assistant.starter".into(), json!([arg])),
+        "recall" => ("assistant.recall".into(), json!([arg])),
+        "model" => ("assistant.chooseModel".into(), json!([arg])),
+        // (pin, toSidebar, mic: as named)
         w => (format!("assistant.{w}"), json!([])),
     }
 }
@@ -731,55 +782,80 @@ mod tests {
         // its fold button does
         f.minimize();
         assert!(f.folded());
-        // folded, the pointer on it: a look (open, without the keyboard); off, folded again
+        // folded, the pointer on it: a look; off, folded again
         f.hover(true);
         assert!(f.peeking());
         f.hover(false);
         assert!(f.folded() && !f.peeking());
-        // the answer comes while folded: still the pill
+        // the answer comes while folded: still the pill; a click opens it
         f.stage("answer");
         assert!(f.folded());
-        // a click on the pill opens it
         f.open();
         assert!(!f.folded());
-        // answered, the pointer leaving folds it by itself
-        f.hover(true);
-        assert!(!f.folded());
-        f.hover(false);
-        assert!(f.folded());
         // a follow-up: typing opens it
         f.stage("typing");
         assert!(!f.folded());
-        // asked again after an answer: open for the new one
-        let mut f = Fold::default();
-        f.stage("answer");
-        f.minimize();
-        f.stage("thinking");
-        assert!(!f.folded());
-        // a question for you, or an error, opens it
+        // a question for you opens it
         let mut f = Fold::default();
         f.stage("thinking");
         f.minimize();
         f.stage("confirm");
         assert!(!f.folded());
-        f.stage("thinking");
-        assert!(!f.folded(), "back to working: still open");
-        // the pointer never on it after the answer: it stays open
-        let mut f = Fold::default();
-        f.stage("thinking");
-        f.stage("answer");
-        f.hover(false);
-        assert!(!f.folded());
-        // listening by voice: the pill with its waveform when asked, kept through the answer
-        let mut f = Fold::default();
-        f.stage("listening");
-        f.minimize();
-        f.stage("thinking");
-        f.stage("answer");
-        assert!(f.folded());
         // closed: nothing folded
         f.stage("");
         assert!(!f.folded());
+    }
+
+    #[test]
+    fn pinned_it_never_folds_by_itself() {
+        // (28 Nov: the island holds a pinned conversation; it stays open until closed)
+        let mut f = Fold::default();
+        f.stage("thinking");
+        f.stage("answer");
+        // the pointer coming and going, over the island and over its buttons
+        // (a child's hover seen as leaving: the old bug), many times
+        for _ in 0..5 {
+            f.hover(true);
+            f.hover(false);
+        }
+        assert!(!f.folded(), "answered and left: still open");
+        f.stage("thinking");
+        f.hover(true);
+        f.hover(false);
+        f.stage("answer");
+        assert!(!f.folded());
+    }
+
+    #[test]
+    fn the_island_has_no_search_rows() {
+        let s = json!([{"id": "web", "section": "apps", "title": "Search the web"}, {"id": "say:open Firefox", "section": "suggest", "title": "Open Firefox"}]);
+        let a = typing(s);
+        assert_eq!(kinds(&panel(&a, "fire")), ["ask", "suggest", "apps"]);
+        assert_eq!(kinds(&panel_in(&a, "fire", true)), ["ask"]);
+        let ans = json!({"stage": "answer", "answer": "x", "links": [{"title": "t", "url": "https://a.org"}]});
+        assert_eq!(kinds(&panel_in(&ans, "", true)), ["answer", "link"]);
+    }
+
+    #[test]
+    fn the_centres_home_from_the_state() {
+        let a = json!({"stage": "typing", "pinned": false,
+            "home": {"greeting": "Good morning, what can I do?",
+                     "starters": [{"id": "today", "title": "What's on today?", "icon": "calendar-blank"}, {"id": "", "title": "no id"}],
+                     "recent": [{"i": 0, "question": "Why is the  sky\nblue?", "answer": "Rayleigh scattering."}]},
+            "models": [{"key": "local:qwen2.5:3b", "name": "Qwen2.5 3b", "local": true, "chosen": true}, {"key": "c", "name": "Claude", "local": false, "chosen": false}]});
+        let v = ViewData::of(&a);
+        assert_eq!(v.greeting, "Good morning, what can I do?");
+        assert_eq!(v.starters.len(), 1);
+        assert_eq!(v.recent[0].1, "Why is the sky blue?");
+        assert_eq!(v.models.len(), 2);
+        assert_eq!(v.model_name, "Qwen2.5 3b");
+        assert!(!v.pinned);
+        assert!(ViewData::of(&json!({"pinned": true})).pinned);
+        assert_eq!(one_line("a b", 2), "a…");
+        assert_eq!(call_for("starter", "today"), ("assistant.starter".to_string(), json!(["today"])));
+        assert_eq!(call_for("model", "c"), ("assistant.chooseModel".to_string(), json!(["c"])));
+        assert_eq!(call_for("pin", "").0, "assistant.pin");
+        assert_eq!(call_for("toSidebar", "").0, "assistant.toSidebar");
     }
 
     #[test]

@@ -82,6 +82,42 @@ export component SpotlightPanel inherits Window {
     out property <length> asst-w: centre.width;
     out property <length> asst-h: centre.height;
     out property <bool> asst-on: centre.visible;
+    // the voice's level (listening) or the answer's (read aloud): the orb
+    in property <float> asst-level;
+
+    // The hold's ripple (28 Nov): Super+Space held to its end, the glow's
+    // loop round the field closes and bursts into a ring that crosses the
+    // whole screen, from the field's own shape to a circle past the corners,
+    // in about half a second; the edge light comes in as it lands (menubar
+    // assistant.rs, AsstLight's ripple-glow). Behind it the field becomes
+    // the assistant. Two plain rings (a crisp one, a wide faint one): no
+    // blur, no layer over the screen. Reduce motion: no ring (the light
+    // cross-fades in); battery saver: a short one. `ripple-n` changing starts it.
+    in property <int> ripple-n;
+    in property <duration> ripple-time: 500ms;
+    in property <bool> ripple-fade;
+    property <duration> rp-t0;
+    property <bool> rp-on;
+    changed ripple-n => {
+        rp-t0 = animation-tick();
+        rp-on = !ripple-fade;
+    }
+    Timer {
+        interval: ripple-time + 40ms;
+        running: rp-on;
+        triggered => { rp-on = false; }
+    }
+    property <float> rp: rp-on ? min(1, (animation-tick() - rp-t0) / max(1ms, ripple-time)) : 1;
+    property <float> re: 1 - (1 - rp) * (1 - rp) * (1 - rp);
+    property <length> rcx: sv.g-x + sv.g-w / 2;
+    property <length> rcy: sv.g-top + 28px;
+    property <float> rdx: max(rcx, root.width - rcx) / 1px;
+    property <float> rdy: max(rcy, root.height - rcy) / 1px;
+    property <length> reach: 2px * Math.sqrt(rdx * rdx + rdy * rdy) + 60px;
+    property <length> rw: sv.g-w + (reach - sv.g-w) * re;
+    property <length> rh: 56px + (reach - 56px) * re;
+    property <color> r-c1: Theme.material ? Theme.m3-primary : Theme.accent;
+    property <color> r-c2: Theme.material ? Theme.m3-tertiary : #bf5af2;
 
     callback dismissed(); // a click outside
     callback closed(); // the close animation ended
@@ -148,9 +184,30 @@ export component SpotlightPanel inherits Window {
         font-size: Theme.material ? 18px : 22px;
         lead-x: Theme.material ? 18px : 20px;
         max-h: max(120px, min(480px, root.height - sv.g-top - 56px - 40px));
+        level: root.asst-level;
         key(k) => { root.asst-key(k); }
         edited(t) => { root.asst-edited(t); }
         act(w, x) => { root.asst-act(w, x); }
         pick(i) => { root.asst-pick(i); }
+    }
+
+    // the ripple's rings, over everything of this window, never taking the pointer
+    if rp-on: Rectangle {
+        x: rcx - rw / 2;
+        y: rcy - rh / 2;
+        width: rw;
+        height: rh;
+        border-radius: min(rw, rh) / 2;
+        border-width: 10px + 30px * re;
+        border-color: r-c2.with-alpha(0.16 * (1 - rp));
+    }
+    if rp-on: Rectangle {
+        x: rcx - rw / 2;
+        y: rcy - rh / 2;
+        width: rw;
+        height: rh;
+        border-radius: min(rw, rh) / 2;
+        border-width: 2.5px + 1.5px * re;
+        border-color: r-c1.mix(#ffffff, 0.25).with-alpha(0.95 - 0.55 * rp * rp);
     }
 }

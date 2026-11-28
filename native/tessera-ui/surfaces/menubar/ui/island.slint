@@ -2743,7 +2743,11 @@ export component Island inherits Rectangle {
     // the assistant open: the island is its bar, as wide as its other live
     // activities open (392 px; 620 until 28 Nov: "not active enough, fonts far too big")
     property <bool> asst-mode: card-on && card.kind == "assistant" && expanded && !event-inside;
-    property <length> asst-w: min(392px, root.width - 32px);
+    property <length> asst-w: min(480px, root.width - 32px);
+    // the other live activities while the assistant is here: a small badge
+    // beside its words (the song's art, a timer's time), never a background
+    in property <Live> asst-badge;
+    in property <bool> asst-badge-on;
     // the panel and the bar: where (for the glass and the input region), and
     // the window's height they need (menubar lib.rs grows the surface)
     out property <length> apanel-x: apanel.x;
@@ -2844,8 +2848,13 @@ export component Island inherits Rectangle {
     property <float> content-in: expanded ? 1 : 0;
     animate content-in { duration: Theme.motion(expanded ? Theme.hover : 0ms); easing: ease-out; }
 
-    // hover opens it (after a moment), leaving closes it
-    property <bool> hovering: over.has-hover || pinb.hovered || recb.hovered || askb.hovered;
+    // hover opens it (after a moment), leaving closes it. Everything of the
+    // island counts as on it: its own shape (`over`, the buttons in it are its
+    // children, so they keep it hovered), the assistant's results under its
+    // bar and the alerts' card under it, which are drawn beside `over`, not
+    // in it: pointing at a button there read as leaving, and the island
+    // closed or folded under the pointer (28 Nov)
+    property <bool> hovering: over.has-hover || apanel.hovered || (below.on && bt.has-hover) || pinb.hovered || recb.hovered || askb.hovered;
     // (the compact pill's own buttons, stop or pause, don't open it: the
     // island grew under the pointer on the way to them and the click landed
     // on the open island instead; IslandView.overControls)
@@ -2966,7 +2975,7 @@ export component Island inherits Rectangle {
         }
         // Glass, music playing, open: the album art is the island itself, solid
         // up top and melting into the glass below like the black (faded in Rust)
-        if !Theme.material && island-art: artbox := Rectangle {
+        if !Theme.material && island-art && !asst-mode: artbox := Rectangle {
             // (one picture, made in Rust at the open island's size: the art
             // cropped as `cover`, its alpha already faded below 30 % of the
             // height and cut to the glass's squircle, n = 4 reaching 1.28 ×
@@ -3792,6 +3801,7 @@ export component Island inherits Rectangle {
                     hint: root.asst-hint;
                     compact: true;
                     wave: root.asst-wave;
+                    extra-end: asst-badge-on ? badge.width + 8px : 0px;
                     can-fold: !asst-folded && (asst.stage == "thinking" || asst.stage == "answer" || asst.stage == "listening");
                     reduce-motion: root.reduce-motion;
                     ink: root.ink;
@@ -3890,6 +3900,58 @@ export component Island inherits Rectangle {
         ink2: Theme.material ? Theme.m3-on-surface-variant : #ffffff8c;
         pick(i) => { root.asst-pick(i); }
         act(w, x) => { root.asst-act(w, x); }
+    }
+
+    // The other live activities while the assistant is here: one small badge
+    // beside its words, left of its buttons (the song's art and title, a
+    // timer's time), never a background behind it (28 Nov)
+    badge := Rectangle {
+        property <bool> fold-shown: !asst-folded && (asst.stage == "thinking" || asst.stage == "answer" || asst.stage == "listening");
+        visible: asst-mode && asst-badge-on && shape.height > 40px;
+        opacity: content-in;
+        width: brow.preferred-width;
+        height: 26px;
+        x: shape.x + shape.width - 12px - 32px - (fold-shown ? 36px : 0px) - 8px - self.width;
+        y: shape.y + 11px;
+        border-radius: 13px;
+        background: Theme.material ? Theme.m3-surface-container-highest : #ffffff17;
+        accessible-role: text;
+        accessible-label: asst-badge.title;
+        brow := HorizontalLayout {
+            padding-left: asst-badge.has-art ? 3px : 8px;
+            padding-right: 10px;
+            spacing: 6px;
+            if asst-badge.has-art: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 5px;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: asst-badge.art;
+                        image-fit: cover;
+                    }
+                }
+            }
+            if !asst-badge.has-art: SymIcon {
+                text: asst-badge.icon;
+                fill: true;
+                font-size: 13px;
+                color: Theme.material ? Theme.m3-primary : asst-badge.tint;
+            }
+            Text {
+                text: asst-badge.time != "" ? asst-badge.time : asst-badge.title;
+                max-width: 120px;
+                overflow: elide;
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.material ? Theme.m3-on-surface : #F5F5F7;
+                vertical-alignment: center;
+            }
+        }
     }
 
     // IslandAlertStack: the newest alert in a card under the open island, the

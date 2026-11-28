@@ -57,6 +57,37 @@ export struct AsstView {
     icon-mic: string,
     icon-follow: string,
     icon-search: string,
+    // pinned to the island (the centre's Pin to island)
+    pinned: bool,
+    // the centre's home before anything is asked (host home.rs)
+    greeting: string,
+    starters: [AsstStarter],
+    recent: [AsstRecent],
+    // the model picker: the models, and the chosen one's name
+    models: [AsstModel],
+    model-name: string,
+}
+
+// A suggestion of the centre's home (its glyph already looked up)
+export struct AsstStarter {
+    id: string,
+    title: string,
+    icon: string,
+}
+
+// An exchange of the one thread, to pick up again
+export struct AsstRecent {
+    i: int,
+    question: string,
+    answer: string,
+}
+
+// A model the picker offers (core registry.rs)
+export struct AsstModel {
+    key: string,
+    name: string,
+    local: bool,
+    chosen: bool,
 }
 
 export struct AsstStep {
@@ -91,30 +122,30 @@ component AsstButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
     in property <color> ink;
-    // (the island's: 22 px, 11 px type)
+    // (the island's: 32 px tall, 13 px labels: 28 Nov, "way too small")
     in property <bool> small;
     callback clicked();
     property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
     property <color> on-accent: Theme.material ? Theme.m3-on-primary : #ffffff;
     width: row.preferred-width;
-    height: small ? 22px : 28px;
+    height: small ? 32px : 28px;
     border-radius: self.height / 2;
     background: primary ? (t.pressed ? accent.darker(0.15) : t.has-hover ? accent.brighter(0.08) : accent) : ink.with-alpha(t.pressed ? 0.2 : t.has-hover ? 0.15 : 0.09);
     accessible-role: button;
     accessible-label: text;
     accessible-action-default => { clicked(); }
     row := HorizontalLayout {
-        padding-left: icon != "" && text == "" ? 7px : small ? 8px : 11px;
-        padding-right: icon != "" && text == "" ? 7px : small ? 9px : 12px;
-        spacing: small ? 4px : 5px;
+        padding-left: icon != "" && text == "" ? (small ? 9px : 7px) : small ? 13px : 11px;
+        padding-right: icon != "" && text == "" ? (small ? 9px : 7px) : small ? 14px : 12px;
+        spacing: small ? 6px : 5px;
         if icon != "": SymIcon {
             text: root.icon;
-            font-size: small ? 11px : 13px;
+            font-size: small ? 14px : 13px;
             color: primary ? on-accent : root.ink;
         }
         if root.text != "": Text {
             text: root.text;
-            font-size: small ? 11px : Theme.caption;
+            font-size: small ? 13px : Theme.caption;
             font-weight: 600;
             color: primary ? on-accent : root.ink;
             vertical-alignment: center;
@@ -247,16 +278,16 @@ component AsstTile inherits Rectangle {
     in property <color> ink;
     // (the island's: 28 px)
     in property <bool> compact;
-    width: compact ? 28px : 44px;
+    width: compact ? 32px : 44px;
     height: self.width;
     if r.tessera: AsstGlyph {
         sparkle: root.sparkle;
         moving: root.moving;
         reduce-motion: root.reduce-motion;
         // (its 44 px drawn at 28, about its centre)
-        x: root.compact ? -8px : 0;
-        y: root.compact ? -8px : 0;
-        transform-scale: root.compact ? 28 / 44 : 1;
+        x: root.compact ? -6px : 0;
+        y: root.compact ? -6px : 0;
+        transform-scale: root.compact ? 32 / 44 : 1;
     }
     if !r.tessera: Rectangle {
         border-radius: compact ? 7px : 11px;
@@ -264,7 +295,7 @@ component AsstTile inherits Rectangle {
         border-width: Theme.material ? 0 : 1px;
         border-color: #ffffff1a;
         if r.has-img: Image {
-            width: compact ? 20px : 32px;
+            width: compact ? 22px : 32px;
             height: self.width;
             source: r.img;
             image-fit: contain;
@@ -272,7 +303,7 @@ component AsstTile inherits Rectangle {
         }
         if !r.has-img: SymIcon {
             text: r.glyph;
-            font-size: compact ? 14px : 20px;
+            font-size: compact ? 16px : 20px;
             color: Theme.material ? Theme.m3-on-secondary-container : root.ink;
         }
     }
@@ -340,7 +371,7 @@ component AsstIconBtn inherits Rectangle {
     accessible-action-default => { clicked(); }
     SymIcon {
         text: root.icon;
-        font-size: round(root.size * 0.55 / 1px) * 1px;
+        font-size: min(17px, round(root.size * 0.55 / 1px) * 1px);
         color: root.ink;
     }
     t := TouchArea {
@@ -400,13 +431,14 @@ export component AsstCard inherits Rectangle {
     property <color> warn: Theme.material ? Theme.m3-error : Theme.danger;
     property <bool> busy: state == "thinking" || state == "working" || state == "streaming";
     property <bool> settled: state == "done" || state == "error";
-    // the type, per surface: the island's small (12 / 13), Search's, the centre's
-    property <length> fs-head: size == 0 ? 12px : 13px;
-    property <length> fs-q: size == 2 ? 14px : 13px;
-    property <length> fs-a: size == 0 ? 12px : size == 1 ? (Theme.material ? 15px : 14px) : 15px;
-    property <length> orb: size == 0 ? 16px : 20px;
-    property <length> btn: size == 0 ? 22px : 26px;
-    property <length> gap: size == 0 ? 5px : 8px;
+    // the scale, per surface: the island's (28 Nov: the answer 14 px, 32 px
+    // buttons), Search's and Circle's, the centre's (Spotlight's)
+    property <length> fs-head: 13px;
+    property <length> fs-q: size == 0 ? 15px : size == 2 ? 14px : 13px;
+    property <length> fs-a: size == 0 ? 14px : size == 1 ? (Theme.material ? 15px : 14px) : 15px;
+    property <length> orb: size == 0 ? 20px : 20px;
+    property <length> btn: size == 0 ? 32px : size == 2 ? 28px : 26px;
+    property <length> gap: size == 0 ? 8px : 8px;
     height: col.preferred-height;
     accessible-role: groupbox;
     accessible-label: "Answer";
@@ -643,7 +675,7 @@ export component AsstCard inherits Rectangle {
             }
             // (a row as tall as a button, even with none in it)
             if max-lines > 0 && !can-follow && !(long && state == "done"): Rectangle {
-                height: size == 0 ? 22px : 28px;
+                height: size == 0 ? 32px : 28px;
             }
         }
     }
@@ -668,7 +700,7 @@ component AsstRowView inherits Rectangle {
     callback act(string, string);
     // what it's doing, the answer or why it couldn't: the answer card (AsstCard)
     property <bool> card-row: r.kind == "working" || r.kind == "answer" || r.kind == "error";
-    property <length> pad-x: compact ? 14px : 18px;
+    property <length> pad-x: compact ? 16px : 18px;
     property <color> sepc: Theme.material ? Theme.m3-outline-variant : #ffffff1f;
     property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
     property <color> warn: Theme.material ? Theme.m3-error : Theme.danger;
@@ -695,7 +727,7 @@ component AsstRowView inherits Rectangle {
             Text {
                 text: r.head;
                 color: ink2;
-                font-size: compact ? 11px : 13px;
+                font-size: compact ? 12px : 13px;
                 font-weight: 600;
             }
             Rectangle {
@@ -707,9 +739,9 @@ component AsstRowView inherits Rectangle {
         // the answer card: the live status, the answer as it streams, its actions
         if card-row: HorizontalLayout {
             padding-left: pad-x;
-            padding-right: compact ? 10px : 14px;
-            padding-top: compact ? 8px : 12px;
-            padding-bottom: compact ? 10px : 14px;
+            padding-right: compact ? 12px : 14px;
+            padding-top: compact ? 10px : 12px;
+            padding-bottom: compact ? 12px : 14px;
             AsstCard {
                 size: compact ? 0 : 2;
                 state: r.kind == "error" ? "error" : r.kind == "answer" ? (r.busy ? "streaming" : "done") : a.status != "" ? "working" : "thinking";
@@ -740,7 +772,7 @@ component AsstRowView inherits Rectangle {
                 animate background { duration: reduce-motion ? 0ms : 120ms; }
             }
             if r.sep: Rectangle {
-                x: compact ? 52px : 76px;
+                x: compact ? 58px : 76px;
                 y: 0;
                 width: parent.width - self.x - pad-x;
                 height: 1px;
@@ -753,9 +785,9 @@ component AsstRowView inherits Rectangle {
             inner := HorizontalLayout {
                 padding-left: pad-x;
                 padding-right: pad-x;
-                padding-top: compact ? 6px : 9px;
-                padding-bottom: compact ? 6px : 9px;
-                spacing: compact ? 10px : 14px;
+                padding-top: compact ? 7px : 9px;
+                padding-bottom: compact ? 7px : 9px;
+                spacing: compact ? 12px : 14px;
                 VerticalLayout {
                     alignment: start;
                     AsstTile {
@@ -774,7 +806,7 @@ component AsstRowView inherits Rectangle {
                     Text {
                         text: r.title;
                         color: r.kind == "error" ? warn : ink;
-                        font-size: compact ? 13px : 16px;
+                        font-size: compact ? 15px : 16px;
                         font-weight: compact ? 600 : 700;
                         wrap: r.kind == "confirm" || r.kind == "consent" ? TextWrap.word-wrap : TextWrap.no-wrap;
                         overflow: elide;
@@ -783,9 +815,9 @@ component AsstRowView inherits Rectangle {
                     if r.subtitle != "" && (r.kind == "ask" || r.kind == "apps" || r.kind == "suggest" || r.kind == "link" || r.kind == "consent" || r.kind == "error"): Text {
                         text: r.subtitle;
                         color: r.kind == "error" ? warn : ink2;
-                        font-size: compact ? 12px : 14px;
+                        font-size: compact ? 13px : 14px;
                         wrap: word-wrap;
-                        max-height: compact ? 32px : 40px;
+                        max-height: compact ? 36px : 40px;
                         overflow: elide;
                     }
                     // a changing tool asks first
@@ -837,7 +869,7 @@ component AsstRowView inherits Rectangle {
                         Text {
                             text: a.setup-error != "" ? a.setup-error : a.busy-setup ? a.words : a.setup-detail;
                             color: a.setup-error != "" ? warn : ink2;
-                            font-size: compact ? 12px : 13px;
+                            font-size: compact ? 13px : 13px;
                             wrap: word-wrap;
                         }
                         if a.busy-setup && a.progress >= 0: Rectangle {
@@ -920,6 +952,10 @@ export component AsstPanel inherits Rectangle {
         }
     }
 
+    // the pointer over it, its rows and their buttons too (they're this
+    // TouchArea's children): the island counts it as on the island
+    out property <bool> hovered: hov.has-hover;
+    hov := TouchArea {
     flick := Flickable {
         y: compact ? 4px : 8px;
         width: parent.width;
@@ -946,6 +982,7 @@ export component AsstPanel inherits Rectangle {
                 }
             }
         }
+    }
     }
 }
 
@@ -975,14 +1012,16 @@ export component AsstBar inherits Rectangle {
     property <bool> typing: a.stage == "typing" && a.here;
     property <bool> settled: a.stage == "answer" || a.stage == "error";
     property <bool> listening: a.stage == "listening";
-    property <length> pad-x: compact ? 16px : 24px;
-    property <length> pad-y: compact ? 11px : 19px;
-    property <length> size: compact ? (a.stage == "typing" ? 14px : 13px) : 28px;
+    property <length> pad-x: compact ? 18px : 24px;
+    property <length> pad-y: compact ? 14px : 19px;
+    property <length> size: compact ? (a.stage == "typing" ? 16px : 15px) : 28px;
     // (typing: bold, as the hint after the words is laid out: hint_markdown)
     property <int> weight: compact && a.stage != "typing" ? 600 : 700;
-    property <length> close-w: compact ? 22px : 30px;
+    property <length> close-w: compact ? 32px : 30px;
     // the room at the end: ✕, the fold button, the waveform
-    property <length> end-w: close-w + (can-fold ? close-w + 4px : 0) + (listening && wave.length > 0 ? wv.preferred-width + 10px : 0);
+    // (the island's badge of its other activities, drawn beside: room for it)
+    in property <length> extra-end;
+    property <length> end-w: close-w + (can-fold ? close-w + 4px : 0) + (listening && wave.length > 0 ? wv.preferred-width + 10px : 0) + extra-end;
     property <length> line-h: probe.preferred-height;
     property <length> text-h: typing ? field.preferred-height : shown.preferred-height;
     // (three lines show; longer words keep their last lines, where you type, in view)
@@ -1027,7 +1066,7 @@ export component AsstBar inherits Rectangle {
 
     // ✕: it closes (a request running is dropped)
     AsstClose {
-        x: parent.width - self.width - (compact ? 10px : 16px);
+        x: parent.width - self.width - (compact ? 12px : 16px);
         y: pad-y + (line-h - self.height) / 2;
         size: close-w;
         icon: a.icon-close;
@@ -1036,7 +1075,7 @@ export component AsstBar inherits Rectangle {
     }
     // working or answered: fold it to the island's pill (hover or a click opens it again)
     if can-fold: AsstClose {
-        x: parent.width - 2 * self.width - 4px - (compact ? 10px : 16px);
+        x: parent.width - 2 * self.width - 4px - (compact ? 12px : 16px);
         y: pad-y + (line-h - self.height) / 2;
         size: close-w;
         icon: "\u{e13c}"; // caret-up
@@ -1047,10 +1086,10 @@ export component AsstBar inherits Rectangle {
     // listening: a small live waveform of your voice before them
     wv := AsstWave {
         visible: listening && wave.length > 0;
-        x: parent.width - end-w - (compact ? 10px : 16px) + 6px;
+        x: parent.width - end-w - (compact ? 12px : 16px) + 6px;
         y: pad-y + (line-h - self.height) / 2;
         width: self.preferred-width;
-        height: compact ? 16px : 22px;
+        height: compact ? 20px : 22px;
         most: self.height;
         bars: root.wave;
         ink: Theme.material ? Theme.m3-primary : Theme.accent;
@@ -1144,6 +1183,96 @@ export component AsstBar inherits Rectangle {
     }
 }
 
+// Tessera's orb (28 Nov): a soft, glossy sphere in the accent colours. It
+// breathes slowly at rest, swirls while it thinks, and swells with the
+// voice (`level`: your voice listening, the answer's read aloud). A
+// gradient disc, a darker rim, a gloss highlight and a small soft shadow of
+// its own (no blur layers). Reduce motion: still. `running`: animated only
+// while it shows.
+export component AsstOrb {
+    in property <length> size: 44px;
+    // idle | thinking | listening | speaking
+    in property <string> mode: "idle";
+    in property <float> level;
+    in property <bool> running: true;
+    in property <bool> reduce-motion;
+    property <color> c1: Theme.material ? Theme.m3-primary : #5ac8fa;
+    property <color> c2: Theme.material ? Theme.m3-tertiary : #bf5af2;
+    property <color> c3: Theme.material ? Theme.m3-secondary : #ff5aa8;
+    property <duration> t: reduce-motion || !running ? 0ms : animation-tick();
+    property <float> breathe: 0.5 + 0.5 * Math.sin(t / 3600ms * 360deg);
+    property <float> lv: (mode == "listening" || mode == "speaking") && !reduce-motion ? max(0, min(1, level)) : 0;
+    animate lv { duration: 90ms; easing: ease-out; }
+    property <float> k: reduce-motion ? 1 : (mode == "thinking" ? 0.96 + 0.04 * Math.sin(t / 900ms * 360deg) : 0.95 + 0.05 * breathe) + 0.2 * lv;
+    property <angle> spin: mode == "thinking" ? t / 1400ms * 360deg : 135deg + t / 14000ms * 360deg;
+    width: size;
+    height: size;
+    accessible-role: none;
+    Rectangle {
+        width: root.size * root.k;
+        height: self.width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: @linear-gradient(root.spin, root.c1 0%, root.c2 55%, root.c3 100%);
+        drop-shadow-blur: root.size * (0.18 + 0.25 * root.lv);
+        drop-shadow-color: root.c2.with-alpha(0.35 + 0.35 * root.lv);
+        // the rim, darker: a sphere, not a disc
+        Rectangle {
+            border-radius: parent.width / 2;
+            background: @radial-gradient(circle, #00000000 0%, #00000000 58%, #00000038 100%);
+        }
+        // the gloss
+        Rectangle {
+            x: parent.width * 0.2;
+            y: parent.height * 0.1;
+            width: parent.width * 0.5;
+            height: parent.height * 0.32;
+            border-radius: self.height / 2;
+            background: @linear-gradient(180deg, #ffffffb0 0%, #ffffff00 100%);
+        }
+    }
+}
+
+// A suggestion of the centre's home: its glyph and words, a soft tile
+component AsstStarterChip inherits Rectangle {
+    in property <AsstStarter> s;
+    in property <color> ink;
+    callback clicked();
+    height: 40px;
+    border-radius: Theme.material ? 20px : 12px;
+    background: ink.with-alpha(t.pressed ? 0.16 : t.has-hover ? 0.11 : 0.06);
+    border-width: Theme.material ? 0 : 1px;
+    border-color: ink.with-alpha(0.08);
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: s.title;
+    accessible-action-default => { clicked(); }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 9px;
+        SymIcon {
+            text: root.s.icon;
+            font-size: 16px;
+            color: Theme.material ? Theme.m3-primary : Theme.accent-ink;
+        }
+        Text {
+            text: root.s.title;
+            color: root.ink;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 // The assistant in the middle of the screen (Settings → AI & Sidebar →
 // Assistant → Show the assistant: In the centre), in Spotlight's window:
 // Spotlight's field becomes the assistant's bar, in the same place with the
@@ -1169,17 +1298,24 @@ export component AsstCentre inherits Rectangle {
     in property <length> font-size: 22px;
     in property <length> lead-x: 20px;
     in property <length> max-h: 480px;
+    // the voice's level (listening) or the answer's (read aloud): the orb
+    in property <float> level;
     // up | down | tab | backtab | enter | escape
     callback key(string);
     callback edited(string);
     callback act(string, string);
     callback pick(int);
     property <bool> typing: a.stage == "typing";
+    // nothing asked yet, nothing typed: the home (greeting, suggestions,
+    // the last exchanges, the mic and the model)
+    property <bool> show-home: typing && rows.length == 0 && morph > 0.5;
+    property <bool> models-open;
+    changed show-home => { if !show-home { models-open = false; } }
     property <bool> settled: a.stage == "answer" || a.stage == "error";
     property <bool> listening: a.stage == "listening";
     property <length> bar-h: 56px;
     // the rows under the bar, and the hairline over them
-    property <length> body-want: rows.length > 0 ? min(panel.content-h, max-h) + 1px : 0px;
+    property <length> body-want: rows.length > 0 ? min(panel.content-h, max-h) + 1px : show-home ? min(home.preferred-height, max-h) + 1px : 0px;
     property <length> body-h: body-want;
     animate body-h { duration: reduce-motion ? 0ms : Theme.motion(320ms); easing: cubic-bezier(0.2, 0, 0, 1); }
     // the whole container's height (Rust reads it for the glass)
@@ -1250,7 +1386,7 @@ export component AsstCentre inherits Rectangle {
     keys := FocusScope {
         x: 56px;
         y: 0;
-        width: parent.width - 56px - 52px;
+        width: parent.width - 56px - 52px - 2 * 36px;
         height: bar-h;
         focus-on-click: false;
         capture-key-pressed(e) => {
@@ -1335,6 +1471,28 @@ export component AsstCentre inherits Rectangle {
         ink: root.ink;
         clicked => { root.act("close", ""); }
     }
+    // beside it: Open in sidebar (the one thread there; this closes) and
+    // Pin to island (the conversation moves there and stays open)
+    AsstClose {
+        x: parent.width - 2 * self.width - 13px - 6px;
+        y: (bar-h - self.height) / 2;
+        opacity: morph;
+        visible: morph > 0.01;
+        icon: "\u{ec24}"; // sidebar-simple
+        label: "Open in sidebar";
+        ink: root.ink;
+        clicked => { root.act("toSidebar", ""); }
+    }
+    AsstClose {
+        x: parent.width - 3 * self.width - 13px - 12px;
+        y: (bar-h - self.height) / 2;
+        opacity: morph;
+        visible: morph > 0.01;
+        icon: "\u{e3e2}"; // push-pin
+        label: "Pin to island";
+        ink: root.ink;
+        clicked => { root.act("pin", ""); }
+    }
 
     // ── The hairline, and the answer and sections under it ──
     Rectangle {
@@ -1361,6 +1519,191 @@ export component AsstCentre inherits Rectangle {
         ink2: root.ink2;
         pick(i) => { root.pick(i); }
         act(w, x) => { root.act(w, x); }
+    }
+
+    // ── The home: before anything is asked ──
+    home := VerticalLayout {
+        x: 0;
+        y: bar-h + 1px;
+        width: parent.width;
+        height: self.preferred-height;
+        visible: show-home;
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 16px;
+        padding-bottom: 14px;
+        spacing: 14px;
+        // the orb and the greeting
+        HorizontalLayout {
+            spacing: 14px;
+            AsstOrb {
+                size: 44px;
+                mode: a.speaking ? "speaking" : listening ? "listening" : a.stage == "thinking" ? "thinking" : "idle";
+                level: root.level;
+                running: show-home && root.active;
+                reduce-motion: root.reduce-motion;
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: a.greeting != "" ? a.greeting : "Hi, what can I do?";
+                    color: ink;
+                    font-size: 19px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    text: "Ask anything, or start with one of these";
+                    color: ink2;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+            }
+        }
+        // the suggestions, two to a row
+        if a.starters.length > 0: HorizontalLayout {
+            spacing: 8px;
+            AsstStarterChip {
+                horizontal-stretch: 1;
+                s: a.starters[0];
+                ink: root.ink;
+                clicked => { root.act("starter", a.starters[0].id); }
+            }
+            if a.starters.length > 1: AsstStarterChip {
+                horizontal-stretch: 1;
+                s: a.starters[1];
+                ink: root.ink;
+                clicked => { root.act("starter", a.starters[1].id); }
+            }
+            if a.starters.length == 1: Rectangle { horizontal-stretch: 1; }
+        }
+        if a.starters.length > 2: HorizontalLayout {
+            spacing: 8px;
+            AsstStarterChip {
+                horizontal-stretch: 1;
+                s: a.starters[2];
+                ink: root.ink;
+                clicked => { root.act("starter", a.starters[2].id); }
+            }
+            if a.starters.length > 3: AsstStarterChip {
+                horizontal-stretch: 1;
+                s: a.starters[3];
+                ink: root.ink;
+                clicked => { root.act("starter", a.starters[3].id); }
+            }
+            if a.starters.length == 3: Rectangle { horizontal-stretch: 1; }
+        }
+        // the last exchanges of the one thread, to pick up again
+        if a.recent.length > 0: VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: "Recent";
+                color: ink2;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            for r in a.recent: Rectangle {
+                height: rl.preferred-height;
+                border-radius: 10px;
+                background: rt.has-hover ? ink.with-alpha(0.06) : transparent;
+                accessible-role: button;
+                accessible-label: r.question;
+                accessible-action-default => { root.act("recall", r.i); }
+                rl := HorizontalLayout {
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: 10px;
+                    SymIcon {
+                        text: "\u{e1a0}"; // clock-counter-clockwise
+                        font-size: 15px;
+                        color: ink2;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Text {
+                            text: r.question;
+                            color: ink;
+                            font-size: 13px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: r.answer;
+                            color: ink2;
+                            font-size: 12px;
+                            overflow: elide;
+                        }
+                    }
+                }
+                rt := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.act("recall", r.i); }
+                }
+            }
+        }
+        // the bar: speak, and the model (its picker)
+        HorizontalLayout {
+            spacing: 8px;
+            AsstButton {
+                icon: a.icon-mic;
+                text: "Speak";
+                primary: true;
+                ink: root.ink;
+                clicked => { root.act("mic", ""); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if a.model-name != "": AsstButton {
+                icon: "\u{e136}"; // caret-down
+                text: a.model-name;
+                ink: root.ink;
+                clicked => { root.models-open = !root.models-open; }
+            }
+        }
+        if models-open: VerticalLayout {
+            spacing: 2px;
+            for m in a.models: Rectangle {
+                height: 34px;
+                border-radius: 10px;
+                background: mt.has-hover ? ink.with-alpha(0.07) : m.chosen ? ink.with-alpha(0.05) : transparent;
+                accessible-role: button;
+                accessible-label: m.name;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    Text {
+                        text: m.name;
+                        color: ink;
+                        font-size: 13px;
+                        font-weight: m.chosen ? 600 : 400;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: m.local ? "On this computer" : "Cloud: asks first";
+                        color: ink2;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    if m.chosen: SymIcon {
+                        text: "\u{e182}"; // check
+                        font-size: 14px;
+                        color: Theme.material ? Theme.m3-primary : Theme.accent-ink;
+                    }
+                }
+                mt := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.models-open = false;
+                        root.act("model", m.key);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1411,6 +1754,28 @@ export component AsstLight inherits Window {
     in property <image> dots;
     in property <float> level; // the whole light's opacity, 0..1
     in property <bool> reduce-motion;
+    // The hold's ripple landing (28 Nov): Search's glow bursts into a ring
+    // that crosses the screen (spotlight.slint), and as it reaches the edges
+    // the light comes in, holds a moment and fades. `ripple-n` changing
+    // starts it, `ripple-time` the ring's run; the light follows the
+    // assistant again after (`level`)
+    in property <int> ripple-n;
+    in property <duration> ripple-time: 500ms;
+    property <duration> r-t0;
+    property <bool> r-on;
+    changed ripple-n => {
+        r-t0 = animation-tick();
+        r-on = true;
+    }
+    Timer {
+        interval: ripple-time + 1500ms;
+        running: r-on;
+        triggered => { r-on = false; }
+    }
+    property <float> r-p: r-on ? (animation-tick() - r-t0) / max(1ms, ripple-time) : 9;
+    // (in over the ring's last 40 %, held 350 ms, out over 900 ms)
+    property <float> ripple-glow: !r-on ? 0 : r-p < 0.6 ? 0 : r-p < 1 ? (r-p - 0.6) / 0.4 : max(0, 1 - max(0ms, (r-p - 1) * ripple-time - 350ms) / 900ms);
+    property <float> shown: max(level, ripple-glow);
     // (kept for the bands' ring of colours: Material's tones, else Glass's)
     in property <color> c1: #3d82ff;
     in property <color> c2: #a463ff;
@@ -1438,7 +1803,7 @@ export component AsstLight inherits Window {
         source: soft;
         image-fit: fill;
         image-rendering: smooth;
-        opacity: glow-k * level;
+        opacity: glow-k * shown;
     }
     if edge-style == 1: Image {
         width: root.width;
@@ -1446,10 +1811,10 @@ export component AsstLight inherits Window {
         source: dots;
         image-fit: fill;
         image-rendering: smooth;
-        opacity: glow-k * level;
+        opacity: glow-k * shown;
     }
     if edge-style == 0: Rectangle {
-        opacity: level;
+        opacity: shown;
         AsstEdgeBand {
             x: 0; y: 0;
             horizontal: true;

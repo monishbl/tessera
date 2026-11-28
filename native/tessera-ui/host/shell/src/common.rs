@@ -127,6 +127,12 @@ pub fn upgrades(cfg: &Value) -> Vec<(&'static str, Value)> {
         out.push(("workspaces.switchCue", json!(if cfg["workspaces"]["dimOthers"].as_bool().unwrap_or(true) { "glow" } else { "off" })));
     }
     out.extend(saver_fold(cfg));
+    // 28 Nov: the assistant always opens in the centre (the island only when
+    // a conversation is pinned there); the old "Show the assistant" choice
+    // (island | centre) is cleared, so nothing reads it again
+    if !cfg_str(cfg, "assistant.show", "").is_empty() {
+        out.push(("assistant.show", json!("")));
+    }
     // 24 Nov: the spaces in Overview and All Windows show the wallpaper
     // behind their windows (they were blank dark tiles). Config.qml's
     // default is off (frozen) and was written into every settings file, so
@@ -762,6 +768,18 @@ mod tests {
         // nothing for a file that isn't an object
         assert!(upgrades(&json!([])).is_empty());
         assert!(upgrades(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn the_assistants_place_choice_is_cleared() {
+        // (island or centre, whichever it was: always the centre now)
+        for v in ["island", "centre", "center"] {
+            let u = upgrades(&json!({"defaultsVersion": 3, "assistant": {"show": v}}));
+            assert_eq!(value(&u, "assistant.show"), Some(&json!("")), "{v}");
+        }
+        // (cleared already, or never set: nothing to write)
+        assert!(value(&upgrades(&json!({"defaultsVersion": 3, "assistant": {"show": ""}})), "assistant.show").is_none());
+        assert!(value(&upgrades(&json!({"defaultsVersion": 3})), "assistant.show").is_none());
     }
 
     #[test]

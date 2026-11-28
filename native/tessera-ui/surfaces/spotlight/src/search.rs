@@ -2068,12 +2068,10 @@ impl Search {
         }
     }
 
+    /// Ask in Search: the assistant, in the centre (28 Nov: every way of
+    /// asking opens it there; Search's field becomes its bar), asked at once
     fn ask_ai(&mut self, q: String) {
-        self.answering = true;
-        self.quick = Quick { busy: true, ..Default::default() };
-        // (its progress comes back to this host)
-        tessera_core::search_route::asked_by(self.part);
-        tessera_core::shell::ask("ai.quickAsk", serde_json::json!([q]));
+        tessera_core::shell::ask("assistant.ask", serde_json::json!([q, "centre"]));
     }
 
     /// The sparkle: ask about what's typed (or open the chat)
@@ -2081,7 +2079,8 @@ impl Search {
         let t = self.text.trim();
         let q = t.strip_prefix('?').unwrap_or(t).trim().to_string();
         if q.is_empty() {
-            tessera_core::shell::ask("panels.show", serde_json::json!(["sidebar"]));
+            // (nothing typed: the assistant, in the centre, as it opens anywhere)
+            tessera_core::shell::ask("assistant.open", serde_json::json!(["centre"]));
             return;
         }
         let r = rank::ai_row(&q, Some(&self.ai));

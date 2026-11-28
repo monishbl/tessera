@@ -57,6 +57,7 @@
 //!                              suggestions (suggest.rs) for them, in the state
 //!   assistant.pick [id, text]  a suggestion or a "Search in apps" row picked
 
+mod home;
 mod speak;
 mod suggest;
 mod tools;
@@ -162,6 +163,8 @@ enum Inner {
     Managed(String),
     /// the file manager's desktop id (its icon for "Search files")
     FileManager(String),
+    /// what's around as it opened: the centre's suggestions (home.rs)
+    Home(home::Ctx),
 }
 
 /// `ollama serve` is started once a minute at most (this computer's own, for this user)
@@ -299,13 +302,26 @@ fn local_turn(base: &str, pref: &str, messages: &[Value], tools: &Value, options
 /// When the model was last warmed (ms since the epoch): once in 4 minutes at most
 static WARM_AT: AtomicU64 = AtomicU64::new(0);
 
-/// "Show the assistant" (Settings → AI & Sidebar → Assistant): "island" (the
-/// default) or "centre", Spotlight's place in the middle of the screen
-pub fn show_mode(cfg: &Value) -> &'static str {
-    match cfg["assistant"]["show"].as_str().unwrap_or("") {
-        "centre" | "center" => "centre",
-        _ => "island",
+/// Where it shows (28 Nov: always the centre, in Search's place; the old
+/// `assistant.show` choice is gone, host/shell common.rs migrates it): the
+/// island only once its conversation is pinned there (the centre's Pin to
+/// island), until it closes
+pub fn place_mode(pinned: bool) -> &'static str {
+    if pinned {
+        "island"
+    } else {
+        "centre"
     }
+}
+
+/// "Open in sidebar": the calls that open the sidebar on the one thread
+/// (the centre closes after them); none for a private app's session (the
+/// sidebar's model may be a cloud one)
+pub fn to_sidebar_calls(private: bool) -> Vec<(&'static str, Value)> {
+    if private {
+        return vec![];
+    }
+    vec![("sidebar.tab", json!([0])), ("panels.show", json!(["sidebar", ""]))]
 }
 
 /// The log's word for a request: its length only (what was asked stays
@@ -373,8 +389,12 @@ pub struct Assistant {
     draft: String,
     suggest: Vec<suggest::Row>,
     icons: suggest::Icons,
-    /// where it shows this session: "island" or "centre" (`show_mode`, read as it opens)
+    /// where it shows this session: "centre", or "island" once pinned there (`place_mode`)
     mode: &'static str,
+    /// pinned to the island (the centre's Pin to island) until it closes
+    pinned: bool,
+    /// what's around as it opened (the centre's suggestions: home.rs)
+    home: home::Ctx,
     /// the local model's turns: which (the watch's), when it began, its tools
     turn: u64,
     turn_at: Option<std::time::Instant>,
@@ -517,9 +537,21 @@ impl Assistant {
                 "surface": if self.mode == "centre" { "centre" } else { "island" },
                 "turns": thread::snapshot().1.len(),
                 "setup": self.setup_json(),
+                // (28 Nov: pinned to the island; the centre's home and its model picker)
+                "pinned": self.pinned,
+                "home": if self.stage == Stage::Typing { home::to_json(&self.home, &thread::snapshot().1) } else { Value::Null },
+                "models": if self.stage == Stage::Typing { self.models_json(h) } else { Value::Null },
             }),
         );
         self.speak_stream(h);
+    }
+
+    /// The models the picker offers (registry.rs), the chosen one marked
+    fn models_json(&self, h: &Host) -> Value {
+        let cfg = h.cfg();
+        let list = registry::list(cfg, &self.info.models);
+        let chosen = registry::chosen(cfg, &list).map(|e| e.key).unwrap_or_default();
+        json!(list.iter().take(8).map(|e| json!({"key": e.key, "name": e.name, "local": e.local, "chosen": e.key == chosen})).collect::<Vec<_>>())
     }
 
     fn setup_json(&self) -> Value {
@@ -558,11 +590,13 @@ impl Assistant {
         self.tools_now.clear();
         self.tools_before.clear();
         self.turn_at = None;
+        self.pinned = false;
+        self.home = home::Ctx::default();
     }
 
     /// A new session's place (the setting as it opens; it stays there until it closes)
     fn place(&mut self, h: &mut Host) {
-        self.mode = show_mode(h.cfg());
+        self.mode = place_mode(self.pinned);
         // (in the centre it's Spotlight's window: opened here, unless it's
         // Spotlight that's turning into it, Super+Space held)
         if self.mode == "centre" && self.source != "hold" && self.source != "demo-hold" {
@@ -608,6 +642,7 @@ impl Assistant {
                 self.place(h);
                 self.stage = Stage::Typing;
                 eprintln!("tessera-ui: assistant: open source={source} mode={}", self.mode);
+                self.read_home(h);
             }
             // (a running request goes on; its card stays)
             Stage::Thinking | Stage::Confirm | Stage::Consent => return,
@@ -617,6 +652,33 @@ impl Assistant {
         self.warm(h);
         // (the voice loaded too, for a spoken answer: tts.rs)
         h.ask("tts.warm", json!([]));
+        self.publish(h);
+    }
+
+    /// What's around as it opens (the selection, the clipboard, the app in
+    /// front, whether it's private, the hour), read on a thread: the
+    /// centre's suggestions (home.rs)
+    fn read_home(&mut self, h: &mut Host) {
+        let front = self.front.clone();
+        let private = tessera_core::services::ai::private::is_private(h.cfg(), &front);
+        let app = if front.is_empty() { String::new() } else { tessera_core::util::desktop_name(&front).unwrap_or_else(|| front.clone()) };
+        let hour = tessera_core::util::now("%H").trim().parse::<u32>().unwrap_or(12);
+        let send = h.sender(NAME);
+        std::thread::spawn(move || {
+            let (selection, clipboard) = if private { (String::new(), String::new()) } else { (tessera_core::selection::paste_text(true), tessera_core::selection::paste_text(false)) };
+            send(Box::new(Inner::Home(home::Ctx { selection, clipboard, app, private, hour })));
+        });
+    }
+
+    /// Pin to island: the conversation moves from the centre to the island
+    /// and stays there, open, until it's closed
+    fn pin(&mut self, h: &mut Host) {
+        if self.stage == Stage::Idle || self.pinned {
+            return;
+        }
+        self.pinned = true;
+        self.mode = place_mode(true);
+        eprintln!("tessera-ui: assistant: pinned to the island ({})", self.stage.word());
         self.publish(h);
     }
 
@@ -1359,6 +1421,53 @@ impl Assistant {
                 }
                 self.publish(h);
             }
+            // the centre's header: Pin to island, Open in sidebar; its mic
+            "pin" => self.pin(h),
+            "toSidebar" => {
+                if self.private {
+                    self.error = "Asked from an app marked private: it stays here.".into();
+                    return self.publish(h);
+                }
+                for (call, args) in to_sidebar_calls(false) {
+                    h.ask(call, args);
+                }
+                self.close(h);
+            }
+            "mic" => {
+                // (as Super+J tapped: voice listens until you stop)
+                h.ask("voice.pressed", json!([]));
+                h.ask("voice.released", json!([]));
+            }
+            // a suggestion of the centre's home, and an exchange picked up again
+            "starter" => {
+                let q = home::prompt(&arg(0), &self.home);
+                if !q.is_empty() {
+                    self.ask(h, &q, "centre");
+                }
+            }
+            "recall" => {
+                let i = arg(0).parse::<usize>().unwrap_or(usize::MAX);
+                if let Some((q, a)) = home::recent(&thread::snapshot().1, 2).get(i).cloned() {
+                    self.request = q;
+                    self.answer = a;
+                    self.steps.clear();
+                    self.links.clear();
+                    self.error.clear();
+                    self.stage = Stage::Answer;
+                    self.publish(h);
+                }
+            }
+            // the model picker of the centre's bar: the one choice (registry.rs)
+            "chooseModel" => {
+                let key = arg(0);
+                let list = registry::list(h.cfg(), &self.info.models);
+                if let Some(e) = list.iter().find(|e| e.key == key) {
+                    for (k, v) in registry::choose(&e.key, !e.local) {
+                        tessera_core::cfgfile::set_config(k, v);
+                    }
+                    self.publish(h);
+                }
+            }
             "toggle" => self.toggle(h, &arg(0)),
             "open" => self.open(h, a.first().map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("keys")),
             "ask" => {
@@ -1549,6 +1658,12 @@ impl Service for Assistant {
     fn message(&mut self, h: &mut Host, msg: Box<dyn Any + Send>) {
         let Ok(inner) = msg.downcast::<Inner>() else { return };
         match *inner {
+            Inner::Home(c) => {
+                if self.stage != Stage::Idle {
+                    self.home = c;
+                    self.publish(h);
+                }
+            }
             Inner::Reply { gen, turn, model, r, t } => {
                 if gen == self.gen && self.stage == Stage::Thinking {
                     self.reply(h, turn, model, r, t);
@@ -1674,10 +1789,14 @@ mod tests {
 
     #[test]
     fn where_it_shows_and_what_the_log_keeps() {
-        assert_eq!(show_mode(&json!({})), "island");
-        assert_eq!(show_mode(&json!({"assistant": {"show": "centre"}})), "centre");
-        assert_eq!(show_mode(&json!({"assistant": {"show": "center"}})), "centre");
-        assert_eq!(show_mode(&json!({"assistant": {"show": "elsewhere"}})), "island");
+        // always the centre; the island once pinned there
+        assert_eq!(place_mode(false), "centre");
+        assert_eq!(place_mode(true), "island");
+        // Open in sidebar: the sidebar on the one thread; nothing for a private app's session
+        let c = to_sidebar_calls(false);
+        assert_eq!(c[0], ("sidebar.tab", json!([0])));
+        assert_eq!(c[1], ("panels.show", json!(["sidebar", ""])));
+        assert!(to_sidebar_calls(true).is_empty());
         // (the log says how long a request was, never what it said)
         assert_eq!(gist("Hello."), "6 chars");
     }

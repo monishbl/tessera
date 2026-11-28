@@ -1285,7 +1285,8 @@ impl Menubar {
             ui.set_logo(logo.into());
             ui.set_has_logo_image(self.logo.1.is_some());
             ui.set_logo_image(self.logo.1.clone().unwrap_or_default());
-            ui.set_island_art(island_art);
+            // (the assistant open in the island: its own dark container, never the song's art behind it)
+            ui.set_island_art(island_art && !asst_open_here);
             ui.set_reduce_motion(st.shell.cfg["appearance"]["reduceMotion"].as_bool().unwrap_or(false));
             ui.set_app_menu(cfg.app_menu);
             ui.set_app_name(app_name.as_str().into());
@@ -1429,6 +1430,11 @@ impl Menubar {
                 b.ui.set_live(pill);
                 let card_live = self.live_struct(st, card.as_ref(), true, &cfg, material, &theme);
                 b.ui.set_card(card_live);
+                // (the assistant here: the others only as a badge beside it, the music first)
+                let other = self.island.activities.iter().find(|a| a.kind == "music").or_else(|| self.island.activities.iter().find(|a| a.kind != "assistant" && a.kind != "dictation")).cloned();
+                let badge = self.live_struct(st, other.as_ref(), false, &cfg, material, &theme);
+                b.ui.set_asst_badge(badge);
+                b.ui.set_asst_badge_on(other.is_some() && card.as_ref().is_some_and(|c| c.kind == "assistant"));
                 b.ui.set_card_on(card.is_some());
                 b.ui.set_all_mode(all_mode);
                 let mut rows = if all_mode { self.act_rows(material, &theme) } else { Vec::new() };
@@ -2404,7 +2410,8 @@ impl Menubar {
     /// The assistant's panel: its rows for the host's state and the words
     /// typed (assistant::panel), drawn (an app's icon looked up once by name)
     fn asst_panel_rows(&mut self, asst: &serde_json::Value) {
-        let rows = assistant::panel(asst, &self.asst_draft);
+        // (the island's: its own rows only, never Search's "Search in apps")
+        let rows = assistant::panel_in(asst, &self.asst_draft, true);
         let mut drawn = Vec::with_capacity(rows.len());
         let mut last_section = "";
         for r in &rows {
@@ -3708,12 +3715,23 @@ impl Part for Menubar {
                 }
                 // the assistant listening: your voice's level, for its light (host assistant.level)
                 if let Some(l) = v.get("assistantLevel").and_then(|l| l.as_f64()) {
+                    let _ = st.tx.send(crate::Msg::Part("spotlight", Box::new(serde_json::json!({"assistantLevel": l}))));
                     self.asst_level(st, l as f32);
+                    return;
+                }
+                // Super+Space held to its end: spotlight's ring lands here as the light
+                if let Some(r) = v.get("assistantRipple") {
+                    let screen = r["screen"].as_str().unwrap_or("").to_string();
+                    let ms = r["ms"].as_u64().unwrap_or(tessera_core::edgefx::assist::RIPPLE_MS);
+                    let still = r["still"].as_bool().unwrap_or(false);
+                    let t = st.shell.sender(NAME);
+                    self.asst_light.ripple(st, &screen, ms, still, move || t(Box::new(M::AsstLightEnd)));
                     return;
                 }
                 // the answer read aloud: its output level (host tts.rs, 20 a second
                 // while it plays), for the same waveform and light as your voice's
                 if let Some(l) = v.get("ttsLevel").and_then(|l| l.as_f64()) {
+                    let _ = st.tx.send(crate::Msg::Part("spotlight", Box::new(serde_json::json!({"assistantLevel": l}))));
                     self.asst_level(st, l as f32);
                     return;
                 }

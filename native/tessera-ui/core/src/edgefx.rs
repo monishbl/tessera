@@ -564,6 +564,30 @@ pub mod assist {
         Listening,
         Thinking,
         Done,
+        /// the hold's ripple landing as the light (its window's own fade,
+        /// AsstLight `ripple-glow`): the pictures drawn, the opacity the
+        /// window's, gone after RIPPLE_S
+        Ripple,
+    }
+
+    /// The ripple's light lasts this long (the ring, the landing, the fade)
+    pub const RIPPLE_S: f32 = 2.4;
+    /// The ring's run (Super+Space held to its end): about half a second;
+    /// battery saver, a short one; Reduce motion, a cross-fade as long
+    pub const RIPPLE_MS: u64 = 500;
+    pub const RIPPLE_SHORT_MS: u64 = 220;
+
+    /// The ripple's run: TESSERA_ASSIST_RIPPLE_MS (100-20000, the sandbox's
+    /// slow pictures) or RIPPLE_MS; battery saver or Reduce motion, the short one
+    pub fn ripple_ms(env: Option<&str>, short: bool) -> u64 {
+        if let Some(v) = env.and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| (100..=20_000).contains(v)) {
+            return v;
+        }
+        if short {
+            RIPPLE_SHORT_MS
+        } else {
+            RIPPLE_MS
+        }
     }
 
     impl Phase {
@@ -616,12 +640,12 @@ pub mod assist {
         if still {
             return match phase {
                 Phase::Listening | Phase::Thinking => STILL_OPACITY,
-                Phase::Off | Phase::Done => 0.0,
+                Phase::Off | Phase::Done | Phase::Ripple => 0.0,
             };
         }
         let come = clamp01(if shown.is_finite() { shown / IN_S } else { 1.0 });
         let o = match phase {
-            Phase::Off => 0.0,
+            Phase::Off | Phase::Ripple => 0.0,
             Phase::Listening => QUIET + (1.0 - QUIET) * clamp01(level),
             Phase::Thinking => THINK + THINK_SWING * (std::f32::consts::TAU * since / THINK_PERIOD_S).sin(),
             Phase::Done => {
@@ -637,6 +661,7 @@ pub mod assist {
         match phase {
             Phase::Off => true,
             Phase::Done => still || since >= FADE_S,
+            Phase::Ripple => since >= RIPPLE_S,
             _ => false,
         }
     }
@@ -651,6 +676,26 @@ pub mod assist {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ripple_lands_as_the_light() {
+        use assist::*;
+        // (its window's own fade: the drawing thread's opacity stays 0, its pictures drawn)
+        assert_eq!(opacity(Phase::Ripple, 1.0, 0.5, 9.0, 0.0, false), 0.0);
+        assert!(!gone(Phase::Ripple, 1.0, false));
+        assert!(gone(Phase::Ripple, RIPPLE_S, false));
+        // about half a second; the short one for battery saver or Reduce motion; the sandbox's slow one
+        assert_eq!(ripple_ms(None, false), 500);
+        assert_eq!(ripple_ms(None, true), RIPPLE_SHORT_MS);
+        assert_eq!(ripple_ms(Some("4000"), false), 4000);
+        assert_eq!(ripple_ms(Some("4000"), true), 4000);
+        assert_eq!(ripple_ms(Some("5"), false), 500);
+        assert_eq!(ripple_ms(Some("x"), true), RIPPLE_SHORT_MS);
+        // (never from a stage: only the hold starts it)
+        for st in ["", "typing", "listening", "thinking", "answer"] {
+            assert_ne!(Phase::from_stage(st), Phase::Ripple);
+        }
+    }
 
     #[test]
     fn the_assistants_light_follows_it() {
