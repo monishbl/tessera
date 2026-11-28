@@ -3801,7 +3801,7 @@ export component Island inherits Rectangle {
                     hint: root.asst-hint;
                     compact: true;
                     wave: root.asst-wave;
-                    extra-end: asst-badge-on ? badge.width + 8px : 0px;
+                    extra-end: asst-badge-on ? asst-badge-el.width + 8px : 0px;
                     can-fold: !asst-folded && (asst.stage == "thinking" || asst.stage == "answer" || asst.stage == "listening");
                     reduce-motion: root.reduce-motion;
                     ink: root.ink;
@@ -3905,7 +3905,7 @@ export component Island inherits Rectangle {
     // The other live activities while the assistant is here: one small badge
     // beside its words, left of its buttons (the song's art and title, a
     // timer's time), never a background behind it (28 Nov)
-    badge := Rectangle {
+    asst-badge-el := Rectangle {
         property <bool> fold-shown: !asst-folded && (asst.stage == "thinking" || asst.stage == "answer" || asst.stage == "listening");
         visible: asst-mode && asst-badge-on && shape.height > 40px;
         opacity: content-in;
