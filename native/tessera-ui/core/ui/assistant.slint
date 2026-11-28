@@ -1860,7 +1860,7 @@ export component AsstThread inherits Rectangle {
     out property <length> content-h: msgs.length == 0 ? 0px : list.preferred-height;
     height: min(content-h, max-h);
     clip: true;
-    accessible-role: list;
+    accessible-role: AccessibleRole.list;
     accessible-label: "Conversation";
     property <bool> follow: true;
     property <int> count: msgs.length;
