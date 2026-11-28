@@ -598,16 +598,11 @@ export component AsstCard inherits Rectangle {
             }
         }
         // ── what to do with it ──
-        if settled && (capped || can-follow || (long && state == "done")): HorizontalLayout {
+        // (Show more last, shown or hidden in place: what the row holds
+        // mustn't hang on the answer's height, which hangs on the width)
+        if settled && (max-lines > 0 || can-follow || (long && state == "done")): HorizontalLayout {
             spacing: 6px;
             alignment: start;
-            if capped: AsstButton {
-                small: size == 0;
-                icon: "\u{e136}"; // caret-down
-                text: "Show more";
-                ink: root.ink;
-                clicked => { root.open-all = true; root.act("expand", ""); }
-            }
             if can-follow: AsstButton {
                 small: size == 0;
                 icon: "\u{e01a}"; // arrow-bend-down-right
@@ -621,6 +616,18 @@ export component AsstCard inherits Rectangle {
                 text: "Continue in sidebar";
                 ink: root.ink;
                 clicked => { root.act("sidebar", ""); }
+            }
+            if max-lines > 0: AsstButton {
+                visible: capped;
+                small: size == 0;
+                icon: "\u{e136}"; // caret-down
+                text: "Show more";
+                ink: root.ink;
+                clicked => { root.open-all = true; root.act("expand", ""); }
+            }
+            // (a row as tall as a button, even with none in it)
+            if max-lines > 0 && !can-follow && !(long && state == "done"): Rectangle {
+                height: size == 0 ? 22px : 28px;
             }
         }
     }
