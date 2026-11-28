@@ -24,6 +24,28 @@
 import { Theme } from "theme.slint";
 import { SymIcon } from "symbols.slint";
 
+// A suggestion of the centre's home (its glyph already looked up)
+export struct AsstStarter {
+    id: string,
+    title: string,
+    icon: string,
+}
+
+// An exchange of the one thread, to pick up again
+export struct AsstRecent {
+    i: int,
+    question: string,
+    answer: string,
+}
+
+// A model the picker offers (core registry.rs)
+export struct AsstModel {
+    key: string,
+    name: string,
+    local: bool,
+    chosen: bool,
+}
+
 export struct AsstView {
     stage: string, // typing | listening | thinking | confirm | consent | answer | error | setup
     request: string,
@@ -66,28 +88,6 @@ export struct AsstView {
     // the model picker: the models, and the chosen one's name
     models: [AsstModel],
     model-name: string,
-}
-
-// A suggestion of the centre's home (its glyph already looked up)
-export struct AsstStarter {
-    id: string,
-    title: string,
-    icon: string,
-}
-
-// An exchange of the one thread, to pick up again
-export struct AsstRecent {
-    i: int,
-    question: string,
-    answer: string,
-}
-
-// A model the picker offers (core registry.rs)
-export struct AsstModel {
-    key: string,
-    name: string,
-    local: bool,
-    chosen: bool,
 }
 
 export struct AsstStep {
