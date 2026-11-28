@@ -207,30 +207,14 @@ pub const VOICE_NOTE: &str = "Spoken reply: one to three short sentences in plai
 /// with room; a tool call fits too
 pub const VOICE_MOST_TOKENS: u32 = 200;
 
-// ── A filler while the answer is made ───────────────────────────────────
+// ── While the answer is made ────────────────────────────────────────────
 
-/// Said at once when a voice question's answer will be a while: made ahead
-/// with the voice (each a few hundred ms), never the same as the last two
-pub const FILLERS: [&str; 6] = ["Sure.", "Okay.", "One moment.", "Let me see.", "Alright.", "Let me check."];
-/// No words from the model this long after the question: the real answer is
-/// more than 1.2 s away (the first piece takes 0.6 s and more to make), so a filler
-pub const FILLER_AFTER_MS: u64 = 600;
-/// …but not again so soon after the last one (a quick follow-up)
-pub const FILLER_GAP_MS: i64 = 8_000;
-
-/// The filler setting (`tts.filler`, on)
-pub fn fillers_on(cfg: &Value) -> bool {
-    cfg["tts"]["filler"].as_bool().unwrap_or(true)
-}
-
-/// A filler for `roll` (any number), not one of the `recent` ones
-pub fn pick_filler(recent: &[usize], roll: u64) -> usize {
-    let free: Vec<usize> = (0..FILLERS.len()).filter(|i| !recent.contains(i)).collect();
-    if free.is_empty() {
-        return (roll as usize) % FILLERS.len();
-    }
-    free[(roll as usize) % free.len()]
-}
+/// No words are spoken while a voice question's answer is worked out (no
+/// "Sure."): a quiet thinking tone loops instead (host tts.rs, the
+/// `tts.thinkingTone` setting: core talk::thinking_tone_on), from this
+/// long after the question (the stop chime has played) until the first
+/// words are heard. An answer quicker than that has no tone at all.
+pub const TONE_AFTER_MS: u64 = 300;
 
 // ── What's said ─────────────────────────────────────────────────────────
 
@@ -1159,21 +1143,6 @@ mod tests {
         assert!(listens_after(&conv, "voice", true));
         assert!(!listens_after(&conv, "voice", false));
         assert!(!listens_after(&conv, "keys", true));
-    }
-
-    #[test]
-    fn fillers_never_repeat_the_last_two() {
-        let mut recent: Vec<usize> = Vec::new();
-        for roll in 0..50u64 {
-            let f = pick_filler(&recent, roll * 7919);
-            assert!(!recent.contains(&f));
-            recent.push(f);
-            if recent.len() > 2 {
-                recent.remove(0);
-            }
-        }
-        assert!(fillers_on(&json!({})));
-        assert!(!fillers_on(&json!({"tts": {"filler": false}})));
     }
 
     #[test]

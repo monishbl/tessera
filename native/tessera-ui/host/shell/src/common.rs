@@ -105,6 +105,18 @@ pub fn upgrade_config() {
     for (path, x) in upgrades(&cfg) {
         set_config(path, x);
     }
+    // 28 Nov (voice2): the wake word's switch became the talk mode, and the
+    // spoken filler gave way to the thinking tone (core services::talk)
+    for e in tessera_core::services::talk::migrate(&cfg) {
+        match e {
+            tessera_core::services::talk::Edit::Set(path, x) => {
+                set_config(path, x);
+            }
+            tessera_core::services::talk::Edit::Remove(path) => {
+                tessera_core::cfgfile::unset_config(path);
+            }
+        }
+    }
 }
 
 /// What upgrade_config writes for a settings file, in order: (key, value)

@@ -95,7 +95,7 @@ b("text-actions", "$MOD + ALT + G", "Screen", "Text actions on the selection", s
 b("dictate", "$MOD + H", "Shell", "Dictation (tap to start and stop, or hold while you speak)", {"shell": "dictate", "release": "dictateRelease"})
 # (voice commands: held down, it listens until the key is let go, as Dictation;
 # Super+V is the clipboard, so Super+J, beside Dictation's H)
-b("voice", "$MOD + J", "Shell", "Voice commands (hold while you speak, or tap to start and stop)", {"shell": "voice", "release": "voiceRelease"})
+b("voice", "$MOD + J", "Shell", "Voice commands (tap and speak: it stops when you do; or hold while you speak)", {"shell": "voice", "release": "voiceRelease"})
 # (the assistant, typed: its field opens in the island, pressed again it
 # closes; Super+J held is the same assistant by voice)
 b("assistant", "$MOD + SHIFT + J", "Shell", "Ask the assistant (type)", shell("assistant"))

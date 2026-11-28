@@ -137,3 +137,93 @@ impl Drop for Player {
         }
     }
 }
+
+/// The thinking tone (voice2, 28 Nov): a short PCM loop played over and over
+/// on a player of its own until stopped (dropped), kept only 60 ms ahead of
+/// what's heard, so it stops at once. The loop is a 16-bit mono WAV
+/// (shell/assets/sounds/voice/thinking.wav, made by tools/make-voice-sounds.py).
+pub struct Looper {
+    pid: i32,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// A WAV file's rate and its samples' bytes (16-bit PCM mono only)
+pub fn wav_pcm(bytes: &[u8]) -> Option<(u32, Vec<u8>)> {
+    let at = crate::screen::dictation_live::data_offset(bytes)?;
+    if bytes.len() < 36 || u16::from_le_bytes([bytes[20], bytes[21]]) != 1 || u16::from_le_bytes([bytes[22], bytes[23]]) != 1 || u16::from_le_bytes([bytes[34], bytes[35]]) != 16 {
+        return None;
+    }
+    let rate = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
+    let data = bytes.get(at..)?;
+    (rate > 0 && data.len() >= 2).then(|| (rate, data[..data.len() & !1].to_vec()))
+}
+
+impl Looper {
+    pub fn start(wav: &str) -> Option<Looper> {
+        let (rate, pcm) = wav_pcm(&std::fs::read(wav).ok()?)?;
+        let mut child = command(rate)?.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+        let pid = child.id() as i32;
+        let mut stdin = child.stdin.take()?;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s2 = stop.clone();
+        let frame_bytes = (rate as usize * FRAME_MS as usize / 1000) * 2;
+        std::thread::spawn(move || {
+            let lead = Duration::from_millis(60);
+            let mut clock = Instant::now();
+            'all: while !s2.load(std::sync::atomic::Ordering::Relaxed) {
+                for frame in pcm.chunks(frame_bytes) {
+                    if s2.load(std::sync::atomic::Ordering::Relaxed) {
+                        break 'all;
+                    }
+                    let now = Instant::now();
+                    if clock < now {
+                        clock = now;
+                    }
+                    if clock > now + lead {
+                        std::thread::sleep(clock - lead - now);
+                    }
+                    if stdin.write_all(frame).is_err() {
+                        break 'all;
+                    }
+                    clock += Duration::from_micros(FRAME_MS * 1000 * frame.len() as u64 / frame_bytes as u64);
+                }
+            }
+            drop(stdin);
+            let _ = child.wait();
+        });
+        Some(Looper { pid, stop })
+    }
+}
+
+impl Drop for Looper {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        unsafe { libc::kill(self.pid, libc::SIGKILL) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wavs_samples() {
+        let mut w = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        w.extend_from_slice(&16u32.to_le_bytes());
+        w.extend_from_slice(&1u16.to_le_bytes());
+        w.extend_from_slice(&1u16.to_le_bytes());
+        w.extend_from_slice(&24000u32.to_le_bytes());
+        w.extend_from_slice(&48000u32.to_le_bytes());
+        w.extend_from_slice(&2u16.to_le_bytes());
+        w.extend_from_slice(&16u16.to_le_bytes());
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&6u32.to_le_bytes());
+        w.extend_from_slice(&[1, 0, 2, 0, 3, 0, 9]);
+        assert_eq!(wav_pcm(&w), Some((24000, vec![1, 0, 2, 0, 3, 0])));
+        assert_eq!(wav_pcm(b"nope"), None);
+        // (the loop the shell plays: 24 kHz, 2 s)
+        let f = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../shell/assets/sounds/voice/thinking.wav");
+        let (rate, pcm) = wav_pcm(&std::fs::read(&f).expect("thinking.wav")).expect("a 16-bit mono WAV");
+        assert_eq!((rate, pcm.len()), (24000, 96000));
+    }
+}

@@ -19,6 +19,7 @@ pub mod util;
 pub mod voice;
 pub mod voice_exec;
 pub mod voice_intent;
+pub mod voice_stt;
 pub mod voice_wake;
 
 use tessera_core::host::Service;

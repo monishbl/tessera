@@ -288,6 +288,37 @@ pub fn set_config(path: &str, v: Value) -> bool {
     }
 }
 
+/// Take `path` out of the object; whether it was there
+pub fn remove_path(m: &mut Map<String, Value>, path: &str) -> bool {
+    let keys: Vec<&str> = path.split('.').collect();
+    let Some((last, parents)) = keys.split_last() else { return false };
+    let mut at = m;
+    for k in parents {
+        match at.get_mut(*k).and_then(Value::as_object_mut) {
+            Some(o) => at = o,
+            None => return false,
+        }
+    }
+    at.remove(*last).is_some()
+}
+
+/// A setting gone from the file (a key no version reads any more), as
+/// set_config writes
+pub fn unset_config(path: &str) -> bool {
+    let p = path.to_string();
+    if crate::work::on_ui_thread() {
+        edit_later(&crate::theme::config_path(), Kind::Config, std::sync::Arc::new(move |m| remove_path(m, &p)), format!("the setting {path}"));
+        return true;
+    }
+    match edit_config(move |m| remove_path(m, &p)) {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("tessera-ui: can't remove the setting {path}: {e}");
+            false
+        }
+    }
+}
+
 /// What a first start writes (no settings yet, or a broken file kept
 /// aside): Config.qml's defaults apply to every key missing; the welcome
 /// screen shows (a file from the defaults has `welcome.done: false`, which
@@ -562,6 +593,19 @@ fn may_notify() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_taken_out() {
+        let mut m = match json!({"tts": {"filler": true, "engine": "kokoro"}, "voice": 3}) {
+            Value::Object(m) => m,
+            _ => unreachable!(),
+        };
+        assert!(remove_path(&mut m, "tts.filler"));
+        assert!(!remove_path(&mut m, "tts.filler"));
+        assert!(!remove_path(&mut m, "voice.wakeWord"));
+        assert!(!remove_path(&mut m, "nope.x"));
+        assert_eq!(Value::Object(m), json!({"tts": {"engine": "kokoro"}, "voice": 3}));
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("tessera-cfgfile-{name}-{}", std::process::id()));

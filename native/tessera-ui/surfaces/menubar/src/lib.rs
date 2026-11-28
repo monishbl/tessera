@@ -1181,7 +1181,10 @@ impl Menubar {
         {
             let t = st.shell.sender(NAME);
             // (a voice command lights it too: listening, then working out the words)
-            let light_stage = if asst_speaking && (asst_open || asst_centre) {
+            // (and while an answer is read aloud, even with its card closed:
+            // voice2, the host's tts `light`)
+            let tts_light = shell.get("tts")["light"].as_bool() == Some(true) && shell.get("tts")["speaking"].as_bool() == Some(true);
+            let light_stage = if (asst_speaking && (asst_open || asst_centre)) || tts_light {
                 // (read aloud: the light follows the voice, as while it listens;
                 // the assistant's `speaking`, host tts.rs)
                 "listening".to_string()
@@ -3738,6 +3741,17 @@ impl Part for Menubar {
                         let _ = st.tx.send(crate::Msg::Part("spotlight", Box::new(serde_json::json!({"assistantLevel": level}))));
                     }
                     self.asst_level(st, level);
+                    return;
+                }
+                // voice commands' microphone level (host voice.rs, 20 a second while
+                // it listens): the voice card's wave, the assistant's light and wave
+                if let Some(l) = v.get("voiceLevel").and_then(|l| l.as_f64()) {
+                    self.dict_level(st, l as f32);
+                    self.asst_level(st, l as f32);
+                    return;
+                }
+                // (the words so far: the voice card reads them from the state; chat-ui may use this)
+                if v.get("voicePartial").is_some() {
                     return;
                 }
                 // the assistant listening: your voice's level, for its light (host assistant.level)
