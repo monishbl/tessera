@@ -685,7 +685,7 @@ mod tests {
         assert!(found("klipy", "ai/sidebar") || on_page("ai/sidebar", "KLIPY app key"));
         assert!(found("translate to", "ai/writing"));
         assert!(found("live captions", "ai/writing"));
-        assert!(found("sees images", "ai/models"));
+        assert!(found("reads pictures", "ai/models"));
         assert!(found("your models", "ai/models"));
         assert!(found("download a model", "ai/models"));
         assert!(found("steps per request", "ai/assistant"));
