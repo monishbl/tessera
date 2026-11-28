@@ -3782,6 +3782,8 @@ export component Island inherits Rectangle {
                     y: 0;
                     width: shape.width;
                     height: min(shape.height, self.want-h);
+                    // (nothing of it past the island's shape while that grows)
+                    clip: true;
                     visible: asst-mode;
                     opacity: content-in;
                     active: asst-mode;
