@@ -199,8 +199,10 @@ pub fn listens_after(cfg: &Value, source: &str, said_to_the_end: bool) -> bool {
 
 /// What a voice question's turns tell the model (the assistant puts it just
 /// before the question, so the system prompt's start stays cached): an
-/// answer to be heard, short and plain, says the most in the least time
-pub const VOICE_NOTE: &str = "This was asked by voice and your answer will be spoken aloud: answer in one to three short, natural spoken sentences. No lists, no headings, no Markdown, no code, no links.";
+/// answer to be heard, short and plain, says the most in the least time.
+/// Kept short itself: it isn't cached (it follows the minute's time note), and
+/// on a busy laptop the model read ~16–25 new prompt tokens a second
+pub const VOICE_NOTE: &str = "Spoken reply: one to three short sentences in plain words. No lists or Markdown.";
 /// A spoken answer's most tokens (Ollama's num_predict): three sentences
 /// with room; a tool call fits too
 pub const VOICE_MOST_TOKENS: u32 = 200;
@@ -574,6 +576,7 @@ fn split_long(s: &str, most: usize) -> Vec<String> {
 
 /// Words that join one clause to the next: a first piece may end before one
 const JOINS: [&str; 15] = ["where", "which", "because", "so", "when", "while", "and", "but", "or", "if", "since", "especially", "though", "although", "unless"];
+
 /// A piece after the first is at most this many words (a longer sentence is
 /// cut at a comma, else before a joining word), so the next is made in time
 const MOST_WORDS: usize = 18;
@@ -591,6 +594,7 @@ pub fn chunks(md: &str, cx: &mut Ctx) -> Vec<Chunk> {
             let pieces = split_words(&s, MOST_WORDS);
             let m = pieces.len();
             for (i, p) in pieces.into_iter().enumerate() {
+                let p = if i + 1 < m { open_end(p) } else { p };
                 let pause = if i + 1 < m { if p.ends_with(',') { 90 } else { 40 } } else { pause_after(&p, last) };
                 out.push(Chunk { pause_ms: pause, pace: pace_of(&p), text: p });
             }
@@ -624,7 +628,8 @@ pub fn first_clause(t: &str) -> Option<usize> {
     let mut words = 0;
     let mut prev_end = 0;
     for (start, word) in word_spans(t) {
-        if JOINS.contains(&word.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()).to_string().as_str()) && (4..=10).contains(&words) {
+        let bare = word.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+        if JOINS.contains(&bare.as_str()) && (4..=10).contains(&words) {
             return Some(prev_end);
         }
         words += 1;
@@ -647,12 +652,23 @@ fn word_spans(t: &str) -> impl Iterator<Item = (usize, &str)> {
     t.split_whitespace().map(move |w| (w.as_ptr() as usize - t.as_ptr() as usize, w))
 }
 
+/// A piece cut before a joining word ends with a comma: said on its own,
+/// a bare clause sounded like the end of a sentence (its voice fell, heard
+/// in the samples); with a comma it stays open
+fn open_end(p: String) -> String {
+    if p.ends_with([',', ';', ':', '—', '.', '!', '?', '…']) {
+        p
+    } else {
+        format!("{p},")
+    }
+}
+
 /// The very first chunk said, kept short so speech starts at once: its
 /// first clause on its own (see first_clause)
 pub fn quick_start(mut v: Vec<Chunk>) -> Vec<Chunk> {
     let Some(first) = v.first().cloned() else { return v };
     if let Some(k) = first_clause(&first.text) {
-        let (a, b) = (first.text[..k].trim().to_string(), first.text[k..].trim().to_string());
+        let (a, b) = (open_end(first.text[..k].trim().to_string()), first.text[k..].trim().to_string());
         if !b.is_empty() {
             v[0] = Chunk { pause_ms: if a.ends_with(',') { 90 } else { 40 }, pace: first.pace, text: a };
             v.insert(1, Chunk { text: b, ..first });
@@ -711,7 +727,7 @@ impl Streamer {
             // (nothing whole yet: the first clause, if it's there)
             None if !self.started && self.said == 0 && plain_line(rest) => match first_clause(rest) {
                 Some(k) => {
-                    let piece = rest[..k].to_string();
+                    let piece = open_end(rest[..k].trim_end().to_string());
                     self.said = k;
                     let v = chunks(&piece, &mut self.cx);
                     if v.is_empty() {
@@ -1061,8 +1077,8 @@ mod tests {
         // (its first clause on its own, then the rest; a sentence over 18 words cut at a comma)
         let v = quick_start(chunks("Sure, it's eighteen degrees and sunny in Bengaluru right now, with a light breeze from the west and clear skies. Later it rains.", &mut Ctx::default()));
         let t: Vec<&str> = v.iter().map(|c| c.text.as_str()).collect();
-        assert_eq!(t, vec!["Sure, it's eighteen degrees", "and sunny in Bengaluru right now,", "with a light breeze from the west and clear skies.", "Later it rains."]);
-        assert!(v[0].pause_ms < 60);
+        assert_eq!(t, vec!["Sure, it's eighteen degrees,", "and sunny in Bengaluru right now,", "with a light breeze from the west and clear skies.", "Later it rains."]);
+        assert!(v[0].pause_ms <= 90);
         // (short: as it was)
         assert_eq!(quick_start(chunks("Hi. Yes.", &mut Ctx::default())).len(), 2);
     }
@@ -1075,8 +1091,9 @@ mod tests {
         assert_eq!(first_clause(t).map(|k| &t[..k]), Some("A black hole is a region of space"));
         assert_eq!(first_clause("Hi there. How are you, then"), None);
         assert_eq!(first_clause("Yes, I can do that for you"), None);
+        assert_eq!(first_clause("Yes, I can do it"), None);
         // (a comma in a number isn't a clause)
-        assert_eq!(first_clause("It costs about 3,000 rupees for one"), None);
+        assert_eq!(first_clause("It costs about 3,000 rupees"), None);
         let long = "If possible, replace your router with a newer model that supports Wi-Fi 6, which handles many devices at once much better than older ones do.";
         let p = split_words(long, 18);
         assert_eq!(p, vec!["If possible, replace your router with a newer model that supports Wi-Fi 6,", "which handles many devices at once much better than older ones do."]);
