@@ -1733,6 +1733,8 @@ impl Assistant {
                     }
                     // (it acts on the desktop: the centre flies into the island)
                     "acted" => {
+                        // (as a real acting tool does: the engine marks the run, so the chat moves)
+                        self.acted = true;
                         self.steps.push(Step { icon: "app-window", text: if arg(2).is_empty() { "Opening Zen…".into() } else { arg(2) }, state: "run" });
                         self.stage = Stage::Thinking;
                     }
