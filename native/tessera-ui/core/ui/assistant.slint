@@ -1420,6 +1420,8 @@ component AsstMsgView inherits Rectangle {
     in property <bool> at-top;
     // the pointer is on this row (AsstThread's hover): a reply shows Copy and Read aloud
     in property <bool> hovered;
+    // the newest row: its reply's actions always show (an older one's on hover)
+    in property <bool> newest;
     in property <bool> reduce-motion;
     in property <color> ink;
     in property <color> ink2;
@@ -1573,7 +1575,7 @@ component AsstMsgView inherits Rectangle {
             y: r-meas.preferred-height + 2px;
             width: acts.preferred-width;
             height: 28px;
-            opacity: root.hovered || m.speaking ? 1 : 0;
+            opacity: root.hovered || m.speaking || root.newest ? 1 : 0;
             animate opacity { duration: reduce-motion ? 0ms : 120ms; }
           acts := HorizontalLayout {
             spacing: 2px;
@@ -1912,6 +1914,7 @@ export component AsstThread inherits Rectangle {
                 a: root.a;
                 size: root.size;
                 at-top: i == 0;
+                newest: i == root.msgs.length - 1;
                 hovered: hov.has-hover && hov.mouse-y - flick.content-y >= self.y && hov.mouse-y - flick.content-y < self.y + self.height;
                 reduce-motion: root.reduce-motion;
                 ink: root.ink;
@@ -2459,7 +2462,7 @@ export component AsstCentre inherits Rectangle {
         y: bar-h;
         width: parent.width - 40px;
         height: 1px;
-        visible: grow > 0.5px;
+        visible: body-h > 1px;
         background: Theme.material ? Theme.m3-outline-variant : ink.with-alpha(0.14);
     }
     thread := AsstThread {
