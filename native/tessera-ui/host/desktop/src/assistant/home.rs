@@ -1,5 +1,5 @@
 //! The centre assistant before anything is asked (28 Nov, "a cute
-//! assistant menu"): a greeting for the time of day, three or four
+//! assistant menu"): a greeting for the time of day, three
 //! suggestions from what's around you (the text selected, the clipboard,
 //! the app in front, today's calendar), and the last exchanges of the one
 //! thread to pick up again. Spotlight's centre view draws them (core
@@ -16,8 +16,8 @@
 use serde_json::{json, Value};
 use tessera_core::services::ai::thread::Turn;
 
-/// At most this many suggestions
-pub const MOST: usize = 4;
+/// At most this many suggestions (one row of equal chips in the centre)
+pub const MOST: usize = 3;
 /// What's selected or copied that's asked about, at most (characters)
 pub const TEXT_MOST: usize = 4000;
 
@@ -138,7 +138,7 @@ mod tests {
     fn suggestions_from_whats_around() {
         let c = Ctx { selection: "a long sentence".into(), clipboard: "copied words".into(), app: "Firefox".into(), private: false, hour: 9 };
         let s = starters(&c);
-        assert_eq!(s.iter().map(|s| s.id).collect::<Vec<_>>(), ["sel", "clip", "app", "today"]);
+        assert_eq!(s.iter().map(|s| s.id).collect::<Vec<_>>(), ["sel", "clip", "app"]);
         assert_eq!(s[2].title, "Tips for Firefox");
         // (the chips never show what was selected or copied)
         assert!(s.iter().all(|s| !s.title.contains("long sentence") && !s.title.contains("copied words")));

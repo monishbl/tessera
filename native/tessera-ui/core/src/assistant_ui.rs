@@ -282,7 +282,7 @@ impl ViewData {
             speaking: speaking(a),
             pinned: a["pinned"].as_bool().unwrap_or(false),
             greeting: s(&a["home"], "greeting"),
-            starters: a["home"]["starters"].as_array().map(|l| l.iter().map(|x| (s(x, "id"), s(x, "title"), s(x, "icon"))).filter(|x| !x.0.is_empty()).take(4).collect()).unwrap_or_default(),
+            starters: a["home"]["starters"].as_array().map(|l| l.iter().map(|x| (s(x, "id"), s(x, "title"), s(x, "icon"))).filter(|x| !x.0.is_empty()).take(3).collect()).unwrap_or_default(),
             recent: a["home"]["recent"].as_array().map(|l| l.iter().map(|x| (x["i"].as_i64().unwrap_or(0) as i32, one_line(&s(x, "question"), 90), one_line(&s(x, "answer"), 140))).take(2).collect()).unwrap_or_default(),
             models: a["models"].as_array().map(|l| l.iter().map(|x| (s(x, "key"), s(x, "name"), x["local"].as_bool().unwrap_or(false), x["chosen"].as_bool().unwrap_or(false))).filter(|x| !x.0.is_empty()).collect()).unwrap_or_default(),
             model_name: a["models"].as_array().and_then(|l| l.iter().find(|x| x["chosen"].as_bool() == Some(true))).map(|x| s(x, "name")).unwrap_or_default(),

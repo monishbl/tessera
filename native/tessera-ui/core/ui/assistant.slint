@@ -1561,38 +1561,18 @@ export component AsstCentre inherits Rectangle {
                 }
             }
         }
-        // the suggestions, two to a row
+        // the suggestions: one row of equal chips (three at most)
         if a.starters.length > 0: HorizontalLayout {
             spacing: 8px;
-            AsstStarterChip {
+            for st in a.starters: AsstStarterChip {
+                // (equal widths, whatever their words: none asks for more)
+                min-width: 0px;
+                preferred-width: 0px;
                 horizontal-stretch: 1;
-                s: a.starters[0];
+                s: st;
                 ink: root.ink;
-                clicked => { root.act("starter", a.starters[0].id); }
+                clicked => { root.act("starter", st.id); }
             }
-            if a.starters.length > 1: AsstStarterChip {
-                horizontal-stretch: 1;
-                s: a.starters[1];
-                ink: root.ink;
-                clicked => { root.act("starter", a.starters[1].id); }
-            }
-            if a.starters.length == 1: Rectangle { horizontal-stretch: 1; }
-        }
-        if a.starters.length > 2: HorizontalLayout {
-            spacing: 8px;
-            AsstStarterChip {
-                horizontal-stretch: 1;
-                s: a.starters[2];
-                ink: root.ink;
-                clicked => { root.act("starter", a.starters[2].id); }
-            }
-            if a.starters.length > 3: AsstStarterChip {
-                horizontal-stretch: 1;
-                s: a.starters[3];
-                ink: root.ink;
-                clicked => { root.act("starter", a.starters[3].id); }
-            }
-            if a.starters.length == 3: Rectangle { horizontal-stretch: 1; }
         }
         // the last exchanges of the one thread, to pick up again
         if a.recent.length > 0: VerticalLayout {
