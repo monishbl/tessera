@@ -651,7 +651,7 @@ mod tests {
             ("sidebar", &["GIFs", "Content filter", "Anime", "Overlay"]),
             ("appearance", &["Circle to Search", "Edge light", "Search the web"]),
             ("notifications/digest", &["AI", "Ask before sending to a cloud model", "Local model", "Private apps"]),
-            ("shortcuts", &["Voice commands", "Wake word “Hey Tessera”", "Ask the assistant the rest"]),
+            ("shortcuts", &["Voice commands", "Talk mode", "Ask the assistant the rest"]),
         ];
         for (old, labels) in OLD {
             for label in labels.iter() {
@@ -689,7 +689,9 @@ mod tests {
         assert!(found("your models", "ai/models"));
         assert!(found("download a model", "ai/models"));
         assert!(found("steps per request", "ai/assistant"));
-        assert!(found("wake word", "ai/assistant") && found("wake word", "shortcuts"));
+        // (the wake word is a talk mode now: voice2)
+        assert!(found("talk mode", "ai/assistant") && found("talk mode", "shortcuts") && found("talk mode", "ai/voice"));
+        assert!(found("speech recognition", "ai/voice") && found("chimes", "ai/voice"));
         assert!(found("search the web", "ai/circle"));
         assert!(!idx.iter().any(|e| e.page == "appearance" && e.text == "Search the web"));
         assert!(found("edge light", "appearance"));

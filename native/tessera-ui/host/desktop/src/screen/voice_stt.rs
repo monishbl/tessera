@@ -39,7 +39,6 @@ pub struct Stt {
     pub runtime: bool,
     models: Value,
     spotter: bool,
-    asked: bool,
     busy: String,
     progress: f64,
     words: String,
@@ -69,17 +68,12 @@ impl Stt {
     }
 
     pub fn refresh(&mut self, h: &mut Host) {
-        self.asked = true;
         let send = h.sender("Voice");
         std::thread::spawn(move || {
             let out = Command::new("python3").args(["-I", &util::script("stt.py"), "status"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
             let v = out.ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or(Value::Null);
             send(Box::new(SttMsg::Status(v)));
         });
-    }
-
-    pub fn asked(&self) -> bool {
-        self.asked
     }
 
     pub fn running(&mut self) -> bool {

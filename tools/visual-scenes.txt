@@ -93,6 +93,7 @@ settings-ai-assistant | ipc panels settings ai/assistant; sleep 2
 settings-ai-privacy | ipc panels settings ai/privacy; sleep 2
 settings-ai-writing | ipc panels settings ai/writing; sleep 2
 settings-ai-circle | ipc panels settings ai/circle; sleep 2
+settings-ai-voice | ipc panels settings ai/voice; sleep 2
 settings-automations | ipc panels settings automations; sleep 2
 settings-screentime | ipc panels settings screentime; sleep 2
 settings-notifications-digest | ipc panels settings notifications/digest; sleep 2

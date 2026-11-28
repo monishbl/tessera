@@ -98,10 +98,36 @@ EXTRAS = {
         },
     },
 }
-# "Hey Tessera" as the spotter's word pieces (its bpe.model, with
-# sentencepiece, once), its boost and its threshold (tuned on the test
-# phrases: ~/tessera-verify/ai-best/voice2/stt.md)
-KEYWORDS = "@KEYWORDS@"
+# "Hey Tessera" as the spotter's word pieces: each spelling a recognizer
+# hears ("Hey Tessara", "He Tessora"…), its three likeliest segmentations
+# with the spotter's bpe.model (sentencepiece, once), all one keyword. The
+# boost and threshold were tuned on the test phrases: every clean and 15 dB
+# one heard, none of 75 other phrases taken for it
+# (~/tessera-verify/ai-best/voice2/stt.md)
+KWS_SCORE, KWS_THRESHOLD = 2.0, 0.15
+KEYWORDS = "\n".join([
+    "▁HE Y ▁T ES SE RA @HEY_TESSERA",
+    "▁HE Y ▁T ES S ER A @HEY_TESSERA",
+    "▁HE Y ▁T ES S E RA @HEY_TESSERA",
+    "▁HE Y ▁T ES S AR A @HEY_TESSERA",
+    "▁HE Y ▁T ES S A RA @HEY_TESSERA",
+    "▁HE Y ▁T E S S AR A @HEY_TESSERA",
+    "▁HE Y ▁T ES S OR A @HEY_TESSERA",
+    "▁HE Y ▁T ES S O RA @HEY_TESSERA",
+    "▁HE Y ▁T E S S OR A @HEY_TESSERA",
+    "▁HE Y ▁T ES ER A @HEY_TESSERA",
+    "▁HE Y ▁T ES E RA @HEY_TESSERA",
+    "▁HE Y ▁T E SE RA @HEY_TESSERA",
+    "▁HE ▁T ES SE RA @HEY_TESSERA",
+    "▁HE ▁T ES S ER A @HEY_TESSERA",
+    "▁HE ▁T ES S E RA @HEY_TESSERA",
+    "▁HE ▁T ES S OR A @HEY_TESSERA",
+    "▁HE ▁T ES S O RA @HEY_TESSERA",
+    "▁HE ▁T E S S OR A @HEY_TESSERA",
+    "▁HE Y ▁T ES S RA @HEY_TESSERA",
+    "▁HE Y ▁T E S S RA @HEY_TESSERA",
+    "▁HE Y ▁ TE S S RA @HEY_TESSERA",
+])
 
 
 def base_dir():
@@ -300,7 +326,7 @@ def load_spotter():
     kw = os.path.join(runtime_dir(), "keywords.txt")
     with open(kw, "w") as f:
         f.write(KEYWORDS + "\n")
-    return s.KeywordSpotter(tokens=j("tokens.txt"), encoder=j("encoder-" + KWS_N), decoder=j("decoder-" + KWS_N), joiner=j("joiner-" + KWS_N), num_threads=1, keywords_file=kw, max_active_paths=4)
+    return s.KeywordSpotter(tokens=j("tokens.txt"), encoder=j("encoder-" + KWS_N), decoder=j("decoder-" + KWS_N), joiner=j("joiner-" + KWS_N), num_threads=1, keywords_file=kw, keywords_score=KWS_SCORE, keywords_threshold=KWS_THRESHOLD, max_active_paths=4)
 
 
 def runtime_dir():
@@ -310,6 +336,10 @@ def runtime_dir():
 
 
 def mic_command():
+    # (the benchmark's and the tests' stand-in microphone: a command that
+    # writes 16 kHz mono s16le, as a JSON list)
+    if os.environ.get("TESSERA_STT_MIC"):
+        return json.loads(os.environ["TESSERA_STT_MIC"])
     if shutil.which("parec"):
         return ["parec", "--raw", "--format=s16le", "--channels=1", "--rate=16000", "--latency-msec=50", "-d", "@DEFAULT_SOURCE@"]
     if shutil.which("pw-cat"):
