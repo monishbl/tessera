@@ -36,6 +36,7 @@
  "assistant.light": "full",
  "assistant.maxSteps": 5,
  "assistant.show": "",
+ "assistant.useTools": true,
  "automations.allowCommands": false,
  "automations.enabled": true,
  "captions.barX": -1,

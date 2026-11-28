@@ -115,8 +115,11 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
         }
     });
     let glow_names: Vec<String> = glows.iter().map(|g| g.1.to_string()).collect();
+    let use_tools = cx.b("assistant.useTools");
+    let flip_tools = cx.toggle("assistant.useTools");
     p.group("Requests")
-        .row(Row::new("Steps per request").detail(format!("At most {} tool{} for one request, then it answers with what it has", steps as i64, if steps as i64 == 1 { "" } else { "s" })).slider(steps, 1.0, 10.0, 1.0, set_steps).width(220.0))
+        .row(Row::new("Let the assistant use tools").detail(if use_tools { "It opens apps and sites, changes settings, controls media, types for you and looks things up" } else { "Off: it only chats. Nothing is opened or changed, not even “open …” or “play”" }).switch(use_tools, flip_tools))
+        .row(Row::new("Most tool calls per answer").detail(format!("At most {} tool call{} for one answer, then it answers with what it has", steps as i64, if steps as i64 == 1 { "" } else { "s" })).slider(steps, 1.0, 10.0, 1.0, set_steps).width(220.0).off(!use_tools))
         .row(Row::new("Assistant light").detail("Round the screen or round the island while it listens and thinks").segmented(&["Full screen", "Island only"], light, set_light))
         .row(Row::new("Light style").detail(format!("{}. The same light as Circle to Search's", glows[gi].2)).choice(&glow_names, gi as i32, gp).width(220.0));
 

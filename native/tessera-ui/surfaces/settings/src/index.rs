@@ -688,7 +688,7 @@ mod tests {
         assert!(found("reads pictures", "ai/models"));
         assert!(found("your models", "ai/models"));
         assert!(found("download a model", "ai/models"));
-        assert!(found("steps per request", "ai/assistant"));
+        assert!(found("most tool calls per answer", "ai/assistant"));
         // (the wake word is a talk mode now: voice2)
         assert!(found("talk mode", "ai/assistant") && found("talk mode", "shortcuts") && found("talk mode", "ai/voice"));
         assert!(found("speech recognition", "ai/voice") && found("chimes", "ai/voice"));

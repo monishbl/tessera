@@ -315,7 +315,11 @@ fn user_name(cfg: &Value) -> String {
 
 /// The system prompt every request starts with (the warm-up reads the same)
 fn system_message(cfg: &Value) -> Value {
-    json!({"role": "system", "content": turn::system_prompt(&tessera_core::util::now("%A %-d %B %Y"), &user_name(cfg))})
+    let mut s = turn::system_prompt(&tessera_core::util::now("%A %-d %B %Y"), &user_name(cfg));
+    if !tools::tools_on(cfg) {
+        s += tools::CHAT_ONLY;
+    }
+    json!({"role": "system", "content": s})
 }
 
 /// The model on this computer to ask (None: Ollama isn't here, or has no
@@ -706,11 +710,13 @@ impl Assistant {
         WARM_AT.store(now, Ordering::Relaxed);
         let pref = ollama::preferred(h.cfg(), feature_of(&self.source));
         let sys = vec![system_message(h.cfg())];
+        // (the same tools every turn will send: none when they're off)
+        let tools = tools::plan(h.cfg()).0;
         let send = h.sender(NAME);
         std::thread::spawn(move || {
             let Some(model) = local_model(&base, &pref) else { return };
             let t0 = std::time::Instant::now();
-            let tools = if takes_tools(&base, &model) { tools::schema().clone() } else { json!([]) };
+            let tools = if takes_tools(&base, &model) { tools } else { json!([]) };
             let r = ollama::warm(&base, &model, &sys, &tools);
             send(Box::new(Inner::Warmed { model, ms: t0.elapsed().as_millis() as u64, r }));
         });
@@ -856,7 +862,7 @@ impl Assistant {
         self.stage = Stage::Thinking;
         // (the fast path: what intent.rs understands runs at once, without the
         // model; typed or said: voice's own rules ran first for what was said)
-        if self.fast(h, &text) {
+        if tools::tools_on(h.cfg()) && self.fast(h, &text) {
             return;
         }
         // (a cloud model chosen on purpose, in the one picker: asked about, then sent)
@@ -916,7 +922,8 @@ impl Assistant {
         let pref = ollama::preferred(h.cfg(), feature_of(&self.source));
         let msgs = self.messages.clone();
         let options = speak::voice_options(&self.source);
-        let tools = tools::schema().clone();
+        // (none when "Let the assistant use tools" is off: it only chats)
+        let tools = tools::plan(h.cfg()).0;
         self.turn += 1;
         self.turn_at = Some(std::time::Instant::now());
         let (gen, turn) = (self.gen, self.turn);
@@ -1289,6 +1296,19 @@ impl Assistant {
     fn finish(&mut self, h: &mut Host, text: String) {
         let done: Vec<(String, bool)> = self.steps.iter().map(|s| (s.text.clone(), s.state == "done")).collect();
         let text = if text.trim().is_empty() { turn::report(&done, self.budget.limit, self.budget.finishing) } else { turn::tidy(&text) };
+        // (a claim with nothing done: "Wi-Fi is now disabled" with no tool
+        // called (Ministral 3, 28 Nov). What the fast path understands is
+        // done for real; anything else is said honestly)
+        let text = if self.backend == "local" && !self.direct && self.steps.is_empty() && turn::is_command(&self.request) && turn::claims_done(&text) {
+            eprintln!("tessera-ui: assistant: the model claimed an action it didn't call; {}", if tools::tools_on(h.cfg()) { "the fast path tries it" } else { "said it wasn't done" });
+            let request = self.request.clone();
+            if tools::tools_on(h.cfg()) && self.fast(h, &request) {
+                return;
+            }
+            turn::NOT_DONE.to_string()
+        } else {
+            text
+        };
         self.messages.push(turn::assistant_turn(&text, &[]));
         for u in turn::links_in(&text) {
             if !self.links.iter().any(|x| x.1 == u) {

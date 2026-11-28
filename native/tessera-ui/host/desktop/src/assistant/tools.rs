@@ -586,10 +586,30 @@ pub fn done_words(t: &Tool) -> String {
     }
 }
 
-/// The tool loop's budget: Settings → Assistant's "Steps per request" (1–10, 5)
+/// The tool loop's budget: Settings → AI & Sidebar → Assistant's "Most tool
+/// calls per answer" (1–10, 5)
 pub fn max_steps(cfg: &Value) -> usize {
     cfg["assistant"]["maxSteps"].as_i64().unwrap_or(5).clamp(1, 10) as usize
 }
+
+/// "Let the assistant use tools" (`assistant.useTools`, on): off, it only
+/// chats: no tools go to the model and the fast path is off too
+pub fn tools_on(cfg: &Value) -> bool {
+    cfg["assistant"]["useTools"].as_bool().unwrap_or(true)
+}
+
+/// What a request may use, by the settings: the tools sent (the one set,
+/// or none), the most tool calls, and whether the fast path runs
+pub fn plan(cfg: &Value) -> (Value, usize, bool) {
+    if tools_on(cfg) {
+        (schema().clone(), max_steps(cfg), true)
+    } else {
+        (json!([]), max_steps(cfg), false)
+    }
+}
+
+/// Said in the system prompt when tools are off (the model mustn't pretend)
+pub const CHAT_ONLY: &str = " Tools are off in Settings: here you can only talk. You can't open, change or look up anything, nor look at the screen; when asked to, say so in a few words.";
 
 #[cfg(test)]
 mod tests {
@@ -753,6 +773,30 @@ mod tests {
         assert_eq!(site_url("something with many words"), None);
         assert_eq!(site_url(""), None);
         assert_eq!(site_url("ftp://x.org"), None);
+    }
+
+    #[test]
+    fn the_settings_switch_tools_off_and_cap_them() {
+        use super::super::turn::{Budget, Next};
+        use tessera_core::services::ai::ollama::{Call, Reply};
+        // (on by default: the one set, 5 calls, the fast path)
+        let (t, most, fast) = plan(&json!({}));
+        assert_eq!((t.as_array().unwrap().len(), most, fast), (19, 5, true));
+        // (off: nothing sent, no fast path; it only chats)
+        let (t, _, fast) = plan(&json!({"assistant": {"useTools": false}}));
+        assert_eq!((t, fast), (json!([]), false));
+        assert!(!tools_on(&json!({"assistant": {"useTools": false}})));
+        // (the cap holds in the loop: 3 asked, at most 2 run, then the answer)
+        let (_, most, _) = plan(&json!({"assistant": {"maxSteps": 2}}));
+        let mut b = Budget::new(most);
+        let call = |n: &str| Call { name: n.into(), args: json!({}) };
+        let r = Reply { content: String::new(), calls: vec![call("a"), call("b"), call("c")] };
+        assert_eq!(b.next(&r), Next::ToolsThenFinish(vec![call("a"), call("b")]));
+        assert_eq!(b.next(&Reply { content: "Done.".into(), calls: vec![call("d")] }), Next::Answer("Done.".into()));
+        assert_eq!(b.used, 2);
+        // (never more than 10, never fewer than 1)
+        assert_eq!(plan(&json!({"assistant": {"maxSteps": 99}})).1, 10);
+        assert_eq!(plan(&json!({"assistant": {"maxSteps": 0}})).1, 1);
     }
 
     #[test]
