@@ -106,6 +106,19 @@ class Sound(unittest.TestCase):
         loud = tp.levels_of([0.5, -0.5] * 1200, 24000)
         self.assertTrue(all(0.9 <= x <= 1.0 for x in loud))
 
+    def test_the_models_own_silence_trimmed(self):
+        rate = 1000
+        s = [0.0] * 300 + [0.5] * 100 + [0.0] * 400
+        t = tp.trim(s, rate)
+        # (20 ms before, 60 ms after the sound)
+        self.assertEqual(len(t), 20 + 100 + 60)
+        self.assertEqual(tp.trim([0.0] * 10, rate), [0.0] * 10)
+
+    def test_raw_pcm_with_its_pause(self):
+        data, ms = tp.pcm([0.5, -0.5], 1000, 3)
+        self.assertEqual(len(data), 2 * 5)
+        self.assertEqual(ms, 5)
+
     def test_wav_with_its_pause(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "s.wav")
@@ -142,7 +155,7 @@ class Worker(unittest.TestCase):
             # (the reader thread reads everything before the first is made: the
             # cancel drops the first id's sentences still waiting)
             out = lines(tp.serve)
-        ids = [(o["id"], o["seq"]) for o in out if "wav" in o]
+        ids = [(o["id"], o["seq"]) for o in out if "pcm" in o]
         self.assertIn((2, 0), ids)
         self.assertNotIn((1, 1), ids)
         self.assertIn(("New one.", 3, 0.9), eng.said)

@@ -197,6 +197,39 @@ pub fn listens_after(cfg: &Value, source: &str, said_to_the_end: bool) -> bool {
     said_to_the_end && by_voice(source) && cfg["tts"]["conversation"].as_bool().unwrap_or(false)
 }
 
+/// What a voice question's turns tell the model (the assistant puts it just
+/// before the question, so the system prompt's start stays cached): an
+/// answer to be heard, short and plain, says the most in the least time
+pub const VOICE_NOTE: &str = "This was asked by voice and your answer will be spoken aloud: answer in one to three short, natural spoken sentences. No lists, no headings, no Markdown, no code, no links.";
+/// A spoken answer's most tokens (Ollama's num_predict): three sentences
+/// with room; a tool call fits too
+pub const VOICE_MOST_TOKENS: u32 = 200;
+
+// ── A filler while the answer is made ───────────────────────────────────
+
+/// Said at once when a voice question's answer will be a while: made ahead
+/// with the voice (each a few hundred ms), never the same as the last two
+pub const FILLERS: [&str; 6] = ["Sure.", "Okay.", "One moment.", "Let me see.", "Alright.", "Let me check."];
+/// No words from the model this long after the question: the real answer is
+/// more than 1.2 s away (the first piece takes 0.6 s and more to make), so a filler
+pub const FILLER_AFTER_MS: u64 = 600;
+/// …but not again so soon after the last one (a quick follow-up)
+pub const FILLER_GAP_MS: i64 = 8_000;
+
+/// The filler setting (`tts.filler`, on)
+pub fn fillers_on(cfg: &Value) -> bool {
+    cfg["tts"]["filler"].as_bool().unwrap_or(true)
+}
+
+/// A filler for `roll` (any number), not one of the `recent` ones
+pub fn pick_filler(recent: &[usize], roll: u64) -> usize {
+    let free: Vec<usize> = (0..FILLERS.len()).filter(|i| !recent.contains(i)).collect();
+    if free.is_empty() {
+        return (roll as usize) % FILLERS.len();
+    }
+    free[(roll as usize) % free.len()]
+}
+
 // ── What's said ─────────────────────────────────────────────────────────
 
 /// One piece said: a sentence (or the first part of a long first one), and
@@ -539,7 +572,15 @@ fn split_long(s: &str, most: usize) -> Vec<String> {
     out
 }
 
-/// What's said for some Markdown, a chunk a sentence
+/// Words that join one clause to the next: a first piece may end before one
+const JOINS: [&str; 15] = ["where", "which", "because", "so", "when", "while", "and", "but", "or", "if", "since", "especially", "though", "although", "unless"];
+/// A piece after the first is at most this many words (a longer sentence is
+/// cut at a comma, else before a joining word), so the next is made in time
+const MOST_WORDS: usize = 18;
+/// A sentence shorter than this goes with the next (no choppy gaps)
+const FEWEST_WORDS: usize = 5;
+
+/// What's said for some Markdown, a chunk a sentence (a long one in pieces)
 pub fn chunks(md: &str, cx: &mut Ctx) -> Vec<Chunk> {
     let mut out = Vec::new();
     for unit in speakable(md, cx) {
@@ -547,31 +588,105 @@ pub fn chunks(md: &str, cx: &mut Ctx) -> Vec<Chunk> {
         let n = ss.len();
         for (k, s) in ss.into_iter().enumerate() {
             let last = k + 1 == n;
-            out.push(Chunk { pause_ms: pause_after(&s, last), pace: pace_of(&s), text: s });
+            let pieces = split_words(&s, MOST_WORDS);
+            let m = pieces.len();
+            for (i, p) in pieces.into_iter().enumerate() {
+                let pause = if i + 1 < m { if p.ends_with(',') { 90 } else { 40 } } else { pause_after(&p, last) };
+                out.push(Chunk { pause_ms: pause, pace: pace_of(&p), text: p });
+            }
         }
     }
     out
 }
 
-/// The very first chunk said, kept short so speech starts at once: a long
-/// first sentence is said in two, cut at a comma
-pub fn quick_start(mut v: Vec<Chunk>) -> Vec<Chunk> {
-    let Some(first) = v.first() else { return v };
-    if first.text.chars().count() <= 100 {
-        return v;
+/// A sentence of more than `most` words in pieces: each cut after its last
+/// comma (or ; :) within `most` words, else before a joining word; every
+/// piece at least FEWEST_WORDS + 1 words
+pub fn split_words(s: &str, most: usize) -> Vec<String> {
+    let w: Vec<&str> = s.split_whitespace().collect();
+    if w.len() <= most {
+        return vec![s.trim().to_string()];
     }
-    let t = first.text.clone();
-    let lim: String = t.chars().take(100).collect();
-    if let Some(k) = lim.match_indices(", ").map(|(k, _)| k).find(|&k| k >= 20) {
-        let (a, b) = (t[..=k].trim().to_string(), t[k + 1..].trim().to_string());
-        let rest = Chunk { text: b, pause_ms: first.pause_ms, pace: first.pace };
-        v[0] = Chunk { text: a, pause_ms: 60, pace: first.pace };
-        v.insert(1, rest);
+    let lo = FEWEST_WORDS + 1;
+    let hi = most.min(w.len().saturating_sub(lo));
+    let comma = (lo..=hi).rev().find(|&i| w[i - 1].ends_with([',', ';', ':']));
+    let join = || (lo..=hi).rev().find(|&i| JOINS.contains(&w[i].to_lowercase().as_str()));
+    let Some(cut) = comma.or_else(join) else { return vec![s.trim().to_string()] };
+    let mut v = vec![w[..cut].join(" ")];
+    v.extend(split_words(&w[cut..].join(" "), most));
+    v
+}
+
+/// Where the first clause of a text ends (bytes), when it's 4 to 12 words
+/// and ends at a comma (or ; : —), or 4 to 10 words before a joining word:
+/// said first, on its own, so speech starts before the sentence is whole
+pub fn first_clause(t: &str) -> Option<usize> {
+    let mut words = 0;
+    let mut prev_end = 0;
+    for (start, word) in word_spans(t) {
+        if JOINS.contains(&word.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()).to_string().as_str()) && (4..=10).contains(&words) {
+            return Some(prev_end);
+        }
+        words += 1;
+        prev_end = start + word.len();
+        if words > 12 {
+            return None;
+        }
+        // (a sentence's end first: no clause to cut)
+        if word.ends_with(['.', '!', '?', '…']) {
+            return None;
+        }
+        if (4..=12).contains(&words) && word.ends_with([',', ';', ':', '—']) && t[prev_end..].starts_with(char::is_whitespace) {
+            return Some(prev_end);
+        }
+    }
+    None
+}
+
+fn word_spans(t: &str) -> impl Iterator<Item = (usize, &str)> {
+    t.split_whitespace().map(move |w| (w.as_ptr() as usize - t.as_ptr() as usize, w))
+}
+
+/// The very first chunk said, kept short so speech starts at once: its
+/// first clause on its own (see first_clause)
+pub fn quick_start(mut v: Vec<Chunk>) -> Vec<Chunk> {
+    let Some(first) = v.first().cloned() else { return v };
+    if let Some(k) = first_clause(&first.text) {
+        let (a, b) = (first.text[..k].trim().to_string(), first.text[k..].trim().to_string());
+        if !b.is_empty() {
+            v[0] = Chunk { pause_ms: if a.ends_with(',') { 90 } else { 40 }, pace: first.pace, text: a };
+            v.insert(1, Chunk { text: b, ..first });
+        }
     }
     v
 }
 
-/// An answer as it streams: the sentences whole so far, each once
+/// Short chunks joined to the next one (never the first: it starts speech);
+/// `held`: one kept back from before, waiting for the next; at the end
+/// (`last`), whatever is held goes too
+pub fn merge_short(v: Vec<Chunk>, held: &mut Option<Chunk>, first_said: bool, last: bool) -> Vec<Chunk> {
+    let mut out = Vec::new();
+    let mut said = first_said;
+    for c in v {
+        let c = match held.take() {
+            Some(h) => Chunk { text: format!("{} {}", h.text, c.text), pace: h.pace.min(c.pace), pause_ms: c.pause_ms },
+            None => c,
+        };
+        if said && c.text.split_whitespace().count() < FEWEST_WORDS {
+            *held = Some(c);
+            continue;
+        }
+        said = true;
+        out.push(c);
+    }
+    if last {
+        out.extend(held.take());
+    }
+    out
+}
+
+/// An answer as it streams: the sentences whole so far, each once; the
+/// first clause as soon as it's there
 #[derive(Clone, Debug, Default)]
 pub struct Streamer {
     /// the text as last seen, and how much of it is said (bytes)
@@ -579,6 +694,7 @@ pub struct Streamer {
     said: usize,
     cx: Ctx,
     started: bool,
+    held: Option<Chunk>,
 }
 
 impl Streamer {
@@ -590,10 +706,27 @@ impl Streamer {
         }
         self.seen = text.to_string();
         let rest = &text[self.said..];
-        let Some(cut) = safe_cut(&text[..self.said], rest) else { return Vec::new() };
+        let cut = match safe_cut(&text[..self.said], rest) {
+            Some(c) => c,
+            // (nothing whole yet: the first clause, if it's there)
+            None if !self.started && self.said == 0 && plain_line(rest) => match first_clause(rest) {
+                Some(k) => {
+                    let piece = rest[..k].to_string();
+                    self.said = k;
+                    let v = chunks(&piece, &mut self.cx);
+                    if v.is_empty() {
+                        return v;
+                    }
+                    self.started = true;
+                    return v.into_iter().map(|c| Chunk { pause_ms: if c.text.ends_with(',') { 90 } else { 40 }, ..c }).collect();
+                }
+                None => return Vec::new(),
+            },
+            None => return Vec::new(),
+        };
         let piece = rest[..cut].to_string();
         self.said += cut;
-        self.out(&piece)
+        self.out(&piece, false)
     }
 
     /// The whole text: whatever wasn't said yet
@@ -604,17 +737,28 @@ impl Streamer {
         self.seen = text.to_string();
         let piece = text[self.said..].to_string();
         self.said = text.len();
-        self.out(&piece)
+        self.out(&piece, true)
     }
 
-    fn out(&mut self, piece: &str) -> Vec<Chunk> {
-        let v = chunks(piece, &mut self.cx);
+    fn out(&mut self, piece: &str, last: bool) -> Vec<Chunk> {
+        let mut v = chunks(piece, &mut self.cx);
         if !self.started && !v.is_empty() {
+            v = quick_start(v);
+        }
+        let v = merge_short(v, &mut self.held, self.started, last);
+        if !v.is_empty() {
             self.started = true;
-            return quick_start(v);
         }
         v
     }
+}
+
+/// A line that's plain words so far (not code, a list, a table or a heading
+/// still being written): its first clause can be said already
+fn plain_line(t: &str) -> bool {
+    let t = t.trim_start();
+    !t.contains('\n') && t.split_whitespace().next().is_some_and(|w| w.chars().next().is_some_and(|c| c.is_alphabetic() || c == '"' || c == '*'))
+        && list_item(t).is_none() && !t.starts_with('#') && !t.starts_with('|') && !t.starts_with('`') && !t.starts_with('>')
 }
 
 /// Where the text not yet said can be cut now (bytes into `rest`): after
@@ -813,6 +957,29 @@ impl Session {
         None
     }
 
+    /// A piece made, for a streaming player: every made piece whose turn
+    /// has come, in order (the host counts what it still plays)
+    pub fn made_stream(&mut self, id: u64, seq: u64, r: Option<Ready>) -> Vec<Ready> {
+        let mut v: Vec<Ready> = self.made(id, seq, r).into_iter().collect();
+        if let Some(s) = &mut self.cur {
+            s.playing = None;
+        }
+        v.extend(self.take_in_order());
+        v
+    }
+
+    /// Every made piece whose turn has come, in order
+    pub fn take_in_order(&mut self) -> Vec<Ready> {
+        let mut v = Vec::new();
+        while let Some(r) = self.next_to_play() {
+            if let Some(s) = &mut self.cur {
+                s.playing = None;
+            }
+            v.push(r);
+        }
+        v
+    }
+
     /// A sentence finished playing: the next, if made
     pub fn played(&mut self, id: u64, seq: u64) -> Option<Ready> {
         let s = self.cur.as_mut().filter(|s| s.id == id)?;
@@ -891,12 +1058,38 @@ mod tests {
 
     #[test]
     fn the_first_sentence_starts_quickly() {
+        // (its first clause on its own, then the rest; a sentence over 18 words cut at a comma)
         let v = quick_start(chunks("Sure, it's eighteen degrees and sunny in Bengaluru right now, with a light breeze from the west and clear skies. Later it rains.", &mut Ctx::default()));
-        assert_eq!(v[0].text, "Sure, it's eighteen degrees and sunny in Bengaluru right now,");
-        assert!(v[1].text.starts_with("with a light breeze"));
-        assert_eq!(v.len(), 3);
+        let t: Vec<&str> = v.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(t, vec!["Sure, it's eighteen degrees", "and sunny in Bengaluru right now,", "with a light breeze from the west and clear skies.", "Later it rains."]);
+        assert!(v[0].pause_ms < 60);
         // (short: as it was)
         assert_eq!(quick_start(chunks("Hi. Yes.", &mut Ctx::default())).len(), 2);
+    }
+
+    #[test]
+    fn the_first_clause_and_pieces_of_long_sentences() {
+        let t = "To improve your home Wi-Fi speed, start by";
+        assert_eq!(first_clause(t).map(|k| &t[..k]), Some("To improve your home Wi-Fi speed,"));
+        let t = "A black hole is a region of space where gravity";
+        assert_eq!(first_clause(t).map(|k| &t[..k]), Some("A black hole is a region of space"));
+        assert_eq!(first_clause("Hi there. How are you, then"), None);
+        assert_eq!(first_clause("Yes, I can do that for you"), None);
+        // (a comma in a number isn't a clause)
+        assert_eq!(first_clause("It costs about 3,000 rupees for one"), None);
+        let long = "If possible, replace your router with a newer model that supports Wi-Fi 6, which handles many devices at once much better than older ones do.";
+        let p = split_words(long, 18);
+        assert_eq!(p, vec!["If possible, replace your router with a newer model that supports Wi-Fi 6,", "which handles many devices at once much better than older ones do."]);
+        assert_eq!(split_words("Short and sweet.", 18), vec!["Short and sweet."]);
+        // (short ones join the next; never the first; the last flushes)
+        let c = |t: &str| Chunk { text: t.into(), pause_ms: 100, pace: 1.0 };
+        let mut held = None;
+        let v = merge_short(vec![c("Sure!"), c("Okay."), c("Here is a longer sentence.")], &mut held, false, false);
+        assert_eq!(v.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["Sure!", "Okay. Here is a longer sentence."]);
+        let v = merge_short(vec![c("Done.")], &mut held, true, false);
+        assert!(v.is_empty() && held.is_some());
+        let v = merge_short(vec![], &mut held, true, true);
+        assert_eq!(v[0].text, "Done.");
     }
 
     #[test]
@@ -905,20 +1098,26 @@ mod tests {
         assert!(s.update("Sure").is_empty());
         // (a sentence is said as soon as the next one begins)
         assert_eq!(s.update("Sure! It's").into_iter().map(|c| c.text).collect::<Vec<_>>(), vec!["Sure!"]);
-        let a: Vec<String> = s.update("Sure! It's sunny. Later").into_iter().map(|c| c.text).collect();
-        assert_eq!(a, vec!["It's sunny."]);
+        // (a short one waits to go with the next)
+        assert!(s.update("Sure! It's sunny. Later").is_empty());
         assert!(s.update("Sure! It's sunny. Later it").is_empty());
         let b: Vec<String> = s.finish("Sure! It's sunny. Later it rains.").into_iter().map(|c| c.text).collect();
-        assert_eq!(b, vec!["Later it rains."]);
+        assert_eq!(b, vec!["It's sunny. Later it rains."]);
+        // (the first clause goes before its sentence is whole)
+        let mut s = Streamer::default();
+        assert!(s.update("To improve your").is_empty());
+        assert_eq!(s.update("To improve your home Wi-Fi speed, start").into_iter().map(|c| c.text).collect::<Vec<_>>(), vec!["To improve your home Wi-Fi speed,"]);
+        let r: Vec<String> = s.finish("To improve your home Wi-Fi speed, start by moving the router up high.").into_iter().map(|c| c.text).collect();
+        assert_eq!(r, vec!["start by moving the router up high."]);
         // (a code block is held until it closes, and isn't read)
         let mut s = Streamer::default();
         assert_eq!(s.update("Try:\n```\nls -la\n").iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["Try:"]);
         assert!(s.update("Try:\n```\nls -la\nmore. Words. Here\n").is_empty());
         let c: Vec<String> = s.update("Try:\n```\nls -la\nmore. Words. Here\n```\nDone. Next").into_iter().map(|c| c.text).collect();
-        assert_eq!(c, vec!["The code is on screen.", "Done."]);
+        assert_eq!(c, vec!["The code is on screen."]);
         // (a list item in a line still written waits for its line)
         let mut s = Streamer::default();
-        assert_eq!(s.update("Steps:\n- One. Two").iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["Steps:", "One."]);
+        assert_eq!(s.update("Steps:\n- One. Two").iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["Steps:"]);
         // (replaced words start over)
         let mut s = Streamer::default();
         s.update("Let me check. Hmm");
@@ -943,6 +1142,21 @@ mod tests {
         assert!(listens_after(&conv, "voice", true));
         assert!(!listens_after(&conv, "voice", false));
         assert!(!listens_after(&conv, "keys", true));
+    }
+
+    #[test]
+    fn fillers_never_repeat_the_last_two() {
+        let mut recent: Vec<usize> = Vec::new();
+        for roll in 0..50u64 {
+            let f = pick_filler(&recent, roll * 7919);
+            assert!(!recent.contains(&f));
+            recent.push(f);
+            if recent.len() > 2 {
+                recent.remove(0);
+            }
+        }
+        assert!(fillers_on(&json!({})));
+        assert!(!fillers_on(&json!({"tts": {"filler": false}})));
     }
 
     #[test]
@@ -1012,6 +1226,14 @@ mod tests {
         s.asked(2);
         assert_eq!(s.made(b, 0, None), None);
         assert_eq!(s.made(b, 1, Some(ready(1))).map(|r| r.seq), Some(1));
+        // (a streaming player takes every piece whose turn has come, in order)
+        let (c, _) = s.begin("assistant", "voice", "", true);
+        s.asked(3);
+        assert!(s.made_stream(c, 1, Some(ready(1))).is_empty());
+        assert_eq!(s.made_stream(c, 0, Some(ready(0))).iter().map(|r| r.seq).collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(s.made_stream(c, 2, Some(ready(2))).iter().map(|r| r.seq).collect::<Vec<_>>(), vec![2]);
+        s.close_text();
+        assert!(s.all_said());
         assert_eq!(Why::from_word("esc"), Why::Escape);
         assert_eq!(Why::from_word("talk"), Why::Talk);
     }

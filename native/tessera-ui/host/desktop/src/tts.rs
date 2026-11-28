@@ -1,18 +1,29 @@
-//! Read aloud (28 Nov, Rust only): speech on this computer, a sentence at
-//! a time. The words come from sherpa-onnx's offline TTS (Kokoro by
+//! Read aloud (28 Nov, Rust only): speech on this computer, a piece at a
+//! time. The words come from sherpa-onnx's offline TTS (Kokoro by
 //! default; Piper, the fastest; Kitten, small) in a worker that keeps the
 //! model loaded (shell/assets/scripts/tts.py `serve`; it ends by itself
-//! after 5 minutes unused). Nothing leaves the computer: the runtime and
-//! the voice are downloaded once (Settings → AI & Sidebar → Voice), then
-//! it's offline.
+//! after 5 minutes unused, kept while the assistant or the sidebar is
+//! open). Nothing leaves the computer: the runtime and the voice are
+//! downloaded once (Settings → AI & Sidebar → Voice), then it's offline.
 //!
 //! What's said: core's services::tts (no code, no URLs, no Markdown,
-//! lists read as lists, a pause after each sentence by how it ends). An
-//! answer streaming in is said as each sentence is whole, so speech starts
-//! with the first one. Each sentence is made, then played (pw-play, else
-//! paplay, else aplay) while the next is made; its loudness goes to the menu
-//! bar 20 times a second (`ttsLevel`, 0..1: the edge light and the island's
-//! wave), as the microphone's does while listening.
+//! lists read as lists, a pause after each piece by how it ends). An
+//! answer streaming in is said as it comes: its first clause (4 to 12
+//! words) at once, then each sentence when whole (a long one in pieces,
+//! a very short one with the next). Each piece is made while the one
+//! before plays, and all of them go to ONE player (tts_player.rs: raw PCM
+//! on its stdin, no gap between pieces); their loudness goes to the menu
+//! bar 20 times a second (`ttsLevel`, 0..1: the edge light and the
+//! island's wave), as the microphone's does while listening.
+//!
+//! Speed (round 2, measured on a laptop's CPU with the model writing at
+//! the same time: ~/tessera-verify/ai-unify/tts/speed/timings.md): the
+//! voice loads (and runs once, ONNX's slow first run) as soon as you start
+//! talking or open the assistant; a voice question's answer is asked to be
+//! one to three spoken sentences (core tts::VOICE_NOTE, the assistant's
+//! speak.rs); and when the model hasn't written a word 600 ms after the
+//! question, a short filler made ahead ("Sure.", "One moment."…, never the
+//! last two) plays at once (`tts.filler`, on).
 //!
 //! When: the assistant's answer to a question asked by voice is spoken by
 //! itself (`tts.speakAnswers`); typed, never. Every Read aloud button asks
@@ -25,6 +36,9 @@
 //!   tts.toggle [key, text, source?, lang?]  Read aloud / Stop (the key: what reads, "sidebar:3")
 //!   tts.say [key, text, source?, lang?]     say it (whatever was being said stops)
 //!   tts.speak [text, source?]     the same for the assistant's card (key "assistant")
+//!   tts.expect [key, source]      a voice question was just asked: its answer will
+//!                                 come by tts.stream (the player starts, a filler if it's slow)
+//!   tts.drop [key]                that answer won't come (an error, a question back)
 //!   tts.stream [key, answer id, text, done, source, lang?]
 //!                                 an answer as it streams (said if its source is a voice one)
 //!   tts.stop [why]                stop now (esc | close | question | talk | button)
@@ -39,16 +53,17 @@ use std::any::Any;
 use std::collections::VecDeque;
 use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 use tessera_core::host::{Host, Service};
 use tessera_core::services::tts::{self as t, Chunk, Ready, Session, Why};
 
 use crate::screen::util;
+use crate::tts_player::{self as player, Piece, Player};
 
 const NAME: &str = "Tts";
 /// A text read aloud is at most this long (a long chat answer: its start)
 const MOST: usize = 20_000;
+/// An expected answer that never came is given up after this long
+const EXPECT_MS: u64 = 45_000;
 
 enum Inner {
     Status(Value),
@@ -56,6 +71,9 @@ enum Inner {
     Line(u64, Value),
     Gone(u64),
     Played { id: u64, seq: u64 },
+    /// an expected answer: time for a filler, and time to give up
+    FillerDue(u64),
+    ExpectOver(u64),
     /// an install's or a download's line, and its end
     Job(Value),
     JobEnd,
@@ -82,10 +100,14 @@ pub struct Tts {
     how: How,
     worker: Option<Worker>,
     worker_gen: u64,
-    /// the player playing now
-    player: Option<i32>,
-    /// the level thread's ticket: a new one stops the old
-    level_tok: Arc<AtomicU64>,
+    /// the speech's one player, and how many pieces it still has to play
+    player: Option<Player>,
+    in_player: u32,
+    /// the speech begun for an answer still to come (tts.expect): its id
+    expecting: Option<u64>,
+    /// the fillers said last (never again next), and when the last one was
+    fillers_recent: Vec<usize>,
+    filler_at: i64,
     /// answers already begun (key + id), so a stopped one isn't begun again
     begun: VecDeque<String>,
     // what's here
@@ -98,15 +120,23 @@ pub struct Tts {
     error: String,
     /// the key last told to the assistant (its card's Read aloud / Stop)
     told: String,
+    /// when this speech began (a voice question: when it was asked), and its
+    /// first piece given to the player: the log's timings
+    began: Option<std::time::Instant>,
+    first_out: bool,
 }
 
 pub fn services() -> Vec<Box<dyn Service>> {
     vec![Box::new(Tts::default())]
 }
 
-/// The player for a WAV: PipeWire's, else PulseAudio's, else ALSA's
-fn player() -> Option<&'static str> {
-    ["pw-play", "paplay", "aplay"].into_iter().find(|p| tessera_core::util::on_path(p))
+/// The sample rate an engine's model speaks at
+fn rate_of(engine: &str) -> u32 {
+    if engine == "piper" {
+        22050
+    } else {
+        24000
+    }
 }
 
 impl Tts {
@@ -141,7 +171,7 @@ impl Tts {
                 "progress": self.progress,
                 "words": self.words,
                 "error": self.error,
-                "player": player().is_some(),
+                "player": player::available(),
             }),
         );
         if key != self.told {
@@ -207,18 +237,33 @@ impl Tts {
         false
     }
 
+    /// The chosen engine's voice for English, and how it's said
+    fn how_for(&self, h: &Host, e: &'static t::Engine, chosen: &str, lang: &str) -> (How, &'static str) {
+        let v = t::voice_for(e, chosen, lang);
+        // (the British voices with the British lexicon)
+        let said_in = if !v.lang.is_empty() { v.lang } else if v.id.starts_with("bf_") || v.id.starts_with("bm_") { "en-gb" } else { "en" };
+        (How { model: e.id.into(), sid: v.sid, lang: said_in.into(), speed: t::speed(h.cfg()) }, v.id)
+    }
+
+    fn chosen_voice(h: &Host) -> String {
+        h.cfg()["tts"]["voice"].as_str().unwrap_or("af_heart").to_string()
+    }
+
+    /// The model loaded ahead (and run once, ONNX's slow first run), with
+    /// the fillers made, so a voice question's answer starts at once
     fn warm(&mut self, h: &mut Host) {
         if !t::speaks_answer(h.cfg(), "voice") {
             return;
         }
-        if let Some(e) = self.ready_engine(h) {
-            self.to_worker(h, json!({"warm": e.id}));
-        }
+        let Some(e) = self.ready_engine(h) else { return };
+        let (how, _) = self.how_for(h, e, &Self::chosen_voice(h), "");
+        let fillers: Vec<&str> = if t::fillers_on(h.cfg()) { t::FILLERS.to_vec() } else { Vec::new() };
+        self.to_worker(h, json!({"warm": how.model, "lang": how.lang, "sid": how.sid, "speed": how.speed, "fillers": fillers}));
     }
 
     // ── Saying ──────────────────────────────────────────────────────────
 
-    /// Begin saying something (`open`: more of it comes). False when it can't be said here.
+    /// Begin saying something. False when it can't be said here.
     fn begin(&mut self, h: &mut Host, key: &str, source: &str, lang: &str, sample: &str, engine_voice: Option<(&str, &str)>, quiet: bool) -> bool {
         let engine = match engine_voice {
             Some((e, _)) if self.runtime && self.have(e) => Some(t::engine(e)),
@@ -231,23 +276,35 @@ impl Tts {
             }
             return false;
         };
-        if player().is_none() {
+        if !player::available() {
             if !quiet {
-                util::island_post(h, json!({"kind": "custom", "icon": "speaker-x", "title": "Can't play sound", "subtitle": "Install PipeWire's pw-play or PulseAudio's paplay", "color": "secondary"}), 5000);
+                util::island_post(h, json!({"kind": "custom", "icon": "speaker-x", "title": "Can't play sound", "subtitle": "Install PipeWire's pw-cat or PulseAudio's pacat", "color": "secondary"}), 5000);
             }
             return false;
         }
-        let chosen = engine_voice.map(|x| x.1.to_string()).unwrap_or_else(|| h.cfg()["tts"]["voice"].as_str().unwrap_or("af_heart").to_string());
+        let chosen = engine_voice.map(|x| x.1.to_string()).unwrap_or_else(|| Self::chosen_voice(h));
         let lang = t::lang_for(sample, lang);
-        let v = t::voice_for(e, &chosen, &lang);
-        // (the British voices with the British lexicon)
-        let said_in = if !v.lang.is_empty() { v.lang } else if v.id.starts_with("bf_") || v.id.starts_with("bm_") { "en-gb" } else { "en" };
-        self.how = How { model: e.id.into(), sid: v.sid, lang: said_in.into(), speed: t::speed(h.cfg()) };
+        let (how, vid) = self.how_for(h, e, &chosen, &lang);
+        self.how = how;
         let (id, old) = self.session.begin(key, source, &lang, false);
         if let Some(old) = old {
             self.cancel(h, old);
         }
-        eprintln!("tessera-ui: tts: say id={id} key={key} source={source} engine={} voice={} lang={}", e.id, v.id, self.how.lang);
+        self.expecting = None;
+        // (the player starts now, while the first piece is made)
+        let send = h.sender(NAME);
+        let tx = h.st.tx.clone();
+        self.player = Player::start(
+            rate_of(e.id),
+            move |seq| send(Box::new(Inner::Played { id, seq })),
+            move |l| {
+                let _ = tx.send(tessera_core::Msg::Part("menubar", Box::new(json!({"ttsLevel": l}))));
+            },
+        );
+        self.in_player = 0;
+        self.began = Some(std::time::Instant::now());
+        self.first_out = false;
+        eprintln!("tessera-ui: tts: say id={id} key={key} source={source} engine={} voice={vid} lang={}", e.id, self.how.lang);
         true
     }
 
@@ -260,7 +317,7 @@ impl Tts {
         );
     }
 
-    /// Send sentences to be made
+    /// Send pieces to be made
     fn send_chunks(&mut self, h: &mut Host, chunks: Vec<Chunk>) {
         let Some(id) = self.session.cur.as_ref().map(|s| s.id) else { return };
         let seqs = self.session.asked(chunks.len());
@@ -279,12 +336,47 @@ impl Tts {
             return self.publish(h);
         }
         self.session.close_text();
-        let chunks = t::quick_start(t::chunks(&text, &mut t::Ctx::default()));
+        let chunks = t::merge_short(t::quick_start(t::chunks(&text, &mut t::Ctx::default())), &mut None, false, true);
         if chunks.is_empty() {
             return self.end(h, Why::Done);
         }
         self.send_chunks(h, chunks);
         self.publish(h);
+    }
+
+    /// A voice question was just asked: the speech begins now (its player
+    /// started), its words to come by `stream`; a filler if they're slow
+    fn expect(&mut self, h: &mut Host, key: &str, source: &str) {
+        if !t::speaks_answer(h.cfg(), source) || !self.begin(h, key, source, "", "", None, true) {
+            return;
+        }
+        let Some(id) = self.session.cur.as_ref().map(|s| s.id) else { return };
+        if let Some(s) = &mut self.session.cur {
+            s.open = true;
+        }
+        self.expecting = Some(id);
+        if t::fillers_on(h.cfg()) {
+            util::later(h.sender(NAME), t::FILLER_AFTER_MS, Box::new(Inner::FillerDue(id)));
+        }
+        util::later(h.sender(NAME), EXPECT_MS, Box::new(Inner::ExpectOver(id)));
+        self.publish(h);
+    }
+
+    /// No words yet: a short filler, made ahead, said at once
+    fn filler(&mut self, h: &mut Host, id: u64) {
+        let now = tessera_core::util::now_ms();
+        let nothing_yet = self.session.cur.as_ref().is_some_and(|s| s.id == id && s.next_seq == 0);
+        if self.expecting != Some(id) || !nothing_yet || now - self.filler_at < t::FILLER_GAP_MS {
+            return;
+        }
+        let k = t::pick_filler(&self.fillers_recent, now as u64);
+        self.fillers_recent.push(k);
+        if self.fillers_recent.len() > 2 {
+            self.fillers_recent.remove(0);
+        }
+        self.filler_at = now;
+        eprintln!("tessera-ui: tts: no words after {} ms: filler", t::FILLER_AFTER_MS);
+        self.send_chunks(h, vec![Chunk { text: t::FILLERS[k].into(), pause_ms: 120, pace: 1.0 }]);
     }
 
     /// An answer as it streams: said when its question came by voice
@@ -296,9 +388,12 @@ impl Tts {
             if self.begun.contains(&tag) || !t::speaks_answer(h.cfg(), source) || text.trim().is_empty() {
                 return;
             }
-            if !self.begin(h, key, source, lang, text, None, true) {
+            // (the speech begun for it by tts.expect: its player and filler go on)
+            let adopt = self.expecting.is_some_and(|e| self.session.is(e)) && self.session.key() == key;
+            if !adopt && !self.begin(h, key, source, lang, text, None, true) {
                 return self.publish(h);
             }
+            self.expecting = None;
             self.begun.push_back(tag);
             while self.begun.len() > 16 {
                 self.begun.pop_front();
@@ -316,10 +411,24 @@ impl Tts {
         if !chunks.is_empty() {
             self.send_chunks(h, chunks);
         }
-        if self.session.all_said() {
+        if self.session.all_said() && self.in_player == 0 {
             return self.end(h, Why::Done);
         }
         self.publish(h);
+    }
+
+    /// The expected answer won't come (an error, a question back): its
+    /// speech ends once the filler (if any) is said
+    fn drop_expected(&mut self, h: &mut Host, key: &str) {
+        let Some(id) = self.expecting else { return };
+        if !self.session.is(id) || self.session.key() != key {
+            return;
+        }
+        self.expecting = None;
+        self.session.close_text();
+        if self.session.all_said() && self.in_player == 0 {
+            self.end(h, Why::Close);
+        }
     }
 
     fn toggle(&mut self, h: &mut Host, key: &str, text: &str, source: &str, lang: &str) {
@@ -331,10 +440,10 @@ impl Tts {
 
     /// What was being made and played for `id` dropped
     fn cancel(&mut self, h: &mut Host, id: u64) {
-        self.level_tok.fetch_add(1, Ordering::SeqCst);
         if let Some(p) = self.player.take() {
-            unsafe { libc::kill(p, libc::SIGTERM) };
+            p.stop();
         }
+        self.in_player = 0;
         if self.worker.is_some() {
             self.to_worker(h, json!({"cancel": id}));
         }
@@ -349,14 +458,23 @@ impl Tts {
         self.end(h, why);
     }
 
-    /// It's over: said to its end, or stopped
+    /// It's over: said to its end (the player plays out), or stopped (cut at once)
     fn end(&mut self, h: &mut Host, why: Why) {
         let cur = self.session.cur.take();
+        self.expecting = None;
         if let Some(s) = &cur {
             for r in &s.ready {
                 let _ = std::fs::remove_file(&r.wav);
             }
-            self.cancel(h, s.id);
+            if why == Why::Done {
+                eprintln!("tessera-ui: tts: all said {} ms after it began ({} pieces)", self.began.map_or(0, |t| t.elapsed().as_millis()), s.next_seq);
+                if let Some(p) = self.player.take() {
+                    p.finish();
+                }
+                let _ = h.st.tx.send(tessera_core::Msg::Part("menubar", Box::new(json!({"ttsLevel": 0.0}))));
+            } else {
+                self.cancel(h, s.id);
+            }
         }
         self.publish(h);
         // (Conversation mode: a follow-up listened for)
@@ -367,79 +485,54 @@ impl Tts {
         }
     }
 
-    fn play(&mut self, h: &mut Host, id: u64, r: Ready) {
-        let Some(p) = player() else { return self.end(h, Why::Close) };
-        let mut c = Command::new(p);
-        if p == "aplay" {
-            c.arg("-q");
-        }
-        let child = c.arg(&r.wav).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-        let Ok(mut child) = child else {
-            let _ = std::fs::remove_file(&r.wav);
-            return self.end(h, Why::Close);
-        };
-        self.player = Some(child.id() as i32);
-        let (send, seq, wav) = (h.sender(NAME), r.seq, r.wav.clone());
-        std::thread::spawn(move || {
-            let _ = child.wait();
-            let _ = std::fs::remove_file(&wav);
-            send(Box::new(Inner::Played { id, seq }));
-        });
-        // (its loudness, 20 a second, as it plays)
-        let tok = self.level_tok.fetch_add(1, Ordering::SeqCst) + 1;
-        let (now, tx, levels) = (self.level_tok.clone(), h.st.tx.clone(), r.levels);
-        std::thread::spawn(move || {
-            let t0 = std::time::Instant::now();
-            for (k, l) in levels.iter().enumerate() {
-                if now.load(Ordering::SeqCst) != tok {
-                    return;
-                }
-                let _ = tx.send(tessera_core::Msg::Part("menubar", Box::new(json!({"ttsLevel": l}))));
-                let due = std::time::Duration::from_millis(50 * (k as u64 + 1));
-                if let Some(w) = due.checked_sub(t0.elapsed()) {
-                    std::thread::sleep(w);
-                }
-            }
-            if now.load(Ordering::SeqCst) == tok {
-                let _ = tx.send(tessera_core::Msg::Part("menubar", Box::new(json!({"ttsLevel": 0.0}))));
-            }
-        });
-    }
-
     fn line(&mut self, h: &mut Host, v: Value) {
+        if v.get("warm").is_some() {
+            return;
+        }
         let id = v["id"].as_u64().unwrap_or(0);
         let seq = v["seq"].as_u64().unwrap_or(0);
-        let wav = v["wav"].as_str().unwrap_or("").to_string();
+        let file = v["pcm"].as_str().unwrap_or("").to_string();
         if !self.session.is(id) {
-            if !wav.is_empty() {
-                let _ = std::fs::remove_file(&wav);
+            if !file.is_empty() {
+                let _ = std::fs::remove_file(&file);
             }
             return;
         }
-        let r = if wav.is_empty() {
-            eprintln!("tessera-ui: tts: a sentence couldn't be made: {}", v["error"].as_str().unwrap_or("?"));
+        let r = if file.is_empty() {
+            eprintln!("tessera-ui: tts: a piece couldn't be made: {}", v["error"].as_str().unwrap_or("?"));
             None
         } else {
             if seq == 0 {
-                eprintln!("tessera-ui: tts: first sentence made in {} ms ({} ms of speech)", v["synth_ms"].as_u64().unwrap_or(0), v["ms"].as_u64().unwrap_or(0));
+                eprintln!("tessera-ui: tts: first piece made in {} ms ({} ms of speech)", v["synth_ms"].as_u64().unwrap_or(0), v["ms"].as_u64().unwrap_or(0));
             }
-            Some(Ready { seq, wav, ms: v["ms"].as_u64().unwrap_or(0), levels: v["levels"].as_array().map(|l| l.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default() })
+            Some(Ready { seq, wav: file, ms: v["ms"].as_u64().unwrap_or(0), levels: v["levels"].as_array().map(|l| l.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default() })
         };
-        if let Some(next) = self.session.made(id, seq, r) {
-            self.play(h, id, next);
-        } else if self.session.all_said() {
+        for r in self.session.made_stream(id, seq, r) {
+            match &self.player {
+                Some(p) => {
+                    if !self.first_out {
+                        self.first_out = true;
+                        eprintln!("tessera-ui: tts: first audio {} ms after it began", self.began.map_or(0, |t| t.elapsed().as_millis()));
+                    }
+                    p.push(Piece { seq: r.seq, path: r.wav, levels: r.levels });
+                    self.in_player += 1;
+                }
+                None => {
+                    let _ = std::fs::remove_file(&r.wav);
+                }
+            }
+        }
+        if self.session.all_said() && self.in_player == 0 {
             self.end(h, Why::Done);
         }
     }
 
-    fn played(&mut self, h: &mut Host, id: u64, seq: u64) {
+    fn played(&mut self, h: &mut Host, id: u64, _seq: u64) {
         if !self.session.is(id) {
             return;
         }
-        self.player = None;
-        if let Some(next) = self.session.played(id, seq) {
-            self.play(h, id, next);
-        } else if self.session.all_said() {
+        self.in_player = self.in_player.saturating_sub(1);
+        if self.session.all_said() && self.in_player == 0 {
             self.end(h, Why::Done);
         }
     }
@@ -500,6 +593,8 @@ impl Tts {
             "say" => self.say(h, &arg(0), &arg(1), &arg(2), &arg(3)),
             // (assist-ui's name: the assistant card's answer)
             "speak" => self.say(h, "assistant", &arg(0), &arg(1), ""),
+            "expect" => self.expect(h, &arg(0), &arg(1)),
+            "drop" => self.drop_expected(h, &arg(0)),
             "stream" => {
                 let done = matches!(arg(3).as_str(), "true" | "1" | "yes");
                 self.stream(h, &arg(0), &arg(1), &arg(2), done, &arg(4), &arg(5))
@@ -562,6 +657,17 @@ impl Service for Tts {
         self.act(h, func, args);
         None
     }
+    // (kept loaded while the assistant or the sidebar is open: its idle
+    // exit, 5 minutes, counts from the last ping)
+    fn every_second(&mut self, h: &mut Host, n: u64) {
+        if n % 30 != 0 || self.worker.is_none() {
+            return;
+        }
+        let open = !h.state("assistant.stage").as_str().unwrap_or("").is_empty() || h.state("open").as_str() == Some("sidebar");
+        if open {
+            self.to_worker(h, json!({"ping": 1}));
+        }
+    }
     fn message(&mut self, h: &mut Host, msg: Box<dyn Any + Send>) {
         let Ok(inner) = msg.downcast::<Inner>() else { return };
         match *inner {
@@ -589,6 +695,13 @@ impl Service for Tts {
                 }
             }
             Inner::Played { id, seq } => self.played(h, id, seq),
+            Inner::FillerDue(id) => self.filler(h, id),
+            Inner::ExpectOver(id) => {
+                if self.expecting == Some(id) {
+                    let key = self.session.key().to_string();
+                    self.drop_expected(h, &key);
+                }
+            }
             Inner::Job(v) => {
                 if let (Some(d), Some(n)) = (v["done"].as_f64(), v["total"].as_f64()) {
                     self.progress = if n > 0.0 { d / n } else { 0.0 };
@@ -616,7 +729,7 @@ impl Service for Tts {
     }
     fn quit(&mut self, _h: &mut Host) {
         if let Some(p) = self.player.take() {
-            unsafe { libc::kill(p, libc::SIGTERM) };
+            p.stop();
         }
         if let Some(mut w) = self.worker.take() {
             let _ = w.child.kill();

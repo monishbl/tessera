@@ -12,12 +12,14 @@ offline on the CPU.
   tts.py remove MODEL           {"ok", "error"}
   tts.py serve                  the worker, the model kept loaded: JSON lines in,
                                 {"say": text, "id": n, "seq": n, "model", "sid",
-                                "speed", "pause": ms, "lang"} or {"cancel": n}
-                                (every id up to n) or {"warm": model}; out, one
-                                line a sentence: {"id", "seq", "wav", "ms",
-                                "synth_ms", "levels": [0..1 a 50 ms]} or
-                                {"id", "seq", "error"}. It ends by itself after
-                                IDLE_S without a request.
+                                "speed", "pause": ms, "lang"}, {"cancel": n}
+                                (every id up to n), {"ping": 1} (still wanted) or
+                                {"warm": model, "sid", "speed", "fillers": [text]}
+                                (loaded, the fillers made ahead: {"warm", "ok"});
+                                out, one line a piece: {"id", "seq", "pcm" (raw
+                                s16le mono), "rate", "ms", "synth_ms", "levels":
+                                [0..1 a 50 ms]} or {"id", "seq", "error"}. It
+                                ends by itself after IDLE_S without a request.
   tts.py bench OUTDIR           a sample of each downloaded model, and its
                                 real-time factor: JSON lines
 
@@ -194,7 +196,10 @@ def load(mid, lang):
     else:
         onnx = next(f for f in os.listdir(d) if f.endswith(".onnx"))
         mc.vits = s.OfflineTtsVitsModelConfig(model=j(onnx), tokens=j("tokens.txt"), data_dir=j("espeak-ng-data"))
-    return s.OfflineTts(s.OfflineTtsConfig(model=mc, max_num_sentences=1, silence_scale=0.2))
+    tts = s.OfflineTts(s.OfflineTtsConfig(model=mc, max_num_sentences=1, silence_scale=0.2))
+    # (one throwaway run: ONNX's first is several times slower than the rest)
+    tts.generate("Hello there.", sid=0, speed=1.0)
+    return tts
 
 
 def levels_of(samples, rate):
@@ -209,15 +214,31 @@ def levels_of(samples, rate):
     return res
 
 
+def trim(samples, rate):
+    """The model's own silence before and after a piece cut down to a breath
+    (20 ms before, 60 ms after): the pause after it is ours, by its
+    punctuation, and nothing waits before the first word."""
+    th = 0.012
+    n = len(samples)
+    a = next((i for i in range(n) if abs(samples[i]) > th), 0)
+    b = next((i for i in range(n - 1, -1, -1) if abs(samples[i]) > th), n - 1)
+    return samples[max(0, a - int(0.02 * rate)): min(n, b + 1 + int(0.06 * rate))]
+
+
+def pcm(samples, rate, pause_ms):
+    """16-bit little-endian mono, the pause after it as silence: (bytes, ms)"""
+    data = list(samples) + [0.0] * int(rate * pause_ms / 1000)
+    return struct.pack("<%dh" % len(data), *(int(max(-1.0, min(1.0, x)) * 32767) for x in data)), len(data) * 1000 // rate
+
+
 def write_wav(path, samples, rate, pause_ms):
-    pad = [0.0] * int(rate * pause_ms / 1000)
-    data = samples + pad
+    data, ms = pcm(samples, rate, pause_ms)
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(rate)
-        w.writeframes(b"".join(struct.pack("<h", int(max(-1.0, min(1.0, x)) * 32767)) for x in data))
-    return len(data) * 1000 // rate
+        w.writeframes(data)
+    return ms
 
 
 def runtime_dir():
@@ -230,6 +251,8 @@ def serve():
     engines = {}
     jobs = queue.Queue()
     state = {"cancel": 0, "at": time.time()}
+    # (short pieces made ahead, the fillers: by model, language, text, voice, speed)
+    cache = {}
 
     def reader():
         for line in sys.stdin:
@@ -239,9 +262,26 @@ def serve():
                 continue
             if "cancel" in m:
                 state["cancel"] = max(state["cancel"], int(m["cancel"]))
+            elif "ping" in m:
+                state["at"] = time.time()
             else:
                 jobs.put(m)
         jobs.put(None)
+
+    def engine(mid, lang):
+        key = (mid, lang)
+        if key not in engines:
+            if len(engines) >= 2:
+                engines.pop(next(iter(engines)))
+            engines[key] = load(mid, lang)
+        return engines[key]
+
+    def make(tts, mid, lang, text, sid, speed):
+        k = (mid, lang, text, sid, round(speed, 3))
+        if k in cache:
+            return cache[k]
+        a = tts.generate(text, sid=sid, speed=speed * PACE.get(mid, 1.0))
+        return trim(list(a.samples), a.sample_rate), a.sample_rate
 
     threading.Thread(target=reader, daemon=True).start()
     rt = runtime_dir()
@@ -258,30 +298,32 @@ def serve():
         mid = m.get("model") or m.get("warm") or "kokoro"
         lang = m.get("lang", "") if mid == "kokoro" else ""
         try:
-            key = (mid, lang)
-            if key not in engines:
-                if len(engines) >= 2:
-                    engines.pop(next(iter(engines)))
-                engines[key] = load(mid, lang)
-            tts = engines[key]
+            tts = engine(mid, lang)
+            sid, speed = int(m.get("sid", 0)), float(m.get("speed", 1.0))
             if "warm" in m:
-                tts.generate("Hi.", sid=0, speed=1.0)
+                # (the fillers made ahead, so one can play at once)
+                for f in m.get("fillers", []):
+                    k = (mid, lang, f, sid, round(speed, 3))
+                    if k not in cache:
+                        cache[k] = make(tts, mid, lang, f, sid, speed)
+                out({"warm": mid, "ok": True})
                 continue
             i, seq = int(m.get("id", 0)), int(m.get("seq", 0))
             if i <= state["cancel"]:
                 continue
             t0 = time.time()
-            a = tts.generate(m.get("say", ""), sid=int(m.get("sid", 0)), speed=float(m.get("speed", 1.0)) * PACE.get(mid, 1.0))
+            samples, rate = make(tts, mid, lang, m.get("say", ""), sid, speed)
             synth = int((time.time() - t0) * 1000)
             if i <= state["cancel"]:
                 continue
-            samples = list(a.samples)
             if not samples:
                 out({"id": i, "seq": seq, "error": "nothing to say"})
                 continue
-            path = os.path.join(rt, f"say-{os.getpid()}-{i}-{seq}.wav")
-            ms = write_wav(path, samples, a.sample_rate, int(m.get("pause", 0)))
-            out({"id": i, "seq": seq, "wav": path, "ms": ms, "synth_ms": synth, "levels": levels_of(samples, a.sample_rate)})
+            data, ms = pcm(samples, rate, int(m.get("pause", 0)))
+            path = os.path.join(rt, f"say-{os.getpid()}-{i}-{seq}.pcm")
+            with open(path, "wb") as f:
+                f.write(data)
+            out({"id": i, "seq": seq, "pcm": path, "rate": rate, "ms": ms, "synth_ms": synth, "levels": levels_of(samples, rate)})
         except Exception as e:  # noqa: BLE001
             out({"id": m.get("id", 0), "seq": m.get("seq", 0), "error": str(e)[:200]})
 

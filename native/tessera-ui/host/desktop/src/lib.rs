@@ -18,6 +18,7 @@ mod screen;
 mod screentime;
 mod today;
 mod tts;
+mod tts_player;
 mod wm;
 
 /// Every service of this crate (the binary collects them: src/main.rs)

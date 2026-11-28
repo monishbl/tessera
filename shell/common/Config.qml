@@ -654,6 +654,7 @@ Singleton {
                 property real speed: 1.0 // 0.7 to 1.5
                 property bool speakAnswers: true // the assistant's answer to a question asked by voice is read aloud (typed: never)
                 property bool conversation: false // after a spoken answer, voice commands listen a moment for a follow-up
+                property bool filler: true // a voice question's answer is slow to start: a short "One moment." first
             }
             property JsonObject keyboard: JsonObject {
                 property string superTap: "overview" // tapping Super alone: overview | spotlight | none

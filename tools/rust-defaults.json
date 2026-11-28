@@ -157,6 +157,7 @@
  "translate.target": "",
  "tts.conversation": false,
  "tts.engine": "kokoro",
+ "tts.filler": true,
  "tts.speakAnswers": true,
  "tts.speed": 1,
  "tts.voice": "af_heart",

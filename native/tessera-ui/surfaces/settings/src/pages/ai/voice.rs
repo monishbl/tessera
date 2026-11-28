@@ -123,9 +123,12 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     let flip_speak = cx.toggle("tts.speakAnswers");
     let conv = cx.b("tts.conversation");
     let flip_conv = cx.toggle("tts.conversation");
+    let filler = cx.b("tts.filler");
+    let flip_filler = cx.toggle("tts.filler");
     p.group("When it speaks")
         .footer("Every answer has Read aloud: in the sidebar, the assistant, Search, Circle to Search and text actions. Esc, ✕, a new question or starting to talk stops it at once.")
         .row(Row::new("Speak answers to voice questions").detail("Asked with Super+J or the wake word, the answer is read aloud. Typed questions never are.").switch(speak, flip_speak))
+        .row(Row::new("Answer at once").detail("While the answer is worked out, a short “Sure.” or “One moment.” so you know it heard you").switch(filler, flip_filler).enabled(speak))
         .row(Row::new("Conversation mode").detail("After a spoken answer, it listens a moment for a follow-up").switch(conv, flip_conv).enabled(speak));
 
     // ── The voices on this computer ──

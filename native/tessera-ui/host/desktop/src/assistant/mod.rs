@@ -269,7 +269,7 @@ fn local_model(base: &str, pref: &str) -> Option<String> {
 
 /// One local turn (a thread), streamed: `on` hears its words as they come;
 /// it stops when `stop` says so. Err(None) when there's no local model to ask
-fn local_turn(base: &str, pref: &str, messages: &[Value], tools: &Value, stop: &dyn Fn() -> bool, on: &mut dyn FnMut(&str)) -> Result<(String, Reply, Timing), (Option<String>, String)> {
+fn local_turn(base: &str, pref: &str, messages: &[Value], tools: &Value, options: &Value, stop: &dyn Fn() -> bool, on: &mut dyn FnMut(&str)) -> Result<(String, Reply, Timing), (Option<String>, String)> {
     let model = local_model(base, pref).ok_or((None, pref.to_string()))?;
     let t0 = std::time::Instant::now();
     let mut first_ms = 0u64;
@@ -279,7 +279,14 @@ fn local_turn(base: &str, pref: &str, messages: &[Value], tools: &Value, stop: &
         }
         on(w)
     };
-    let s = ollama::chat_stream(base, &ollama::stream_body(&model, messages, tools), stop, &mut hear).map_err(|e| (Some(e), model.clone()))?;
+    // (a voice question's own options: speak.rs voice_options)
+    let mut body = ollama::stream_body(&model, messages, tools);
+    if let Some(o) = options.as_object() {
+        for (k, v) in o {
+            body["options"][k] = v.clone();
+        }
+    }
+    let s = ollama::chat_stream(base, &body, stop, &mut hear).map_err(|e| (Some(e), model.clone()))?;
     let r = s.reply().map_err(|e| (Some(e), model.clone()))?;
     let t = Timing { ms: t0.elapsed().as_millis() as u64, first_ms, prompt_tokens: s.prompt_tokens, prompt_ms: s.prompt_ms, eval_ms: s.eval_ms, load_ms: s.load_ms };
     Ok((model, r, t))
@@ -503,6 +510,8 @@ impl Assistant {
         }
         self.refresh(h);
         self.warm(h);
+        // (the voice loaded too, for a spoken answer: tts.rs)
+        h.ask("tts.warm", json!([]));
         self.publish(h);
     }
 
@@ -521,6 +530,8 @@ impl Assistant {
         }
         // (a new question: whatever was being read stops)
         self.hush(h, "question");
+        // (asked by voice: its speech begins now, before the words: speak.rs)
+        self.expect_speech(h, source);
         if matches!(self.stage, Stage::Thinking | Stage::Confirm) {
             self.stop(h);
         }
@@ -564,6 +575,10 @@ impl Assistant {
         }
         self.turn_start = self.messages.len();
         self.messages.push(turn::time_note(&tessera_core::util::now("%H:%M")));
+        // (asked by voice: answer short and plain, to be heard: speak.rs)
+        if let Some(n) = speak::voice_note(&self.source) {
+            self.messages.push(n);
+        }
         self.messages.push(json!({"role": "user", "content": text}));
         self.waiting = text.clone();
         self.stage = Stage::Thinking;
@@ -608,6 +623,7 @@ impl Assistant {
         let base = ollama::base(h.cfg());
         let pref = ollama::preferred(h.cfg(), feature_of(&self.source));
         let msgs = self.messages.clone();
+        let options = speak::voice_options(&self.source);
         let tools = if with_tools {
             if self.tools_now.is_empty() {
                 let (schema, names) = tools::for_request(&self.request, &self.tools_before, self.clipboard_ok, self.private);
@@ -639,7 +655,7 @@ impl Assistant {
         std::thread::spawn(move || {
             let stop = || cancel.load(Ordering::SeqCst) != gen;
             let mut on = |w: &str| s2(Box::new(Inner::Partial { gen, text: w.to_string() }));
-            match local_turn(&base, &pref, &msgs, &tools, &stop, &mut on) {
+            match local_turn(&base, &pref, &msgs, &tools, &options, &stop, &mut on) {
                 Ok((model, r, t)) => send(Box::new(Inner::Reply { gen, turn, model, r: Ok(r), t })),
                 Err((Some(e), model)) => send(Box::new(Inner::Reply { gen, turn, model, r: Err(e), t: Timing::default() })),
                 Err((None, _)) => send(Box::new(Inner::NoLocal { gen, why: "no local model".into() })),
