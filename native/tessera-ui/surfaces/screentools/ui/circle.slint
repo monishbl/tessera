@@ -21,6 +21,7 @@
 import { Theme } from "@tessera/theme.slint";
 import { ScrollIndicator, Chip, PillButton, IconButton } from "@tessera/widgets.slint";
 import { StIc, StIcon, StSpin } from "screentools.slint";
+import { AsstCard } from "@tessera/assistant.slint";
 
 // Translate: a paragraph's translation where it was in the circled area
 // (from its top-left), on the colour that was behind it (circle.rs, translate.rs)
@@ -211,6 +212,9 @@ export component CircleSearch inherits Window {
     callback answer-act();
     callback copy-answer();
     callback continue-sidebar();
+    // the answer card's Read aloud, its Stop, New chat (circle.rs)
+    callback card-act(string);
+    in property <bool> speaking; // its answer read aloud now (the tts agent's)
 
     // Search the web (the film's beat; circle.rs web_search): the circled
     // area lifts off a dimmer screen, a window grows round it from its
@@ -1006,118 +1010,33 @@ export component CircleSearch inherits Window {
                 width: parent.width - 32px;
                 height: self.preferred-height;
                 spacing: 8px;
-                // the header: what it is and who answers; copy, close
-                HorizontalLayout {
-                    spacing: 6px;
-                    height: Theme.material ? 36px : 28px;
-                    StIcon {
-                        width: 18px;
-                        horizontal-stretch: 0;
-                        icon: ic-sparkle;
-                        size: 16px;
-                        color: Theme.material ? Theme.m3-primary : Theme.accent-ink;
-                    }
-                    Text {
-                        horizontal-stretch: 1;
-                        text: model-name == "" ? "AI" : model-name;
-                        overflow: elide;
-                        vertical-alignment: center;
-                        font-size: 13px;
-                        font-weight: 600;
-                        color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
-                    }
-                    if answer-state == 2: IconButton {
-                        horizontal-stretch: 0;
-                        width: Theme.material ? 36px : 28px;
-                        height: self.width;
-                        round: true;
-                        bold: !Theme.material;
-                        icon-size: Theme.material ? 18px : 14px;
-                        icon-color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
-                        icon: ic-copy.t;
-                        symbol: ic-copy.s ? ic-copy.t : "";
-                        label: "Copy answer";
-                        clicked => { root.copy-answer(); }
-                    }
-                    IconButton {
-                        horizontal-stretch: 0;
-                        width: Theme.material ? 36px : 28px;
-                        height: self.width;
-                        round: true;
-                        bold: !Theme.material;
-                        icon-size: Theme.material ? 18px : 14px;
-                        icon-color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
-                        icon: ic-close.t;
-                        symbol: ic-close.s ? ic-close.t : "";
-                        label: "Close";
-                        clicked => { root.dismiss(); }
+                // the answer card, as every surface draws an AI answer (core
+                // assistant.slint): its header (what it's doing, who answers;
+                // Read aloud, Copy, New chat, close), the question, the answer
+                AsstCard {
+                    size: 1;
+                    state: answer-state == 0 ? "thinking" : answer-state == 1 ? "streaming" : answer-state == 2 ? "done" : "error";
+                    question: card-question;
+                    answer: root.answer;
+                    model: model-name == "" ? "AI" : model-name;
+                    max-h: min(320px, answer-room);
+                    long: true;
+                    speaking: root.speaking;
+                    closable: true;
+                    reduce-motion: Theme.reduce-motion;
+                    ink: Theme.material ? Theme.m3-on-surface : Theme.label;
+                    ink2: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
+                    act(w, x) => {
+                        if w == "copy" { root.copy-answer(); }
+                        else if w == "close" { root.dismiss(); }
+                        else if w == "sidebar" { root.continue-sidebar(); }
+                        else { root.card-act(w); }
                     }
                 }
-                Text {
-                    text: card-question;
-                    wrap: word-wrap;
-                    font-size: 13px;
-                    color: Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
-                }
-                if answer-state == 0: HorizontalLayout {
-                    spacing: 8px;
-                    height: 24px;
-                    alignment: start;
-                    StSpin {
-                        size: 16px;
-                        color: Theme.material ? Theme.m3-primary : Theme.secondary;
-                    }
-                    Text {
-                        text: "Thinking…";
-                        vertical-alignment: center;
-                        font-size: 14px;
-                        color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
-                    }
-                }
-                if answer-state == 1 || answer-state == 2: sb-list918 := Flickable {
-                    // (a long answer scrolls; the newest line in view while it streams)
-                    height: min(answer-text.preferred-height, min(320px, answer-room));
-                    content-height: answer-text.preferred-height;
-                    changed content-height => {
-                        if root.answer-state == 1 {
-                            self.content-y = min(0px, self.height - self.content-height);
-                        }
-                    }
-                    answer-text := Text {
-                        width: parent.width;
-                        text: answer;
-                        wrap: word-wrap;
-                        font-size: Theme.material ? 15px : 14px;
-                        color: Theme.material ? Theme.m3-on-surface : Theme.label;
-                    }
-                    // (the kit's scroll indicator, held still over the list's right
-                    // edge while the content moves under it, #358 #1037)
-                    ScrollIndicator {
-                        x: sb-list918.width - self.width;
-                        y: -sb-list918.content-y;
-                        height: sb-list918.height;
-                        content-y: sb-list918.content-y;
-                        content-height: sb-list918.content-height;
-                        view-height: sb-list918.height;
-                    }
-                }
-                if answer-state == 3: Text {
-                    text: answer;
-                    wrap: word-wrap;
-                    font-size: 14px;
-                    color: Theme.material ? Theme.m3-error : Theme.danger;
-                }
-                // the way on
-                HorizontalLayout {
+                // the way on: the error's fix
+                if answer-state == 3 && answer-action != "": HorizontalLayout {
                     alignment: start;
                     spacing: 8px;
-                    if answer-state == 2: PillButton {
-                        height: Theme.material ? 40px : 30px;
-                        text: "Continue in sidebar";
-                        icon: ic-sidebar.t;
-                        symbol: ic-sidebar.s ? ic-sidebar.t : "";
-                        clicked => { root.continue-sidebar(); }
-                    }
                     if answer-state == 3 && answer-action != "": PillButton {
                         height: Theme.material ? 40px : 30px;
                         text: answer-action;

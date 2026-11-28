@@ -35,6 +35,11 @@ export struct AsstView {
     long: bool,
     footer: string, // "On this computer · qwen2.5:3b" | "<model>"
     here: bool, // this screen's island takes the typing
+    // what it's doing now, for the live status (the running step's words and
+    // glyph: assistant_ui::live); read aloud now (the tts agent's state)
+    status: string,
+    status-icon: string,
+    speaking: bool,
     // setting it up
     setup-title: string,
     setup-detail: string,
@@ -86,28 +91,30 @@ component AsstButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
     in property <color> ink;
+    // (the island's: 22 px, 11 px type)
+    in property <bool> small;
     callback clicked();
     property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
     property <color> on-accent: Theme.material ? Theme.m3-on-primary : #ffffff;
     width: row.preferred-width;
-    height: 28px;
-    border-radius: 14px;
+    height: small ? 22px : 28px;
+    border-radius: self.height / 2;
     background: primary ? (t.pressed ? accent.darker(0.15) : t.has-hover ? accent.brighter(0.08) : accent) : ink.with-alpha(t.pressed ? 0.2 : t.has-hover ? 0.15 : 0.09);
     accessible-role: button;
     accessible-label: text;
     accessible-action-default => { clicked(); }
     row := HorizontalLayout {
-        padding-left: icon != "" && text == "" ? 7px : 11px;
-        padding-right: icon != "" && text == "" ? 7px : 12px;
-        spacing: 5px;
+        padding-left: icon != "" && text == "" ? 7px : small ? 8px : 11px;
+        padding-right: icon != "" && text == "" ? 7px : small ? 9px : 12px;
+        spacing: small ? 4px : 5px;
         if icon != "": SymIcon {
             text: root.icon;
-            font-size: 13px;
+            font-size: small ? 11px : 13px;
             color: primary ? on-accent : root.ink;
         }
         if root.text != "": Text {
             text: root.text;
-            font-size: Theme.caption;
+            font-size: small ? 11px : Theme.caption;
             font-weight: 600;
             color: primary ? on-accent : root.ink;
             vertical-alignment: center;
@@ -123,18 +130,20 @@ component AsstButton inherits Rectangle {
 export component AsstClose inherits Rectangle {
     in property <string> icon;
     in property <color> ink;
+    in property <length> size: 30px;
+    in property <string> label: "Close the assistant";
     callback clicked();
-    width: 30px;
-    height: 30px;
-    border-radius: 15px;
+    width: size;
+    height: size;
+    border-radius: size / 2;
     background: ink.with-alpha(t.pressed ? 0.2 : t.has-hover ? 0.14 : 0.08);
     animate background { duration: 120ms; }
     accessible-role: button;
-    accessible-label: "Close the assistant";
+    accessible-label: label;
     accessible-action-default => { clicked(); }
     SymIcon {
         text: root.icon;
-        font-size: 14px;
+        font-size: round(root.size * 0.47 / 1px) * 1px;
         bold: true;
         color: root.ink;
     }
@@ -236,29 +245,406 @@ component AsstTile inherits Rectangle {
     in property <bool> moving;
     in property <bool> reduce-motion;
     in property <color> ink;
-    width: 44px;
-    height: 44px;
+    // (the island's: 28 px)
+    in property <bool> compact;
+    width: compact ? 28px : 44px;
+    height: self.width;
     if r.tessera: AsstGlyph {
         sparkle: root.sparkle;
         moving: root.moving;
         reduce-motion: root.reduce-motion;
+        // (its 44 px drawn at 28, about its centre)
+        x: root.compact ? -8px : 0;
+        y: root.compact ? -8px : 0;
+        transform-scale: root.compact ? 28 / 44 : 1;
     }
     if !r.tessera: Rectangle {
-        border-radius: 11px;
+        border-radius: compact ? 7px : 11px;
         background: r.has-img ? (Theme.material ? Theme.m3-surface-container-highest : #ffffff0f) : (Theme.material ? Theme.m3-secondary-container : #ffffff1a);
         border-width: Theme.material ? 0 : 1px;
         border-color: #ffffff1a;
         if r.has-img: Image {
-            width: 32px;
-            height: 32px;
+            width: compact ? 20px : 32px;
+            height: self.width;
             source: r.img;
             image-fit: contain;
             image-rendering: smooth;
         }
         if !r.has-img: SymIcon {
             text: r.glyph;
-            font-size: 20px;
+            font-size: compact ? 14px : 20px;
             color: Theme.material ? Theme.m3-on-secondary-container : root.ink;
+        }
+    }
+}
+
+// Three dots, one after another (thinking): Reduce motion holds them still
+export component AsstDots {
+    in property <color> ink;
+    in property <length> dot: 4px;
+    in property <bool> reduce-motion;
+    preferred-width: 3 * dot + 2 * dot * 0.75;
+    preferred-height: dot * 2;
+    min-width: self.preferred-width;
+    for i in 3: Rectangle {
+        property <float> wave: root.reduce-motion ? 0.6 : max(0, Math.sin(animation-tick() / 1200ms * 360deg - i * 60deg));
+        x: i * root.dot * 1.75;
+        y: (root.height - root.dot) / 2 - root.dot * 0.35 * self.wave;
+        width: root.dot;
+        height: root.dot;
+        border-radius: root.dot / 2;
+        background: root.ink;
+        opacity: 0.35 + 0.65 * self.wave;
+    }
+}
+
+// A small live waveform: the voice's newest levels (0..1 each), oldest at
+// the left, as rounded bars easing to each new height
+export component AsstWave {
+    in property <[float]> bars;
+    in property <color> ink;
+    in property <length> bar-w: 2.5px;
+    in property <length> gap: 2px;
+    in property <length> most: 14px;
+    in property <bool> reduce-motion;
+    preferred-width: max(1, bars.length) * (bar-w + gap) - gap;
+    min-width: self.preferred-width;
+    preferred-height: most;
+    accessible-role: none;
+    for b[i] in bars: Rectangle {
+        x: i * (root.bar-w + root.gap);
+        width: root.bar-w;
+        height: max(root.bar-w, b * root.most);
+        animate height { duration: root.reduce-motion ? 0ms : 90ms; easing: ease-out; }
+        y: (root.height - self.height) / 2;
+        border-radius: root.bar-w / 2;
+        background: root.ink;
+    }
+}
+
+// A quiet round icon button for the card's header (Read aloud, Copy, New chat)
+component AsstIconBtn inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <color> ink;
+    in property <length> size: 26px;
+    in property <bool> on;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: on ? ink.with-alpha(0.16) : ink.with-alpha(t.pressed ? 0.18 : t.has-hover ? 0.11 : 0);
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { clicked(); }
+    SymIcon {
+        text: root.icon;
+        font-size: round(root.size * 0.55 / 1px) * 1px;
+        color: root.ink;
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The answer card: the SAME look wherever an AI answer shows (the island,
+// the centre view, Search's Ask AI, Circle to Search), at each surface's
+// size (`size`: 0 the island's small type, 1 Search's and Circle's, 2 the
+// centre's). Flat: the surface's container draws its background.
+//
+// - its header: Tessera's orb (breathing while it works), then what it's
+//   doing: "Thinking" and three dots, the running step ("Searching the
+//   web…") with its glyph, or, answering, who answers; then, answered, Read
+//   aloud (Stop while speaking), Copy and New chat;
+// - the question, when the surface doesn't show it already;
+// - the answer as it streams (the newest line in view), capped at
+//   `max-lines` lines with Show more (`act("expand")`: the surface grows);
+//   past `max-h` it scrolls;
+// - answered: Show more, Follow-up, Continue in sidebar (a long answer).
+//
+// Its actions are `act(what, arg)`: speak | stopSpeaking | copy | newChat |
+// expand | followUp | sidebar | close | link (the url).
+export component AsstCard inherits Rectangle {
+    in property <int> size: 1;
+    // thinking | working | streaming | done | error
+    in property <string> state;
+    in property <string> status; // the running step's words
+    in property <string> status-icon;
+    in property <string> question;
+    in property <string> answer;
+    // a surface's answer as markdown (Search's: links), else the plain `answer`
+    in property <styled-text> rich;
+    in property <bool> use-rich;
+    in property <string> model; // "On this computer · qwen2.5:3b"
+    in property <int> max-lines: 0; // 0: no cap
+    in property <length> max-h: 100000px;
+    in property <bool> long;
+    in property <bool> speaking;
+    in property <bool> can-speak: true;
+    in property <bool> can-copy: true;
+    in property <bool> can-follow;
+    in property <bool> can-new: true;
+    in property <bool> closable;
+    in property <bool> reduce-motion;
+    in property <color> ink;
+    in property <color> ink2;
+    callback act(string, string);
+    // the answer is taller than its cap (Show more offered)
+    out property <bool> capped: max-lines > 0 && !open-all && text-h > cap-h + 1px;
+    // Show more pressed (a new question takes it back)
+    in-out property <bool> open-all;
+    changed question => { open-all = false; }
+    property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
+    property <color> warn: Theme.material ? Theme.m3-error : Theme.danger;
+    property <bool> busy: state == "thinking" || state == "working" || state == "streaming";
+    property <bool> settled: state == "done" || state == "error";
+    // the type, per surface: the island's small (12 / 13), Search's, the centre's
+    property <length> fs-head: size == 0 ? 12px : 13px;
+    property <length> fs-q: size == 2 ? 14px : 13px;
+    property <length> fs-a: size == 0 ? 12px : size == 1 ? (Theme.material ? 15px : 14px) : 15px;
+    property <length> orb: size == 0 ? 16px : 20px;
+    property <length> btn: size == 0 ? 22px : 26px;
+    property <length> gap: size == 0 ? 5px : 8px;
+    height: col.preferred-height;
+    accessible-role: groupbox;
+    accessible-label: "Answer";
+
+    probe := Text {
+        visible: false;
+        text: "Ag";
+        font-size: fs-a;
+    }
+    // (two lines: the line spacing as wrapped text has it, wider than one
+    // line's height in some fonts: Material's)
+    probe2 := Text {
+        visible: false;
+        text: "Ag\nAg";
+        font-size: fs-a;
+    }
+    // (the answer measured at the card's width, outside the layout)
+    m-plain := Text {
+        visible: false;
+        width: root.width;
+        text: answer;
+        font-size: fs-a;
+        wrap: word-wrap;
+    }
+    m-rich := StyledText {
+        visible: false;
+        width: root.width;
+        text: rich;
+        default-font-size: fs-a;
+    }
+    property <length> first-h: probe.preferred-height;
+    property <length> line-h: max(1px, probe2.preferred-height - probe.preferred-height);
+    property <length> cap-h: first-h + (max-lines - 1) * line-h;
+    property <length> text-h: use-rich ? m-rich.preferred-height : m-plain.preferred-height;
+    property <length> view-h: capped ? cap-h : min(text-h, max-h);
+    property <bool> has-text: use-rich ? (state == "streaming" || settled) : answer != "";
+    // streaming: the newest lines in view; capped, whole lines (the view
+    // starts on a line, not through one)
+    pure function follow-y(h: length, ch: length) -> length {
+        if max-lines > 0 && !open-all {
+            return min(0px, -max(0, round((ch - first-h) / line-h) + 1 - max-lines) * line-h);
+        }
+        return min(0px, h - ch);
+    }
+
+    col := VerticalLayout {
+        spacing: gap;
+        // ── the header ──
+        HorizontalLayout {
+            spacing: size == 0 ? 6px : 8px;
+            height: btn;
+            // Tessera's orb: a ring round the sparkle, breathing while it works
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: orb;
+                    height: orb;
+                    border-radius: orb / 2;
+                    background: @linear-gradient(135deg, (Theme.material ? Theme.m3-primary : #5ac8fa) 0%, (Theme.material ? Theme.m3-tertiary : #bf5af2) 100%);
+                    property <float> breathe: busy && !reduce-motion ? 0.5 + 0.5 * Math.sin(animation-tick() / 1100ms * 360deg) : 1;
+                    opacity: 0.7 + 0.3 * self.breathe;
+                    Rectangle {
+                        width: parent.width - 3px;
+                        height: parent.height - 3px;
+                        border-radius: self.width / 2;
+                        background: Theme.material ? Theme.m3-surface-container-high : #1c1c22;
+                    }
+                    SymIcon {
+                        text: "\u{e6a2}"; // sparkle
+                        fill: true;
+                        font-size: round(orb * 0.55 / 1px) * 1px;
+                        color: Theme.material ? Theme.m3-primary : #ffffff;
+                    }
+                }
+            }
+            // what it's doing, or who answers
+            if state == "thinking": HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: "Thinking";
+                    color: ink2;
+                    font-size: fs-head;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    AsstDots {
+                        ink: accent;
+                        dot: size == 0 ? 3.5px : 4px;
+                        reduce-motion: root.reduce-motion;
+                    }
+                }
+            }
+            if state == "working": HorizontalLayout {
+                spacing: 6px;
+                if status-icon != "": SymIcon {
+                    text: status-icon;
+                    font-size: fs-head + 1px;
+                    color: Theme.material ? Theme.m3-primary : Theme.accent-ink;
+                    opacity: reduce-motion ? 1 : 0.7 + 0.3 * Math.sin(animation-tick() / 900ms * 360deg);
+                }
+                Text {
+                    text: status;
+                    color: ink;
+                    font-size: fs-head;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if state == "streaming" || state == "done": Text {
+                text: model != "" ? model : "Tessera";
+                color: ink2;
+                font-size: fs-head - 1px;
+                font-weight: 500;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if state == "error": Text {
+                text: "Couldn't answer";
+                color: warn;
+                font-size: fs-head;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            if state == "done" && can-speak: AsstIconBtn {
+                size: btn;
+                icon: speaking ? "\u{e46c}" : "\u{e44a}"; // stop | speaker-high
+                on: speaking;
+                label: speaking ? "Stop reading" : "Read aloud";
+                ink: root.ink;
+                clicked => { root.act(speaking ? "stopSpeaking" : "speak", ""); }
+            }
+            if state == "done" && can-copy: AsstIconBtn {
+                size: btn;
+                icon: "\u{e1ca}"; // copy
+                label: "Copy";
+                ink: root.ink;
+                clicked => { root.act("copy", ""); }
+            }
+            if settled && can-new: AsstIconBtn {
+                size: btn;
+                icon: "\u{e34c}"; // note-pencil
+                label: "New chat";
+                ink: root.ink;
+                clicked => { root.act("newChat", ""); }
+            }
+            if closable: AsstIconBtn {
+                size: btn;
+                icon: "\u{e4f6}"; // x
+                label: "Close";
+                ink: root.ink;
+                clicked => { root.act("close", ""); }
+            }
+        }
+        // ── the question (when the surface doesn't show it) ──
+        if question != "": Text {
+            text: question;
+            color: ink;
+            font-size: fs-q;
+            font-weight: 600;
+            wrap: word-wrap;
+            max-height: 3 * fs-q * 1.4;
+            overflow: elide;
+        }
+        // ── the answer, as it comes ──
+        if has-text: flick := Flickable {
+            height: view-h;
+            content-height: text-h;
+            interactive: !capped && text-h > view-h;
+            // (streaming: the newest line in view; answered: from the top)
+            property <bool> follow: state == "streaming";
+            changed content-height => {
+                if follow { self.content-y = root.follow-y(self.height, self.content-height); }
+            }
+            changed height => {
+                if follow { self.content-y = root.follow-y(self.height, self.content-height); }
+            }
+            changed follow => {
+                if !follow { self.content-y = 0; }
+            }
+            if !use-rich: Text {
+                y: 0;
+                width: parent.width;
+                height: self.preferred-height;
+                text: answer;
+                color: state == "error" ? warn : ink;
+                font-size: fs-a;
+                wrap: word-wrap;
+                accessible-role: text;
+            }
+            if use-rich: StyledText {
+                y: 0;
+                width: parent.width;
+                height: self.preferred-height;
+                text: rich;
+                default-color: state == "error" ? warn : ink;
+                default-font-size: fs-a;
+                link-color: Theme.material ? Theme.m3-primary : Theme.accent-ink;
+                link-clicked(l) => { root.act("link", l); }
+            }
+        }
+        // ── what to do with it ──
+        // (Show more last, shown or hidden in place: what the row holds
+        // mustn't hang on the answer's height, which hangs on the width)
+        if settled && (max-lines > 0 || can-follow || (long && state == "done")): HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            if can-follow: AsstButton {
+                small: size == 0;
+                icon: "\u{e01a}"; // arrow-bend-down-right
+                text: "Follow-up";
+                ink: root.ink;
+                clicked => { root.act("followUp", ""); }
+            }
+            if long && state == "done": AsstButton {
+                small: size == 0;
+                icon: "\u{ec24}"; // sidebar-simple
+                text: "Continue in sidebar";
+                ink: root.ink;
+                clicked => { root.act("sidebar", ""); }
+            }
+            if max-lines > 0: AsstButton {
+                visible: capped;
+                small: size == 0;
+                icon: "\u{e136}"; // caret-down
+                text: "Show more";
+                ink: root.ink;
+                clicked => { root.open-all = true; root.act("expand", ""); }
+            }
+            // (a row as tall as a button, even with none in it)
+            if max-lines > 0 && !can-follow && !(long && state == "done"): Rectangle {
+                height: size == 0 ? 22px : 28px;
+            }
         }
     }
 }
@@ -276,8 +662,13 @@ component AsstRowView inherits Rectangle {
     in property <color> ink2;
     // the first row in a container whose hairline is just above it: no second line under its title
     in property <bool> under-hairline;
+    // the island's: small type, 28 px tiles, tighter
+    in property <bool> compact;
     callback pick();
     callback act(string, string);
+    // what it's doing, the answer or why it couldn't: the answer card (AsstCard)
+    property <bool> card-row: r.kind == "working" || r.kind == "answer" || r.kind == "error";
+    property <length> pad-x: compact ? 14px : 18px;
     property <color> sepc: Theme.material ? Theme.m3-outline-variant : #ffffff1f;
     property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
     property <color> warn: Theme.material ? Theme.m3-error : Theme.danger;
@@ -296,15 +687,15 @@ component AsstRowView inherits Rectangle {
 
     col := VerticalLayout {
         // the section's title, a line under it
-        if r.head != "": VerticalLayout {
-            padding-left: 18px;
-            padding-right: 18px;
-            padding-top: 8px;
-            spacing: 8px;
+        if r.head != "" && !card-row: VerticalLayout {
+            padding-left: pad-x;
+            padding-right: pad-x;
+            padding-top: compact ? 6px : 8px;
+            spacing: compact ? 6px : 8px;
             Text {
                 text: r.head;
                 color: ink2;
-                font-size: 13px;
+                font-size: compact ? 11px : 13px;
                 font-weight: 600;
             }
             Rectangle {
@@ -313,7 +704,30 @@ component AsstRowView inherits Rectangle {
                 background: sepc;
             }
         }
-        Rectangle {
+        // the answer card: the live status, the answer as it streams, its actions
+        if card-row: HorizontalLayout {
+            padding-left: pad-x;
+            padding-right: compact ? 10px : 14px;
+            padding-top: compact ? 8px : 12px;
+            padding-bottom: compact ? 10px : 14px;
+            AsstCard {
+                size: compact ? 0 : 2;
+                state: r.kind == "error" ? "error" : r.kind == "answer" ? (r.busy ? "streaming" : "done") : a.status != "" ? "working" : "thinking";
+                status: a.status;
+                status-icon: a.status-icon;
+                answer: r.kind == "error" ? r.subtitle : a.answer;
+                model: a.footer;
+                max-lines: compact ? 4 : 0;
+                long: a.long;
+                speaking: a.speaking;
+                can-follow: true;
+                reduce-motion: root.reduce-motion;
+                ink: root.ink;
+                ink2: root.ink2;
+                act(w, x) => { root.act(w, x); }
+            }
+        }
+        if !card-row: Rectangle {
             height: inner.preferred-height;
             // chosen with the keys (or the pointer over it)
             Rectangle {
@@ -326,9 +740,9 @@ component AsstRowView inherits Rectangle {
                 animate background { duration: reduce-motion ? 0ms : 120ms; }
             }
             if r.sep: Rectangle {
-                x: 76px;
+                x: compact ? 52px : 76px;
                 y: 0;
-                width: parent.width - 76px - 18px;
+                width: parent.width - self.x - pad-x;
                 height: 1px;
                 background: sepc;
             }
@@ -337,15 +751,16 @@ component AsstRowView inherits Rectangle {
                 clicked => { root.pick(); }
             }
             inner := HorizontalLayout {
-                padding-left: 18px;
-                padding-right: 18px;
-                padding-top: 9px;
-                padding-bottom: 9px;
-                spacing: 14px;
+                padding-left: pad-x;
+                padding-right: pad-x;
+                padding-top: compact ? 6px : 9px;
+                padding-bottom: compact ? 6px : 9px;
+                spacing: compact ? 10px : 14px;
                 VerticalLayout {
                     alignment: start;
                     AsstTile {
                         r: root.r;
+                        compact: root.compact;
                         sparkle: a.icon-sparkle;
                         moving: working;
                         reduce-motion: root.reduce-motion;
@@ -354,13 +769,13 @@ component AsstRowView inherits Rectangle {
                 }
                 VerticalLayout {
                     alignment: center;
-                    spacing: 3px;
+                    spacing: compact ? 1px : 3px;
                     horizontal-stretch: 1;
                     Text {
                         text: r.title;
                         color: r.kind == "error" ? warn : ink;
-                        font-size: 16px;
-                        font-weight: 700;
+                        font-size: compact ? 13px : 16px;
+                        font-weight: compact ? 600 : 700;
                         wrap: r.kind == "confirm" || r.kind == "consent" ? TextWrap.word-wrap : TextWrap.no-wrap;
                         overflow: elide;
                     }
@@ -368,84 +783,10 @@ component AsstRowView inherits Rectangle {
                     if r.subtitle != "" && (r.kind == "ask" || r.kind == "apps" || r.kind == "suggest" || r.kind == "link" || r.kind == "consent" || r.kind == "error"): Text {
                         text: r.subtitle;
                         color: r.kind == "error" ? warn : ink2;
-                        font-size: 14px;
+                        font-size: compact ? 12px : 14px;
                         wrap: word-wrap;
-                        max-height: 40px;
+                        max-height: compact ? 32px : 40px;
                         overflow: elide;
-                    }
-                    // working: what it's doing now, breathing; the steps before as chips
-                    if working: HorizontalLayout {
-                        spacing: 6px;
-                        opacity: reduce-motion ? 1 : 0.55 + 0.45 * Math.sin(animation-tick() / 1100ms * 360deg);
-                        if last.text != "": SymIcon {
-                            text: last.icon;
-                            font-size: 13px;
-                            color: last.state == "fail" ? warn : accent;
-                        }
-                        Text {
-                            text: last.text != "" && (last.state == "run" || last.state == "ask") ? last.text : "Thinking…";
-                            color: ink2;
-                            font-size: 14px;
-                            overflow: elide;
-                            horizontal-stretch: 1;
-                        }
-                    }
-                    if working && steps.length > 0: VerticalLayout {
-                        spacing: 4px;
-                        padding-top: 4px;
-                        for s[i] in steps: HorizontalLayout {
-                            // (the ones before the newest, the last three)
-                            visible: (i < steps.length - 1 || !(s.state == "run" || s.state == "ask")) && i >= steps.length - 3;
-                            height: self.visible ? 22px : 0px;
-                            AsstChip {
-                                s: s;
-                                ink: root.ink;
-                                ink2: root.ink2;
-                                reduce-motion: root.reduce-motion;
-                            }
-                            Rectangle {
-                                horizontal-stretch: 1;
-                            }
-                        }
-                    }
-                    // the answer, whole (the panel scrolls), then what to do with it
-                    if r.kind == "answer": Text {
-                        text: a.answer;
-                        color: ink;
-                        font-size: 15px;
-                        wrap: word-wrap;
-                        accessible-role: text;
-                    }
-                    if r.kind == "answer" && a.footer != "": Text {
-                        text: a.footer;
-                        color: ink2;
-                        font-size: 11px;
-                        overflow: elide;
-                    }
-                    if (r.kind == "answer" || r.kind == "error") && !r.busy: HorizontalLayout {
-                        spacing: 6px;
-                        padding-top: 6px;
-                        if r.kind == "answer": AsstButton {
-                            icon: a.icon-copy;
-                            text: "Copy";
-                            ink: root.ink;
-                            clicked => { root.act("copy", ""); }
-                        }
-                        AsstButton {
-                            icon: a.icon-follow;
-                            text: "Follow-up";
-                            ink: root.ink;
-                            clicked => { root.act("followUp", ""); }
-                        }
-                        if r.kind == "answer" && a.long: AsstButton {
-                            icon: a.icon-sidebar;
-                            text: "Continue in sidebar";
-                            ink: root.ink;
-                            clicked => { root.act("sidebar", ""); }
-                        }
-                        Rectangle {
-                            horizontal-stretch: 1;
-                        }
                     }
                     // a changing tool asks first
                     if r.kind == "confirm": HorizontalLayout {
@@ -496,7 +837,7 @@ component AsstRowView inherits Rectangle {
                         Text {
                             text: a.setup-error != "" ? a.setup-error : a.busy-setup ? a.words : a.setup-detail;
                             color: a.setup-error != "" ? warn : ink2;
-                            font-size: 13px;
+                            font-size: compact ? 12px : 13px;
                             wrap: word-wrap;
                         }
                         if a.busy-setup && a.progress >= 0: Rectangle {
@@ -550,10 +891,12 @@ export component AsstPanel inherits Rectangle {
     // inside the one container (the island's shape, or the centre's): no
     // background, rim, corners or shadow of its own; the container draws them
     in property <bool> flat;
+    // the island's: small type, tighter rows
+    in property <bool> compact;
     callback pick(int);
     callback act(string, string);
     // its whole height, for the window's (menubar lib.rs)
-    out property <length> content-h: rows.length == 0 ? 0px : list.preferred-height + 16px;
+    out property <length> content-h: rows.length == 0 ? 0px : list.preferred-height + (compact ? 8px : 16px);
     height: min(content-h, max-h);
     border-radius: flat ? 0 : Theme.material ? 28px : 26px;
     clip: true;
@@ -578,9 +921,9 @@ export component AsstPanel inherits Rectangle {
     }
 
     flick := Flickable {
-        y: 8px;
+        y: compact ? 4px : 8px;
         width: parent.width;
-        height: parent.height - 16px;
+        height: parent.height - (compact ? 8px : 16px);
         content-width: self.width;
         content-height: list.preferred-height;
         list := VerticalLayout {
@@ -592,6 +935,7 @@ export component AsstPanel inherits Rectangle {
                 steps: root.steps;
                 selected: i == root.sel || (root.sel < 0 && r.kind == "ask");
                 under-hairline: root.flat && i == 0;
+                compact: root.compact;
                 reduce-motion: root.reduce-motion;
                 ink: root.ink;
                 ink2: root.ink2;
@@ -617,6 +961,13 @@ export component AsstBar inherits Rectangle {
     in property <bool> reduce-motion;
     in property <color> ink;
     in property <color> ink2;
+    // the island's (28 Nov, "fonts far too big"): the question 13 px
+    // semibold (14 px while typing), tighter, a 22 px ✕
+    in property <bool> compact;
+    // listening: the voice's newest levels, a small live waveform
+    in property <[float]> wave;
+    // working or answered: a button folds it to the island's small pill
+    in property <bool> can-fold;
     // up | down | tab | backtab | enter | escape
     callback key(string);
     callback edited(string);
@@ -624,9 +975,14 @@ export component AsstBar inherits Rectangle {
     property <bool> typing: a.stage == "typing" && a.here;
     property <bool> settled: a.stage == "answer" || a.stage == "error";
     property <bool> listening: a.stage == "listening";
-    property <length> pad-x: 24px;
-    property <length> pad-y: 19px;
-    property <length> size: 28px;
+    property <length> pad-x: compact ? 16px : 24px;
+    property <length> pad-y: compact ? 11px : 19px;
+    property <length> size: compact ? (a.stage == "typing" ? 14px : 13px) : 28px;
+    // (typing: bold, as the hint after the words is laid out: hint_markdown)
+    property <int> weight: compact && a.stage != "typing" ? 600 : 700;
+    property <length> close-w: compact ? 22px : 30px;
+    // the room at the end: ✕, the fold button, the waveform
+    property <length> end-w: close-w + (can-fold ? close-w + 4px : 0) + (listening && wave.length > 0 ? wv.preferred-width + 10px : 0);
     property <length> line-h: probe.preferred-height;
     property <length> text-h: typing ? field.preferred-height : shown.preferred-height;
     // (three lines show; longer words keep their last lines, where you type, in view)
@@ -652,13 +1008,13 @@ export component AsstBar inherits Rectangle {
         visible: false;
         text: "Ag";
         font-size: size;
-        font-weight: 700;
+        font-weight: weight;
     }
 
     // a soft glow along the top edge, inside
     Rectangle {
         y: 0;
-        height: 30px;
+        height: compact ? 18px : 30px;
         background: @linear-gradient(180deg, (Theme.material ? Theme.m3-primary.with-alpha(0.08) : #ffffff1c) 0%, #ffffff00 100%);
     }
     if !Theme.material: Rectangle {
@@ -671,17 +1027,40 @@ export component AsstBar inherits Rectangle {
 
     // ✕: it closes (a request running is dropped)
     AsstClose {
-        x: parent.width - self.width - 16px;
+        x: parent.width - self.width - (compact ? 10px : 16px);
         y: pad-y + (line-h - self.height) / 2;
+        size: close-w;
         icon: a.icon-close;
         ink: root.ink;
         clicked => { root.act("close", ""); }
+    }
+    // working or answered: fold it to the island's pill (hover or a click opens it again)
+    if can-fold: AsstClose {
+        x: parent.width - 2 * self.width - 4px - (compact ? 10px : 16px);
+        y: pad-y + (line-h - self.height) / 2;
+        size: close-w;
+        icon: "\u{e13c}"; // caret-up
+        label: "Make it small";
+        ink: root.ink;
+        clicked => { root.act("fold", "min"); }
+    }
+    // listening: a small live waveform of your voice before them
+    wv := AsstWave {
+        visible: listening && wave.length > 0;
+        x: parent.width - end-w - (compact ? 10px : 16px) + 6px;
+        y: pad-y + (line-h - self.height) / 2;
+        width: self.preferred-width;
+        height: compact ? 16px : 22px;
+        most: self.height;
+        bars: root.wave;
+        ink: Theme.material ? Theme.m3-primary : Theme.accent;
+        reduce-motion: root.reduce-motion;
     }
 
     keys := FocusScope {
         x: pad-x;
         y: pad-y;
-        width: parent.width - 2 * pad-x - 30px;
+        width: parent.width - 2 * pad-x - end-w;
         height: box-h;
         focus-on-click: false;
         capture-key-pressed(e) => {
@@ -710,7 +1089,7 @@ export component AsstBar inherits Rectangle {
                 text: a.stage == "typing" && !a.here ? "Type on the other screen" : listening && a.request == "" ? "Listening…" : a.request;
                 color: (listening && a.request == "") || (a.stage == "typing" && !a.here) ? ink2 : ink;
                 font-size: size;
-                font-weight: 700;
+                font-weight: weight;
                 wrap: word-wrap;
                 opacity: listening && a.request == "" && !reduce-motion ? 0.6 + 0.4 * Math.sin(animation-tick() / 1200ms * 360deg) : 1;
             }
@@ -733,7 +1112,7 @@ export component AsstBar inherits Rectangle {
                 text: "Ask Tessera";
                 color: ink2;
                 font-size: size;
-                font-weight: 700;
+                font-weight: weight;
             }
             field := TextInput {
                 x: 0;
@@ -745,7 +1124,7 @@ export component AsstBar inherits Rectangle {
                 read-only: !(typing || settled);
                 enabled: active && a.here;
                 font-size: size;
-                font-weight: 700;
+                font-weight: weight;
                 color: ink;
                 selection-background-color: (Theme.material ? Theme.m3-primary : Theme.accent).with-alpha(0.4);
                 single-line: false;

@@ -210,6 +210,8 @@ pub enum Cm {
     StatusAct,
     AnswerAct,
     CopyAnswer,
+    /// the answer card's Read aloud, its Stop, New chat
+    CardAct(String),
     Continue,
     Ai(Event),
     /// the request never started: why, and the way to fix it
@@ -631,6 +633,10 @@ impl Circle {
         ui.on_answer_act(cb(|| Cm::AnswerAct));
         ui.on_copy_answer(cb(|| Cm::CopyAnswer));
         ui.on_continue_sidebar(cb(|| Cm::Continue));
+        {
+            let to = to.clone();
+            ui.on_card_act(move |w| to(Cm::CardAct(w.to_string())));
+        }
         {
             let to = to.clone();
             ui.on_chip(move |i| to(Cm::Chip(i)));
@@ -1501,6 +1507,16 @@ impl Circle {
             Cm::CopyAnswer => {
                 if !self.answer.is_empty() {
                     crate::util::pipe_to(&["wl-copy"], self.answer.clone().into_bytes());
+                }
+            }
+            // (the answer card's, as on every surface: tessera_core assistant_ui)
+            Cm::CardAct(w) => {
+                use tessera_core::assistant_ui as au;
+                match w.as_str() {
+                    "speak" if !self.answer.is_empty() => tessera_core::shell::ask(au::TTS_SPEAK, serde_json::json!([self.answer, "circle"])),
+                    "stopSpeaking" => tessera_core::shell::ask(au::TTS_STOP, serde_json::json!([])),
+                    "newChat" => tessera_core::shell::ask("assistant.newChat", serde_json::json!([])),
+                    _ => {}
                 }
             }
             Cm::Continue => {

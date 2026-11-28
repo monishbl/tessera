@@ -1370,6 +1370,11 @@ impl Assistant {
                 self.steps.clear();
                 match arg(0).as_str() {
                     "thinking" => self.stage = Stage::Thinking,
+                    // (a tool step running: its words, the live status line)
+                    "step" => {
+                        self.steps.push(Step { icon: "globe", text: arg(2), state: "run" });
+                        self.stage = Stage::Thinking;
+                    }
                     "streaming" => {
                         self.answer = arg(2);
                         self.stage = Stage::Thinking;

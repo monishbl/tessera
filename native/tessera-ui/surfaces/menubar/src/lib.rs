@@ -350,6 +350,13 @@ pub struct Menubar {
     asst_output: String,
     asst_icons: HashMap<String, Option<slint::Image>>,
     asst_light: assistant::Light,
+    /// folded to the island's pill, or open (assistant::Fold)
+    asst_fold: assistant::Fold,
+    /// the voice's levels while it listens (or the answer's while it's read
+    /// aloud): the bar's waveform and the pill's
+    asst_wave: dictation::Wave,
+    asst_wave_rows: Rows<f32>,
+    asst_pill_rows: Rows<f32>,
     /// the music card: where the song was (bus, seconds, when read) and the
     /// player's volume (None: it has none, the system's is used), read each
     /// second while an island is open with music (IslandFocusCard's positionChanged)
@@ -1156,11 +1163,21 @@ impl Menubar {
             self.asst_hint();
         }
         self.asst_panel_rows(&asst);
+        self.asst_fold.stage(&asst_stage);
+        let asst_speaking = assistant::speaking(&asst);
+        if asst_stage != "listening" && !asst_speaking && self.asst_wave_rows.len() > 0 {
+            self.asst_wave = dictation::Wave::default();
+            self.asst_wave_rows.set(Vec::new());
+            self.asst_pill_rows.set(Vec::new());
+        }
         let asst_still = spring::still(&st.shell.cfg, tessera_core::saver::on());
         {
             let t = st.shell.sender(NAME);
             // (a voice command lights it too: listening, then working out the words)
-            let light_stage = if asst_open || (asst_centre && !asst_stage.is_empty()) {
+            let light_stage = if asst_speaking && (asst_open || asst_centre) {
+                // (read aloud: the light follows the voice, as while it listens)
+                "listening".to_string()
+            } else if asst_open || (asst_centre && !asst_stage.is_empty()) {
                 asst_stage.clone()
             } else {
                 match shell.get("voice")["phase"].as_str().unwrap_or("") {
@@ -1239,7 +1256,8 @@ impl Menubar {
             let showing = event.is_some();
             // (the assistant opens on its screen only: the focused one when it opened)
             let asst_here = b.output == self.asst_output || self.asst_output.is_empty();
-            let asst_open_here = asst_open && asst_here;
+            // (folded to its pill: the island's live activity, open only while the pointer is on it)
+            let asst_open_here = asst_open && asst_here && !self.asst_fold.folded();
             if showing && !b.had_event {
                 // (pinned but not hovered, an alert opens it as unpinned and
                 // goes: a card held under the pinned island stayed for good)
@@ -1251,6 +1269,7 @@ impl Menubar {
             // (dictation's card open by itself counts as the pointer resting on it)
             let view = island::view(&self.island, b.hover_open || dict_open || asst_open_here, pinned, over_fs, &fs_mode, b.fs_open, b.alerts_below, centred_here);
             ui.set_asst(assistant::view(&asst, asst_here));
+            ui.set_asst_folded(self.asst_fold.folded());
             ui.set_asst_sel(self.asst_sel);
             ui.set_asst_glow_blur(asst_glow.0);
             ui.set_asst_glow_alpha(if lit { asst_glow.1 } else { 0.0 });
@@ -2366,6 +2385,12 @@ impl Menubar {
         if self.asst_light.phase != tessera_core::edgefx::assist::Phase::Listening {
             return;
         }
+        // (the island's waveform: the bar's twelve, the pill's five)
+        if !self.asst_stage.is_empty() {
+            self.asst_wave.push(raw);
+            self.asst_wave_rows.set(dictation::bars(&self.asst_wave, 12));
+            self.asst_pill_rows.set(dictation::bars(&self.asst_wave, dictation::PILL_BARS));
+        }
         self.asst_light.level(raw);
         let still = spring::still(&st.shell.cfg, tessera_core::saver::on());
         let (blur, alpha) = self.asst_light.island_glow(&st.shell.cfg, still);
@@ -2818,6 +2843,10 @@ impl Menubar {
                 if let Some(b) = self.bars.iter_mut().find(|b| b.output == o) {
                     b.hover_open = on;
                 }
+                // (the assistant answered: the pointer leaving folds it to its pill)
+                if o == self.asst_output || self.asst_output.is_empty() {
+                    self.asst_fold.hover(on);
+                }
                 self.refresh(st);
             }
             M::IslandPill(o) => {
@@ -2876,6 +2905,23 @@ impl Menubar {
             M::IslandPin => bridge::call(&["rustui", "act", "islandPin", ""]),
             M::AsstLightEnd => self.asst_light.ended(st),
             M::AsstAct(w, x) => {
+                if assistant::local_act(&w) {
+                    match (w.as_str(), x.as_str()) {
+                        ("fold", "min") => self.asst_fold.minimize(),
+                        ("fold", "open") => self.asst_fold.open(),
+                        _ => {}
+                    }
+                    // (Show more: the island grows on its spring for the whole answer)
+                    self.refresh(st);
+                    self.island_size(st);
+                    return;
+                }
+                // (Read aloud: the answer's words)
+                let x = if w == "speak" && x.is_empty() {
+                    st.shell.get::<ShellState>().and_then(|s| s.get("assistant")["answer"].as_str().map(String::from)).unwrap_or_default()
+                } else {
+                    x
+                };
                 let (call, args) = assistant::call_for(&w, &x);
                 tessera_core::shell::ask(&call, args);
             }
@@ -3411,6 +3457,8 @@ impl Part for Menubar {
         ui.set_dict_bottom(self.dict_bottom.model());
         ui.set_asst_steps(self.asst_steps.model());
         ui.set_asst_rows(self.asst_rows.model());
+        ui.set_asst_wave(self.asst_wave_rows.model());
+        ui.set_asst_pill_bars(self.asst_pill_rows.model());
         ui.show().expect("show bar");
         // (files dragged over the bar can be dropped on the shelf item)
         st.accept_drops(&surface, true);
@@ -3659,6 +3707,12 @@ impl Part for Menubar {
                 }
                 // the assistant listening: your voice's level, for its light (host assistant.level)
                 if let Some(l) = v.get("assistantLevel").and_then(|l| l.as_f64()) {
+                    self.asst_level(st, l as f32);
+                    return;
+                }
+                // the answer read aloud: its output level, for the same waveform and light
+                // (TODO(tts): the tts agent's name for it, EVENTS.md "TTS"; `ttsLevel` until then)
+                if let Some(l) = v.get("ttsLevel").and_then(|l| l.as_f64()) {
                     self.asst_level(st, l as f32);
                     return;
                 }

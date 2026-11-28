@@ -10,11 +10,159 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { Busy, ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
+import { AsstCard } from "@tessera/assistant.slint";
 
 // Material's see-through containers (Theme.qml's controlAlpha: Settings'
 // transparency; the shared Theme has the panel's, 1 - 0.55 t)
 global SLook {
     out property <float> ca: 1 - 0.4 * (1 - Theme.panel-alpha) / 0.55;
+}
+
+// Super+Space held: a soft glow of the look's accent travels once round the
+// field's outline, clockwise from the search glyph (the middle of its left
+// end), its progress following the hold (`p`, 0..1). A 2 px line: a short
+// bright head (a dot with a soft bloom), a tail fading behind it, and the
+// way it came faintly lit, so the loop closing reads as the hold's end. The
+// path is the field's own rounded rectangle (its corner radius, 1 px in from
+// its edge): pieces of it as SVG commands, worked out here per frame.
+// `o` fades it all (let go early: out in 160 ms). Reduce motion: no
+// travelling glow, the whole outline fading in once over the hold.
+component HoldGlow {
+    in property <float> p;
+    in property <float> o: 1;
+    in property <length> radius: 28px;
+    in property <color> accent;
+    in property <bool> still;
+    // the outline, in px, 1 px inside the field's edge
+    property <float> W: root.width / 1px;
+    property <float> H: root.height / 1px;
+    property <float> x0: 1;
+    property <float> y0: 1;
+    property <float> x1: W - 1;
+    property <float> y1: H - 1;
+    property <float> r: max(0, min(radius / 1px - 1, (y1 - y0) / 2));
+    property <float> q: 3.14159265 * r / 2;
+    property <float> lt: max(0, x1 - x0 - 2 * r);
+    property <float> lv: max(0, y1 - y0 - 2 * r);
+    // where each of its nine pieces ends, from the left end's middle, clockwise:
+    // up the left side, the top-left corner, the top, top-right, the right
+    // side, bottom-right, the bottom, bottom-left, up to the start
+    property <float> e0: lv / 2;
+    property <float> e1: e0 + q;
+    property <float> e2: e1 + lt;
+    property <float> e3: e2 + q;
+    property <float> e4: e3 + lv;
+    property <float> e5: e4 + q;
+    property <float> e6: e5 + lt;
+    property <float> e7: e6 + q;
+    property <float> len: e7 + lv / 2;
+    property <float> head: max(0, min(1, p)) * len;
+    // the tail: about a sixth of the way round, shorter at the start
+    property <float> tail: min(head, min(150, len * 0.17));
+    property <int> n: 10;
+
+    pure function px(s: float) -> float {
+        if s <= e0 { return x0; }
+        if s <= e1 { return x0 + r + r * Math.cos(180deg + (s - e0) / max(0.001, q) * 90deg); }
+        if s <= e2 { return x0 + r + (s - e1); }
+        if s <= e3 { return x1 - r + r * Math.cos(270deg + (s - e2) / max(0.001, q) * 90deg); }
+        if s <= e4 { return x1; }
+        if s <= e5 { return x1 - r + r * Math.cos((s - e4) / max(0.001, q) * 90deg); }
+        if s <= e6 { return x1 - r - (s - e5); }
+        if s <= e7 { return x0 + r + r * Math.cos(90deg + (s - e6) / max(0.001, q) * 90deg); }
+        return x0;
+    }
+    pure function py(s: float) -> float {
+        if s <= e0 { return (y0 + y1) / 2 - s; }
+        if s <= e1 { return y0 + r + r * Math.sin(180deg + (s - e0) / max(0.001, q) * 90deg); }
+        if s <= e2 { return y0; }
+        if s <= e3 { return y0 + r + r * Math.sin(270deg + (s - e2) / max(0.001, q) * 90deg); }
+        if s <= e4 { return y0 + r + (s - e3); }
+        if s <= e5 { return y1 - r + r * Math.sin((s - e4) / max(0.001, q) * 90deg); }
+        if s <= e6 { return y1; }
+        if s <= e7 { return y1 - r + r * Math.sin(90deg + (s - e6) / max(0.001, q) * 90deg); }
+        return y1 - r - (s - e7);
+    }
+    pure function at(s: float) -> string {
+        return (round(px(s) * 100) / 100) + " " + (round(py(s) * 100) / 100);
+    }
+    // the part of piece k (its end `e`, after `b4`; corners are arcs) inside a..b
+    pure function piece(k: int, b4: float, e: float, a: float, b: float) -> string {
+        if b <= b4 || a >= e { return ""; }
+        return (Math.mod(k, 2) == 1 ? "A " + r + " " + r + " 0 0 1 " : "L ") + at(min(b, e)) + " ";
+    }
+    pure function seg(a: float, b: float) -> string {
+        if b - a < 0.05 { return ""; }
+        return "M " + at(a) + " " + piece(0, 0, e0, a, b) + piece(1, e0, e1, a, b) + piece(2, e1, e2, a, b)
+            + piece(3, e2, e3, a, b) + piece(4, e3, e4, a, b) + piece(5, e4, e5, a, b) + piece(6, e5, e6, a, b)
+            + piece(7, e6, e7, a, b) + piece(8, e7, len + 1, a, b);
+    }
+
+    opacity: o;
+    accessible-role: progress-indicator;
+    accessible-label: "Hold for the assistant";
+    accessible-value: round(p * 100) + "%";
+
+    // Reduce motion: the whole outline, fading in once
+    if still: Path {
+        width: root.width;
+        height: root.height;
+        // (its own coordinates as they are: px in the field, no fitting)
+        fit: preserve;
+        commands: seg(0, len);
+        stroke: accent.with-alpha(0.85 * max(0, min(1, p)));
+        stroke-width: 2px;
+    }
+    // the way it came, faintly lit (under the tail too)
+    if !still && head > 0.5: Path {
+        width: root.width;
+        height: root.height;
+        // (its own coordinates as they are: px in the field, no fitting)
+        fit: preserve;
+        commands: seg(0, head);
+        stroke: accent.with-alpha(0.3);
+        stroke-width: 2px;
+    }
+    // the tail: n layers, each from further back to the head, stacked, so
+    // it brightens smoothly towards the head (pieces end to end left seams);
+    // and a wide soft halo the same way
+    for i in (still || tail < 0.5 ? 0 : n): Path {
+        width: root.width;
+        height: root.height;
+        fit: preserve;
+        commands: seg(head - tail * (n - i) / n, head);
+        stroke: accent.with-alpha(0.045);
+        stroke-width: 7px;
+    }
+    for i in (still || tail < 0.5 ? 0 : n): Path {
+        width: root.width;
+        height: root.height;
+        fit: preserve;
+        commands: seg(head - tail * (n - i) / n, head);
+        stroke: accent.with-alpha(0.2);
+        stroke-width: 2px;
+    }
+    // the head: a bright dot in a soft bloom
+    if !still && p > 0.001: Rectangle {
+        x: (px(head) - 7) * 1px;
+        y: (py(head) - 7) * 1px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: accent.with-alpha(0.16);
+        drop-shadow-blur: 10px;
+        drop-shadow-color: accent.with-alpha(0.55);
+    }
+    if !still && p > 0.001: Rectangle {
+        x: (px(head) - 2) * 1px;
+        y: (py(head) - 2) * 1px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: accent.mix(#ffffff, 0.55);
+        drop-shadow-blur: 5px;
+        drop-shadow-color: accent;
+    }
 }
 
 // A glyph as Icon.qml picks it (Material: a Material Symbol, 1.2× the size)
@@ -1250,9 +1398,9 @@ export global SearchState {
     in property <string> ask-label: "Set up AI";
     // Glass: Tab's focus on the field's buttons (0 the field, 1 Clear, 2 Ask)
     in property <int> button-focus;
-    // Super+Space held down: the hold indicator fills (450 ms), then the assistant (spotlight lib.rs)
+    // Super+Space held down: the hold's glow goes round the field (800 ms), then the assistant (spotlight lib.rs)
     in property <bool> holding;
-    in property <duration> hold-time: 450ms;
+    in property <duration> hold-time: 800ms;
     // The inline AI answer
     in property <bool> answering;
     in property <bool> quick-busy;
@@ -1316,6 +1464,10 @@ export global SearchState {
     callback continue-chat();
     callback copy-answer();
     callback link(string);
+    // the answer card's other buttons: speak | stopSpeaking | newChat (search.rs)
+    callback card-act(string);
+    // its answer read aloud now (the tts agent's)
+    in property <bool> quick-speaking;
     callback web-click(float, float); // a click on the web results' picture (fractions of it)
     callback web-expand();
     callback web-browser();
@@ -1529,9 +1681,32 @@ export component SearchView inherits Rectangle {
     animate m-view-h { duration: reveal >= 1 ? Theme.motion(322ms) : 0ms; easing: spring(0.2); }
     property <duration> intro-t0;
     property <bool> has-text: field.text != "";
-    // Super+Space held (SearchState.holding): 0..1 over 450 ms, gone at once when let go
-    property <float> hold-p: SearchState.holding ? 1 : 0;
-    animate hold-p { duration: SearchState.holding ? SearchState.hold-time : 100ms; easing: linear; }
+    // Super+Space held (SearchState.holding): the glow's progress, 0..1 over
+    // the hold (800 ms) from when it starts; let go early, it stays where it
+    // got to and fades out in 160 ms (HoldGlow). The clock is read only while
+    // it runs or fades: nothing redraws otherwise.
+    property <bool> h-on: SearchState.holding;
+    property <duration> h-t0;
+    property <duration> h-t1;
+    property <float> h-stop;
+    property <bool> h-fading;
+    changed h-on => {
+        if h-on {
+            h-t0 = animation-tick();
+            h-fading = false;
+        } else {
+            h-stop = max(0, min(1, (animation-tick() - h-t0) / max(1ms, SearchState.hold-time)));
+            h-t1 = animation-tick();
+            h-fading = true;
+        }
+    }
+    Timer {
+        interval: 200ms;
+        running: h-fading;
+        triggered => { h-fading = false; }
+    }
+    property <float> hold-p: h-on ? max(0, min(1, (animation-tick() - h-t0) / max(1ms, SearchState.hold-time))) : h-fading ? h-stop : 0;
+    property <float> hold-o: h-on ? 1 : h-fading ? max(0, 1 - (animation-tick() - h-t1) / 160ms) : 0;
 
     public function open() {
         field.text = "";
@@ -1646,53 +1821,24 @@ export component SearchView inherits Rectangle {
                 width: parent.width - 40px;
                 height: self.preferred-height;
                 spacing: 12px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    property <bool> thinking: quick-busy && !quick-shown;
-                    SIcon {
-                        width: 14px;
-                        glyph: g-spark;
-                        size: 14px;
-                        tint: accent-ink;
-                        property <duration> t: parent.thinking ? animation-tick() : 0ms;
-                        opacity: parent.thinking ? 0.675 + 0.325 * cos(mod(t / 1200ms, 1) * 360deg) : 1;
-                    }
-                    Text {
-                        text: parent.thinking ? "Thinking…" : model-name;
-                        color: Theme.secondary;
-                        font-size: Theme.small;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-                if quick-shown: sb-list843 := Flickable {
-                    height: min(g-text.preferred-height, answer-max);
-                    content-height: g-text.preferred-height;
-                    g-text := VerticalLayout {
-                        if quick-error == "": StyledText {
-                            text: quick-answer;
-                            default-color: Theme.label;
-                            default-font-size: Theme.title;
-                            link-color: accent-ink;
-                            link-clicked(l) => { link(l); }
-                        }
-                        if quick-error != "": Text {
-                            text: quick-error;
-                            color: Theme.danger;
-                            font-size: Theme.title;
-                            wrap: word-wrap;
-                        }
-                    }
-                    // (the kit's scroll indicator, held still over the list's right
-                    // edge while the content moves under it, #358 #1037)
-                    ScrollIndicator {
-                        x: sb-list843.width - self.width;
-                        y: -sb-list843.content-y;
-                        height: sb-list843.height;
-                        content-y: sb-list843.content-y;
-                        content-height: sb-list843.content-height;
-                        view-height: sb-list843.height;
+                // the answer card, as every surface draws an AI answer (core assistant.slint)
+                AsstCard {
+                    size: 1;
+                    state: quick-error != "" ? "error" : !quick-shown ? "thinking" : quick-busy ? "streaming" : "done";
+                    use-rich: quick-error == "";
+                    rich: quick-answer;
+                    answer: quick-error;
+                    model: model-name;
+                    max-h: answer-max;
+                    speaking: SearchState.quick-speaking;
+                    reduce-motion: Theme.reduce-motion;
+                    ink: Theme.label;
+                    ink2: Theme.secondary;
+                    act(w, x) => {
+                        if w == "copy" { copy-answer(); }
+                        else if w == "link" { link(x); }
+                        else if w == "sidebar" { continue-chat(); }
+                        else { SearchState.card-act(w); }
                     }
                 }
                 if quick-done: HorizontalLayout {
@@ -1703,11 +1849,6 @@ export component SearchView inherits Rectangle {
                         kind: 1;
                         compact: true;
                         clicked => { continue-chat(); }
-                    }
-                    PillButton {
-                        text: "Copy answer";
-                        compact: true;
-                        clicked => { copy-answer(); }
                     }
                     Text {
                         text: "  " + Theme.key-enter + " continues in chat";
@@ -1912,67 +2053,27 @@ export component SearchView inherits Rectangle {
                     y: 12px;
                     width: parent.width - 40px;
                     height: self.preferred-height;
-                    spacing: 16px;
+                    spacing: 14px;
                     init => { root.m-answer-h = self.preferred-height; }
                     changed preferred-height => { root.m-answer-h = self.preferred-height; }
-                    HorizontalLayout {
-                        spacing: 12px;
-                        alignment: start;
-                        property <bool> thinking: quick-busy && !quick-shown;
-                        Rectangle {
-                            width: 36px;
-                            height: 36px;
-                            if parent.thinking: Busy {
-                                transform-scale: 0.9;
-                                x: -2px;
-                                y: -2px;
-                            }
-                            if !parent.thinking: MShape {
-                                outline: sunny;
-                                tint: Theme.m3-primary-container.with-alpha(SLook.ca);
-                            }
-                            if !parent.thinking: SIcon {
-                                glyph: g-ask-on;
-                                size: 18px;
-                                tint: Theme.m3-on-primary-container;
-                            }
-                        }
-                        Text {
-                            text: parent.thinking ? "Thinking…" : model-name;
-                            color: Theme.m3-on-surface-variant;
-                            font-size: 14px;
-                            font-weight: 500;
-                            letter-spacing: 0.1px;
-                            vertical-alignment: center;
-                        }
-                    }
-                    if quick-shown: sb-list993 := Flickable {
-                        height: min(m-text.preferred-height, answer-max);
-                        content-height: m-text.preferred-height;
-                        m-text := VerticalLayout {
-                            if quick-error == "": StyledText {
-                                text: quick-answer;
-                                default-color: Theme.m3-on-surface;
-                                default-font-size: 16px;
-                                link-color: Theme.m3-primary;
-                                link-clicked(l) => { link(l); }
-                            }
-                            if quick-error != "": Text {
-                                text: quick-error;
-                                color: Theme.m3-error;
-                                font-size: 16px;
-                                wrap: word-wrap;
-                            }
-                        }
-                        // (the kit's scroll indicator, held still over the list's right
-                        // edge while the content moves under it, #358 #1037)
-                        ScrollIndicator {
-                            x: sb-list993.width - self.width;
-                            y: -sb-list993.content-y;
-                            height: sb-list993.height;
-                            content-y: sb-list993.content-y;
-                            content-height: sb-list993.content-height;
-                            view-height: sb-list993.height;
+                    // the answer card, as every surface draws an AI answer (core assistant.slint)
+                    AsstCard {
+                        size: 1;
+                        state: quick-error != "" ? "error" : !quick-shown ? "thinking" : quick-busy ? "streaming" : "done";
+                        use-rich: quick-error == "";
+                        rich: quick-answer;
+                        answer: quick-error;
+                        model: model-name;
+                        max-h: answer-max;
+                        speaking: SearchState.quick-speaking;
+                        reduce-motion: Theme.reduce-motion;
+                        ink: Theme.m3-on-surface;
+                        ink2: Theme.m3-on-surface-variant;
+                        act(w, x) => {
+                            if w == "copy" { copy-answer(); }
+                            else if w == "link" { link(x); }
+                            else if w == "sidebar" { continue-chat(); }
+                            else { SearchState.card-act(w); }
                         }
                     }
                     if quick-done: HorizontalLayout {
@@ -1982,10 +2083,6 @@ export component SearchView inherits Rectangle {
                             text: "Continue in chat";
                             kind: 1;
                             clicked => { continue-chat(); }
-                        }
-                        PillButton {
-                            text: "Copy answer";
-                            clicked => { copy-answer(); }
                         }
                         Text {
                             text: "  " + Theme.key-enter + " continues in chat";
@@ -2113,21 +2210,17 @@ export component SearchView inherits Rectangle {
                     clicked => { root.ask(); }
                 }
             }
-            // Super+Space held: a thin line of light fills along the field's
-            // bottom edge over 450 ms, between its round ends; full, Search
-            // becomes the assistant (let go before: Search stays)
-            if hold-p > 0.001: Rectangle {
-                x: 28px;
-                y: parent.height - 4px;
-                width: max(0px, (parent.width - 56px) * hold-p);
-                height: 3px;
-                border-radius: 1.5px;
-                background: Theme.material
-                    ? @linear-gradient(90deg, Theme.m3-primary 0%, Theme.m3-tertiary 100%)
-                    : @linear-gradient(90deg, #5ac8fa 0%, #bf5af2 60%, #ff5aa8 100%);
-                accessible-role: progress-indicator;
-                accessible-label: "Hold for the assistant";
-                accessible-value: round(hold-p * 100) + "%";
+            // Super+Space held: the glow goes round the field's outline
+            // (HoldGlow); round, Search becomes the assistant (let go
+            // before: Search stays, the glow fades)
+            if hold-o > 0.001: HoldGlow {
+                width: parent.width;
+                height: parent.height;
+                p: hold-p;
+                o: hold-o;
+                radius: parent.border-radius;
+                accent: Theme.material ? Theme.m3-primary : Theme.accent;
+                still: Theme.reduce-motion;
             }
         }
     }
