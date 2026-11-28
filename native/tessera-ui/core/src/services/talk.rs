@@ -275,7 +275,7 @@ pub struct Recognizer {
 /// The best first (stt.py MODELS has the same ids)
 pub const RECOGNIZERS: &[Recognizer] = &[
     Recognizer { id: "parakeet", label: "Parakeet", detail: "NVIDIA's Parakeet TDT 0.6B, int8: the most accurate in English", download_mb: 660 },
-    Recognizer { id: "moonshine", label: "Moonshine", detail: "Useful Sensors' Moonshine Base, int8: small and quick", download_mb: 290 },
+    Recognizer { id: "moonshine", label: "Moonshine", detail: "Useful Sensors' Moonshine Base, int8: smaller and quicker, less accurate in noise", download_mb: 290 },
 ];
 
 pub fn recognizer(id: &str) -> &'static Recognizer {
