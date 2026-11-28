@@ -1426,7 +1426,7 @@ component AsstMsgView inherits Rectangle {
     property <length> fs-q: 15px;
     property <length> fs-a: compact ? 14px : 15px;
     property <length> btn: 32px;
-    property <length> top: m.first && !at-top ? (compact ? 10px : 14px) : 0px;
+    property <length> top: m.first && !at-top ? (compact ? 4px : 6px) : 0px;
     property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
     property <color> warn: Theme.material ? Theme.m3-error : Theme.danger;
     property <color> bub: Theme.material ? Theme.m3-primary-container : Theme.accent;
@@ -1460,7 +1460,7 @@ component AsstMsgView inherits Rectangle {
         default-font-size: fs-a;
     }
     property <bool> settled-reply: m.kind == "reply" && m.state == "done";
-    property <length> act-h: 32px;
+    property <length> act-h: 30px;
     // the ask's buttons (AsstButton small: its words + 27 px, 6 px apart)
     t-no := Text {
         visible: false;
@@ -1566,15 +1566,17 @@ component AsstMsgView inherits Rectangle {
             link-color: Theme.material ? Theme.m3-primary : Theme.accent-ink;
             link-clicked(l) => { root.act("link", l); }
         }
-        if settled-reply || m.speaking: HorizontalLayout {
+        // (the pointer on it shows them; while it's read they stay)
+        if settled-reply || m.speaking: Rectangle {
             x: -4px;
             y: r-meas.preferred-height + 2px;
+            width: acts.preferred-width;
             height: 28px;
-            spacing: 2px;
-            alignment: start;
-            // (the pointer on it shows them; while it's read they stay)
             opacity: rt.has-hover || m.speaking ? 1 : 0;
             animate opacity { duration: reduce-motion ? 0ms : 120ms; }
+          acts := HorizontalLayout {
+            spacing: 2px;
+            alignment: start;
             if m.speaking: Rectangle {
                 width: sp-row.preferred-width;
                 height: 28px;
@@ -1631,6 +1633,7 @@ component AsstMsgView inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
             }
+          }
         }
     }
 
@@ -2190,7 +2193,7 @@ export component AsstIslandChat inherits Rectangle {
             vertical-alignment: center;
         }
         Text {
-            text: a.mode == "listening" ? "Listening…" : a.mode == "thinking" ? (a.status != "" ? a.status : "Thinking…") : a.mode == "speaking" ? "Reading aloud" : "";
+            text: a.mode == "listening" ? "Listening…" : a.mode == "thinking" ? (a.status != "" ? a.status : a.answer != "" ? "Writing…" : "Thinking…") : a.mode == "speaking" ? "Reading aloud" : "";
             color: a.mode == "listening" ? (Theme.material ? Theme.m3-primary : Theme.accent-ink) : ink2;
             font-size: 13px;
             font-weight: 500;
@@ -2384,7 +2387,7 @@ export component AsstCentre inherits Rectangle {
             vertical-alignment: center;
         }
         Text {
-            text: a.mode == "listening" ? "Listening…" : a.mode == "thinking" ? (a.status != "" ? a.status : "Thinking…") : a.mode == "speaking" ? "Reading aloud" : "";
+            text: a.mode == "listening" ? "Listening…" : a.mode == "thinking" ? (a.status != "" ? a.status : a.answer != "" ? "Writing…" : "Thinking…") : a.mode == "speaking" ? "Reading aloud" : "";
             color: a.mode == "listening" ? (Theme.material ? Theme.m3-primary : Theme.accent-ink) : ink2;
             font-size: 14px;
             font-weight: 500;

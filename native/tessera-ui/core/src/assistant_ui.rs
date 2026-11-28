@@ -665,12 +665,7 @@ pub fn chat_rows(a: &Value, spoken: &str) -> Vec<ChatRow> {
             out.push(ChatRow::new("error", t.error.trim()));
         }
     }
-    if stage == "listening" {
-        let mut r = ChatRow::new("partial", partial(a));
-        r.first = true;
-        r.live = true;
-        out.push(r);
-    }
+    // (listening: the words heard show in the composer, lighter, until asked)
     // (read aloud: the reply of those words, else the newest)
     if speaking(a) {
         let i = out.iter().rposition(|r| r.kind == "reply" && !spoken.is_empty() && r.text == spoken.trim()).or_else(|| out.iter().rposition(|r| r.kind == "reply"));
@@ -1507,9 +1502,7 @@ mod tests {
         l["partial"] = json!("what's on my");
         let a = publish(&mut log, l);
         let rows = chat_rows(&a, "");
-        assert_eq!(rows.last().unwrap().kind, "partial");
-        assert_eq!(rows.last().unwrap().text, "what's on my");
-        assert_eq!(rows.len(), 7);
+        assert_eq!(rows.len(), 6, "the words heard are the composer's, not a bubble");
         assert_eq!(ViewData::of(&a).partial, "what's on my");
         // closed, another session, New chat: it starts again
         let a = publish(&mut log, state(1, 0, "", "", ""));

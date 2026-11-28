@@ -1553,6 +1553,7 @@ impl Assistant {
                 if self.demo_chat(h, a) {
                     return;
                 }
+                self.spoken.speaking = false;
                 self.gen += 1;
                 self.request = arg(1);
                 self.answer.clear();
