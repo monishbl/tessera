@@ -1,0 +1,101 @@
+// The open island's live activities, laid out as a panel (28 Nov, "island
+// layout can be made better"): the essentials on the main view, everything
+// else behind one "⋯" button, in a sheet over the island (menubar more.rs
+// keeps whether it's open). These are its pieces that need none of the
+// island's own types; MusicMain and MoreSheet (island.slint) use them.
+
+import { Theme } from "@tessera/theme.slint";
+import { SymIcon } from "@tessera/symbols.slint";
+
+// The "⋯" button: opens the sheet; with it open, the same button in the
+// sheet's corner (filled) closes it again
+export component MoreButton inherits Rectangle {
+    in property <bool> active;
+    in property <color> ink;
+    in property <length> size: 36px;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: self.height / 2;
+    background: active ? (Theme.material ? Theme.m3-secondary-container : ink.with-alpha(0.2))
+        : t.pressed ? ink.with-alpha(Theme.material ? 0.12 : 0.18) : t.has-hover ? ink.with-alpha(Theme.material ? 0.08 : 0.12) : transparent;
+    animate background { duration: Theme.hover; }
+    accessible-role: button;
+    accessible-label: active ? "Close more" : "More";
+    accessible-action-default => { root.clicked(); }
+    SymIcon {
+        text: "\u{e1fe}"; // dots-three
+        bold: true;
+        font-size: 18px;
+        color: Theme.material && active ? Theme.m3-on-secondary-container : ink;
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One of the sheet's actions: a round button, its name under it (Material:
+// tonal, primary while it's on; Glass: a frosted disc, white while on)
+export component SheetAction inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> on;
+    in property <color> ink;
+    in property <color> ink2;
+    callback clicked();
+    width: 64px;
+    height: 58px;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-action-default => { root.clicked(); }
+    disc := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 0;
+        width: 40px;
+        height: 40px;
+        border-radius: Theme.material && on ? 12px : 20px;
+        animate border-radius { duration: Theme.motion(250ms); easing: spring(0.35); }
+        background: Theme.material
+            ? (on ? Theme.m3-primary : Theme.m3-secondary-container).mix(Theme.m3-on-secondary-container, t.pressed ? 0.88 : t.has-hover ? 0.92 : 1)
+            : on ? #F5F5F7.with-alpha(t.has-hover ? 0.85 : 0.92) : ink.with-alpha(t.pressed ? 0.24 : t.has-hover ? 0.18 : 0.12);
+        animate background { duration: Theme.hover; }
+        transform-scale: t.pressed ? 0.94 : 1;
+        animate transform-scale { duration: Theme.motion(100ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+        SymIcon {
+            text: icon;
+            fill: on;
+            font-size: 18px;
+            color: Theme.material ? (on ? Theme.m3-on-primary : Theme.m3-on-secondary-container) : on ? #1c1c1e : ink;
+        }
+    }
+    Text {
+        y: disc.height + 5px;
+        width: parent.width;
+        height: 13px;
+        text: label;
+        color: ink2;
+        font-size: 11px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The sheet's section names ("Apps", "System")
+export component SheetLabel inherits Text {
+    in property <color> ink2;
+    color: ink2;
+    font-size: 11px;
+    font-weight: 600;
+    height: 16px;
+    vertical-alignment: center;
+}

@@ -37,6 +37,7 @@ pub mod assistant;
 pub mod dictation;
 pub mod island;
 pub mod items;
+pub mod more;
 pub mod menus;
 pub mod settings;
 pub mod spaces;
@@ -160,6 +161,8 @@ enum M {
     AsstDraft(String),
     Ask,
     IslandFocusAt(i32),
+    /// the ⋯ sheet (more.rs): (output, "toggle" | "escape" | "outside" | "close")
+    IslandMore(String, String),
     /// the HUD list: an app's icon (mutes it)
     LevelMute(String),
     /// the music card's Cast: the Control Center's Cast page, on this screen
@@ -315,11 +318,14 @@ pub struct Menubar {
     /// its page: "" the list, "apps" App volumes
     levels_page: String,
     levels: Rows<ui::LevelRow>,
-    /// the music card's Apps row (each app playing: its level, mute and
-    /// output): open, the app whose outputs are listed ("" none), its lines
-    /// and what they were made from
-    mix_open: bool,
+    /// the ⋯ sheet's Apps mixer (each app playing: its level, mute and
+    /// output) and the output: the outputs listed under it, the app whose
+    /// outputs are listed ("" none), its lines and what they were made from
+    out_open: bool,
     mix_pick: String,
+    /// the open island's ⋯ sheet (more.rs), and the open card's kind it's for
+    more: more::Sheet,
+    card_kind: String,
     mix: Rows<ui::LevelRow>,
     mix_key: String,
     /// the Recent list's lines (by hid)
@@ -436,7 +442,8 @@ impl Menubar {
         for b in &mut self.bars {
             let keys = b.ui.get_island_keys();
             // (the assistant's field: the keyboard at once, without a click)
-            let typing = b.ui.get_island_typing();
+            // (the ⋯ sheet open: the same, so Esc reaches it)
+            let typing = b.ui.get_island_typing() || b.ui.get_island_grab();
             if keys != b.keys || typing != b.typing {
                 b.keys = keys;
                 b.typing = typing;
@@ -549,7 +556,9 @@ impl Menubar {
             return TIP_H;
         }
         let screen_h = crate::surfaces::kit::screen_named(st, &b.output).map_or(1080.0, |s| s.1);
-        assistant::window_h(ISLAND_H, b.ui.get_asst_need_h(), screen_h, b.height)
+        // (the ⋯ sheet open: the whole screen, as the assistant's, more.rs)
+        let need = if b.ui.get_island_grab() { 100000.0 } else { b.ui.get_asst_need_h() };
+        assistant::window_h(ISLAND_H, need, screen_h, b.height)
     }
 
     fn spec<'a>(output: &'a WlOutput, name: &'a str, height: u32, exclusive: i32, layer: Layer) -> Spec<'a> {
@@ -982,36 +991,22 @@ impl Menubar {
     fn mix_source_key(&self, st: &State) -> String {
         let snd = st.shell.get::<tessera_core::services::audio::Sound>().cloned().unwrap_or_default();
         let sinks: Vec<(u32, &str)> = snd.sinks.iter().map(|d| (d.index, d.name.as_str())).collect();
-        format!("{}{}{:?}{:?}", self.mix_open, self.mix_pick, tessera_core::services::appmix::apps(&snd, true), sinks)
+        format!("{}{}{}{:?}{:?}", self.out_open, self.mix_pick, snd.default_sink, tessera_core::services::appmix::apps(&snd, true), sinks)
     }
 
-    /// The music card's Apps row: a header that opens it, then each app
-    /// playing (its icon mutes it, its level, its output button), and
-    /// under the app picked, the outputs to move it to
+    /// The ⋯ sheet's mixer: each app playing (its icon mutes it, its level,
+    /// its output button), under the app picked the outputs to move it to;
+    /// then the output in use (a click lists the others to switch to)
     fn mix_rows(&mut self, st: &State) -> Vec<ui::LevelRow> {
-        use tessera_core::services::appmix;
-        let snd = st.shell.get::<tessera_core::services::audio::Sound>().cloned().unwrap_or_default();
+        use tessera_core::services::{appmix, audio};
+        let snd = st.shell.get::<audio::Sound>().cloned().unwrap_or_default();
         let apps = appmix::apps(&snd, true);
         self.mix_key = self.mix_source_key(st);
         if !apps.iter().any(|a| a.key == self.mix_pick) {
             self.mix_pick.clear();
         }
-        if apps.is_empty() {
-            return Vec::new();
-        }
+        let mut v = Vec::new();
         let n = apps.len();
-        let mut v = vec![ui::LevelRow {
-            id: "mix:toggle".into(),
-            kind: "mixhead".into(),
-            title: "Apps".into(),
-            sub: if n == 1 { "1 playing".into() } else { format!("{n} playing").into() },
-            icon: glyph("sliders-horizontal").into(),
-            on: self.mix_open,
-            ..Default::default()
-        }];
-        if !self.mix_open {
-            return v;
-        }
         let pickable = snd.sinks.len() > 1;
         // (an app picked: it alone, with its outputs; else the first few)
         let shown: Vec<&appmix::App> = if self.mix_pick.is_empty() { apps.iter().take(MIX_APPS).collect() } else { apps.iter().filter(|a| a.key == self.mix_pick).collect() };
@@ -1035,7 +1030,7 @@ impl Menubar {
                     v.push(ui::LevelRow {
                         id: format!("mixto:{}\u{1f}{}", a.key, d.name).into(),
                         kind: "mixout".into(),
-                        title: tessera_core::services::audio::name_of(d).into(),
+                        title: audio::name_of(d).into(),
                         icon: glyph(appmix::output_icon(appmix::output_kind(d))).into(),
                         on: a.sink() == Some(d.index),
                         ..Default::default()
@@ -1046,13 +1041,37 @@ impl Menubar {
         if self.mix_pick.is_empty() && n > MIX_APPS {
             v.push(ui::LevelRow { id: "mix:more".into(), kind: "mixmore".into(), title: format!("+{} more in Control Center", n - MIX_APPS).into(), ..Default::default() });
         }
+        // the output in use; a click lists them all (a tick on this one)
+        if let Some(d) = snd.sink() {
+            v.push(ui::LevelRow {
+                id: "out:toggle".into(),
+                kind: "outhead".into(),
+                title: audio::name_of(d).into(),
+                icon: glyph(appmix::output_icon(appmix::output_kind(d))).into(),
+                on: self.out_open && pickable,
+                // (only one output: nothing to pick, no caret)
+                sub: if pickable { "pick".into() } else { Default::default() },
+                ..Default::default()
+            });
+            if self.out_open && pickable {
+                for o in &snd.sinks {
+                    v.push(ui::LevelRow {
+                        id: format!("sink:{}", o.name).into(),
+                        kind: "mixout".into(),
+                        title: audio::name_of(o).into(),
+                        icon: glyph(appmix::output_icon(appmix::output_kind(o))).into(),
+                        on: o.name == snd.default_sink,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
         v
     }
 
     /// Push the data into every bar
     fn refresh(&mut self, st: &mut State) {
         let mix = self.mix_rows(st);
-        let mix_h = island::mix_height(mix.iter().map(|l| l.kind.as_str()));
         self.mix.set_keyed(mix, |l| l.id.clone());
         let snapshot = st.shell.get::<Snapshot>().cloned().unwrap_or_default();
         let bat = st.shell.get::<Battery>().cloned().unwrap_or_default();
@@ -1206,6 +1225,21 @@ impl Menubar {
         let lit = self.asst_light.phase != tessera_core::edgefx::assist::Phase::Off;
         let mut bars = std::mem::take(&mut self.bars);
         let mut any_expanded = false;
+        // the open card's kind (as the live card below picks it: the
+        // assistant's, dictation's, all at once the music, else the focused
+        // one): its ⋯ sheet, and whether the status line shows (more.rs)
+        self.card_kind = {
+            let acts = &self.island.activities;
+            acts.iter()
+                .find(|a| a.kind == "assistant")
+                .or_else(|| acts.iter().find(|a| a.kind == "dictation"))
+                .or_else(|| if cfg.activity_mode == "all" { acts.iter().find(|a| a.kind == "music") } else { self.island.primary() })
+                .map(|a| a.kind.clone())
+                .unwrap_or_default()
+        };
+        let card_kind_s = self.card_kind.clone();
+        let card_kind = (!card_kind_s.is_empty()).then_some(card_kind_s.as_str());
+        let mut sheet = std::mem::take(&mut self.more);
         for b in &mut bars {
             // light under this bar's strip (its screen's top 32 px, where the
             // picture covers it): dark ink
@@ -1287,6 +1321,15 @@ impl Menubar {
             ui.set_dict(dict_view.clone());
             ui.set_alerts_below(b.alerts_below && showing);
             any_expanded |= view.mode == Mode::Expanded;
+            // the ⋯ sheet: closed with the island, an alert over it, its activity gone
+            let inside = view.event_inside && view.mode == Mode::Expanded;
+            if sheet.sync(&b.output, view.mode == Mode::Expanded, inside, card_kind) {
+                self.out_open = false;
+                self.mix_pick.clear();
+            }
+            ui.set_more_open(sheet.open_on(&b.output));
+            ui.set_more_able(card_kind.is_some_and(more::has_more));
+            ui.set_stats_line(more::stats_in_view(inside, card_kind, view.pinned_rest));
             let revealed = !cfg.auto_hide || b.hovered || panel_here || menu_here || (cfg.island && event.is_some());
             let chrome = !over_fs || (cfg.auto_hide && (b.hovered || panel_here || menu_here));
             ui.set_revealed(revealed);
@@ -1428,7 +1471,7 @@ impl Menubar {
             // (only when they changed: a new model redraws and lays out again)
             // (ModelRc compares by identity: keys of what they show instead)
             let all_mode = cfg.activity_mode == "all";
-            let live_key = format!("{material}{all_mode}{:?}{:?}{:?}{}{}{mix_h}", self.island.primary(), self.island.activities, players.chosen(), self.art.0, self.art.1.is_some());
+            let live_key = format!("{material}{all_mode}{:?}{:?}{:?}{}{}", self.island.primary(), self.island.activities, players.chosen(), self.art.0, self.art.1.is_some());
             if live_key != b.live_key {
                 let primary = self.island.primary().cloned();
                 // the open card: dictation's while it's on (every mode: it takes the
@@ -1449,7 +1492,7 @@ impl Menubar {
                 b.ui.set_all_mode(all_mode);
                 let mut rows = if all_mode { self.act_rows(material, &theme) } else { Vec::new() };
                 // (what fits under the card and above the status line; "+N more" for the rest, #363)
-                let card_h = if card.is_some() { (if card.as_ref().is_some_and(|c| c.kind == "music") { 200.0 + mix_h } else if card.as_ref().is_some_and(|c| c.kind == "assistant") { 200.0 } else { 120.0 }) + 10.0 } else { 0.0 };
+                let card_h = if card.is_some() { (if card.as_ref().is_some_and(|c| c.kind == "music") { 140.0 } else if card.as_ref().is_some_and(|c| c.kind == "assistant") { 200.0 } else { 120.0 }) + 10.0 } else { 0.0 };
                 let heights: Vec<f32> = rows.iter().map(|r| if r.kind == "captions" && slint::Model::row_count(&r.lines) > 0 { (20.0 + slint::Model::row_count(&r.lines) as f32 * 18.0).max(36.0) } else if r.progress >= 0.0 { 42.0 } else { 36.0 }).collect();
                 let keep = island::fit(&heights, 10.0, island::room(ISLAND_H as f32, false) - card_h - 32.0, 18.0);
                 let more = rows.len().saturating_sub(keep);
@@ -1532,6 +1575,7 @@ impl Menubar {
             }
         }
         self.bars = bars;
+        self.more = sheet;
         self.hud_level(st);
         self.island_size(st);
         self.island_art();
@@ -2751,9 +2795,9 @@ impl Menubar {
                     self.levels_open = false;
                     self.island.hold(false, ms_now());
                     self.refresh(st);
-                } else if id == "mix:toggle" {
-                    // the music card's Apps row: open or put away
-                    self.mix_open = !self.mix_open;
+                } else if id == "out:toggle" {
+                    // the ⋯ sheet's output: its list opens, or is put away
+                    self.out_open = !self.out_open;
                     self.mix_pick.clear();
                     self.refresh(st);
                 } else if let Some(k) = id.strip_prefix("mixout:").map(|k| k.strip_prefix("app:").unwrap_or(k)) {
@@ -2770,6 +2814,11 @@ impl Menubar {
                     self.refresh(st);
                 } else if let Some(n) = id.strip_prefix("sink:") {
                     audio::send(Cmd::DefaultSink(n.to_string()));
+                    // (the ⋯ sheet's list: picked, it's put away)
+                    if self.out_open {
+                        self.out_open = false;
+                        self.refresh(st);
+                    }
                 } else if let Some(n) = id.strip_prefix("source:") {
                     audio::send(Cmd::DefaultSource(n.to_string()));
                 }
@@ -2926,6 +2975,17 @@ impl Menubar {
                 }
             }
             M::IslandPin => bridge::call(&["rustui", "act", "islandPin", ""]),
+            M::IslandMore(o, what) => {
+                let kind = self.card_kind.clone();
+                if self.more.event(&o, &what, &kind) {
+                    // (closed: its lists put away for next time)
+                    if !self.more.is_open() {
+                        self.out_open = false;
+                        self.mix_pick.clear();
+                    }
+                    self.refresh(st);
+                }
+            }
             M::AsstLightEnd => self.asst_light.ended(st),
             M::AsstAct(w, x) => {
                 if assistant::local_act(&w) {
@@ -3035,7 +3095,8 @@ impl Menubar {
         let revealed = ui.get_revealed();
         // (the assistant open in this island: the whole window, which covers
         // the screen meanwhile, so a press outside the island closes it)
-        if cfg.island && revealed && ui.get_island_typing() {
+        // (the ⋯ sheet open: the same, a press outside it closes it)
+        if cfg.island && revealed && (ui.get_island_typing() || ui.get_island_grab()) {
             return vec![(0, 0, w as i32, h as i32)];
         }
         if revealed && chrome {
@@ -3431,6 +3492,10 @@ impl Part for Menubar {
         {
             let to = to.clone();
             ui.on_focus_at(move |i| to(Box::new(M::IslandFocusAt(i))));
+        }
+        {
+            let (to, o) = (to.clone(), out.clone());
+            ui.on_island_more(move |w| to(Box::new(M::IslandMore(o.clone(), w.to_string()))));
         }
         // (Material's cookie for the focus card's badge)
         ui.set_cookie(crate::surfaces::shapes::outline("cookie9").into());

@@ -49,7 +49,21 @@ case "${1:-}" in
     run)
         shift; bg "$@" ;;
     player)
-        bg env FAKEPLAYER_IDENTITY=Music python3 "$ROOT/sandbox/tools/fakeplayer.py" ;;
+        # (qa.sh player [dark|bright|FILE]: with cover art; dark and bright
+        # are made here, a bright one to check the text over it reads)
+        art=""
+        case "${2:-}" in
+            dark|bright)
+                art="$XDG_RUNTIME_DIR/qa-cover-$2.png"
+                if [[ ! -s $art ]]; then
+                    if [[ $2 == dark ]]; then c="c0=0x14122b:c1=0x3a1c5c:c2=0x0b3954:c3=0x1f0f1a"; else c="c0=0xfffdf0:c1=0xffe066:c2=0x9be7ff:c3=0xffffff"; fi
+                    ffmpeg -loglevel quiet -y -f lavfi -i "gradients=s=640x640:$c:n=4:seed=7:type=radial:speed=0" -frames:v 1 "$art"
+                fi
+                art="file://$art" ;;
+            "") ;;
+            *) art="file://$(realpath "$2")" ;;
+        esac
+        bg env FAKEPLAYER_IDENTITY=Music python3 "$ROOT/sandbox/tools/fakeplayer.py" $art ;;
     streams)
         # (two apps playing quiet tones into the arena's silent sink)
         t="$XDG_RUNTIME_DIR/qa-tone.wav"
