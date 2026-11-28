@@ -1418,14 +1418,12 @@ component AsstMsgView inherits Rectangle {
     // 0 the island's, 2 the centre's (the island's type stays 15 / 14 px, 32 px controls)
     in property <int> size: 2;
     in property <bool> at-top;
-    // the pointer's y in the thread's list (AsstThread's hover; -1px: off it):
-    // the reply under it shows Copy and Read aloud
-    in property <length> hover-y: -1px;
+    // the pointer is on this row (AsstThread's hover): a reply shows Copy and Read aloud
+    in property <bool> hovered;
     in property <bool> reduce-motion;
     in property <color> ink;
     in property <color> ink2;
     callback act(string, string);
-    property <bool> hovered: hover-y >= root.y && hover-y < root.y + root.height;
     property <bool> compact: size == 0;
     property <length> fs-q: 15px;
     property <length> fs-a: compact ? 14px : 15px;
@@ -1914,7 +1912,7 @@ export component AsstThread inherits Rectangle {
                 a: root.a;
                 size: root.size;
                 at-top: i == 0;
-                hover-y: hov.has-hover ? hov.mouse-y - flick.content-y : -1px;
+                hovered: hov.has-hover && hov.mouse-y - flick.content-y >= self.y && hov.mouse-y - flick.content-y < self.y + self.height;
                 reduce-motion: root.reduce-motion;
                 ink: root.ink;
                 ink2: root.ink2;
