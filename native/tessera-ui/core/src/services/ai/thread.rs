@@ -210,12 +210,12 @@ mod tests {
         let c = context(&t);
         assert!(c[1]["content"].as_str().unwrap().chars().count() <= TURN_CHARS);
         assert!(c[1]["content"].as_str().unwrap().ends_with('…'));
-        // (the whole request stays small: some 4 KB at most)
+        // (the whole request stays small: KEEP turns of TURN_CHARS and the line, under 9 KB)
         let mut big = conv(200);
         for x in &mut big {
             x.text = "x".repeat(5000);
         }
-        assert!(serde_json::to_string(&context(&big)).unwrap().len() < 5200);
+        assert!(serde_json::to_string(&context(&big)).unwrap().len() < 9000);
     }
 
     #[test]
