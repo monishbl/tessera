@@ -852,6 +852,9 @@ component WebResults inherits Rectangle {
         y: 0;
         width: parent.width;
         height: 36px;
+        // (the pills' own height inside the row, centred with the name)
+        padding-top: Theme.material ? 2px : 4px;
+        padding-bottom: Theme.material ? 2px : 4px;
         spacing: 8px;
         alignment: start;
         SIcon {
