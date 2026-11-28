@@ -251,8 +251,9 @@ fn stop_server(base: &str) -> Result<(), String> {
 /// default local model), else the default once downloaded, else any
 fn choose(models: &[String], pref: &str) -> Option<String> {
     // (none chosen: the default, else another that uses tools well; never a
-    // vision model that can't, while one that can is there)
-    let usable: Vec<String> = models.iter().filter(|m| !look::FAMILIES.iter().any(|f| m.to_lowercase().starts_with(f)) || ollama::same_tag(m, pref)).cloned().collect();
+    // vision model that can't use tools (Gemma 3), while one that can is
+    // there; one that sees AND uses tools (Qwen3-VL, Ministral 3) is fine)
+    let usable: Vec<String> = models.iter().filter(|m| !look::NO_TOOLS.iter().any(|f| m.to_lowercase().starts_with(f)) || ollama::same_tag(m, pref)).cloned().collect();
     ollama::pick(&usable, &ollama::assistant_wanted(pref), &[]).or_else(|| ollama::pick(models, &[pref], &[]))
 }
 
@@ -266,19 +267,25 @@ fn feature_of(source: &str) -> ollama::Feature {
 }
 
 
-/// Whether a model takes tools (/api/show's capabilities, asked once a
-/// model): Gemma 3 doesn't, and Ollama refuses a request with tools for it
-fn takes_tools(base: &str, model: &str) -> bool {
-    static SEEN: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+/// What a model can do, by /api/show's capabilities (asked once a model):
+/// (it takes tools, it sees images). Not known (Ollama didn't answer):
+/// tools yes, images no
+fn abilities(base: &str, model: &str) -> (bool, bool) {
+    static SEEN: std::sync::Mutex<Vec<(String, (bool, bool))>> = std::sync::Mutex::new(Vec::new());
     if let Some(b) = SEEN.lock().ok().and_then(|l| l.iter().find(|x| x.0 == model).map(|x| x.1)) {
         return b;
     }
-    let Ok(d) = ollama::show(base, model) else { return true };
-    let b = d.tools.unwrap_or(true);
+    let Ok(d) = ollama::show(base, model) else { return (true, false) };
+    let b = (d.tools.unwrap_or(true), d.vision);
     if let Ok(mut l) = SEEN.lock() {
         l.push((model.to_string(), b));
     }
     b
+}
+
+/// Whether a model takes tools: Gemma 3 doesn't, and Ollama refuses a request with tools for it
+fn takes_tools(base: &str, model: &str) -> bool {
+    abilities(base, model).0
 }
 
 /// What the assistant calls you: Settings → About's name (`today.name`),
@@ -1195,17 +1202,25 @@ impl Assistant {
             let done = |got: exec::Got| send(Box::new(Inner::ToolDone { gen, got }));
             let pulled = ollama::pulled(&base).unwrap_or_default();
             let chat_model = local_model(&base, &chat).unwrap_or_default();
-            let Some(model) = look::pick(&pulled, &chosen, &chat_model) else {
+            // (one model for everything: the chat model looks too when it can see)
+            let chat_sees = !chat_model.is_empty() && abilities(&base, &chat_model).1;
+            let Some(model) = look::pick(&pulled, &chosen, &chat_model, chat_sees) else {
                 return done(exec::Got::fail(format!("There's no model here that can see. Download {} in Settings → AI & Sidebar → Models.", ollama::pretty(look::DEFAULT))));
             };
             // (the centre moves into the island first, out of the picture)
             std::thread::sleep(std::time::Duration::from_millis(600));
-            let (class, geo, output) = look::front().unwrap_or_default();
-            if tessera_core::services::ai::private::is_private(&cfg, &class) {
-                let name = tessera_core::util::desktop_name(&class).unwrap_or(class);
+            let f = look::front().unwrap_or_default();
+            if tessera_core::services::ai::private::is_private(&cfg, &f.class) {
+                let name = tessera_core::util::desktop_name(&f.class).unwrap_or(f.class);
                 return done(exec::Got::fail(format!("I can't look at {name}: it's marked private.")));
             }
-            let jpeg = match look::capture(&look::grim_args(window.then_some(geo.as_str()).filter(|g| !g.is_empty()), &output)) {
+            // (shrunk by grim itself to MAX_SIDE on its longest side: in memory, and a
+            // vision model's time grows with the pixels)
+            let whole = !window || f.geo.is_empty();
+            let (w, hh) = if whole { f.output_size } else { f.window_size };
+            let scale = look::scale_for(w, hh, look::max_side());
+            let t0 = std::time::Instant::now();
+            let jpeg = match look::capture(&look::grim_args((!whole).then_some(f.geo.as_str()), &f.output, scale)) {
                 Ok(j) => j,
                 Err(e) => return done(exec::Got::fail(e)),
             };
@@ -1221,7 +1236,7 @@ impl Assistant {
             };
             match look::ask(&base, &model, &question, window, &jpeg, &stop, &mut on) {
                 Ok((text, ms)) => {
-                    eprintln!("tessera-ui: assistant: look answered by {model} in {ms} ms ({} chars)", text.chars().count());
+                    eprintln!("tessera-ui: assistant: look answered by {model} in {ms} ms ({} chars; captured {:.0}x{:.0} at scale {scale:.2}, {} KB, {} ms in all)", text.chars().count(), w * scale, hh * scale, jpeg.len() / 1024, t0.elapsed().as_millis());
                     done(if text.is_empty() { exec::Got::fail("The vision model gave no answer.") } else { exec::Got::ok(text) })
                 }
                 Err(e) => done(exec::Got::fail(e)),

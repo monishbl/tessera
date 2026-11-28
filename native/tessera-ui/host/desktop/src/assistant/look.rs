@@ -2,10 +2,13 @@
 //!
 //! The screen (the display the app in front is on), or that window alone,
 //! is captured by grim into memory (`capture`: its JPEG comes back on
-//! grim's output, never a file), shown to a vision model on this computer
-//! (`pick`: `ai.visionModel`, else the chat model when it can see, else
-//! the benchmark's choice `DEFAULT`, else any vision model pulled), and its
-//! answer streams into the card. Nothing goes to the cloud. The app in
+//! grim's output, never a file), already shrunk to `MAX_SIDE` px on its
+//! longest side (grim's own scale: `scale_for`; a vision model's time grows
+//! with the pixels), shown to a vision model on this computer (`pick`:
+//! `ai.visionModel`, else the chat model when Ollama says it can see (one
+//! model for everything: no second model in memory), else the benchmark's
+//! choice `DEFAULT`, else any vision model pulled), and its answer streams
+//! into the card. Nothing goes to the cloud. The app in
 //! front is checked first: one marked private (`ai.privateApps`, the
 //! password managers) is never looked at, nor the lock screen.
 //!
@@ -19,20 +22,40 @@ use std::process::{Command, Stdio};
 use tessera_core::services::ai::ollama;
 
 /// Models that can see, best first (the benchmark's: models.md)
-pub const FAMILIES: &[&str] = &["gemma3", "qwen2.5vl", "qwen3-vl", "llama3.2-vision", "minicpm-v", "llava", "granite3.2-vision", "moondream", "mistral-small3"];
+pub const FAMILIES: &[&str] = &["gemma3", "qwen3-vl", "ministral-3", "qwen2.5vl", "llama3.2-vision", "minicpm-v", "llava", "granite3.2-vision", "moondream", "mistral-small3"];
+/// Of those, the ones that can't use tools (never the chat model unless chosen)
+pub const NO_TOOLS: &[&str] = &["gemma3", "qwen2.5vl", "llama3.2-vision", "minicpm-v", "llava", "granite3.2-vision", "moondream"];
 /// The vision model offered for download, and used when it's there
 pub const DEFAULT: &str = "gemma3:4b";
+/// The longest side of what the model is shown, in pixels (TESSERA_LOOK_PX
+/// for trying others: models.md, 768 and 1024 measured)
+pub const MAX_SIDE: u32 = 1024;
+
+/// The longest side to shrink to
+pub fn max_side() -> u32 {
+    tessera_core::env::var("LOOK_PX").and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (256..=4096).contains(n)).unwrap_or(MAX_SIDE)
+}
+
+/// grim's scale for a capture of this logical size so its longest side is
+/// at most `max` px (never larger than the logical size)
+pub fn scale_for(w: f64, h: f64, max: u32) -> f64 {
+    let longest = w.max(h);
+    if longest <= 0.0 {
+        return 1.0;
+    }
+    (max as f64 / longest).clamp(0.05, 1.0)
+}
 
 /// The vision model to ask: the one chosen (`ai.visionModel`), the chat
-/// model when it can see (already in memory), the default, any that can
-pub fn pick(pulled: &[String], chosen: &str, chat: &str) -> Option<String> {
-    let can_see = |n: &str| FAMILIES.iter().any(|f| n.to_lowercase().starts_with(f));
+/// model when Ollama says it can see (`chat_sees`: one model for
+/// everything, already in memory), the default, any that can
+pub fn pick(pulled: &[String], chosen: &str, chat: &str, chat_sees: bool) -> Option<String> {
     if !chosen.trim().is_empty() {
         if let Some(n) = pulled.iter().find(|n| ollama::same_tag(n, chosen)) {
             return Some(n.clone());
         }
     }
-    if can_see(chat) && pulled.iter().any(|n| n == chat) {
+    if chat_sees && !chat.is_empty() && pulled.iter().any(|n| ollama::same_tag(n, chat)) {
         return Some(chat.to_string());
     }
     if let Some(n) = pulled.iter().find(|n| ollama::same_tag(n, DEFAULT)) {
@@ -61,9 +84,31 @@ pub fn b64(data: &[u8]) -> String {
     out
 }
 
-/// What's in front, from Hyprland: (its class, lower case; its place
-/// "x,y wxh"; the display it's on)
-pub fn front() -> Option<(String, String, String)> {
+/// What's in front, from Hyprland
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Front {
+    /// its class, lower case
+    pub class: String,
+    /// its place, "x,y wxh"
+    pub geo: String,
+    pub window_size: (f64, f64),
+    /// the display it's on, and that display's logical size
+    pub output: String,
+    pub output_size: (f64, f64),
+}
+
+/// A display's logical size: its pixels over its scale, turned when it's on its side
+pub fn logical(w: f64, h: f64, scale: f64, transform: i64) -> (f64, f64) {
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    let (w, h) = (w / s, h / s);
+    if transform % 2 == 1 {
+        (h, w)
+    } else {
+        (w, h)
+    }
+}
+
+pub fn front() -> Option<Front> {
     let w: Value = serde_json::from_str(&tessera_core::services::hypr::request("j/activewindow").ok()?).ok()?;
     let class = w["class"].as_str().unwrap_or("").to_lowercase();
     let at = w["at"].as_array()?;
@@ -73,13 +118,20 @@ pub fn front() -> Option<(String, String, String)> {
     let mons: Value = serde_json::from_str(&tessera_core::services::hypr::request("j/monitors").ok()?).ok()?;
     let list = mons.as_array()?;
     let m = list.iter().find(|m| m["id"].as_i64() == Some(mon_id)).or_else(|| list.iter().find(|m| m["focused"] == true))?;
-    Some((class, geo, m["name"].as_str().unwrap_or("").to_string()))
+    let f = |v: &Value| v.as_f64().unwrap_or(0.0);
+    Some(Front {
+        class,
+        geo,
+        window_size: (f(&size[0]), f(&size[1])),
+        output: m["name"].as_str().unwrap_or("").to_string(),
+        output_size: logical(f(&m["width"]), f(&m["height"]), f(&m["scale"]), m["transform"].as_i64().unwrap_or(0)),
+    })
 }
 
-/// grim's arguments: the display or the window at its logical size (a HiDPI
-/// screen's scale left out: small text stays readable, the picture small), JPEG, to its output
-pub fn grim_args(window: Option<&str>, output: &str) -> Vec<String> {
-    let mut a: Vec<String> = vec!["-t".into(), "jpeg".into(), "-q".into(), "80".into(), "-s".into(), "1".into()];
+/// grim's arguments: the display or the window, shrunk by `scale` (of its
+/// logical size: `scale_for`), JPEG, to its output (memory, never a file)
+pub fn grim_args(window: Option<&str>, output: &str, scale: f64) -> Vec<String> {
+    let mut a: Vec<String> = vec!["-t".into(), "jpeg".into(), "-q".into(), "80".into(), "-s".into(), format!("{:.3}", scale.clamp(0.05, 1.0))];
     match window {
         Some(g) => a.extend(["-g".into(), g.to_string()]),
         None if !output.is_empty() => a.extend(["-o".into(), output.to_string()]),
@@ -157,26 +209,41 @@ mod tests {
     fn the_vision_model_picked() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let pulled = s(&["qwen3:4b-instruct", "gemma3:4b", "qwen2.5vl:3b"]);
-        assert_eq!(pick(&pulled, "", "qwen3:4b-instruct").as_deref(), Some("gemma3:4b"));
-        assert_eq!(pick(&pulled, "qwen2.5vl:3b", "qwen3:4b-instruct").as_deref(), Some("qwen2.5vl:3b"));
-        // (the chat model sees: no second model in memory)
-        assert_eq!(pick(&s(&["gemma3:12b", "gemma3:4b"]), "", "gemma3:12b").as_deref(), Some("gemma3:12b"));
-        assert_eq!(pick(&s(&["llava:7b", "qwen2.5:3b"]), "", "qwen2.5:3b").as_deref(), Some("llava:7b"));
-        assert_eq!(pick(&s(&["qwen2.5:3b"]), "", "qwen2.5:3b"), None);
+        assert_eq!(pick(&pulled, "", "qwen3:4b-instruct", false).as_deref(), Some("gemma3:4b"));
+        assert_eq!(pick(&pulled, "qwen2.5vl:3b", "qwen3:4b-instruct", false).as_deref(), Some("qwen2.5vl:3b"));
+        // (one model for everything: the chat model sees, so it looks too;
+        // nothing chosen for vision, no second model in memory)
+        let one = s(&["qwen3-vl:4b-instruct", "gemma3:4b"]);
+        assert_eq!(pick(&one, "", "qwen3-vl:4b-instruct", true).as_deref(), Some("qwen3-vl:4b-instruct"));
+        assert_eq!(pick(&s(&["ministral-3:3b"]), "", "ministral-3:3b", true).as_deref(), Some("ministral-3:3b"));
+        // (a vision model chosen on purpose still wins)
+        assert_eq!(pick(&one, "gemma3:4b", "qwen3-vl:4b-instruct", true).as_deref(), Some("gemma3:4b"));
+        assert_eq!(pick(&s(&["llava:7b", "qwen2.5:3b"]), "", "qwen2.5:3b", false).as_deref(), Some("llava:7b"));
+        assert_eq!(pick(&s(&["qwen2.5:3b"]), "", "qwen2.5:3b", false), None);
     }
 
     #[test]
     fn captured_to_memory_only() {
-        let a = grim_args(None, "eDP-1");
+        let a = grim_args(None, "eDP-1", 0.5);
         assert_eq!(a.last().map(String::as_str), Some("-"), "to grim's output, not a file");
         assert!(a.windows(2).any(|w| w == ["-o", "eDP-1"]));
-        let w = grim_args(Some("10,20 800x600"), "eDP-1");
+        assert!(a.windows(2).any(|w| w == ["-s", "0.500"]));
+        let w = grim_args(Some("10,20 800x600"), "eDP-1", 1.0);
         assert!(w.windows(2).any(|x| x == ["-g", "10,20 800x600"]));
         assert!(!w.iter().any(|x| x == "-o"));
         let m = messages("", false, "AAAA".into());
         assert_eq!(m[1]["content"], "What's on my screen?");
         assert_eq!(m[1]["images"][0], "AAAA");
         forget("/etc/passwd");
+        // (shrunk before it's shown: the longest side MAX_SIDE)
+        assert_eq!(scale_for(1920.0, 1200.0, 1024), 1024.0 / 1920.0);
+        assert_eq!(scale_for(800.0, 600.0, 1024), 1.0, "never made bigger");
+        assert_eq!(scale_for(1200.0, 1920.0, 768), 0.4);
+        assert_eq!(scale_for(0.0, 0.0, 1024), 1.0);
+        // (a 2880x1800 display at 1.5 is 1920x1200 logical; on its side, 1200x1920)
+        assert_eq!(logical(2880.0, 1800.0, 1.5, 0), (1920.0, 1200.0));
+        assert_eq!(logical(2880.0, 1800.0, 1.5, 1), (1200.0, 1920.0));
+        assert_eq!(MAX_SIDE, 1024);
         assert!(std::path::Path::new("/etc/passwd").exists(), "only its own thumbnails are removed");
     }
 }

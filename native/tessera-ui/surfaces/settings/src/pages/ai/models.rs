@@ -64,7 +64,7 @@ pub fn details(m: &Value) -> String {
         }
     }
     if m["vision"].as_bool().unwrap_or(false) {
-        parts.push("reads pictures".into());
+        parts.push("sees images".into());
     }
     parts.join(" · ")
 }
@@ -75,6 +75,9 @@ pub fn offer_line(o: &Offer, ram: u64) -> String {
     let mut s = format!("{:.1} GB · {}", o.gb, o.good_for);
     if o.tools {
         s += " · uses tools";
+    }
+    if o.vision {
+        s += " · sees images";
     }
     match ollama::fit(o, ram) {
         Fit::Good => {}
@@ -379,7 +382,7 @@ mod tests {
         assert_eq!(details(&m), "1.9 GB · qwen2 · 3.1B · Q4_K_M · uses tools");
         assert_eq!(details(&json!({"bytes": 274302450u64, "family": "nomic-bert", "embedding": true, "tools": false})), "274 MB · nomic-bert · for embeddings: it can't answer");
         // (tools not said: nothing said)
-        assert_eq!(details(&json!({"family": "gemma3", "tools": null, "vision": true})), "gemma3 · reads pictures");
+        assert_eq!(details(&json!({"family": "gemma3", "tools": null, "vision": true})), "gemma3 · sees images");
         assert_eq!(size(0), "");
     }
 

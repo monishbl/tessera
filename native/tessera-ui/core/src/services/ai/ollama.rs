@@ -433,22 +433,26 @@ pub struct Offer {
     pub ram_gb: f32,
     /// it can use tools (the assistant)
     pub tools: bool,
+    /// it sees images (a look at the screen: one model for everything when it also uses tools)
+    pub vision: bool,
     pub good_for: &'static str,
 }
 
 /// Good small models, smallest first (the sizes are Ollama's downloads, 28 Nov)
 pub const CATALOG: &[Offer] = &[
-    Offer { name: "llama3.2:1b", label: "Llama 3.2 1B", gb: 1.3, ram_gb: 4.0, tools: true, good_for: "The smallest: quick on older computers, for simple requests" },
-    Offer { name: "gemma2:2b", label: "Gemma 2 2B", gb: 1.6, ram_gb: 6.0, tools: false, good_for: "Writing and translation, fast" },
-    Offer { name: "qwen2.5:3b", label: "Qwen 2.5 3B", gb: 1.9, ram_gb: 8.0, tools: true, good_for: "Quick, and good with tools (the default before Qwen3)" },
-    Offer { name: "llama3.2:3b", label: "Llama 3.2 3B", gb: 2.0, ram_gb: 8.0, tools: true, good_for: "Summaries, rewriting and text actions" },
-    Offer { name: "phi3.5", label: "Phi 3.5 Mini", gb: 2.2, ram_gb: 8.0, tools: false, good_for: "Reasoning and English text" },
-    Offer { name: DEFAULT_MODEL, label: DEFAULT_MODEL_LABEL, gb: DEFAULT_MODEL_GB, ram_gb: 8.0, tools: true, good_for: "The assistant's default: the best with tools, answers at once" },
-    Offer { name: "qwen3:4b", label: "Qwen3 4B Thinking", gb: 2.5, ram_gb: 8.0, tools: true, good_for: "Thinks before it answers: better reasoning, much slower" },
-    Offer { name: "phi4-mini", label: "Phi-4 Mini", gb: 2.5, ram_gb: 8.0, tools: true, good_for: "Reasoning and English text, with tools" },
-    Offer { name: "qwen2.5vl:3b", label: "Qwen 2.5 VL 3B", gb: 3.2, ram_gb: 8.0, tools: false, good_for: "Sees the screen (vision), for “What's on my screen?”" },
-    Offer { name: "gemma3:4b", label: "Gemma 3 4B", gb: 3.3, ram_gb: 8.0, tools: false, good_for: "Sees the screen (vision) and writes well; no tools" },
-    Offer { name: "qwen2.5:7b", label: "Qwen 2.5 7B", gb: 4.7, ram_gb: 16.0, tools: true, good_for: "Better answers and tools, with the memory for it" },
+    Offer { name: "llama3.2:1b", label: "Llama 3.2 1B", gb: 1.3, ram_gb: 4.0, tools: true, vision: false, good_for: "The smallest: quick on older computers, for simple requests" },
+    Offer { name: "gemma2:2b", label: "Gemma 2 2B", gb: 1.6, ram_gb: 6.0, tools: false, vision: false, good_for: "Writing and translation, fast" },
+    Offer { name: "qwen2.5:3b", label: "Qwen 2.5 3B", gb: 1.9, ram_gb: 8.0, tools: true, vision: false, good_for: "Quick, and good with tools (the default before Qwen3)" },
+    Offer { name: "llama3.2:3b", label: "Llama 3.2 3B", gb: 2.0, ram_gb: 8.0, tools: true, vision: false, good_for: "Summaries, rewriting and text actions" },
+    Offer { name: "phi3.5", label: "Phi 3.5 Mini", gb: 2.2, ram_gb: 8.0, tools: false, vision: false, good_for: "Reasoning and English text" },
+    Offer { name: DEFAULT_MODEL, label: DEFAULT_MODEL_LABEL, gb: DEFAULT_MODEL_GB, ram_gb: 8.0, tools: true, vision: false, good_for: "The assistant's default: the best with tools, answers at once" },
+    Offer { name: "qwen3:4b", label: "Qwen3 4B Thinking", gb: 2.5, ram_gb: 8.0, tools: true, vision: false, good_for: "Thinks before it answers: better reasoning, much slower" },
+    Offer { name: "phi4-mini", label: "Phi-4 Mini", gb: 2.5, ram_gb: 8.0, tools: true, vision: false, good_for: "Reasoning and English text, with tools" },
+    Offer { name: "ministral-3:3b", label: "Ministral 3 3B", gb: 3.0, ram_gb: 8.0, tools: true, vision: true, good_for: "One model for everything: chat, tools and the screen (Mistral, Dec 2025)" },
+    Offer { name: "qwen2.5vl:3b", label: "Qwen 2.5 VL 3B", gb: 3.2, ram_gb: 8.0, tools: false, vision: true, good_for: "Sees the screen (vision), for “What's on my screen?”" },
+    Offer { name: "qwen3-vl:4b-instruct", label: "Qwen3-VL 4B Instruct", gb: 3.3, ram_gb: 8.0, tools: true, vision: true, good_for: "One model for everything: chat, tools and the screen" },
+    Offer { name: "gemma3:4b", label: "Gemma 3 4B", gb: 3.3, ram_gb: 8.0, tools: false, vision: true, good_for: "Sees the screen (vision) and writes well; no tools" },
+    Offer { name: "qwen2.5:7b", label: "Qwen 2.5 7B", gb: 4.7, ram_gb: 16.0, tools: true, vision: false, good_for: "Better answers and tools, with the memory for it" },
 ];
 
 /// How a model sits in this computer's memory
@@ -1104,6 +1108,9 @@ mod tests {
         assert_eq!(suggest(gb(2.0)).name, "llama3.2:1b");
         // (each has words and a name Ollama takes; the default is there)
         assert!(CATALOG.iter().all(|o| name_ok(o.name) && !o.good_for.is_empty() && o.gb > 0.0 && o.ram_gb > o.gb));
+        // (one model for everything: some see and use tools)
+        assert!(CATALOG.iter().any(|o| o.vision && o.tools));
+        assert!(CATALOG.iter().any(|o| o.name == "gemma3:4b" && o.vision && !o.tools));
         assert!(CATALOG.iter().any(|o| o.name == DEFAULT_MODEL && o.tools));
         assert!(disk_ok(gb(10.0), gb(4.7)));
         assert!(!disk_ok(gb(5.0), gb(4.7)));
