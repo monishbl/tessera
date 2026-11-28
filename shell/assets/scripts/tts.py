@@ -170,7 +170,11 @@ def remove(mid):
 
 LEXICON = os.environ.get("TESSERA_TTS_LEXICON", "1") == "1"
 # a language's espeak-ng voice (Kokoro speaks these)
-LANGS = {"": "en-us", "en": "en-us", "en-gb": "en-gb", "es": "es", "fr": "fr-fr", "hi": "hi", "it": "it", "pt": "pt-br", "ja": "ja", "zh": "cmn"}
+# (espeak-ng's own names, as its data has them: "en" is British English)
+LANGS = {"": "en-us", "en": "en-us", "en-gb": "en", "es": "es", "fr": "fr", "hi": "hi", "it": "it", "pt": "pt-br", "ja": "ja", "zh": "cmn"}
+# each engine's natural speed at 1.0 (Kitten's voices are slow: measured 1.7
+# times Kokoro's length for the same text)
+PACE = {"kokoro": 1.0, "piper": 1.0, "kitten": 1.3}
 
 
 def load(mid, lang):
@@ -267,7 +271,7 @@ def serve():
             if i <= state["cancel"]:
                 continue
             t0 = time.time()
-            a = tts.generate(m.get("say", ""), sid=int(m.get("sid", 0)), speed=float(m.get("speed", 1.0)))
+            a = tts.generate(m.get("say", ""), sid=int(m.get("sid", 0)), speed=float(m.get("speed", 1.0)) * PACE.get(mid, 1.0))
             synth = int((time.time() - t0) * 1000)
             if i <= state["cancel"]:
                 continue
