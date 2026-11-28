@@ -2374,7 +2374,8 @@ export component ControlCenter inherits Window {
 
     property <length> pad: 16px;
     property <length> gap: Theme.material ? 8px : 10px;
-    property <length> content-w: Theme.material ? 368px : editing ? 320px + 16px + 260px : 320px;
+    // (editing: the gallery, padded as its own glass when bare, then the grid)
+    property <length> content-w: Theme.material ? 368px : editing ? 320px + 16px + 260px + (bare ? 2 * pad : 0) : 320px;
     animate content-w { duration: Theme.move-fast; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
     property <length> max-h: self.height - 34px - 2 * pad - 16px;
     // Glass: the grid, 12, the footer (the gallery beside it while editing);
