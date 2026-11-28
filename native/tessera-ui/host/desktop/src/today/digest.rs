@@ -245,7 +245,6 @@ impl Digest {
 
     /// The local model's answer is in: use it, else the chosen one (asked about first)
     fn model_found(&mut self, h: &mut Host, notif: &Notif, local: Option<String>) {
-        let s = dg::Settings::from(h.cfg());
         let m = match local {
             Some(name) => tessera_core::services::ai::ollama::as_model(&name),
             None => crate::ai::selected(h.cfg()),
@@ -254,20 +253,16 @@ impl Digest {
             return self.fail(h, notif, "Add an AI model in Settings → AI, or install Ollama to sum up on this computer.");
         }
         self.model = Some(m.clone());
-        if dg::needs_ask(&m, &s) {
+        if tessera_core::services::ai::cloud_ask::needs_ask(h.cfg(), tessera_core::services::ai::cloud_ask::Feature::Digest, &m, false) {
             self.phase = Phase::Ask;
             self.asked_at = now();
             // (Notification Center open: its card asks; else the island)
             if !notif.center_open && tessera_core::services::notify::model::island_on(h.cfg()) {
                 let (n, color) = (self.covered.len(), accent(h, "purple"));
-                self.ask_uid = island_post(
-                    h,
-                    json!({"kind": "custom", "icon": "sparkle", "title": format!("Send to {}?", m.name),
-                        "subtitle": format!("{n} {} for a digest: app names, titles and text only", if n == 1 { "notification" } else { "notifications" }),
-                        "color": color, "action": "Send", "action2": "Not now",
-                        "more": [{"text": "Don't ask again"}]}),
-                    ASK_MS,
-                );
+                // (the one cloud ask's words and buttons: cloud_ask.rs)
+                use tessera_core::services::ai::cloud_ask::{island_card, prompt, Feature};
+                let p = prompt(Feature::Digest, &m.name, &format!("{n} {} for a digest: app names, titles and text only", if n == 1 { "notification" } else { "notifications" }));
+                self.ask_uid = island_post(h, island_card(&p, &color), ASK_MS);
             }
             self.publish(h, notif);
             return;

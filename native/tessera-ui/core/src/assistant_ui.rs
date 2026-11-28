@@ -252,7 +252,7 @@ pub fn panel(a: &Value, draft: &str) -> Vec<PanelRow> {
             }
         }
         "confirm" => rows.push(PanelRow::new("confirm", TESSERA, s(a, "confirm"), "")),
-        "consent" => rows.push(PanelRow::new("consent", TESSERA, format!("Send to {}?", s(a, "consent")), "There's no model on this computer.")),
+        "consent" => rows.push(PanelRow::new("consent", TESSERA, crate::services::ai::cloud_ask::question(&s(a, "consent")), "There's no model on this computer.")),
         "setup" => {
             let title = if a["setup"]["hasOllama"].as_bool().unwrap_or(false) { "Download a model to answer here" } else { "Set up the assistant" };
             rows.push(PanelRow::new("setup", TESSERA, title, ""));

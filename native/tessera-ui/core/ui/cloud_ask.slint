@@ -1,0 +1,84 @@
+// "Send to <model>?": the one question before anything goes to a cloud
+// model, drawn the same wherever a surface asks it (core services/ai/
+// cloud_ask.rs has its words and its rules). Its title, a line of what goes,
+// Send, Not now and, when the feature has one, "Don't ask again for …".
+// A changing tool's question (the assistant's "Quit Firefox?") uses it too,
+// with its own yes. Glass: a fill card, radius 16; Material: a surface
+// container high card, radius 20, filled and tonal buttons.
+
+import { Theme } from "theme.slint";
+import { PillButton } from "widgets.slint";
+
+export component CloudAsk inherits Rectangle {
+    in property <string> title; // "Send to Claude?"
+    in property <string> detail; // what goes ("" none)
+    in property <string> send: "Send";
+    in property <string> not-now: "Not now";
+    in property <string> never; // "Don't ask again for the assistant" ("" none)
+    in property <string> glyph: "\u{e6a2}"; // (Phosphor sparkle)
+    in property <string> symbol: "\u{e65f}"; // (Material Symbols auto_awesome)
+    // "send" | "no" | "never"
+    callback answer(string);
+    border-radius: Theme.material ? 20px : 16px;
+    background: Theme.material ? Theme.m3-surface-container-high : Theme.fill;
+    border-width: Theme.material ? 0px : 1px;
+    border-color: Theme.separator;
+    height: lay.preferred-height;
+    accessible-role: groupbox;
+    accessible-label: title;
+    lay := VerticalLayout {
+        padding: Theme.material ? 16px : 12px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: Theme.material ? symbol : glyph;
+                font-family: Theme.material ? "Tessera Symbols" : "Phosphor";
+                font-size: Theme.material ? 22px : 18px;
+                color: Theme.material ? Theme.m3-primary : Theme.accent-ink;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            VerticalLayout {
+                spacing: 2px;
+                alignment: center;
+                Text {
+                    text: title;
+                    wrap: word-wrap;
+                    color: Theme.label;
+                    font-size: Theme.body;
+                    font-weight: Theme.material ? 500 : 600;
+                }
+                if detail != "": Text {
+                    text: detail;
+                    wrap: word-wrap;
+                    color: Theme.secondary;
+                    font-size: Theme.small;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            if never != "": PillButton {
+                kind: 5;
+                compact: true;
+                text: never;
+                limit: 200px;
+                clicked => { answer("never"); }
+            }
+            PillButton {
+                kind: 0;
+                compact: true;
+                text: not-now;
+                clicked => { answer("no"); }
+            }
+            PillButton {
+                kind: 1;
+                compact: true;
+                text: send;
+                clicked => { answer("send"); }
+            }
+        }
+    }
+}

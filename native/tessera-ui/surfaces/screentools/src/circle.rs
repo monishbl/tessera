@@ -41,6 +41,7 @@ use super::{ic, Bridge, M};
 use crate::services::ai::translate::{self as lt, Route};
 use crate::services::ai::models::{self, Model, Opts, Settings};
 use crate::services::ai::{keys::Keys, prompt, stream, Chat, Event, CIRCLE_QUESTION};
+use crate::services::ai::cloud_ask::{self, Feature};
 use crate::services::hypr::Glass;
 use crate::theme;
 use crate::ui;
@@ -175,6 +176,9 @@ pub enum Fix {
     SendToGoogle,
     /// yes to the circled text going to a cloud model to translate (asked each time)
     SendToCloud,
+    /// yes to the circled picture going to a cloud model for an answer ("Send
+    /// to <model>?": the one cloud ask, each time unless the setting says not)
+    AskCloud,
 }
 
 impl Fix {
@@ -186,6 +190,7 @@ impl Fix {
             Fix::Install => "Install",
             Fix::SendToGoogle => "Send to Google",
             Fix::SendToCloud => "Send",
+            Fix::AskCloud => cloud_ask::prompt(Feature::Circle, "", "").send,
         }
     }
 }
@@ -359,6 +364,10 @@ pub struct Circle {
     answer_fix: Fix,
     ai_gen: u64,
     ai_next: u64,
+    /// said Send to "Send to <model>?" for the request about to go (once)
+    cloud_yes: bool,
+    /// the circled window is a private app's: nothing goes to the cloud, nor into the thread
+    ai_private: bool,
     /// tesseract's languages (the shell's pick)
     langs: String,
     cancel: Arc<AtomicU64>,
@@ -369,11 +378,13 @@ pub struct Circle {
     fx_run: Option<Arc<FxRun>>,
 }
 
-/// The chosen model (`ai.model`), else the first (the sidebar's and Spotlight's)
+/// The model that reads the circled picture: the chosen one (`ai.model`)
+/// when it's one of theirs, else the one registry's cloud model (a model on
+/// this computer that reads pictures, chosen as theirs, is used as it is)
 fn selected(cfg: &Value) -> Model {
     let list = models::read(&cfg["ai"]["models"]);
     let want = cfg["ai"]["model"].as_str().unwrap_or("");
-    list.iter().find(|m| m.key == want).or(list.first()).cloned().unwrap_or_else(Model::none)
+    list.iter().find(|m| m.key == want).cloned().unwrap_or_else(|| crate::services::ai::registry::cloud(cfg))
 }
 
 /// base64 (standard, padded)
@@ -774,9 +785,9 @@ impl Circle {
         if let Some(w) = &self.win {
             w.ui.set_status(text.into());
             w.ui.set_status_error(error);
-            let ask = matches!(self.status_fix, Fix::SendToGoogle | Fix::SendToCloud);
+            let ask = matches!(self.status_fix, Fix::SendToGoogle | Fix::SendToCloud | Fix::AskCloud);
             w.ui.set_status_action(if error || ask { self.status_fix.label() } else { "" }.into());
-            w.ui.set_status_action2(if self.status_fix == Fix::SendToCloud { "Not now" } else { "" }.into());
+            w.ui.set_status_action2(if matches!(self.status_fix, Fix::SendToCloud | Fix::AskCloud) { cloud_ask::prompt(Feature::Circle, "", "").not_now } else { "" }.into());
         }
     }
 
@@ -824,6 +835,19 @@ impl Circle {
         }
         if !m.vision {
             return self.fail(&format!("{} can't read pictures. Choose a model that can, such as Claude or Gemini, in Settings → AI.", m.name), Fix::Settings);
+        }
+        // (off this computer: never from an app marked private; else the one
+        // question first, "Send to <model>?", unless Circle to Search's
+        // "Don't ask again" is on: cloud_ask.rs)
+        self.ai_private = tessera_core::services::ai::private::is_private(&cfg, &lt::active_class());
+        if cloud_ask::leaves(&m, &crate::services::ai::ollama::base(&cfg)) {
+            if self.ai_private {
+                return self.fail("This app is marked private, so nothing from it goes to a cloud model.", Fix::None);
+            }
+            if cloud_ask::needs_ask(&cfg, Feature::Circle, &m, std::mem::take(&mut self.cloud_yes)) {
+                self.status_fix = Fix::AskCloud;
+                return self.set_status(&cloud_ask::question(&m.name), false);
+            }
         }
         let Some(crop) = &self.crop else { return };
         self.sync_answer(0);
@@ -1191,7 +1215,7 @@ impl Circle {
             };
             return self.set_status(why, true);
         }
-        if lt::needs_ask(&route, lt::no_ask_circle(&st.shell.cfg), false) {
+        if lt::needs_ask(&st.shell.cfg, Feature::CircleTranslate, &route, false) {
             self.status_fix = Fix::SendToCloud;
             return self.set_status(&route.ask(), false);
         }
@@ -1404,11 +1428,18 @@ impl Circle {
                     self.lens(st);
                 }
                 Fix::SendToCloud => self.tr_go(st),
+                Fix::AskCloud => {
+                    self.status_fix = Fix::None;
+                    self.set_status("", false);
+                    self.cloud_yes = true;
+                    let a = self.asked.clone();
+                    self.ask(st, a);
+                }
                 Fix::None => {}
             },
             Cm::StatusAct2 => {
                 // (Not now: nothing is sent)
-                if self.status_fix == Fix::SendToCloud {
+                if matches!(self.status_fix, Fix::SendToCloud | Fix::AskCloud) {
                     self.status_fix = Fix::None;
                     self.set_status("", false);
                 }
@@ -1499,6 +1530,11 @@ impl Circle {
                 if status == 200 && parser.error.is_empty() && parser.stop_reason != "refusal" && !parser.text.trim().is_empty() {
                     self.answer = plain(&parser.text);
                     self.answer_fix = Fix::None;
+                    // (into the one thread, tagged: the sidebar shows it, and
+                    // Continue there only adds the picture)
+                    if !self.ai_private {
+                        crate::shell::ask("ai.append", json!(["circle", self.asked.shown, parser.text, self.model.name]));
+                    }
                     return self.sync_answer(2);
                 }
                 let mut c = Chat::default();

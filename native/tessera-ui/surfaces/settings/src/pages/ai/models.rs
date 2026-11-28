@@ -5,10 +5,13 @@
 //!     the models it has with their size, family, parameters, quantisation
 //!     and whether they can use tools (/api/tags and /api/show, read off the
 //!     UI thread: core ollama.rs's `inventory`), Delete (asks again first)
-//!     and Use as default;
-//!   - Which model each feature uses: one default local model
-//!     (`ai.localModel`) and each feature's own choice ("" the default:
-//!     core ollama.rs's `Feature`, `preferred`);
+//!     and Use this model;
+//!   - The model (28 Nov, the one registry: core registry.rs): one choice,
+//!     `ai.model`, for every surface (the sidebar, Search, the assistant,
+//!     voice, Circle to Search), the models on this computer first, then the
+//!     cloud ones; "Automatic" picks a local one when there is one. Text
+//!     actions, Live Translate and the digest may still have their own
+//!     (core ollama.rs's `Feature`, `preferred`);
 //!   - Download a model: good small ones with their size and what they're
 //!     good for, how each fits this computer's memory and disk, the
 //!     download's progress and Cancel; or any model by name;
@@ -23,6 +26,7 @@ use super::super::accounts::field;
 use super::setup;
 use serde_json::{json, Value};
 use tessera_core::services::ai::ollama::{self, Feature, Fit, Offer};
+use tessera_core::services::ai::registry;
 
 const G: &str = "assistant";
 
@@ -83,12 +87,32 @@ pub fn offer_line(o: &Offer, ram: u64) -> String {
 /// The settings the features' choices are read from, as config.json has them
 pub fn choices(cx: &Ctx) -> Value {
     let mut v = json!({});
-    for key in Feature::ALL.iter().map(|f| f.key()).chain([ollama::DEFAULT_KEY, "ai.model"]) {
+    for key in Feature::ALL.iter().map(|f| f.key()).chain([ollama::DEFAULT_KEY, "ai.model", "ai.cloudModel", "ai.ollamaUrl"]) {
         let (a, b) = key.split_once('.').unwrap_or((key, ""));
         v[a][b] = Value::from(cx.s(key));
     }
     v["ai"]["models"] = cx.get("ai.models");
+    v["ai"]["modelOrder"] = cx.get("ai.modelOrder");
     v
+}
+
+/// The one model row: every model there is (the registry's list, local
+/// first) and Automatic; it writes `ai.model`, which every surface reads
+pub fn the_model_row(cx: &mut Ctx, names: &[String]) -> Row {
+    let cfg = choices(cx);
+    let list = registry::list(&cfg, names);
+    let cur = registry::chosen_key(&cfg);
+    let mut options = vec!["Automatic (a model on this computer first)".to_string()];
+    options.extend(list.iter().map(|e| e.label()));
+    let index = if cur.is_empty() { 0 } else { list.iter().position(|e| e.key == cur || registry::local_name(&cur).is_some_and(|n| e.local && ollama::same_tag(n, &e.ollama))).map_or(-1, |i| i as i32 + 1) };
+    let values: Vec<Value> = std::iter::once(Value::from("")).chain(list.iter().map(|e| Value::from(e.key.clone()))).collect();
+    let id = cx.pick_values("ai.model", values);
+    let now = registry::chosen(&cfg, &list).map(|e| format!("Uses {} now", e.label())).unwrap_or_else(|| "No model yet: download one below, or add a cloud model".into());
+    let mut r = Row::new("Model").icon("sparkle").detail(format!("{now}. The sidebar, Search, the assistant, voice and Circle to Search all use it; a cloud model is asked about before anything is sent")).choice(&options, index, id).width(260.0);
+    if index < 0 {
+        r = r.placeholder(format!("{} (not here)", registry::local_name(&cur).unwrap_or(&cur)));
+    }
+    r
 }
 
 /// The model a feature uses now, of the ones here (None: none here); as
@@ -130,11 +154,11 @@ fn model_choice(cx: &mut Ctx, label: &str, key: &'static str, first: String, nam
 pub fn feature_row(cx: &mut Ctx, f: Feature) -> Row {
     let names = names(cx);
     let cfg = choices(cx);
-    let default = cx.s(ollama::DEFAULT_KEY);
+    let default = registry::local_name(&cx.s("ai.model")).map(String::from).unwrap_or_default();
     let first = match f.falls_back_to() {
         Some(up) => format!("Same as the {}", up.name().to_lowercase()),
-        None if default.is_empty() => "Same as default (automatic)".to_string(),
-        None => format!("Same as default ({default})"),
+        None if default.is_empty() => "Same as the model (automatic)".to_string(),
+        None => format!("Same as the model ({default})"),
     };
     let now = match effective(&cfg, f, &names) {
         Some(m) => format!("Uses {m} now"),
@@ -174,7 +198,6 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     let local = inv["local"].as_bool().unwrap_or(true);
     let ram = inv["ram"].as_u64().unwrap_or(0);
     let free = inv["free"].as_u64().unwrap_or(0);
-    let default = cx.s(ollama::DEFAULT_KEY);
     let can = (has || running) && local;
 
     // ── On this computer ──
@@ -219,45 +242,40 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
         if name.is_empty() {
             continue;
         }
-        let is_default = !default.is_empty() && ollama::same_tag(&name, &default);
+        let chosen_local = registry::local_name(&cx.s("ai.model")).map(String::from).unwrap_or_default();
+        let is_default = !chosen_local.is_empty() && ollama::same_tag(&name, &chosen_local);
         let chat = !m["embedding"].as_bool().unwrap_or(false);
         let mut opts = Vec::new();
         if chat && !is_default {
-            opts.push(btn("Use as default"));
+            opts.push(btn("Use this model"));
         }
         opts.push(btn("Delete").danger().off(!managing.is_empty()));
         let (n2, sz) = (name.clone(), size(m["bytes"].as_u64().unwrap_or(0)));
         let use_default = chat && !is_default;
         let id = cx.on(move |cx, a| {
             if use_default && a.i == 0 {
-                cx.set(ollama::DEFAULT_KEY, n2.clone());
+                cx.set("ai.model", registry::local_key(&n2));
             } else if cx.confirmed(&format!("ollamaDelete:{n2}"), format!("Press Delete again to delete {n2}{}", if sz.is_empty() { String::new() } else { format!(" and free {sz}") })) {
                 cx.ask(G, "delete", json!([n2]));
             }
         });
         let line = details(m);
-        g.row(Row::new(name).detail(if is_default { format!("Default · {line}") } else { line }).buttons(opts, id));
+        g.row(Row::new(name).detail(if is_default { format!("In use · {line}") } else { line }).buttons(opts, id));
     }
 
-    // ── Which model each feature uses ──
+    // ── The model every surface uses (the one registry), and the features
+    // that may have their own ──
     let names = names_now;
+    let mut rows = vec![the_model_row(cx, &names)];
     if !names.is_empty() {
-        let mut rows = vec![model_choice(
-            cx,
-            "Default model",
-            ollama::DEFAULT_KEY,
-            "Automatic".into(),
-            &names,
-            "For every feature that doesn't have its own. Automatic picks what suits each one".into(),
-        )];
-        for f in Feature::ALL {
+        for f in Feature::ALL.into_iter().filter(|f| !f.follows_the_one_model()) {
             rows.push(feature_row(cx, f));
         }
-        let g = p.group("Which model each feature uses");
-        g.footer("A model that can use tools suits the assistant and voice commands best.");
-        for r in rows {
-            g.row(r);
-        }
+    }
+    let g = p.group("Which model to use");
+    g.footer("One model for every surface. A model that can use tools suits the assistant and voice commands best; text actions, Live Translate and the digest may have their own.");
+    for r in rows {
+        g.row(r);
     }
 
     // ── Download a model ──

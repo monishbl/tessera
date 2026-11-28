@@ -123,6 +123,10 @@ enum M {
     BooruPreview(u64, usize, slint::SharedPixelBuffer<slint::Rgba8Pixel>),
     /// a chat's or the composer's picture, decoded off the UI thread
     Picture(String, Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>),
+    /// what Ollama has pulled here (None: it isn't running), for the model menu
+    Pulled(Option<Vec<String>>),
+    /// the ask bar answered: "send" | "no" | "never"
+    AskAnswer(String),
 }
 
 /// The Anime tab's search (Booru.qml's state)
@@ -464,7 +468,33 @@ impl Sidebar {
             lens_busy: lens.busy,
             lens_note: lens.note.into(),
             lens_ok: lens.ok,
+            source: if r.role == "user" { ai::assist::Source::from_tag(&r.source).shown() } else { "" }.into(),
+            live: r.steps.lines().last().unwrap_or("").into(),
+            steps: r.steps.lines().collect::<Vec<_>>().join(" · ").into(),
         }
+    }
+
+    /// What Ollama has pulled here, asked off the UI thread (the model menu
+    /// lists them first: the one registry)
+    fn ask_pulled(&self, st: &State) {
+        let to = Self::thread_sender(st);
+        let base = ai::ollama::base(&st.shell.cfg);
+        std::thread::spawn(move || to(M::Pulled(ai::ollama::pulled(&base))));
+    }
+
+    /// A line from the host: the assistant's loop answering a question asked
+    /// here (`{"assist": …}`, core assist.rs)
+    fn told(&mut self, st: &mut State, v: Value) {
+        let Some(ev) = ai::assist::AssistEvent::from_json(&v["assist"]) else { return };
+        let delta = matches!(ev, ai::assist::AssistEvent::Delta { .. });
+        if !self.chat.assist(&ev) {
+            return;
+        }
+        if delta {
+            return self.sync_last();
+        }
+        self.tell_chats();
+        self.sync();
     }
 
     /// Every row again (a new message, a chat opened)
@@ -486,7 +516,7 @@ impl Sidebar {
         let same = |a: &ui::ChatRow, b: &ui::ChatRow| {
             a.role == b.role && a.text == b.text && a.status == b.status && a.model == b.model && a.has_thinking == b.has_thinking
                 && a.search == b.search && a.lens_busy == b.lens_busy && a.lens_note == b.lens_note && a.lens_ok == b.lens_ok
-                && a.pictures == b.pictures
+                && a.pictures == b.pictures && a.source == b.source && a.steps == b.steps && a.live == b.live
         };
         let n = new.len();
         for (i, r) in new.into_iter().enumerate() {
@@ -577,9 +607,20 @@ impl Sidebar {
         let keep = c.keep_history();
         ui.set_can_history(keep && (!c.sessions.is_empty() || c.pending_delete.is_some()));
         ui.set_history_open(self.history_open);
-        let items: Vec<ui::ModelItem> =
-            c.models.iter().map(|x| ui::ModelItem { key: x.key.as_str().into(), label: format!("{} · {}", x.name, ai::models::provider_name(&x.provider)).into(), chosen: x.key == m.key }).collect();
+        // (the one registry: the models on this computer first, then the cloud ones)
+        let items: Vec<ui::ModelItem> = c.entries.iter().map(|x| ui::ModelItem { key: x.key.as_str().into(), label: x.label().into(), chosen: x.key == m.key }).collect();
         w.models.set(items);
+        // "Send to <model>?", or the assistant's changing tool asking
+        let (shown, title, detail, send, never) = match (&c.cloud_ask, &c.confirm) {
+            (Some((p, _)), _) => (true, p.title.clone(), p.detail.clone(), p.send.to_string(), p.never.clone()),
+            (None, Some((q, yes))) => (true, q.clone(), String::new(), yes.clone(), String::new()),
+            _ => (false, String::new(), String::new(), "Send".into(), String::new()),
+        };
+        ui.set_ask_shown(shown);
+        ui.set_ask_title(title.into());
+        ui.set_ask_detail(detail.into());
+        ui.set_ask_send(send.into());
+        ui.set_ask_never(never.into());
         ui.set_undo_message(c.pending_delete.as_ref().map_or(c.notice.clone(), |p| format!("Deleted “{}”", p.entry.title)).into());
         ui.set_can_undo(c.pending_delete.is_some());
         // Translate
@@ -654,6 +695,8 @@ impl Sidebar {
     }
 
     fn sync(&mut self) {
+        // (the one thread, for the assistant: thread.rs)
+        self.chat.mirror();
         self.sync_rows();
         self.sync_state();
         self.sync_history();
@@ -732,6 +775,7 @@ impl Sidebar {
         on!(on_move_selection, |d| M::Move(d));
         on!(on_open_first, M::OpenFirst);
         on!(on_undo, M::Undo);
+        on!(on_ask_answer, |a| M::AskAnswer(a.to_string()));
         on!(on_tr_edited, |t| M::TrEdited(t.to_string()));
         on!(on_tr_source, |c| M::TrSource(c.to_string()));
         on!(on_tr_target, |c| M::TrTarget(c.to_string()));
@@ -794,6 +838,7 @@ impl Sidebar {
             self.minute.start(slint::TimerMode::Repeated, Duration::from_secs(60), move || s(M::Minute));
         }
         self.chat.reload_sessions();
+        self.ask_pulled(st);
         self.shown = true;
         self.place(st);
         self.booru_follow(st);
@@ -865,6 +910,9 @@ impl Sidebar {
                 let to = Self::thread_sender(st);
                 ai::stream(req, proto, gen, cancel, move |e| to(M::Ai(e)));
             }
+            // (a model Ollama runs here: the assistant's tool loop answers,
+            // its events coming back as {"assist": …} lines: told())
+            Submitted::Assist(text) => shell::ask("assistant.ask", json!([text, "sidebar"])),
         }
         self.tell_chats();
         self.sync();
@@ -1133,10 +1181,14 @@ impl Part for Sidebar {
 
     fn start(&mut self, st: &mut State) {
         st.shell.want("ai");
+        // (this chat is the one thread every surface adds to: thread.rs)
+        self.chat.shared = true;
         self.chat.configure(&st.shell.cfg);
+        self.ask_pulled(st);
         self.tr.target = settings::translate_target(&st.shell.cfg);
         self.booru_settings(&st.shell.cfg.clone());
         self.chat.start_history();
+        self.chat.mirror();
         self.tell_chats();
     }
 
@@ -1190,6 +1242,22 @@ impl Part for Sidebar {
                 self.tell_chats();
                 self.sync();
             }
+            // a turn asked elsewhere (the island, Search, voice, Circle to
+            // Search, text actions): into the one thread (thread::append_line)
+            "append" => {
+                let s = |k: &str| cmd[k].as_str().unwrap_or("").to_string();
+                let steps: Vec<String> = cmd["steps"].as_array().map(|l| l.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                self.chat.append(&s("source"), &s("question"), &s("answer"), &s("model"), &steps);
+                self.tell_chats();
+                self.sync();
+            }
+            // New chat from elsewhere (the assistant card's): a new thread
+            "newChat" => {
+                self.chat.new_chat();
+                self.history_open = false;
+                self.tell_chats();
+                self.sync();
+            }
             other => eprintln!("tessera-ui: sidebar: no command {other:?}"),
         }
     }
@@ -1238,6 +1306,11 @@ impl Part for Sidebar {
     }
 
     fn message(&mut self, st: &mut State, msg: Box<dyn Any + Send>) {
+        // (a line for the sidebar: the assistant's events)
+        let msg = match msg.downcast::<Value>() {
+            Ok(v) => return self.told(st, *v),
+            Err(m) => m,
+        };
         let Ok(m) = msg.downcast::<M>() else { return };
         match *m {
             M::Ai(Event::Update { gen, text, thinking }) => {
@@ -1274,8 +1347,16 @@ impl Part for Sidebar {
                 let s = self.chat.submit(&t);
                 return self.run_submitted(st, s);
             }
-            M::Stop => self.chat.stop(),
+            M::Stop => {
+                if self.chat.assisting {
+                    shell::ask("assistant.stop", json!([]));
+                }
+                self.chat.stop()
+            }
             M::NewChat => {
+                if self.chat.assisting {
+                    shell::ask("assistant.stop", json!([]));
+                }
                 self.chat.new_chat();
                 self.history_open = false;
                 if let Some(w) = &self.win {
@@ -1285,7 +1366,30 @@ impl Part for Sidebar {
             M::ShowHistory(on) => self.show_history(on),
             M::PickModel(k) => {
                 if let Some(key) = self.chat.set_model(&k) {
-                    settings::write(&["ai", "model"], json!(key));
+                    // (the one setting every surface reads: registry.rs)
+                    for (path, v) in self.chat.choice_writes(&key) {
+                        let keys: Vec<&str> = path.split('.').collect();
+                        settings::write(&keys, v.clone());
+                        settings::set(&mut st.shell.cfg, &keys, v);
+                    }
+                }
+            }
+            M::Pulled(names) => {
+                self.chat.set_pulled(names.unwrap_or_default());
+            }
+            M::AskAnswer(a) => {
+                if self.chat.confirm.take().is_some() && self.chat.cloud_ask.is_none() {
+                    shell::ask("assistant.confirm", json!([a == "send"]));
+                } else if matches!(self.chat.cloud_ask, Some((_, true))) {
+                    // (the assistant's: it sends, or not, and keeps "Don't ask again")
+                    self.chat.cloud_ask = None;
+                    shell::ask("assistant.consent", json!([a != "no", a == "never"]));
+                } else {
+                    let (s, back) = self.chat.answer_cloud(a != "no");
+                    if let (Some(t), Some(w)) = (back, &self.win) {
+                        w.ui.invoke_set_composer(t.into());
+                    }
+                    return self.run_submitted(st, s);
                 }
             }
             M::ManageModels => open_ai_settings(),
@@ -1534,7 +1638,8 @@ impl Part for Sidebar {
         self.booru_follow(st);
         self.sync_state();
         self.sync_history();
-        // (new rows, statuses, the lens's notes)
+        // (new rows, statuses, the lens's notes; the one thread for the assistant)
+        self.chat.mirror();
         self.sync_rows();
     }
 

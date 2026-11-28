@@ -132,6 +132,20 @@ pub fn upgrades(cfg: &Value) -> Vec<(&'static str, Value)> {
     // default is off (frozen) and was written into every settings file, so
     // it's turned on once for every install; turned off after, it stays off.
     once(&tessera_core::util::state_dir().join("migrations/overview-wallpapers-on"), || set_config("overview.wallpapers", json!(true)));
+    // 28 Nov: one model system (core registry.rs). The assistant's own model
+    // (`assistant.model`) or the default local model becomes the one choice
+    // `ai.model` (local first everywhere), and the cloud model it held is
+    // kept as `ai.cloudModel`, a pick away. Once for every install.
+    let moves = tessera_core::services::ai::registry::migrate(cfg);
+    once(&tessera_core::util::state_dir().join("migrations/ai-one-model"), || {
+        if cfg!(test) {
+            return false;
+        }
+        for (k, v) in &moves {
+            set_config(k, v.clone());
+        }
+        true
+    });
     // (a version that isn't a number, "3" or 3.0, reads as what it says)
     let version = match &cfg["defaultsVersion"] {
         Value::Number(n) => n.as_f64().unwrap_or(0.0) as i64,

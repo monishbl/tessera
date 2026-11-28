@@ -23,9 +23,19 @@
 //! here (`assistant.heard`). At most `assistant.maxSteps` (1–10, 5) tool
 //! calls a request (turn.rs); then one turn without tools for the answer.
 //!
-//! Privacy: the conversation lives only while the island shows it; closed,
-//! it's gone. Continue in sidebar is the one way it's kept (the sidebar's
-//! chat history).
+//! One engine for every surface (28 Nov): the sidebar (`ask [text,
+//! "sidebar"]`, when its model runs here) and Search's Ask AI (`"search"`)
+//! ask here too, so they have the same tool loop, the same routing and the
+//! same speed; their runs don't open the island, and what happens goes back
+//! to them as events (core assist.rs, ~/tessera-verify/ai-unify/EVENTS.md).
+//! The conversation is the one thread (core thread.rs): every request reads
+//! it, bounded, and every answer goes into it (the sidebar's chat), tagged
+//! with where it was asked; only New chat (`newChat`) starts another. The
+//! model is the one registry's choice (core registry.rs, `ai.model`), and a
+//! cloud model is asked about first in the one way (core cloud_ask.rs).
+//!
+//! Privacy: nothing asked from an app marked private goes into the thread
+//! or to the cloud.
 //!
 //! Calls (and the `assistant` IPC target, the same names):
 //!   assistant.toggle [source]  the shortcut: the field opens, or it all closes
@@ -36,6 +46,8 @@
 //!   assistant.listen [source] / assistant.heard [text] / assistant.level [0..1]
 //!                              voice: listening (the light follows the level), then the words
 //!   assistant.stop | close | followUp | copy | sidebar | openLink [url]
+//!   assistant.stopFrom [source] stop the request only when it's that surface's
+//!   assistant.newChat          the one thread starts again (the card's New chat)
 //!   assistant.confirm [yes]    a changing tool's question answered
 //!   assistant.consent [yes, always]  "Send to <model>?" answered
 //!   assistant.setup | pull [model, "quiet"?] | cancelPull | refresh | useModel [model] | installDone [ok]
@@ -61,12 +73,12 @@ use crate::screen::voice_exec as exec;
 use crate::screen::voice_intent::{site, web_link, Action};
 use tools::Decision;
 use tessera_core::services::ai::{prompt, stream, Event};
+use tessera_core::services::ai::assist::{self, AssistEvent, Source};
+use tessera_core::services::ai::{cloud_ask, registry, thread};
 
 const NAME: &str = "Assistant";
 /// A request is at most this long
 const MOST: usize = 2000;
-/// Follow-ups kept for the model (a short conversation: the oldest go first)
-const KEEP_TURNS: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Stage {
@@ -232,14 +244,6 @@ fn feature_of(source: &str) -> ollama::Feature {
     }
 }
 
-/// The setting that sends to the cloud without asking, for a request from `source`
-fn no_ask_key(source: &str) -> &'static str {
-    if source == "voice" {
-        "voice.cloudNoAsk"
-    } else {
-        "assistant.cloudNoAsk"
-    }
-}
 
 /// What only reads (a search, a page, the weather…): the model says it in
 /// words, so a typed one goes to the model, not straight to its result
@@ -370,6 +374,13 @@ pub struct Assistant {
     tools_before: Vec<&'static str>,
     /// the request a local turn belongs to while it runs (0: stop reading it)
     local_cancel: Arc<AtomicU64>,
+    // ── The events every surface reads (core assist.rs, EVENTS.md) ──
+    /// the run: a number for each request (0: none yet)
+    run: u64,
+    /// what the run's surface was told last: the steps, the stage, the words
+    sent_steps: Vec<(String, &'static str)>,
+    sent_stage: Stage,
+    sent_answer: String,
 }
 
 pub fn services() -> Vec<Box<dyn Service>> {
@@ -377,7 +388,91 @@ pub fn services() -> Vec<Box<dyn Service>> {
 }
 
 impl Assistant {
-    fn publish(&self, h: &mut Host) {
+    /// Where this request was asked (assist.rs's sources)
+    fn origin(&self) -> Source {
+        Source::from_tag(&self.source)
+    }
+
+    /// Asked in the sidebar or Search: the island stays as it was (closed);
+    /// the answer goes back to that surface as events
+    fn quiet(&self) -> bool {
+        matches!(self.origin(), Source::Sidebar | Source::Search)
+    }
+
+    /// The step running now, as said while it runs ("" none)
+    fn status(&self) -> String {
+        self.steps.iter().rev().find(|s| s.state == "run").map(|s| assist::running_label(&s.text)).unwrap_or_default()
+    }
+
+    /// What changed since the run's surface was last told, as events
+    /// (assist.rs): every state change goes through publish, so every
+    /// surface hears the same run the same way
+    fn events(&mut self, h: &mut Host) {
+        if self.run == 0 {
+            return;
+        }
+        let run = self.run;
+        let mut out = Vec::new();
+        if self.stage != self.sent_stage && self.sent_stage == Stage::Idle && self.stage == Stage::Thinking {
+            out.push(AssistEvent::Thinking { run, source: self.origin().tag().into(), voice: self.origin() == Source::Voice, question: self.request.clone() });
+        }
+        for (i, s) in self.steps.iter().enumerate() {
+            if self.sent_steps.get(i).is_some_and(|x| x.0 == s.text && x.1 == s.state) {
+                continue;
+            }
+            let label = if s.state == "run" { assist::running_label(&s.text) } else { s.text.clone() };
+            out.push(AssistEvent::Step { run, index: i as u32, icon: s.icon.into(), label, state: s.state.into() });
+        }
+        self.sent_steps = self.steps.iter().map(|s| (s.text.clone(), s.state)).collect();
+        let changed = self.stage != self.sent_stage;
+        match self.stage {
+            Stage::Thinking if self.answer != self.sent_answer && !self.answer.is_empty() => out.push(AssistEvent::Delta { run, text: self.answer.clone() }),
+            Stage::Confirm if changed => {
+                let (q, yes) = self.confirm.as_ref().map(|c| (c.2.clone(), c.3.clone())).unwrap_or_default();
+                out.push(AssistEvent::Confirm { run, question: q, yes });
+            }
+            Stage::Consent if changed => {
+                let f = cloud_ask::Feature::of_source(&self.source);
+                out.push(AssistEvent::CloudAsk { run, model: self.consent.clone(), feature: f.name().into(), never: cloud_ask::prompt(f, &self.consent, "").never });
+            }
+            // (stopped before any words: said as "Stopped.", not as an answer)
+            Stage::Answer if changed && self.answer == "Stopped." => out.push(AssistEvent::Error { run, message: "Stopped.".into() }),
+            Stage::Answer if changed => out.push(AssistEvent::Done {
+                run,
+                text: self.answer.clone(),
+                model: self.model_name.clone(),
+                backend: self.backend.into(),
+                links: self.links.clone(),
+                voice: self.origin() == Source::Voice,
+                source: self.origin().tag().into(),
+            }),
+            Stage::Error if changed => out.push(AssistEvent::Error { run, message: self.error.clone() }),
+            _ => {}
+        }
+        self.sent_stage = self.stage;
+        self.sent_answer = self.answer.clone();
+        let part = self.origin().part();
+        for e in out {
+            if self.origin() == Source::Search {
+                // (Search's own card reads these, as it read Ai.quick before)
+                let (busy, answer, error) = match &e {
+                    AssistEvent::Done { text, .. } => (false, text.clone(), String::new()),
+                    AssistEvent::Error { message, .. } => (false, String::new(), message.clone()),
+                    AssistEvent::CloudAsk { .. } | AssistEvent::Confirm { .. } => (false, String::new(), String::new()),
+                    _ => (true, self.answer.clone(), String::new()),
+                };
+                h.tell("spotlight", json!({"quick": {"busy": busy, "answer": answer, "error": error}}));
+            }
+            h.tell(part, json!({"assist": e.to_json()}));
+        }
+    }
+
+    fn publish(&mut self, h: &mut Host) {
+        self.events(h);
+        if self.quiet() {
+            // (the island stays closed for the sidebar's and Search's requests)
+            return h.set_state("assistant", json!({"stage": "", "session": self.session, "source": self.source, "mode": "", "surface": self.origin().tag(), "run": self.run, "turns": thread::snapshot().1.len(), "setup": self.setup_json()}));
+        }
         let steps: Vec<Value> = self.steps.iter().map(|s| json!({"icon": s.icon, "text": s.text, "state": s.state})).collect();
         let links: Vec<Value> = self.links.iter().take(4).map(|(t, u)| json!({"title": t, "url": u})).collect();
         let (confirm, yes) = self.confirm.as_ref().map(|c| (c.2.clone(), c.3.clone())).unwrap_or_default();
@@ -402,14 +497,24 @@ impl Assistant {
                 "suggest": self.suggest.iter().map(suggest::Row::to_json).collect::<Vec<_>>(),
                 "private": self.private,
                 "mode": if self.stage == Stage::Idle { "" } else { self.mode },
-                "setup": {
-                    "hasOllama": self.info.has_binary, "running": self.info.running, "models": self.info.models,
-                    "installing": self.installing, "pulling": self.pulling.clone().unwrap_or_default(),
-                    "progress": self.progress, "words": self.words, "error": self.setup_error, "managing": self.managing,
-                    "defaultModel": ollama::DEFAULT_MODEL, "defaultLabel": ollama::DEFAULT_MODEL_LABEL, "sizeGb": ollama::DEFAULT_MODEL_GB,
-                },
+                // (28 Nov, EVENTS.md: the live line, voice, the run, the one thread's size)
+                "status": self.status(),
+                "voice": self.origin() == Source::Voice,
+                "run": self.run,
+                "surface": if self.mode == "centre" { "centre" } else { "island" },
+                "turns": thread::snapshot().1.len(),
+                "setup": self.setup_json(),
             }),
         );
+    }
+
+    fn setup_json(&self) -> Value {
+        json!({
+            "hasOllama": self.info.has_binary, "running": self.info.running, "models": self.info.models,
+            "installing": self.installing, "pulling": self.pulling.clone().unwrap_or_default(),
+            "progress": self.progress, "words": self.words, "error": self.setup_error, "managing": self.managing,
+            "defaultModel": ollama::DEFAULT_MODEL, "defaultLabel": ollama::DEFAULT_MODEL_LABEL, "sizeGb": ollama::DEFAULT_MODEL_GB,
+        })
     }
 
     /// A new session: nothing of the last one is kept
@@ -512,10 +617,22 @@ impl Assistant {
         if text.is_empty() {
             return;
         }
-        if matches!(self.stage, Stage::Thinking | Stage::Confirm) {
+        if matches!(self.stage, Stage::Thinking | Stage::Confirm | Stage::Consent) {
             self.stop(h);
         }
-        if self.stage == Stage::Idle {
+        let quiet = matches!(Source::from_tag(source), Source::Sidebar | Source::Search);
+        if quiet && (self.stage != Stage::Idle || !self.quiet()) {
+            // (asked in the sidebar or Search: the island's card, if it showed, closes)
+            if self.stage != Stage::Idle && !self.quiet() {
+                self.close(h);
+            }
+            self.fresh(source);
+        } else if !quiet && self.quiet() {
+            // (the island asked after the sidebar: its own session)
+            self.fresh(source);
+            self.stage = Stage::Idle;
+        }
+        if self.stage == Stage::Idle && !quiet {
             self.fresh(source);
             self.place(h);
         }
@@ -539,23 +656,20 @@ impl Assistant {
         self.clipboard_ok = !self.private && tools::clipboard_allowed(&text);
         self.budget = turn::Budget::new(tools::max_steps(h.cfg()));
         self.gen += 1;
+        // (a new run: its surface hears it from the start)
+        self.run += 1;
+        self.sent_steps.clear();
+        self.sent_stage = Stage::Idle;
+        self.sent_answer.clear();
         self.cloud_cancel.store(0, Ordering::SeqCst);
         // (the conversation: the prompt first, the same all day so Ollama
-        // reads it once; then the turns, a long one losing its oldest; the
-        // time in a note just before the request)
+        // reads it once; then the one thread every surface shares, bounded
+        // (thread.rs); the time in a note just before the request)
         let today = tessera_core::util::now("%A %-d %B %Y");
         let sys = json!({"role": "system", "content": turn::system_prompt(&today, self.clipboard_ok)});
-        if self.messages.is_empty() {
-            self.messages.push(sys);
-        } else {
-            self.messages[0] = sys;
-        }
-        while self.messages.len() > KEEP_TURNS {
-            self.messages.remove(1);
-        }
-        self.turn_start = self.messages.len();
-        self.messages.push(turn::time_note(&tessera_core::util::now("%H:%M")));
-        self.messages.push(json!({"role": "user", "content": text}));
+        let (_, shared, _) = thread::snapshot();
+        self.messages = turn::request_messages(sys, &shared, &text, &tessera_core::util::now("%H:%M"));
+        self.turn_start = self.messages.len() - 2;
         self.waiting = text.clone();
         self.stage = Stage::Thinking;
         self.tools_now.clear();
@@ -583,6 +697,11 @@ impl Assistant {
                     };
                 }
             }
+        }
+        // (a cloud model chosen on purpose, in the one picker: asked about, then sent)
+        if registry::wants_cloud(h.cfg()) {
+            self.publish(h);
+            return self.no_local(h);
         }
         self.local(h, true);
         self.publish(h);
@@ -665,7 +784,7 @@ impl Assistant {
 
     /// No model here: the sidebar's, after asking; or setting one up
     fn no_local(&mut self, h: &mut Host) {
-        let m = crate::ai::selected(h.cfg());
+        let m = registry::cloud(h.cfg());
         eprintln!(
             "tessera-ui: assistant: no model on this computer; route={}",
             if self.private { "none (private app)" } else if m.configured() { "cloud (asks first)" } else { "setup" }
@@ -676,13 +795,18 @@ impl Assistant {
             self.stage = Stage::Answer;
             self.messages.truncate(self.turn_start);
         } else if m.configured() {
-            let no_ask = if self.source == "voice" { h.cfg()["voice"]["cloudNoAsk"].as_bool().unwrap_or(false) } else { h.cfg()["assistant"]["cloudNoAsk"].as_bool().unwrap_or(false) };
-            if no_ask {
+            // (the one question: cloud_ask.rs; each feature keeps its own "Don't ask again")
+            if !cloud_ask::needs_ask(h.cfg(), cloud_ask::Feature::of_source(&self.source), &m, false) {
                 self.send_cloud(h);
             } else {
                 self.consent = m.name.clone();
                 self.stage = Stage::Consent;
             }
+        } else if self.quiet() {
+            // (the sidebar and Search show it as an error row: the island offers the setup)
+            self.error = "There's no model on this computer yet. Download one in Settings → AI & Sidebar → Models, or add a cloud model there.".into();
+            self.stage = Stage::Error;
+            self.messages.truncate(self.turn_start);
         } else {
             self.stage = Stage::Setup;
             self.refresh(h);
@@ -697,13 +821,15 @@ impl Assistant {
         self.consent.clear();
         if !yes {
             // (nothing sent; the question stays on the card)
-            self.answer = "Nothing was sent.".into();
+            self.answer = cloud_ask::NOT_SENT.into();
             self.stage = Stage::Answer;
             self.messages.truncate(self.turn_start);
             return self.publish(h);
         }
         if always {
-            crate::screen::util::cfg_set(no_ask_key(&self.source), json!(true));
+            if let Some((k, v)) = cloud_ask::never_write(cloud_ask::Feature::of_source(&self.source)) {
+                crate::screen::util::cfg_set(k, v);
+            }
         }
         self.send_cloud(h);
         self.publish(h);
@@ -715,13 +841,14 @@ impl Assistant {
             return;
         }
         let cfg = h.cfg().clone();
-        let m = crate::ai::selected(&cfg);
+        let m = registry::cloud(&cfg);
         eprintln!("tessera-ui: assistant: route=cloud model={} {}", m.name, gist(&self.request));
         self.backend = "cloud";
         self.model_name = m.name.clone();
         self.stage = Stage::Thinking;
         self.steps.push(Step { icon: "sparkle", text: format!("Asking {}", m.name), state: "run" });
-        self.cloud_turns.push(json!({"role": "user", "text": self.request}));
+        // (the one thread, bounded, then the request: no tools)
+        self.cloud_turns = turn::cloud_messages(&thread::snapshot().1, &self.request);
         let turns = self.cloud_turns.clone();
         let gen = self.gen;
         self.cloud_cancel.store(gen, Ordering::SeqCst);
@@ -898,6 +1025,13 @@ impl Assistant {
             self.tools_before = std::mem::take(&mut self.tools_now);
         }
         eprintln!("tessera-ui: assistant: answered ({} chars, {} step(s)) {} ms after it was asked", text.chars().count(), self.steps.len(), self.turn_at.map_or(0, |t| t.elapsed().as_millis()));
+        // (into the one thread, tagged with where it was asked: the sidebar
+        // adds its own; nothing from an app marked private)
+        if self.origin() != Source::Sidebar && !self.private {
+            let steps: Vec<String> = self.steps.iter().filter(|s| s.state == "done").map(|s| s.text.clone()).collect();
+            let model = if self.backend == "local" { ollama::pretty(&self.model_name) } else { self.model_name.clone() };
+            h.say(thread::append_line(self.origin().tag(), &self.request, &text, &model, &steps));
+        }
         self.answer = text;
         self.waiting.clear();
         self.stage = Stage::Answer;
@@ -931,7 +1065,7 @@ impl Assistant {
         self.publish(h);
     }
 
-    /// Closed: the conversation goes with it
+    /// Closed: the card's session goes (what was said stays in the one thread)
     fn close(&mut self, h: &mut Host) {
         self.gen += 1;
         self.cloud_cancel.store(0, Ordering::SeqCst);
@@ -948,10 +1082,8 @@ impl Assistant {
             self.error = "Asked from an app marked private: it stays here.".into();
             return self.publish(h);
         }
-        // (the earlier turns go with it, so the sidebar's model has them)
-        let earlier: Vec<String> = self.exchanges[..self.exchanges.len() - 1].iter().map(|(q, a)| format!("Me: {q}\nAssistant: {a}")).collect();
-        let question = if earlier.is_empty() { q } else { format!("{}\n\nMe: {q}", earlier.join("\n\n")) };
-        h.command("continue", "sidebar", None, json!({"question": question, "answer": a}));
+        // (already in the sidebar's chat: the one thread; continue there)
+        let _ = (q, a);
         h.ask("sidebar.tab", json!([0]));
         h.ask("panels.show", json!(["sidebar", ""]));
         self.close(h);
@@ -1094,9 +1226,12 @@ impl Assistant {
             Ok(()) => {
                 self.progress = 1.0;
                 self.words = "Ready".into();
-                let chosen = h.cfg()["assistant"]["model"].as_str().unwrap_or("").to_string();
-                if !self.pull_quiet && (chosen.is_empty() || chosen == name) {
-                    crate::screen::util::cfg_set("assistant.model", json!(name));
+                // (the one model setting, `ai.model`: automatic already picks the
+                // small default first; a model set up from the island becomes the
+                // chosen one only when another local one was chosen and is gone)
+                let chosen = registry::chosen_key(h.cfg());
+                if !self.pull_quiet && registry::local_name(&chosen).is_some_and(|n| !self.info.models.iter().any(|m| ollama::same_tag(m, n))) {
+                    crate::screen::util::cfg_set("ai.model", json!(registry::local_key(&name)));
                 }
                 self.info.models.push(name);
                 self.refresh(h);
@@ -1167,7 +1302,36 @@ impl Assistant {
         let arg = |i: usize| a.get(i).cloned().unwrap_or_default();
         let yes = |i: usize| a.get(i).is_some_and(|s| s == "true" || s == "yes" || s == "1");
         self.note_front(h);
+        // (the sidebar's or Search's request runs while the island is asked
+        // for: Esc leaves it be; the island opening takes over, stopping it)
+        if self.quiet() && self.stage != Stage::Idle {
+            match f {
+                "escape" => return,
+                "toggle" | "open" | "listen" => {
+                    self.stop(h);
+                    self.fresh("");
+                    self.stage = Stage::Idle;
+                }
+                _ => {}
+            }
+        }
         match f {
+            // New chat (the card's button or menu; the sidebar's pencil does the same):
+            // the one thread starts again; nothing else does
+            "newChat" => {
+                h.command("newChat", "sidebar", None, json!({}));
+                self.exchanges.clear();
+                self.tools_before.clear();
+                if matches!(self.stage, Stage::Answer | Stage::Error) {
+                    self.stage = Stage::Typing;
+                    self.request.clear();
+                    self.answer.clear();
+                    self.steps.clear();
+                    self.links.clear();
+                    self.error.clear();
+                }
+                self.publish(h);
+            }
             "toggle" => self.toggle(h, &arg(0)),
             "open" => self.open(h, a.first().map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("keys")),
             "ask" => {
@@ -1244,6 +1408,12 @@ impl Assistant {
                 h.tell("menubar", json!({"assistantLevel": v}));
             }
             "stop" => self.stop(h),
+            // (Search closed or its text changed: its own request stops, never the island's)
+            "stopFrom" => {
+                if self.origin() == Source::from_tag(&arg(0)) {
+                    self.stop(h);
+                }
+            }
             "close" | "notNow" => self.close(h),
             "followUp" => {
                 if matches!(self.stage, Stage::Answer | Stage::Error) {
@@ -1276,8 +1446,9 @@ impl Assistant {
             "refresh" => self.refresh(h),
             "useModel" => {
                 let n = arg(0);
+                // (the one model setting: registry.rs; "" automatic)
                 if n.is_empty() || ollama::name_ok(&n) {
-                    crate::screen::util::cfg_set("assistant.model", json!(n));
+                    crate::screen::util::cfg_set("ai.model", json!(if n.is_empty() { String::new() } else { registry::local_key(&n) }));
                 }
             }
             "installDone" => self.install_done(h, a.first().map(|s| s == "ok" || s == "true").unwrap_or(true)),
@@ -1382,7 +1553,7 @@ impl Service for Assistant {
                 if let Some(s) = self.steps.iter_mut().rev().find(|s| s.state == "run") {
                     s.state = if status == 200 { "done" } else { "fail" };
                 }
-                let m = crate::ai::selected(h.cfg());
+                let m = registry::cloud(h.cfg());
                 if status != 200 {
                     self.error = crate::ai::error_text(&m, status, &body);
                     self.answer.clear();
@@ -1448,8 +1619,8 @@ mod tests {
     fn voice_has_its_own_model_and_question() {
         assert_eq!(feature_of("voice"), ollama::Feature::Voice);
         assert_eq!(feature_of("keys"), ollama::Feature::Assistant);
-        assert_eq!(no_ask_key("voice"), "voice.cloudNoAsk");
-        assert_eq!(no_ask_key("island"), "assistant.cloudNoAsk");
+        assert_eq!(cloud_ask::Feature::of_source("voice").no_ask_key(), Some("voice.cloudNoAsk"));
+        assert_eq!(cloud_ask::Feature::of_source("island").no_ask_key(), Some("assistant.cloudNoAsk"));
         // (Stop asks only this user's ollama processes to end)
         assert_eq!(uid_of("Name:\tollama\nUid:\t1000\t1000\t1000\t1000\n"), Some(1000));
         assert_eq!(uid_of(""), None);
@@ -1485,6 +1656,39 @@ mod tests {
         // (and the old request, for the record: every tool)
         let all = tools::schema(false);
         assert!(serde_json::to_string(&all).unwrap().len() > 3000);
+    }
+
+    #[test]
+    fn the_sidebar_asks_hello_through_the_same_loop_without_tools() {
+        // (28 Nov: the sidebar's local model goes through this loop: the same
+        // prompt as the island's, no tools for small talk, streamed, and the
+        // one thread bounded before it; its own question isn't sent twice)
+        use tessera_core::services::ai::thread::Turn;
+        let sys = json!({"role": "system", "content": turn::system_prompt("Friday 28 November 2026", false)});
+        let shared = vec![Turn::new("user", "What's the capital of France?", "island"), Turn::new("assistant", "Paris.", "island"), Turn::new("user", "Hello.", "sidebar")];
+        let msgs = turn::request_messages(sys.clone(), &shared, "Hello.", "03:30");
+        assert_eq!(msgs[0], sys, "the same cached start as the island's");
+        assert_eq!(msgs.iter().filter(|m| m["content"] == "Hello.").count(), 1);
+        let (tools, names) = tools::for_request("Hello.", &[], false, false);
+        assert!(names.is_empty());
+        let body = ollama::stream_body("qwen2.5:3b", &msgs, &tools);
+        assert!(body.get("tools").is_none(), "no tools for small talk");
+        assert_eq!(body["stream"], json!(true));
+        // (the island's request and two turns of the thread: still about 1.3 KB)
+        assert!(serde_json::to_string(&body).unwrap().len() < 1400);
+        // (and its runs stay out of the island: the events go to the sidebar)
+        assert_eq!(Source::from_tag("sidebar").part(), "sidebar");
+        assert_eq!(Source::from_tag("search").part(), "spotlight");
+        assert_eq!(cloud_ask::Feature::of_source("sidebar"), cloud_ask::Feature::Sidebar);
+    }
+
+    #[test]
+    fn a_sidebar_request_with_a_tool_gets_only_that_tool() {
+        // (the same routing for the sidebar as for the island: only the tools
+        // its words call for)
+        let (tools, names) = tools::for_request("What's the weather like?", &[], false, false);
+        assert!(!names.is_empty() && names.len() <= 3, "{names:?}");
+        assert!(serde_json::to_string(&tools).unwrap().len() < serde_json::to_string(&tools::schema(false)).unwrap().len() / 3);
     }
 
     #[test]

@@ -15,6 +15,7 @@
 //! Ollama itself (what it has, where a model runs): services/ai/ollama.rs.
 
 use tessera_core::services::ai::models::{self, Model};
+use tessera_core::services::ai::cloud_ask::{self, Feature};
 use tessera_core::services::ai::ollama;
 
 /// What does the work
@@ -110,15 +111,17 @@ pub fn decide(f: &Facts) -> Route {
     Route::Blocked("Set up AI in Settings → AI, or install Ollama to do this on this computer.".into())
 }
 
-/// Ask before sending ("Send to <model>?"): every cloud route, unless the
-/// person turned the question off for text actions
-pub fn needs_ask(r: &Route, dont_ask: bool) -> bool {
-    matches!(r, Route::Cloud(_)) && !dont_ask
+/// Ask before sending ("Send to <model>?", the one cloud ask: cloud_ask.rs):
+/// every cloud route, unless "Don't ask again for text actions" is on
+/// (textActions.dontAskCloud)
+pub fn needs_ask(cfg: &serde_json::Value, r: &Route) -> bool {
+    matches!(r, Route::Cloud(_)) && cloud_ask::needs_ask_web(cfg, Feature::TextActions, false)
 }
 
-/// The ask's heading and its line
+/// The ask's heading and its line (the one cloud ask's words)
 pub fn ask_words(e: &Engine) -> (String, String) {
-    (format!("Send to {}?", e.name()), format!("The selected text goes to {}. Nothing is sent until you choose Send.", e.provider()))
+    let p = cloud_ask::prompt(Feature::TextActions, &e.name(), &format!("The selected text goes to {}. Nothing is sent until you choose Send.", e.provider()));
+    (p.title, p.detail)
 }
 
 /// What the model is asked: the instruction, then the text, marked off as
@@ -187,9 +190,9 @@ mod tests {
         let f = Facts { chosen: Some(&claude), models: &all, pulled: None, ..Default::default() };
         let r = decide(&f);
         assert_eq!(r, Route::Cloud(Engine::Model(claude.clone())));
-        assert!(needs_ask(&r, false));
-        assert!(!needs_ask(&r, true));
-        assert!(!needs_ask(&Route::Local(Engine::Model(llama.clone())), false));
+        assert!(needs_ask(&serde_json::json!({}), &r));
+        assert!(!needs_ask(&serde_json::json!({"textActions": {"dontAskCloud": true}}), &r));
+        assert!(!needs_ask(&serde_json::json!({}), &Route::Local(Engine::Model(llama.clone()))));
         // running, but the person's model isn't pulled (and nothing else is)
         let none: Vec<String> = vec!["nomic-embed-text:latest".into()];
         let f = Facts { chosen: Some(&claude), models: &all, pulled: Some(&none), ..Default::default() };

@@ -13,13 +13,17 @@
 //! certificates against the system's trust store (rustls-platform-verifier),
 //! as Qt's network stack does for the QML shell.
 
+pub mod assist;
 pub mod chats;
+pub mod cloud_ask;
 pub mod keys;
 pub mod models;
 pub mod ollama;
 pub mod private;
 pub mod prompt;
+pub mod registry;
 pub mod sse;
+pub mod thread;
 pub mod translate;
 
 use chats::{Entry, Index, Row, Session, Store};
@@ -85,6 +89,28 @@ pub struct Chat {
     streamed: (String, String),
     /// the index was written (the other shell is told to read it again)
     pub wrote: bool,
+    // ── The one model system and the one thread (28 Nov) ──
+    /// the whole config.json (the registry reads more than `ai`)
+    pub cfg: Value,
+    /// the models Ollama has pulled here (asked by the sidebar, off its thread)
+    pub pulled: Vec<String>,
+    /// every model of the registry, local first (`models` is their records)
+    pub entries: Vec<registry::Entry>,
+    /// the chosen model is one Ollama runs here: its name ("" not one). Such
+    /// a model is asked through the assistant's tool loop (host/desktop/src/assistant)
+    pub ollama: String,
+    /// a question asked through the assistant's loop, not answered yet
+    pub assisting: bool,
+    /// "Send to <model>?" waiting: the prompt, whether it's the assistant's
+    /// (answered with `assistant.consent`) or this chat's own cloud request
+    pub cloud_ask: Option<(cloud_ask::Prompt, bool)>,
+    /// the question that waits for Send
+    pending_cloud: Option<String>,
+    /// a changing tool waits for a yes (the assistant's): the question, the yes
+    pub confirm: Option<(String, String)>,
+    /// mirror the thread for the other surfaces (thread.rs): the sidebar's chat
+    /// only (tests make their own chats)
+    pub shared: bool,
 }
 
 impl Default for Chat {
@@ -109,6 +135,15 @@ impl Default for Chat {
             next_gen: 0,
             streamed: Default::default(),
             wrote: false,
+            cfg: Value::Null,
+            pulled: Vec::new(),
+            entries: Vec::new(),
+            ollama: String::new(),
+            assisting: false,
+            cloud_ask: None,
+            pending_cloud: None,
+            confirm: None,
+            shared: false,
         }
     }
 }
@@ -123,9 +158,45 @@ impl Chat {
     /// config.json changed (or first read)
     pub fn configure(&mut self, cfg: &Value) {
         self.ai = cfg["ai"].clone();
-        self.models = models::read(&self.ai["models"]);
-        let want = self.ai["model"].as_str().unwrap_or("");
-        self.model = self.models.iter().find(|m| m.key == want).or(self.models.first()).cloned().unwrap_or_else(Model::none);
+        self.cfg = cfg.clone();
+        self.relist();
+    }
+
+    /// The registry's list again (the settings, or what Ollama has, changed):
+    /// local models first, then the person's own; the chosen one (`ai.model`)
+    fn relist(&mut self) {
+        self.entries = registry::list(&self.cfg, &self.pulled);
+        self.models = self.entries.iter().map(|e| e.model.clone()).collect();
+        match registry::chosen(&self.cfg, &self.entries) {
+            Some(e) => {
+                self.model = e.model;
+                self.ollama = e.ollama;
+            }
+            None => {
+                self.model = Model::none();
+                self.ollama.clear();
+            }
+        }
+    }
+
+    /// What Ollama has pulled here (the sidebar asks as it starts and opens)
+    pub fn set_pulled(&mut self, names: Vec<String>) {
+        if names != self.pulled {
+            self.pulled = names;
+            if !self.busy() {
+                self.relist();
+            }
+        }
+    }
+
+    /// The chosen model runs here (nothing is asked before it's sent)
+    pub fn model_is_local(&self) -> bool {
+        !self.ollama.is_empty() || ollama::runs_here(&self.model, &ollama::base(&self.cfg))
+    }
+
+    /// The chosen model's entry
+    pub fn entry(&self) -> Option<&registry::Entry> {
+        self.entries.iter().find(|e| e.key == self.model.key)
     }
     pub fn keep_history(&self) -> bool {
         self.ai["keepHistory"].as_bool().unwrap_or(true)
@@ -146,7 +217,7 @@ impl Chat {
         self.configured() && !self.has_credential(&self.model)
     }
     pub fn busy(&self) -> bool {
-        self.gen != 0
+        self.gen != 0 || self.assisting
     }
     pub fn vision_models(&self) -> Vec<&Model> {
         self.models.iter().filter(|m| m.vision).collect()
@@ -158,13 +229,21 @@ impl Chat {
     }
     /// Choose a model (by key or ID): the key to save as `ai.model`, if it changed
     pub fn set_model(&mut self, id: &str) -> Option<String> {
-        let m = self.models.iter().find(|m| m.key == id || m.id == id)?.clone();
-        if m.key == self.model.key {
+        let e = self.entries.iter().find(|e| e.key == id || e.model.id == id)?.clone();
+        if e.key == self.model.key {
             return None;
         }
         self.stop();
-        self.model = m;
+        self.model = e.model;
+        self.ollama = e.ollama;
         Some(self.model.key.clone())
+    }
+
+    /// What choosing the model `key` writes (registry::choose: `ai.model`, and
+    /// `ai.cloudModel` for a cloud one)
+    pub fn choice_writes(&self, key: &str) -> Vec<(&'static str, Value)> {
+        let cloud = self.entries.iter().any(|e| e.key == key && !e.local);
+        registry::choose(key, cloud)
     }
 
     /// Keep a credential for the chosen model
@@ -262,6 +341,8 @@ impl Chat {
     /// The pencil, /new and /clear: a new chat; the old one stays in history
     pub fn new_chat(&mut self) {
         self.stop();
+        self.cloud_ask = None;
+        self.pending_cloud = None;
         self.save(false);
         self.rows.clear();
         self.history.clear();
@@ -501,15 +582,166 @@ impl Chat {
             self.note(&note);
             return Submitted::Nothing;
         }
-        if !self.attachments.is_empty() && !self.model.vision {
+        if !self.attachments.is_empty() && (!self.model.vision || !self.ollama.is_empty()) {
             let note = self.cant_see();
             self.note(&note);
+            return Submitted::Nothing;
+        }
+        // (a cloud model: "Send to <model>?" first, every time: cloud_ask.rs)
+        if self.ollama.is_empty() && cloud_ask::needs_ask(&self.cfg, cloud_ask::Feature::Sidebar, &self.model, false) {
+            self.pending_cloud = Some(t.clone());
+            self.cloud_ask = Some((cloud_ask::prompt(cloud_ask::Feature::Sidebar, &self.model.name, "Your message and this chat go with it."), false));
             return Submitted::Nothing;
         }
         self.send(&t)
     }
 
+    /// The sidebar's own "Send to <model>?" answered: sent, or nothing sent
+    /// (the words come back for the composer)
+    pub fn answer_cloud(&mut self, yes: bool) -> (Submitted, Option<String>) {
+        if !matches!(self.cloud_ask, Some((_, false))) {
+            return (Submitted::Nothing, None);
+        }
+        self.cloud_ask = None;
+        let Some(t) = self.pending_cloud.take() else { return (Submitted::Nothing, None) };
+        if yes {
+            (self.send(&t), None)
+        } else {
+            self.note(cloud_ask::NOT_SENT);
+            (Submitted::Nothing, Some(t))
+        }
+    }
+
+    /// A question for the assistant's tool loop (a model Ollama runs here):
+    /// the rows and the turn now, the answer as the loop's events come
+    /// (`assist`)
+    fn send_local(&mut self, text: &str) -> Submitted {
+        self.history.push(json!({"role": "user", "text": text}));
+        self.changed = true;
+        let mut user = Row::new("user", text, "done");
+        user.source = assist::Source::Sidebar.tag().into();
+        self.rows.push(user);
+        let mut reply = Row::new("assistant", "", "streaming");
+        reply.model = self.model.name.clone();
+        reply.source = assist::Source::Sidebar.tag().into();
+        self.rows.push(reply);
+        self.assisting = true;
+        self.streamed = Default::default();
+        Submitted::Assist(text.to_string())
+    }
+
+    /// An event of the assistant's loop for the question asked here; true
+    /// when it changed something
+    pub fn assist(&mut self, ev: &assist::AssistEvent) -> bool {
+        use assist::AssistEvent as E;
+        if !self.assisting {
+            return false;
+        }
+        let i = self.reply();
+        match ev {
+            E::Thinking { .. } => return false,
+            E::Step { index, label, .. } => {
+                let Some(i) = i else { return false };
+                let mut lines: Vec<String> = self.rows[i].steps.lines().map(String::from).collect();
+                let at = *index as usize;
+                if at < lines.len() {
+                    lines[at] = label.clone();
+                } else {
+                    lines.push(label.clone());
+                }
+                self.rows[i].steps = lines.join("\n");
+            }
+            E::Delta { text, .. } => {
+                let Some(i) = i else { return false };
+                self.rows[i].text = text.clone();
+                self.streamed = (text.clone(), String::new());
+            }
+            E::Confirm { question, yes, .. } => self.confirm = Some((question.clone(), yes.clone())),
+            E::CloudAsk { model, never, .. } => {
+                let mut p = cloud_ask::prompt(cloud_ask::Feature::Sidebar, model, "There's no model on this computer to answer.");
+                p.never = never.clone();
+                self.cloud_ask = Some((p, true));
+            }
+            E::Done { text, model, backend, .. } => {
+                self.assisting = false;
+                self.confirm = None;
+                self.cloud_ask = None;
+                if let Some(i) = i {
+                    self.rows[i].model = if backend == "local" { ollama::pretty(model) } else { model.clone() };
+                }
+                let mut p = sse::Parser::default();
+                p.text = text.clone();
+                self.finish("done", &p);
+            }
+            E::Error { message, .. } => {
+                self.assisting = false;
+                self.confirm = None;
+                self.cloud_ask = None;
+                if message == "Stopped." || message == cloud_ask::NOT_SENT {
+                    let mut p = sse::Parser::default();
+                    p.text = self.streamed.0.clone();
+                    if p.text.is_empty() {
+                        p.text = message.clone();
+                    }
+                    self.finish("stopped", &p);
+                } else {
+                    self.fail_with(message);
+                }
+            }
+        }
+        true
+    }
+
+    /// A turn asked elsewhere (the island, Search, voice, Circle to Search,
+    /// text actions), added to this chat: the one thread. While an answer
+    /// streams here, it goes above that question
+    pub fn append(&mut self, source: &str, question: &str, answer: &str, model: &str, steps: &[String]) {
+        if question.trim().is_empty() || answer.trim().is_empty() {
+            return;
+        }
+        let mut q = Row::new("user", question, "done");
+        q.source = source.to_string();
+        let mut a = Row::new("assistant", answer, "done");
+        a.source = source.to_string();
+        a.model = model.to_string();
+        a.steps = steps.join("\n");
+        let turns = [json!({"role": "user", "text": question}), json!({"role": "assistant", "text": answer})];
+        match self.reply().filter(|_| self.busy()) {
+            Some(i) if i > 0 => {
+                self.rows.splice(i - 1..i - 1, [q, a]);
+                let h = self.history.len().saturating_sub(1);
+                self.history.splice(h..h, turns);
+            }
+            _ => {
+                self.rows.extend([q, a]);
+                self.history.extend(turns);
+            }
+        }
+        self.changed = true;
+        self.save(false);
+    }
+
+    /// The thread as the other surfaces read it (thread.rs): the questions
+    /// and the answers, not notes, errors or the answer still coming
+    pub fn turns(&self) -> Vec<thread::Turn> {
+        self.rows
+            .iter()
+            .filter(|r| (r.role == "user" || r.role == "assistant") && !matches!(r.status.as_str(), "streaming" | "error" | "refused") && !r.text.trim().is_empty())
+            .map(|r| thread::Turn::new(&r.role, &r.text, &r.source))
+            .collect()
+    }
+
+    /// Mirror the thread for the assistant (the sidebar's chat only)
+    pub fn mirror(&self) {
+        if self.shared {
+            thread::publish(&self.current_id, self.turns());
+        }
+    }
+
     fn send(&mut self, text: &str) -> Submitted {
+        if !self.ollama.is_empty() {
+            return self.send_local(text);
+        }
         let imgs = std::mem::take(&mut self.attachments);
         let mut turn = json!({"role": "user", "text": text});
         if !imgs.is_empty() {
@@ -580,6 +812,11 @@ impl Chat {
     fn cancel_request(&mut self) {
         self.gen = 0;
         self.cancel.store(0, Ordering::SeqCst);
+        self.assisting = false;
+        self.confirm = None;
+        if matches!(self.cloud_ask, Some((_, true))) {
+            self.cloud_ask = None;
+        }
     }
 
     /// The stop button: what came so far is kept
@@ -659,9 +896,14 @@ impl Chat {
         }
     }
 
-    /// Spotlight's "Continue in chat": its question and answer, into the open chat
+    /// Spotlight's "Continue in chat": its question and answer, into the open
+    /// chat (already there, appended as it was answered: the one thread, not again)
     pub fn continue_quick(&mut self, question: &str, answer: &str) {
         if answer.is_empty() || self.busy() {
+            return;
+        }
+        let n = self.rows.len();
+        if n >= 2 && self.rows[n - 2].text == question && self.rows[n - 1].text == answer {
             return;
         }
         self.history.push(json!({"role": "user", "text": question}));
@@ -682,6 +924,9 @@ pub enum Submitted {
     Model(String),
     /// a request to run (stream it): the request, its wire format, its number, the cancel switch
     Request(Request, String, u64, Arc<AtomicU64>),
+    /// a question for the assistant's tool loop (`assistant.ask [text, "sidebar"]`):
+    /// the chosen model runs here
+    Assist(String),
 }
 
 fn rand01() -> f64 {
@@ -992,5 +1237,91 @@ mod tests {
         c.continue_quick("What's 2+2?", "4");
         assert_eq!(c.rows.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(), ["user", "assistant"]);
         assert_eq!(c.history[1]["text"], "4");
+        // (already in the thread: not again)
+        c.continue_quick("What's 2+2?", "4");
+        assert_eq!(c.rows.len(), 2);
+    }
+
+    /// A chat with qwen2.5:3b pulled and chosen, and Claude as a cloud model
+    fn local_chat() -> Chat {
+        let mut c = Chat::new(None);
+        c.set_pulled(vec!["qwen2.5:3b".into()]);
+        c.configure(&json!({"ai": {"models": [{"provider": "anthropic", "id": "claude-x", "name": "Claude"}], "model": ""}}));
+        c
+    }
+
+    #[test]
+    fn the_sidebar_lists_local_models_first_and_asks_them_through_the_loop() {
+        let mut c = local_chat();
+        // (automatic: the local default, first of the list)
+        assert_eq!(c.models.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Qwen2.5 3b", "Claude"]);
+        assert_eq!((c.model.key.as_str(), c.ollama.as_str()), ("local:qwen2.5:3b", "qwen2.5:3b"));
+        assert!(c.model_is_local() && c.configured() && !c.needs_key());
+        let Submitted::Assist(q) = c.submit("Hello.") else { panic!("not asked through the loop") };
+        assert_eq!(q, "Hello.");
+        assert!(c.busy());
+        assert_eq!(c.rows.last().unwrap().status, "streaming");
+        use assist::AssistEvent as E;
+        assert!(c.assist(&E::Step { run: 1, index: 0, icon: "globe".into(), label: "Searching the web…".into(), state: "run".into() }));
+        assert!(c.assist(&E::Delta { run: 1, text: "Hi".into() }));
+        assert_eq!(c.rows[1].text, "Hi");
+        assert!(c.assist(&E::Done { run: 1, text: "Hi there!".into(), model: "qwen2.5:3b".into(), backend: "local".into(), links: vec![], voice: false, source: "sidebar".into() }));
+        assert!(!c.busy());
+        assert_eq!((c.rows[1].text.as_str(), c.rows[1].status.as_str(), c.rows[1].model.as_str(), c.rows[1].steps.as_str()), ("Hi there!", "done", "Qwen2.5 3b", "Searching the web…"));
+        assert_eq!(c.history.len(), 2);
+        // (an event after the end changes nothing)
+        assert!(!c.assist(&E::Delta { run: 1, text: "late".into() }));
+        // (the loop's errors go in the answer's row)
+        let Submitted::Assist(_) = c.submit("again") else { panic!() };
+        c.assist(&E::Error { run: 2, message: "qwen2.5:3b took more than 90 s".into() });
+        assert_eq!(c.rows.last().unwrap().status, "error");
+        assert!(!c.busy());
+    }
+
+    #[test]
+    fn a_cloud_model_in_the_sidebar_asks_first() {
+        let mut c = local_chat();
+        let key = c.models[1].key.clone();
+        assert_eq!(c.choice_writes(&key), vec![("ai.model", json!(key.clone())), ("ai.cloudModel", json!(key.clone()))]);
+        assert_eq!(c.choice_writes("local:qwen2.5:3b").len(), 1);
+        assert!(c.set_model(&key).is_some());
+        assert!(c.ollama.is_empty() && !c.model_is_local());
+        c.keys = keys::Keys::with(&[(key.as_str(), "sk-test")]);
+        // (nothing sent: the one question first)
+        assert!(matches!(c.submit("Hi"), Submitted::Nothing));
+        assert!(c.rows.is_empty() && c.history.is_empty());
+        let (p, engine) = c.cloud_ask.clone().unwrap();
+        assert_eq!((p.title.as_str(), p.send, p.not_now, engine), ("Send to Claude?", "Send", "Not now", false));
+        // (Not now: nothing sent, the words back)
+        let (s, back) = c.answer_cloud(false);
+        assert!(matches!(s, Submitted::Nothing));
+        assert_eq!(back.as_deref(), Some("Hi"));
+        assert!(c.history.is_empty() && c.cloud_ask.is_none());
+        // (Send: the request)
+        assert!(matches!(c.submit("Hi"), Submitted::Nothing));
+        let (s, _) = c.answer_cloud(true);
+        let Submitted::Request(req, _, _, _) = s else { panic!("not sent") };
+        assert!(req.url.contains("anthropic"));
+    }
+
+    #[test]
+    fn turns_from_elsewhere_join_the_thread() {
+        let mut c = local_chat();
+        c.append("island", "Set a timer for 10 minutes", "Done: a 10-minute timer.", "Qwen2.5 3b", &["Setting a 10-minute timer".into()]);
+        c.append("search", "", "x", "", &[]);
+        assert_eq!(c.rows.len(), 2);
+        assert_eq!((c.rows[0].source.as_str(), c.rows[1].steps.as_str()), ("island", "Setting a 10-minute timer"));
+        assert_eq!(c.turns().iter().map(|t| t.source.as_str()).collect::<Vec<_>>(), ["island", "island"]);
+        // (one asked here goes after them; one from elsewhere while it streams goes above it)
+        let Submitted::Assist(_) = c.submit("And another?") else { panic!() };
+        c.append("search", "Capital of France?", "Paris.", "Qwen2.5 3b", &[]);
+        let roles: Vec<(&str, &str)> = c.rows.iter().map(|r| (r.role.as_str(), r.text.as_str())).collect();
+        assert_eq!(roles[2..], [("user", "Capital of France?"), ("assistant", "Paris."), ("user", "And another?"), ("assistant", "")]);
+        assert_eq!(c.history.last().unwrap()["text"], "And another?");
+        // (the answer still coming isn't in the thread yet)
+        assert_eq!(c.turns().len(), 5);
+        // (New chat: a new thread)
+        c.new_chat();
+        assert!(c.rows.is_empty() && c.turns().is_empty() && !c.busy());
     }
 }

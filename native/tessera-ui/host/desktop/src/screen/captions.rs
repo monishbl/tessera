@@ -164,7 +164,7 @@ impl CaptionsSvc {
             if route.leaves() && no {
                 return send(Box::new(Tr::Failed(String::new())));
             }
-            if lt::needs_ask(&route, lt::no_ask_captions(&cfg), yes) {
+            if lt::needs_ask(&cfg, tessera_core::services::ai::cloud_ask::Feature::Captions, &route, yes) {
                 return send(Box::new(Tr::AskFirst(items, route)));
             }
             let (ids, texts): (Vec<u64>, Vec<String>) = items.into_iter().unzip();

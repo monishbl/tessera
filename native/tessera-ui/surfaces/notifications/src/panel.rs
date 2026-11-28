@@ -1175,7 +1175,7 @@ pub(crate) fn digest_text(state: &str, model: &str, note: &str) -> (i32, String,
     match state {
         "busy" if model.is_empty() => (1, "Summing up…".into(), String::new()),
         "busy" => (1, format!("Summing up with {model}…"), String::new()),
-        "ask" => (2, format!("Send to {model}?"), "Only app names, titles and text are sent. Never pictures, buttons or private apps.".into()),
+        "ask" => (2, tessera_core::services::ai::cloud_ask::question(model), "Only app names, titles and text are sent. Never pictures, buttons or private apps.".into()),
         "ready" => (3, String::new(), String::new()),
         "error" => (4, if note.is_empty() { "Couldn't sum up your notifications.".to_string() } else { note.to_string() }, String::new()),
         _ => (0, String::new(), String::new()),

@@ -53,15 +53,9 @@ pub fn target(cfg: &Value) -> String {
     if t.is_empty() { crate::locale::system_language() } else { t }
 }
 
-/// Circle to Search sends without asking (Settings → AI → Live Translate)
-pub fn no_ask_circle(cfg: &Value) -> bool {
-    cfg["translate"]["noAskCircle"].as_bool().unwrap_or(false)
-}
-
-/// Live captions send without asking
-pub fn no_ask_captions(cfg: &Value) -> bool {
-    cfg["translate"]["noAskCaptions"].as_bool().unwrap_or(false)
-}
+// (whether to ask before the text leaves, and the words: the one cloud ask,
+// cloud_ask.rs; Circle to Search's and captions' "Don't ask again" are
+// translate.noAskCircle and translate.noAskCaptions there)
 
 /// Captions are translated as they come (Settings → Accessibility)
 pub fn captions_on(cfg: &Value) -> bool {
@@ -99,9 +93,9 @@ impl Route {
     pub fn leaves(&self) -> bool {
         matches!(self, Route::Cloud(_) | Route::Web)
     }
-    /// The question before it does
+    /// The question before it does: the one cloud ask's words
     pub fn ask(&self) -> String {
-        format!("Send the text to {} to translate it?", self.name())
+        super::cloud_ask::question(&self.name())
     }
     /// "on this computer" / "with Claude"
     pub fn credit(&self) -> String {
@@ -164,9 +158,10 @@ pub fn route(a: &Avail) -> Route {
 }
 
 /// Ask before the text goes: only when it would leave the computer, the
-/// feature's "don't ask" is off and it wasn't said yes to already
-pub fn needs_ask(r: &Route, dont_ask: bool, said_yes: bool) -> bool {
-    r.leaves() && !dont_ask && !said_yes
+/// feature's "Don't ask again" is off and it wasn't said yes to already (the
+/// one cloud ask: cloud_ask.rs)
+pub fn needs_ask(cfg: &Value, f: super::cloud_ask::Feature, r: &Route, said_yes: bool) -> bool {
+    r.leaves() && super::cloud_ask::needs_ask_web(cfg, f, said_yes)
 }
 
 /// The route now (blocking: Ollama is asked, $PATH looked at). `class`: the
@@ -489,12 +484,16 @@ mod tests {
     fn only_the_cloud_is_asked_about() {
         let claude = model("anthropic", "claude-sonnet", json!({}));
         let local = Route::Local(model("ollama", "gemma3", json!({})));
-        assert!(!needs_ask(&local, false, false));
-        assert!(needs_ask(&Route::Cloud(claude.clone()), false, false));
-        assert!(!needs_ask(&Route::Cloud(claude.clone()), true, false));
-        assert!(!needs_ask(&Route::Cloud(claude), false, true));
-        assert!(needs_ask(&Route::Web, false, false));
-        assert_eq!(Route::Web.ask(), "Send the text to Google Translate to translate it?");
+        use super::super::cloud_ask::Feature;
+        let none = json!({});
+        assert!(!needs_ask(&none, Feature::CircleTranslate, &local, false));
+        assert!(needs_ask(&none, Feature::CircleTranslate, &Route::Cloud(claude.clone()), false));
+        assert!(!needs_ask(&json!({"translate": {"noAskCircle": true}}), Feature::CircleTranslate, &Route::Cloud(claude.clone()), false));
+        assert!(needs_ask(&json!({"translate": {"noAskCircle": true}}), Feature::Captions, &Route::Cloud(claude.clone()), false));
+        assert!(!needs_ask(&none, Feature::Captions, &Route::Cloud(claude), true));
+        assert!(needs_ask(&none, Feature::Captions, &Route::Web, false));
+        // (the one ask's words)
+        assert_eq!(Route::Web.ask(), "Send to Google Translate?");
         assert_eq!(local.credit(), "gemma3 on this computer");
     }
 

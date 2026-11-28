@@ -8,6 +8,7 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { Busy, Spinner, Switch, Segmented, ScrollIndicator, IconButton, PillButton, MenuPanel } from "@tessera/widgets.slint";
+import { CloudAsk } from "@tessera/cloud_ask.slint";
 
 // ── Icons: Phosphor in Glass, Material Symbols Rounded in Material, as
 // shell/common/Icon.qml (phosphor.js / material-symbols.js codes; "" where
@@ -35,6 +36,7 @@ export global G {
     out property <Glyph> brain: { p: "\u{e74e}", m: "\u{ea4a}" };
     out property <Glyph> warning: { p: "\u{e4e2}", m: "\u{f8b6}" };
     out property <Glyph> search: { p: "\u{e30c}", m: "\u{ef7a}" };
+    out property <Glyph> microphone: { p: "\u{e326}", m: "\u{e029}" };
     out property <Glyph> dots: { p: "\u{e1fe}", m: "\u{e5d3}" };
     out property <Glyph> arrows-lr: { p: "\u{e0a0}", m: "\u{e8d4}" };
     out property <Glyph> swap: { p: "\u{e83c}", m: "\u{e8d4}" };
@@ -333,6 +335,12 @@ export struct ChatRow {
     lens-busy: bool,
     lens-note: string,
     lens-ok: bool,
+    // the one thread (28 Nov): where a turn asked elsewhere came from
+    // ("From the island"; "" asked here), the step running now ("Searching
+    // the web…"), and the steps an answer took ("Open Firefox · Weather")
+    source: string,
+    live: string,
+    steps: string,
 }
 
 component Message inherits VerticalLayout {
@@ -370,6 +378,23 @@ component Message inherits VerticalLayout {
                 accessible-role: image;
                 accessible-label: "Attached picture";
             }
+        }
+    }
+    // Asked elsewhere (the island, Search, voice…): a small tag above it
+    if user && msg.source != "": HorizontalLayout {
+        alignment: end;
+        padding-bottom: 2px;
+        spacing: 4px;
+        SIcon {
+            g: msg.source == "Asked by voice" ? G.microphone : msg.source == "From Search" ? G.search : G.sparkle;
+            size: 11px;
+            color: Theme.tertiary;
+        }
+        Text {
+            text: msg.source;
+            color: Theme.tertiary;
+            font-size: Theme.caption;
+            vertical-alignment: center;
         }
     }
     if user: HorizontalLayout {
@@ -436,7 +461,7 @@ component Message inherits VerticalLayout {
                 opacity: thinking-now ? 0.675 + 0.325 * Math.cos(Math.mod(animation-tick() / 1ms, 1200) / 1200 * 360deg) : 1;
             }
             Text {
-                text: thinking-now ? "Thinking…" : "Thought process";
+                text: thinking-now ? (msg.live != "" ? msg.live : "Thinking…") : "Thought process";
                 color: Theme.secondary;
                 font-size: Theme.small;
                 font-weight: 500;
@@ -529,6 +554,19 @@ component Message inherits VerticalLayout {
                     font-size: Theme.small;
                     accessible-role: none;
                 }
+            }
+        }
+        // The steps it took (the assistant's tools)
+        if msg.steps != "" && msg.status != "streaming": HorizontalLayout {
+            alignment: start;
+            spacing: 5px;
+            SIcon { g: G.check; size: 11px; color: Theme.tertiary; }
+            Text {
+                text: msg.steps;
+                wrap: word-wrap;
+                color: Theme.secondary;
+                font-size: Theme.caption;
+                vertical-alignment: center;
             }
         }
         // Its model, and Copy
@@ -1696,6 +1734,14 @@ export component Sidebar inherits Window {
     in property <string> undo-message;
     in property <bool> can-undo;
     in property <string> placeholder: "Message";
+    // "Send to <model>?" (the one cloud ask: core cloud_ask.rs), or a
+    // changing tool's question from the assistant's loop, over the composer
+    in property <bool> ask-shown;
+    in property <string> ask-title;
+    in property <string> ask-detail;
+    in property <string> ask-send: "Send";
+    in property <string> ask-never;
+    callback ask-answer(string);
     // Past chats
     in property <[ChatEntry]> chats;
     in property <bool> chats-none;
@@ -1978,7 +2024,7 @@ export component Sidebar inherits Window {
                     chat := Flickable {
                         visible: !history-open;
                         y: header.height + 12px;
-                        height: (blind ? blindbox.y : pics.visible ? pics.y : composer-box.y) - 10px - self.y;
+                        height: (askbox.visible ? askbox.y : blind ? blindbox.y : pics.visible ? pics.y : composer-box.y) - 10px - self.y;
                         // (the larger of the two: wrapped replies' lines counted
                         // in the minimum but not the preferred height, so the
                         // last replies sat below the end of the scroll)
@@ -2130,6 +2176,19 @@ export component Sidebar inherits Window {
                                 }
                             }
                         }
+                    }
+
+                    // "Send to <model>?" (or the assistant's "Quit Firefox?"), above the rest
+                    askbox := CloudAsk {
+                        visible: ask-shown && !history-open;
+                        x: 0;
+                        width: parent.width;
+                        y: (blind ? blindbox.y : pics.visible ? pics.y : composer-box.y) - 10px - self.height;
+                        title: ask-title;
+                        detail: ask-detail;
+                        send: ask-send;
+                        never: ask-never;
+                        answer(a) => { ask-answer(a); }
                     }
 
                     // Pictures waiting, but the model can't read them: which can, a tap away

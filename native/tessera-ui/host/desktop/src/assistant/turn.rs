@@ -5,6 +5,7 @@
 
 use serde_json::{json, Value};
 use tessera_core::services::ai::ollama::{Call, Reply};
+use tessera_core::services::ai::thread::{self, Turn};
 
 /// What happens after a reply
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +143,35 @@ pub fn time_note(clock: &str) -> Value {
     json!({"role": "system", "content": format!("The time is {clock}.")})
 }
 
+/// A request's messages (28 Nov, the one thread): the system prompt (the
+/// same all day: read once by Ollama), the shared thread bounded
+/// (thread::context: the last turns and a short line for the rest, the same
+/// start as last time while it grows), the time in a note, then the request.
+/// The thread's last turn is left out when it's this very question (the
+/// sidebar shows it, and so mirrors it, before the loop is asked)
+pub fn request_messages(system: Value, turns: &[Turn], request: &str, clock: &str) -> Vec<Value> {
+    let mut t: Vec<Turn> = turns.to_vec();
+    if t.last().is_some_and(|x| x.role == "user" && x.text.trim() == request.trim()) {
+        t.pop();
+    }
+    let mut out = vec![system];
+    out.extend(thread::context(&t));
+    out.push(time_note(clock));
+    out.push(json!({"role": "user", "content": request}));
+    out
+}
+
+/// The same thread for a cloud model (no tools: models.rs's {role, text}), the request last
+pub fn cloud_messages(turns: &[Turn], request: &str) -> Vec<Value> {
+    let mut t: Vec<Turn> = turns.to_vec();
+    if t.last().is_some_and(|x| x.role == "user" && x.text.trim() == request.trim()) {
+        t.pop();
+    }
+    let mut out = thread::cloud_turns(&t);
+    out.push(json!({"role": "user", "text": request}));
+    out
+}
+
 /// How long a turn of the model on this computer may take before it's
 /// given up, with an error row instead of "Thinking…" for ever
 pub const TURN_LIMIT_S: u64 = 90;
@@ -233,6 +263,29 @@ mod tests {
         assert_eq!(time_note("18:05")["role"], "system");
         // (and it's short: a few hundred characters)
         assert!(system_prompt("Friday 28 November 2026", false).len() < 700);
+    }
+
+    #[test]
+    fn a_request_reads_the_shared_thread_bounded() {
+        let sys = json!({"role": "system", "content": system_prompt("Friday 28 November 2026", false)});
+        let turns: Vec<Turn> = (0..30).map(|i| Turn::new(if i % 2 == 0 { "user" } else { "assistant" }, &format!("turn {i}"), "island")).collect();
+        let m = request_messages(sys.clone(), &turns, "And then?", "18:05");
+        // (the prompt first, the same as every surface's; a summary line, the
+        // last six turns, the time, the request)
+        assert_eq!(m[0], sys);
+        assert_eq!(m.len(), 1 + 1 + thread::KEEP + 2);
+        assert_eq!(m[m.len() - 2], time_note("18:05"));
+        assert_eq!(m.last().unwrap()["content"], "And then?");
+        // (asked in the sidebar: its question, already in the thread, isn't sent twice)
+        let mut t = turns[..4].to_vec();
+        t.push(Turn::new("user", "Hello.", "sidebar"));
+        let m = request_messages(sys.clone(), &t, "Hello.", "18:05");
+        assert_eq!(m.iter().filter(|x| x["content"] == "Hello.").count(), 1);
+        assert_eq!(m.len(), 1 + 4 + 2);
+        // (a cloud model gets the same thread, as {role, text})
+        let c = cloud_messages(&t, "Hello.");
+        assert_eq!(c.len(), 5);
+        assert_eq!(c.last().unwrap(), &json!({"role": "user", "text": "Hello."}));
     }
 
     #[test]

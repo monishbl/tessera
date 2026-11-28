@@ -405,10 +405,8 @@ pub fn is_local(m: &Model, ollama_url: &str) -> bool {
     ollama::runs_here(m, ollama_url)
 }
 
-/// Asked before it's sent: a model not on this computer, unless the person said not to ask
-pub fn needs_ask(m: &Model, s: &Settings) -> bool {
-    !is_local(m, &s.ollama_url) && !s.dont_ask
-}
+// (asked before it's sent, in the one cloud ask's words: services/ai/cloud_ask.rs,
+// Feature::Digest, whose "Don't ask again" is digest.dontAsk)
 
 /// The local model to use: the one chosen for the digest (or the default
 /// local model), else the chosen AI model if it's Ollama's, else the first
@@ -651,14 +649,18 @@ mod tests {
         let local = ollama::as_model("llama3.2:3b");
         let lan = models::normalize(&json!({"provider": "custom", "id": "m", "endpoint": "http://192.168.1.5:8080/v1", "auth": "none"}));
         let own = models::normalize(&json!({"provider": "custom", "id": "m", "endpoint": "http://127.0.0.1:8080/v1", "auth": "none"}));
-        assert!(needs_ask(&cloud, &s) && needs_ask(&lan, &s));
-        assert!(!needs_ask(&local, &s) && !needs_ask(&own, &s));
+        // (the one cloud ask: services/ai/cloud_ask.rs)
+        use crate::services::ai::cloud_ask::{needs_ask, Feature};
+        let _ = s;
+        let cfg = json!({});
+        let ask = |m: &Model, cfg: &Value| needs_ask(cfg, Feature::Digest, m, false);
+        assert!(ask(&cloud, &cfg) && ask(&lan, &cfg));
+        assert!(!ask(&local, &cfg) && !ask(&own, &cfg));
         assert_eq!(local.endpoint, "");
         assert!(models::validate(&local).is_empty());
         // Ollama somewhere else isn't this computer
-        let far = Settings { ollama_url: "http://10.0.0.2:11434".into(), ..settings() };
-        assert!(needs_ask(&models::normalize(&json!({"provider": "ollama", "id": "x"})), &far));
-        let quiet = Settings { dont_ask: true, ..settings() };
-        assert!(!needs_ask(&cloud, &quiet));
+        let far = json!({"ai": {"ollamaUrl": "http://10.0.0.2:11434"}});
+        assert!(ask(&models::normalize(&json!({"provider": "ollama", "id": "x"})), &far));
+        assert!(!ask(&cloud, &json!({"digest": {"dontAsk": true}})));
     }
 }

@@ -7,11 +7,17 @@
 //! the sidebar surface owns the open chat and writes the history. What
 //! Ai.qml still did for the surfaces, and is answered here:
 //!
-//!   ai.quickAsk [question]  Spotlight's one-shot answer; progress goes back as
-//!                           {"to":"spotlight","quick":{busy,answer,error}}
-//!                           (what Search.qml told on every change of Ai.quick)
-//!   ai.stopQuick            stop that answer (the answer so far stays)
-//!   ai.continueQuick        move the exchange into the sidebar chat
+//!   ai.quickAsk [question]  Spotlight's Ask AI: since 28 Nov the one engine's
+//!                           (`assistant.ask [question, "search"]`: local first,
+//!                           the same tools, the one cloud ask, into the one
+//!                           thread); progress still goes back as
+//!                           {"to":"spotlight","quick":{busy,answer,error}}, and
+//!                           as the engine's events (core assist.rs)
+//!   ai.stopQuick            stop that answer, when it's Search's (the answer so far stays)
+//!   ai.continueQuick        open the sidebar: the exchange is in its chat already
+//!   ai.append [source, question, answer, model]
+//!                           a turn asked elsewhere (Circle to Search, text
+//!                           actions) into the one thread (core thread.rs)
 //!   ai.continueCircle [question, answer, picture, screen]
 //!                           Circle to Search's "Continue in sidebar": its
 //!                           picture, question and answer into the open chat
@@ -21,18 +27,18 @@
 
 use serde_json::{json, Value};
 use std::any::Any;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use tessera_core::host::{Host, Service};
-use tessera_core::services::ai::keys::{self, Keys};
-use tessera_core::services::ai::models::{self, Model, Opts, Settings};
-use tessera_core::services::ai::{prompt, stream, Event};
+use tessera_core::services::ai::keys::Keys;
+use tessera_core::services::ai::models::{self, Model};
+use tessera_core::services::ai::Event;
 
 /// What Search.qml put in the extras of a query: whether a model is set up and
 /// its name ({"ai": {"configured", "name"}}); for the search service
 pub fn meta(cfg: &Value) -> Value {
-    let m = selected(cfg);
-    json!({"configured": m.configured(), "name": m.name})
+    let (configured, name) = tessera_core::services::ai::registry::shown(cfg, false);
+    json!({"configured": configured, "name": name})
 }
 
 /// A save's answer for the page that sent `token` (none: an older page, not waiting)
@@ -46,11 +52,10 @@ fn answer(token: &str, ok: bool, error: &str) -> Value {
     json!({"token": token, "ok": ok, "error": if ok { "" } else { error }})
 }
 
-/// The chosen model (`ai.model`), else the first, else the empty one (Ai.qml's `model`)
+/// The cloud model a request may go to, after asking (the one registry's
+/// fallback: `ai.model` when it's a cloud one, else `ai.cloudModel`, else the first)
 pub fn selected(cfg: &Value) -> Model {
-    let list = models::read(&cfg["ai"]["models"]);
-    let want = cfg["ai"]["model"].as_str().unwrap_or("");
-    list.iter().find(|m| m.key == want).or(list.first()).cloned().unwrap_or_else(Model::none)
+    tessera_core::services::ai::registry::cloud(cfg)
 }
 
 /// HTTP errors: what happened and how to fix it (Ai.qml's errorText)
@@ -167,61 +172,30 @@ impl Ai {
     }
 
     fn stop_quick(&mut self, h: &mut Host) {
-        self.cancel.store(0, Ordering::SeqCst);
-        self.quick.busy = false;
-        self.tell(h);
+        if self.quick.busy {
+            self.quick.busy = false;
+            h.ask("assistant.stopFrom", json!(["search"]));
+        }
     }
 
+    /// Search's Ask AI: the one engine answers (local first, the same tools,
+    /// the one cloud ask), into the one thread; its progress goes to Search
+    /// from there
     fn ask(&mut self, h: &mut Host, question: String) {
-        self.stop_quick(h);
-        self.quick = Quick { question: question.clone(), ..Default::default() };
-        let cfg = h.cfg().clone();
-        let m = selected(&cfg);
-        self.model = Some(m.clone());
-        self.quick.busy = true;
-        self.tell(h);
-        self.gen += 1;
-        let gen = self.gen;
-        self.cancel.store(gen, Ordering::SeqCst);
-        let cancel = self.cancel.clone();
-        let cached = h.st.shell.get::<Keys>().cloned();
-        let send = h.sender("Ai");
-        // (on a thread: a credential not found yet is looked up in the keyring)
-        std::thread::spawn(move || {
-            let fail = |e: String| send(Box::new(Inner::Failed(gen, e)));
-            if !m.configured() {
-                return fail("Add a model and provider in Settings → AI first.".into());
-            }
-            let cred = models::credential_provider(&m);
-            let mut ks = cached.unwrap_or_default();
-            if m.auth != "none" && !ks.has(&cred, &m.key) {
-                let mut slots: Vec<String> = keys::SLOTS.iter().map(|s| s.to_string()).collect();
-                slots.push(m.key.clone());
-                ks.merge(Keys::load(&slots));
-            }
-            if m.auth != "none" && !ks.has(&cred, &m.key) {
-                return fail(format!("Add your {} {} in Settings → AI first.", models::provider_name(&m.provider), models::credential_label(&m).to_lowercase()));
-            }
-            let opts = Opts { system: prompt::system(&cfg["ai"], true), max_tokens: Some(2048), thinking: Some(false), effort: Some("low".into()) };
-            let turns = [json!({"role": "user", "text": question})];
-            let req = match models::build_request(&m, &turns, &opts, &Settings::from(&cfg["ai"]), &ks.get(&cred, &m.key)) {
-                Ok(r) => r,
-                Err(e) => return fail(e),
-            };
-            let s = send.clone();
-            stream(req, models::protocol(&m).to_string(), gen, cancel, move |e| s(Box::new(Inner::Ev(e))));
-        });
+        self.quick = Quick { question: question.clone(), busy: true, ..Default::default() };
+        h.ask("assistant.ask", json!([question, "search"]));
     }
 
     /// Ai.setModel: another chosen model stops a quick answer
     fn set_model(&mut self, h: &mut Host, id: &str) {
         let list = models::read(&h.cfg()["ai"]["models"]);
         let Some(m) = list.iter().find(|m| m.key == id || m.id == id) else { return };
-        if m.key == selected(h.cfg()).key {
+        if m.key == selected(h.cfg()).key && tessera_core::services::ai::registry::wants_cloud(h.cfg()) {
             return;
         }
         self.stop_quick(h);
         crate::screen::util::cfg_set("ai.model", json!(m.key));
+        crate::screen::util::cfg_set("ai.cloudModel", json!(m.key));
     }
 
     /// Ai.saveModel + saveCredential: `raw` is the page's draft, `old` the key it edits; the
@@ -332,12 +306,9 @@ impl Ai {
         }
     }
 
-    /// Move the quick exchange into the sidebar chat (the open one)
+    /// Continue in the sidebar: the exchange is in its chat already (the one thread)
     fn continue_quick(&mut self, h: &mut Host) {
-        if self.quick.answer.is_empty() {
-            return;
-        }
-        h.command("continue", "sidebar", None, json!({"question": self.quick.question, "answer": self.quick.answer}));
+        self.quick.busy = false;
         h.ask("sidebar.tab", json!([0]));
         h.ask("panels.show", json!(["sidebar", ""]));
     }
@@ -373,6 +344,14 @@ impl Service for Ai {
                 h.ask("panels.show", json!(["sidebar", s(3)]));
             }
             "ai.reloadHistory" => {}
+            // a turn asked elsewhere, into the one thread (Circle to Search,
+            // text actions): [source, question, answer, model]
+            "ai.append" => {
+                let s = |i: usize| args[i].as_str().unwrap_or("").to_string();
+                if !s(1).trim().is_empty() && !s(2).trim().is_empty() {
+                    h.say(tessera_core::services::ai::thread::append_line(&s(0), &s(1), &s(2), &s(3), &[]));
+                }
+            }
             // Settings -> AI (host-system's accounts bridge asks these; Ai.qml's setModel,
             // saveModel, removeModel/restoreModel/forgetCredential, deleteAllChats)
             "ai.setModel" => self.set_model(h, args[0].as_str().unwrap_or("")),

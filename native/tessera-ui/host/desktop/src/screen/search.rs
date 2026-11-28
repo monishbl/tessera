@@ -194,13 +194,9 @@ impl SearchSvc {
     }
 
     fn ai_meta(h: &Host) -> Value {
-        let ai = &h.cfg()["ai"];
-        let models = tessera_core::services::ai::models::read(&ai["models"]);
-        let want = ai["model"].as_str().unwrap_or("");
-        match models.iter().find(|m| m.key == want).or_else(|| models.first()) {
-            Some(m) if !m.id.is_empty() => json!({"configured": true, "name": m.name}),
-            _ => json!({"configured": false, "name": "Add a model"}),
-        }
+        // (the one registry: a local model first, by name)
+        let (configured, name) = tessera_core::services::ai::registry::shown(h.cfg(), tessera_core::util::on_path("ollama"));
+        json!({"configured": configured, "name": name})
     }
 
     fn query(&mut self, h: &mut Host, raw: &str) {

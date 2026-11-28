@@ -29,6 +29,13 @@ pub struct Row {
     pub model: String,
     pub image: String,
     pub search: String,
+    /// where it was asked (the one thread: assist::Source's tag; "" the
+    /// sidebar's own). Not written when empty, so the QML's files read the same
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// the tool steps an answer took, their labels a line each ("" none)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub steps: String,
 }
 
 impl Row {
@@ -39,7 +46,17 @@ impl Row {
     pub fn from_value(r: &Value) -> Self {
         let t = |k: &str| r[k].as_str().unwrap_or("").to_string();
         let or = |s: String, d: &str| if s.is_empty() { d.to_string() } else { s };
-        Row { role: or(t("role"), "note"), text: t("text"), thinking: t("thinking"), status: or(t("status"), "done"), model: t("model"), image: t("image"), search: t("search") }
+        Row {
+            role: or(t("role"), "note"),
+            text: t("text"),
+            thinking: t("thinking"),
+            status: or(t("status"), "done"),
+            model: t("model"),
+            image: t("image"),
+            search: t("search"),
+            source: t("source"),
+            steps: t("steps"),
+        }
     }
 }
 

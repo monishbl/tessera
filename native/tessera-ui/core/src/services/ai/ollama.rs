@@ -319,6 +319,10 @@ impl Feature {
             _ => None,
         }
     }
+    /// It has no choice of its own: the one chosen model (`ai.model`)
+    pub fn follows_the_one_model(self) -> bool {
+        matches!(self, Feature::Assistant | Feature::Voice)
+    }
 }
 
 /// A text setting by its dotted key ("" when it isn't one)
@@ -334,6 +338,11 @@ pub fn setting(cfg: &Value, dotted: &str) -> String {
 /// assistant's, else the default local model; "" when none is chosen (then
 /// `pick` chooses what suits it best)
 pub fn preferred(cfg: &Value, f: Feature) -> String {
+    // (28 Nov, one model system: the assistant and voice use the one chosen
+    // model, `ai.model` (registry.rs); their own keys were moved into it)
+    if f.follows_the_one_model() {
+        return super::registry::local_pref(cfg);
+    }
     let own = setting(cfg, f.key());
     if !own.is_empty() {
         return own;
@@ -341,7 +350,7 @@ pub fn preferred(cfg: &Value, f: Feature) -> String {
     if let Some(up) = f.falls_back_to() {
         return preferred(cfg, up);
     }
-    setting(cfg, DEFAULT_KEY)
+    super::registry::local_pref(cfg)
 }
 
 /// "llama3.2" and "llama3.2:latest" are the same pulled model
@@ -980,17 +989,18 @@ mod tests {
 
     #[test]
     fn each_feature_its_model_then_the_default() {
-        let cfg = json!({"ai": {"localModel": "llama3.2:3b"}, "assistant": {"model": "qwen2.5:3b"}, "digest": {"localModel": " "}});
+        // (28 Nov: the assistant and voice follow the one chosen model, `ai.model`)
+        let cfg = json!({"ai": {"localModel": "llama3.2:3b", "model": "local:qwen2.5:3b"}, "assistant": {"model": "gemma2:2b"}, "digest": {"localModel": " "}});
         assert_eq!(preferred(&cfg, Feature::Assistant), "qwen2.5:3b");
-        // ("" or blank: the default local model)
-        assert_eq!(preferred(&cfg, Feature::Digest), "llama3.2:3b");
-        assert_eq!(preferred(&cfg, Feature::TextActions), "llama3.2:3b");
-        assert_eq!(preferred(&cfg, Feature::Translate), "llama3.2:3b");
-        // (voice asks the assistant: the assistant's, unless it has its own)
         assert_eq!(preferred(&cfg, Feature::Voice), "qwen2.5:3b");
+        // ("" or blank: the one chosen model too)
+        assert_eq!(preferred(&cfg, Feature::Digest), "qwen2.5:3b");
+        assert_eq!(preferred(&cfg, Feature::TextActions), "qwen2.5:3b");
         let mut own = cfg.clone();
-        own["voice"] = json!({"model": "gemma2:2b"});
-        assert_eq!(preferred(&own, Feature::Voice), "gemma2:2b");
+        own["textActions"] = json!({"localModel": "aya:8b"});
+        assert_eq!(preferred(&own, Feature::TextActions), "aya:8b");
+        // (no local model chosen: the old default local model, from before the move)
+        assert_eq!(preferred(&json!({"ai": {"localModel": "llama3.2:3b"}}), Feature::Translate), "llama3.2:3b");
         // (nothing chosen anywhere: "", each picks for itself)
         assert_eq!(preferred(&json!({}), Feature::Digest), "");
         assert_eq!(preferred(&json!({"ai": {"localModel": "x"}}), Feature::Voice), "x");

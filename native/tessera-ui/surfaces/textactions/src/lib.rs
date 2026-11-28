@@ -546,6 +546,17 @@ impl TextActions {
         self.busy = false;
         match r {
             Ok(t) => {
+                // (into the one thread, tagged "text actions": never a private app's text)
+                if !self.cx.private && !t.trim().is_empty() {
+                    if let Some(job) = self.job.as_ref().filter(|j| !matches!(j, Job::Define(_))) {
+                        let excerpt: String = self.text.chars().take(200).collect();
+                        let more = if self.text.chars().count() > 200 { "…" } else { "" };
+                        let what = if *job == Job::Translate { format!("Translate into {}", self.cx.language) } else { job.title(&self.cx.language) };
+                        let q = format!("{what}: “{excerpt}{more}”");
+                        let model = self.model.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| "Google Translate".into());
+                        tessera_core::shell::ask("ai.append", json!(["textactions", q, t, model]));
+                    }
+                }
                 self.answer = t;
                 self.failed = false;
             }
@@ -587,8 +598,7 @@ impl TextActions {
             has_trans: self.src.has_trans,
         };
         let r = route::decide(&facts);
-        let saved = cfg["textActions"]["dontAskCloud"].as_bool().unwrap_or(false);
-        let ask = route::needs_ask(&r, saved);
+        let ask = route::needs_ask(&cfg, &r);
         match r {
             Route::Blocked(why) => self.fail(job, why),
             Route::Cloud(e) if ask => {

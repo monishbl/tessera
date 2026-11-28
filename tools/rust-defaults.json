@@ -1,4 +1,5 @@
 {
+ "ai.cloudModel": "",
  "ai.model": "",
  "ai.ollamaUrl": "http://localhost:11434",
  "appearance.appTheme": "off",
@@ -33,7 +34,6 @@
  "assistant.cloudNoAsk": false,
  "assistant.light": "full",
  "assistant.maxSteps": 5,
- "assistant.model": "",
  "assistant.show": "",
  "automations.allowCommands": false,
  "automations.enabled": true,
