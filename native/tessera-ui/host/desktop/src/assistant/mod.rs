@@ -392,6 +392,41 @@ pub fn to_sidebar_calls(private: bool) -> Vec<(&'static str, Value)> {
     vec![("sidebar.tab", json!([0])), ("panels.show", json!(["sidebar", ""]))]
 }
 
+/// Where a request goes when no model runs on this computer
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoModel {
+    /// asked from a private app: nothing sent, said so
+    Private,
+    /// a cloud model is set up: asked about first ("Send to …?")
+    Cloud,
+    /// the sidebar's or Search's request: an error row with the words
+    Error,
+    /// the island and centre: the setup (Download) with the words
+    Setup,
+}
+
+fn no_model_route(private: bool, cloud: bool, quiet: bool) -> NoModel {
+    if private {
+        NoModel::Private
+    } else if cloud {
+        NoModel::Cloud
+    } else if quiet {
+        NoModel::Error
+    } else {
+        NoModel::Setup
+    }
+}
+
+/// What's said when there's no model here: plainly, with the download
+pub fn no_model_words() -> String {
+    format!("No AI model is installed on this computer. Download {} ({:.1} GB) to use the assistant: here, or in Settings → AI & Sidebar → Models.", ollama::DEFAULT_MODEL_LABEL, ollama::DEFAULT_MODEL_GB)
+}
+
+/// The event a surface hears when it lands on the setup (its words)
+fn setup_event(run: u64) -> AssistEvent {
+    AssistEvent::Error { run, message: no_model_words() }
+}
+
 /// The log's word for a request: its length only (what was asked stays
 /// out of the log, as it stays out of everything once the assistant closes)
 fn gist(text: &str) -> String {
@@ -553,6 +588,8 @@ impl Assistant {
                 source: self.origin().tag().into(),
             }),
             Stage::Error if changed => out.push(AssistEvent::Error { run, message: self.error.clone() }),
+            // (no model here: said plainly, the download offered; never silence)
+            Stage::Setup if changed => out.push(setup_event(run)),
             _ => {}
         }
         self.sent_stage = self.stage;
@@ -979,16 +1016,14 @@ impl Assistant {
     /// No model here: the sidebar's, after asking; or setting one up
     fn no_local(&mut self, h: &mut Host) {
         let m = registry::cloud(h.cfg());
-        eprintln!(
-            "tessera-ui: assistant: no model on this computer; route={}",
-            if self.private { "none (private app)" } else if m.configured() { "cloud (asks first)" } else { "setup" }
-        );
-        if self.private {
+        let route = no_model_route(self.private, m.configured(), self.quiet());
+        eprintln!("tessera-ui: assistant: no model on this computer; route={route:?}");
+        if route == NoModel::Private {
             // (asked from an app marked private: never to the cloud, not even asked)
-            self.answer = "Nothing was sent: this was asked from an app marked private, and there's no local model here.".into();
+            self.answer = format!("Nothing was sent: this was asked from an app marked private. {}", no_model_words());
             self.stage = Stage::Answer;
             self.messages.truncate(self.turn_start);
-        } else if m.configured() {
+        } else if route == NoModel::Cloud {
             // (the one question: cloud_ask.rs; each feature keeps its own "Don't ask again")
             if !cloud_ask::needs_ask(h.cfg(), cloud_ask::Feature::of_source(&self.source), &m, false) {
                 self.send_cloud(h);
@@ -996,12 +1031,15 @@ impl Assistant {
                 self.consent = m.name.clone();
                 self.stage = Stage::Consent;
             }
-        } else if self.quiet() {
+        } else if route == NoModel::Error {
             // (the sidebar and Search show it as an error row: the island offers the setup)
-            self.error = "There's no model on this computer yet. Download one in Settings → AI & Sidebar → Models, or add a cloud model there.".into();
+            self.error = format!("{} Or add a cloud model there.", no_model_words());
             self.stage = Stage::Error;
             self.messages.truncate(self.turn_start);
         } else {
+            // (the setup: its Download button; the words go with it, so no
+            // surface is left waiting in silence)
+            self.error = no_model_words();
             self.stage = Stage::Setup;
             self.refresh(h);
         }
@@ -2113,6 +2151,23 @@ mod tests {
         assert_eq!(Source::from_tag("search").part(), "spotlight");
         assert_eq!(cloud_ask::Feature::of_source("sidebar"), cloud_ask::Feature::Sidebar);
         assert_eq!(user_name(&json!({"today": {"name": "  "}})).contains(' '), false);
+    }
+
+    #[test]
+    fn no_model_here_is_said_plainly_with_the_download() {
+        // (every way without a model ends in words, never silence)
+        assert_eq!(no_model_route(true, true, false), NoModel::Private);
+        assert_eq!(no_model_route(false, true, true), NoModel::Cloud);
+        assert_eq!(no_model_route(false, false, true), NoModel::Error);
+        assert_eq!(no_model_route(false, false, false), NoModel::Setup);
+        let w = no_model_words();
+        assert!(w.starts_with("No AI model is installed on this computer."), "{w}");
+        assert!(w.contains("Download") && w.contains(ollama::DEFAULT_MODEL_LABEL), "{w}");
+        // (the setup is told to the surface as words too)
+        match setup_event(7) {
+            AssistEvent::Error { run, message } => assert_eq!((run, message), (7, w)),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
