@@ -660,7 +660,7 @@ Singleton {
                 property real speed: 1.0 // 0.7 to 1.5
                 property bool speakAnswers: true // the assistant's answer to a question asked by voice is read aloud (typed: never)
                 property bool conversation: false // after a spoken answer, voice commands listen a moment for a follow-up
-                property bool filler: true // a voice question's answer is slow to start: a short "One moment." first
+                property bool thinkingTone: true // a quiet tone loops while a voice question's answer is worked out (no spoken filler)
             }
             property JsonObject keyboard: JsonObject {
                 property string superTap: "overview" // tapping Super alone: overview | spotlight | none
@@ -684,7 +684,9 @@ Singleton {
             }
             property JsonObject voice: JsonObject {
                 // Voice commands (the Rust shell only: host/desktop voice.rs; Super+J)
-                property bool wakeWord: false // listen for "Hey Tessera" (on this computer)
+                property string talkMode: "tap" // tap (Super+J or the mic: it stops when you do; held: push-to-talk) | hold (only while held) | wake ("Hey Tessera", on this computer)
+                property bool chimes: true // a soft chime as the mic goes live and as it stops (not with sounds off or a Focus on)
+                property string recognizer: "parakeet" // the speech recognizer (stt.py): parakeet | moonshine; none downloaded: Dictation's whisper.cpp
                 property bool ai: true // what the built-in commands don't know goes to the assistant (local first)
                 property string model: "" // the Ollama model voice requests use; "" = the assistant's
                 property bool cloudNoAsk: false // no local model: send a voice request to the AI sidebar's model without asking each time

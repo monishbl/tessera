@@ -317,7 +317,7 @@
   "id": "voice",
   "keys": "$MOD + J",
   "group": "Shell",
-  "label": "Voice commands (hold while you speak, or tap to start and stop)",
+  "label": "Voice commands (tap and speak: it stops when you do; or hold while you speak)",
   "action": {
    "shell": "voice",
    "release": "voiceRelease"

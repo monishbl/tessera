@@ -21,9 +21,10 @@
 //! voice loads (and runs once, ONNX's slow first run) as soon as you start
 //! talking or open the assistant; a voice question's answer is asked to be
 //! one to three spoken sentences (core tts::VOICE_NOTE, the assistant's
-//! speak.rs); and when the model hasn't written a word 600 ms after the
-//! question, a short filler made ahead ("Sure.", "One moment."…, never the
-//! last two) plays at once (`tts.filler`, on).
+//! speak.rs). Nothing is said before the answer (no "Sure."): from 300 ms
+//! after a voice question until its first words are heard, a quiet thinking
+//! tone loops on a player of its own (shell/assets/sounds/voice/thinking.wav;
+//! `tts.thinkingTone`, on; voice2, 28 Nov), and stops at once.
 //!
 //! When: the assistant's answer to a question asked by voice is spoken by
 //! itself (`tts.speakAnswers`); typed, never. Every Read aloud button asks
@@ -38,7 +39,7 @@
 //!   tts.speak [text, source?]     the answer card's Read aloud (key "search" or "circle"
 //!                                 for theirs, else "assistant")
 //!   tts.expect [key, source]      a voice question was just asked: its answer will
-//!                                 come by tts.stream (the player starts, a filler if it's slow)
+//!                                 come by tts.stream (the player starts; the thinking tone until it does)
 //!   tts.drop [key]                that answer won't come (an error, a question back)
 //!   tts.stream [key, answer id, text, done, source, lang?]
 //!                                 an answer as it streams (said if its source is a voice one)
@@ -46,7 +47,7 @@
 //!   tts.warm                      load the voice ahead (voice commands start listening)
 //!   tts.preview [engine, voice]   a sample (Settings)
 //!   tts.install | download [engine] | remove [engine] | refresh
-//! State `tts`: {speaking, key, source, light, engine, ready, runtime,
+//! State `tts`: {speaking, key, source, light, thinking, engine, ready, runtime,
 //! models: {id: bool}, busy, progress, words, error}.
 
 use serde_json::{json, Value};
@@ -55,10 +56,11 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use tessera_core::host::{Host, Service};
+use tessera_core::services::talk;
 use tessera_core::services::tts::{self as t, Chunk, Ready, Session, Why};
 
 use crate::screen::util;
-use crate::tts_player::{self as player, Piece, Player};
+use crate::tts_player::{self as player, Looper, Piece, Player};
 
 const NAME: &str = "Tts";
 /// A text read aloud is at most this long (a long chat answer: its start)
@@ -72,8 +74,8 @@ enum Inner {
     Line(u64, Value),
     Gone(u64),
     Played { id: u64, seq: u64 },
-    /// an expected answer: time for a filler, and time to give up
-    FillerDue(u64),
+    /// an expected answer: time for the thinking tone, and time to give up
+    ToneDue(u64),
     ExpectOver(u64),
     /// an install's or a download's line, and its end
     Job(Value),
@@ -106,9 +108,8 @@ pub struct Tts {
     in_player: u32,
     /// the speech begun for an answer still to come (tts.expect): its id
     expecting: Option<u64>,
-    /// the fillers said last (never again next), and when the last one was
-    fillers_recent: Vec<usize>,
-    filler_at: i64,
+    /// the thinking tone, looping while a voice question's answer is worked out
+    tone: Option<Looper>,
     /// answers already begun (key + id), so a stopped one isn't begun again
     begun: VecDeque<String>,
     // what's here
@@ -164,6 +165,7 @@ impl Tts {
                 "source": source,
                 // (the assistant's answer being said: its light and wave follow the voice)
                 "light": key == "assistant",
+                "thinking": self.tone.is_some(),
                 "engine": t::chosen_engine(h.cfg()).id,
                 "ready": ready,
                 "runtime": self.runtime,
@@ -250,16 +252,15 @@ impl Tts {
         h.cfg()["tts"]["voice"].as_str().unwrap_or("af_heart").to_string()
     }
 
-    /// The model loaded ahead (and run once, ONNX's slow first run), with
-    /// the fillers made, so a voice question's answer starts at once
+    /// The model loaded ahead (and run once, ONNX's slow first run), so a
+    /// voice question's answer starts at once
     fn warm(&mut self, h: &mut Host) {
         if !t::speaks_answer(h.cfg(), "voice") {
             return;
         }
         let Some(e) = self.ready_engine(h) else { return };
         let (how, _) = self.how_for(h, e, &Self::chosen_voice(h), "");
-        let fillers: Vec<&str> = if t::fillers_on(h.cfg()) { t::FILLERS.to_vec() } else { Vec::new() };
-        self.to_worker(h, json!({"warm": how.model, "lang": how.lang, "sid": how.sid, "speed": how.speed, "fillers": fillers}));
+        self.to_worker(h, json!({"warm": how.model, "lang": how.lang, "sid": how.sid, "speed": how.speed}));
     }
 
     // ── Saying ──────────────────────────────────────────────────────────
@@ -346,7 +347,7 @@ impl Tts {
     }
 
     /// A voice question was just asked: the speech begins now (its player
-    /// started), its words to come by `stream`; a filler if they're slow
+    /// started), its words to come by `stream`; the thinking tone until they do
     fn expect(&mut self, h: &mut Host, key: &str, source: &str) {
         if !t::speaks_answer(h.cfg(), source) || !self.begin(h, key, source, "", "", None, true) {
             return;
@@ -356,28 +357,32 @@ impl Tts {
             s.open = true;
         }
         self.expecting = Some(id);
-        if t::fillers_on(h.cfg()) {
-            util::later(h.sender(NAME), t::FILLER_AFTER_MS, Box::new(Inner::FillerDue(id)));
+        if talk::thinking_tone_on(h.cfg()) {
+            util::later(h.sender(NAME), t::TONE_AFTER_MS, Box::new(Inner::ToneDue(id)));
         }
         util::later(h.sender(NAME), EXPECT_MS, Box::new(Inner::ExpectOver(id)));
         self.publish(h);
     }
 
-    /// No words yet: a short filler, made ahead, said at once
-    fn filler(&mut self, h: &mut Host, id: u64) {
-        let now = tessera_core::util::now_ms();
-        let nothing_yet = self.session.cur.as_ref().is_some_and(|s| s.id == id && s.next_seq == 0);
-        if self.expecting != Some(id) || !nothing_yet || now - self.filler_at < t::FILLER_GAP_MS {
+    /// No words heard yet: the thinking tone loops until they are
+    fn tone_due(&mut self, h: &mut Host, id: u64) {
+        let nothing_yet = self.session.cur.as_ref().is_some_and(|s| s.id == id) && !self.first_out;
+        if self.expecting != Some(id) || !nothing_yet || self.tone.is_some() {
             return;
         }
-        let k = t::pick_filler(&self.fillers_recent, now as u64);
-        self.fillers_recent.push(k);
-        if self.fillers_recent.len() > 2 {
-            self.fillers_recent.remove(0);
+        let Some(f) = tessera_core::util::asset("shell/assets/sounds/voice/thinking.wav") else { return };
+        self.tone = Looper::start(&f.to_string_lossy());
+        if self.tone.is_some() {
+            eprintln!("tessera-ui: tts: no words after {} ms: the thinking tone", t::TONE_AFTER_MS);
+            self.publish(h);
         }
-        self.filler_at = now;
-        eprintln!("tessera-ui: tts: no words after {} ms: filler", t::FILLER_AFTER_MS);
-        self.send_chunks(h, vec![Chunk { text: t::FILLERS[k].into(), pause_ms: 120, pace: 1.0 }]);
+    }
+
+    /// The thinking tone stops at once (the first words, a stop, an end)
+    fn hush_tone(&mut self) {
+        if self.tone.take().is_some() {
+            eprintln!("tessera-ui: tts: the thinking tone stopped {} ms after the question", self.began.map_or(0, |t| t.elapsed().as_millis()));
+        }
     }
 
     /// An answer as it streams: said when its question came by voice
@@ -389,7 +394,7 @@ impl Tts {
             if self.begun.contains(&tag) || !t::speaks_answer(h.cfg(), source) || text.trim().is_empty() {
                 return;
             }
-            // (the speech begun for it by tts.expect: its player and filler go on)
+            // (the speech begun for it by tts.expect: its player goes on)
             let adopt = self.expecting.is_some_and(|e| self.session.is(e)) && self.session.key() == key;
             if !adopt && !self.begin(h, key, source, lang, text, None, true) {
                 return self.publish(h);
@@ -419,13 +424,17 @@ impl Tts {
     }
 
     /// The expected answer won't come (an error, a question back): its
-    /// speech ends once the filler (if any) is said
+    /// speech ends (and the thinking tone with it)
     fn drop_expected(&mut self, h: &mut Host, key: &str) {
         let Some(id) = self.expecting else { return };
         if !self.session.is(id) || self.session.key() != key {
             return;
         }
         self.expecting = None;
+        if self.tone.is_some() {
+            self.hush_tone();
+            self.publish(h);
+        }
         self.session.close_text();
         if self.session.all_said() && self.in_player == 0 {
             self.end(h, Why::Close);
@@ -441,6 +450,7 @@ impl Tts {
 
     /// What was being made and played for `id` dropped
     fn cancel(&mut self, h: &mut Host, id: u64) {
+        self.hush_tone();
         if let Some(p) = self.player.take() {
             p.stop();
         }
@@ -463,6 +473,7 @@ impl Tts {
     fn end(&mut self, h: &mut Host, why: Why) {
         let cur = self.session.cur.take();
         self.expecting = None;
+        self.hush_tone();
         if let Some(s) = &cur {
             for r in &s.ready {
                 let _ = std::fs::remove_file(&r.wav);
@@ -508,7 +519,13 @@ impl Tts {
             }
             Some(Ready { seq, wav: file, ms: v["ms"].as_u64().unwrap_or(0), levels: v["levels"].as_array().map(|l| l.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default() })
         };
-        for r in self.session.made_stream(id, seq, r) {
+        let made = self.session.made_stream(id, seq, r);
+        // (the first words are heard now: the thinking tone stops)
+        if !made.is_empty() && self.player.is_some() && self.tone.is_some() {
+            self.hush_tone();
+            self.publish(h);
+        }
+        for r in made {
             match &self.player {
                 Some(p) => {
                     if !self.first_out {
@@ -706,7 +723,7 @@ impl Service for Tts {
                 }
             }
             Inner::Played { id, seq } => self.played(h, id, seq),
-            Inner::FillerDue(id) => self.filler(h, id),
+            Inner::ToneDue(id) => self.tone_due(h, id),
             Inner::ExpectOver(id) => {
                 if self.expecting == Some(id) {
                     let key = self.session.key().to_string();
@@ -739,6 +756,7 @@ impl Service for Tts {
         }
     }
     fn quit(&mut self, _h: &mut Host) {
+        self.tone = None;
         if let Some(p) = self.player.take() {
             p.stop();
         }

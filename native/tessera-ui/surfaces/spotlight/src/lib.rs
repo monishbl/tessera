@@ -609,10 +609,15 @@ impl Part for Spotlight {
         let msg = match msg.downcast::<serde_json::Value>() {
             Ok(v) => {
                 // (the voice's or the answer's level, from the menu bar: the centre's orb)
-                if let Some(l) = v.get("assistantLevel").and_then(|l| l.as_f64()) {
+                // (and voice commands' level, host voice.rs: voice2, EVENTS.md "Voice")
+                if let Some(l) = v.get("assistantLevel").or_else(|| v.get("voiceLevel")).and_then(|l| l.as_f64()) {
                     if let Some(w) = &self.win {
                         w.ui.set_asst_level(l as f32);
                     }
+                    return;
+                }
+                // (the words so far as you speak: for the composer, chat-ui's to show)
+                if v.get("voicePartial").is_some() {
                     return;
                 }
                 self.search.shell_line(st, &v);

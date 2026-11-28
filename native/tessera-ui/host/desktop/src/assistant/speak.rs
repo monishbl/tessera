@@ -5,7 +5,8 @@
 //! the Stop of a request stop the speech at once.
 //!
 //! Speed (round 2): a voice question's speech begins as it's asked
-//! (`tts.expect`: the player starts, a filler if the model is slow), its
+//! (`tts.expect`: the player starts; no spoken filler, a quiet thinking tone
+//! until the first words, voice2), its
 //! turns tell the model to answer in one to three spoken sentences
 //! (`voice_note`, just before the question so the cached prompt's start
 //! stays the same) and cap the answer's length (`voice_options`).

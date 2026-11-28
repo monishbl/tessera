@@ -52,6 +52,8 @@ pub mod status;
 pub mod tray;
 /// Read aloud's text, voices and barge-in (the host's speech: host/desktop tts.rs)
 pub mod tts;
+/// Talking to Tessera: talk modes, endpointing, the voice cues' settings (host/desktop screen/voice.rs)
+pub mod talk;
 pub mod wallpaper;
 pub mod calendar;
 pub mod capture;

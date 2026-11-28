@@ -16,8 +16,7 @@
 //!   yes_no             "yes" / "no thanks" as an answer to a confirmation
 //!   after_wake         "Hey Tessera, open Firefox" → Some("open firefox")
 //!   find_app           an app's name as said → its desktop entry
-//!   Endpoint           when someone has stopped talking (the wake word's
-//!                      listening has no key to let go of)
+//! (When someone has stopped talking: core services::talk::Endpoint.)
 
 use serde_json::{json, Map, Value};
 
@@ -807,48 +806,6 @@ pub fn find_app<'a>(entries: &'a [tessera_core::services::apps::Entry], said: &s
         .copied()
 }
 
-// ── When someone has stopped talking ────────────────────────────────────
-
-/// Fed the voice level (0..1, one each FRAME_MS): says when the speech has
-/// ended (QUIET_MS of quiet after some speech), or nobody spoke at all
-/// (NOTHING_MS). For listening that a key doesn't end (the wake word).
-#[derive(Clone, Debug, Default)]
-pub struct Endpoint {
-    elapsed_ms: u32,
-    spoke_ms: u32,
-    quiet_ms: u32,
-}
-
-impl Endpoint {
-    pub const FRAME_MS: u32 = 50;
-    pub const SPEECH: f32 = 0.18;
-    pub const QUIET_MS: u32 = 1200;
-    pub const NOTHING_MS: u32 = 5000;
-    /// (a cough isn't speech)
-    pub const MIN_SPEECH_MS: u32 = 200;
-
-    /// One level: true once it's over
-    pub fn feed(&mut self, level: f32) -> bool {
-        self.elapsed_ms += Self::FRAME_MS;
-        if level >= Self::SPEECH {
-            self.spoke_ms += Self::FRAME_MS;
-            self.quiet_ms = 0;
-        } else {
-            self.quiet_ms += Self::FRAME_MS;
-        }
-        if self.spoke_ms >= Self::MIN_SPEECH_MS {
-            self.quiet_ms >= Self::QUIET_MS
-        } else {
-            self.elapsed_ms >= Self::NOTHING_MS
-        }
-    }
-
-    /// Was anything said (more than a cough)?
-    pub fn spoke(&self) -> bool {
-        self.spoke_ms >= Self::MIN_SPEECH_MS
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1116,26 +1073,5 @@ mod tests {
         assert_eq!(id("firefox helper"), None);
         assert_eq!(id("gimp"), None);
         assert_eq!(id(""), None);
-    }
-
-    #[test]
-    fn it_hears_when_you_stop() {
-        let mut e = Endpoint::default();
-        // nobody speaks: over after NOTHING_MS
-        let frames = (0..200).position(|_| e.feed(0.0)).unwrap();
-        assert_eq!((frames as u32 + 1) * Endpoint::FRAME_MS, Endpoint::NOTHING_MS);
-        // speech, then QUIET_MS of quiet
-        let mut e = Endpoint::default();
-        for _ in 0..30 {
-            assert!(!e.feed(0.6));
-        }
-        let quiet = (0..200).position(|_| e.feed(0.0)).unwrap();
-        assert_eq!((quiet as u32 + 1) * Endpoint::FRAME_MS, Endpoint::QUIET_MS);
-        // a pause shorter than that isn't the end
-        let mut e = Endpoint::default();
-        for i in 0..400 {
-            let l = if (i / 10) % 2 == 0 { 0.6 } else { 0.0 };
-            assert!(!e.feed(l), "{i}");
-        }
     }
 }

@@ -1434,9 +1434,9 @@ impl Assistant {
                 self.close(h);
             }
             "mic" => {
-                // (as Super+J tapped: voice listens until you stop)
-                h.ask("voice.pressed", json!([]));
-                h.ask("voice.released", json!([]));
+                // (the mic button: voice listens and stops when you do; clicked
+                // again, it stops: voice.rs, voice2)
+                h.ask("voice.mic", json!([]));
             }
             // a suggestion of the centre's home, and an exchange picked up again
             "starter" => {

@@ -14,8 +14,8 @@ offline on the CPU.
                                 {"say": text, "id": n, "seq": n, "model", "sid",
                                 "speed", "pause": ms, "lang"}, {"cancel": n}
                                 (every id up to n), {"ping": 1} (still wanted) or
-                                {"warm": model, "sid", "speed", "fillers": [text]}
-                                (loaded, the fillers made ahead: {"warm", "ok"});
+                                {"warm": model, "sid", "speed"} (loaded and run
+                                once: {"warm", "ok"});
                                 out, one line a piece: {"id", "seq", "pcm" (raw
                                 s16le mono), "rate", "ms", "synth_ms", "levels":
                                 [0..1 a 50 ms]} or {"id", "seq", "error"}. It
@@ -251,8 +251,6 @@ def serve():
     engines = {}
     jobs = queue.Queue()
     state = {"cancel": 0, "at": time.time()}
-    # (short pieces made ahead, the fillers: by model, language, text, voice, speed)
-    cache = {}
 
     def reader():
         for line in sys.stdin:
@@ -277,9 +275,6 @@ def serve():
         return engines[key]
 
     def make(tts, mid, lang, text, sid, speed):
-        k = (mid, lang, text, sid, round(speed, 3))
-        if k in cache:
-            return cache[k]
         a = tts.generate(text, sid=sid, speed=speed * PACE.get(mid, 1.0))
         return trim(list(a.samples), a.sample_rate), a.sample_rate
 
@@ -301,11 +296,6 @@ def serve():
             tts = engine(mid, lang)
             sid, speed = int(m.get("sid", 0)), float(m.get("speed", 1.0))
             if "warm" in m:
-                # (the fillers made ahead, so one can play at once)
-                for f in m.get("fillers", []):
-                    k = (mid, lang, f, sid, round(speed, 3))
-                    if k not in cache:
-                        cache[k] = make(tts, mid, lang, f, sid, speed)
                 out({"warm": mid, "ok": True})
                 continue
             i, seq = int(m.get("id", 0)), int(m.get("seq", 0))
