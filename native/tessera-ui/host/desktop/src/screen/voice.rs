@@ -283,6 +283,7 @@ impl VoiceSvc {
         if !self.partial.is_empty() {
             self.partial.clear();
             tell_parts(h, json!({"voicePartial": ""}));
+            h.ask("assistant.partial", json!([""]));
         }
     }
 
@@ -610,6 +611,8 @@ impl VoiceSvc {
                 self.partial = p.to_string();
                 self.heard = self.partial.clone();
                 tell_parts(h, json!({"voicePartial": self.partial}));
+                // (the chat's composer shows them, lighter until final: chat-ui's `assistant.partial`)
+                h.ask("assistant.partial", json!([self.partial]));
                 self.publish(h);
             }
             return;
