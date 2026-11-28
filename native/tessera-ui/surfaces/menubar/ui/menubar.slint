@@ -404,6 +404,14 @@ export component Bar inherits Window {
     in property <int> recent-n;
     out property <bool> island-keys: island.wants-keys;
     out property <bool> island-typing: island.wants-typing;
+    // the island's ⋯ sheet (menubar more.rs): open here, the open card has
+    // one, the status line in the main view; open, the window covers the
+    // screen and takes the keyboard (a press outside or Esc closes it)
+    in property <bool> more-open;
+    in property <bool> more-able;
+    in property <bool> stats-line;
+    out property <bool> island-grab: island.more-grab;
+    callback island-more(string);
     in property <int> live-index;
     in property <[AlertRow]> alerts;
     in property <string> pill-text;
@@ -830,6 +838,10 @@ export component Bar inherits Window {
         open-cast => { root.open-cast(); }
         escape => { root.island-escape(); }
         focus-at(i) => { root.focus-at(i); }
+        more-open: root.more-open;
+        more-able: root.more-able;
+        stats-line: root.stats-line;
+        more(w) => { root.island-more(w); }
         cookie: root.cookie;
         mic-level: root.mic-level;
         dict: root.dict;
