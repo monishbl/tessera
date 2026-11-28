@@ -215,7 +215,7 @@ pub fn suggestions(q: &str, apps: &[Entry]) -> Vec<Row> {
     let parsed = intent::parse(t);
     if let Some(a) = parsed.as_ref().filter(|a| !reads(a)) {
         if let Some((a, icon)) = resolve(apps, a) {
-            push(&mut out, say(t, intent::sentence(&intent::describe(&a)), icon, super::tools::icon(&a)));
+            push(&mut out, say(t, intent::sentence(&intent::describe(&a)), icon, super::tools::icon(&super::tools::Tool::Act(a.clone()))));
         }
     }
     // apps by name ("fir", "open fir")
@@ -261,7 +261,7 @@ pub fn suggestions(q: &str, apps: &[Entry]) -> Vec<Row> {
         if typed_kind.is_some() && typed_kind == Some(std::mem::discriminant(&a)) {
             continue;
         }
-        push(&mut out, say(phrase, phrase.to_string(), String::new(), super::tools::icon(&a)));
+        push(&mut out, say(phrase, phrase.to_string(), String::new(), super::tools::icon(&super::tools::Tool::Act(a.clone()))));
     }
     out
 }

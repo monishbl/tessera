@@ -76,9 +76,10 @@ pub fn front() -> Option<(String, String, String)> {
     Some((class, geo, m["name"].as_str().unwrap_or("").to_string()))
 }
 
-/// grim's arguments: the display or the window, half size, JPEG, to its output
+/// grim's arguments: the display or the window at its logical size (a HiDPI
+/// screen's scale left out: small text stays readable, the picture small), JPEG, to its output
 pub fn grim_args(window: Option<&str>, output: &str) -> Vec<String> {
-    let mut a: Vec<String> = vec!["-t".into(), "jpeg".into(), "-q".into(), "80".into(), "-s".into(), "0.5".into()];
+    let mut a: Vec<String> = vec!["-t".into(), "jpeg".into(), "-q".into(), "80".into(), "-s".into(), "1".into()];
     match window {
         Some(g) => a.extend(["-g".into(), g.to_string()]),
         None if !output.is_empty() => a.extend(["-o".into(), output.to_string()]),
