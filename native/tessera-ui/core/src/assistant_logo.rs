@@ -68,6 +68,16 @@ pub fn speed(mode: &str) -> f32 {
 
 type Rgb = [f32; 3];
 
+fn vivid(c: Rgb) -> Rgb {
+    let max = c[0].max(c[1]).max(c[2]);
+    let min = c[0].min(c[1]).min(c[2]);
+    if max <= 0.0 || max - min < 0.02 {
+        return c;
+    }
+    let (s, v) = (((max - min) / max).max(0.7), max.max(0.95));
+    c.map(|x| v * (1.0 - s * (1.0 - (x - min) / (max - min))))
+}
+
 fn rgb(c: slint::Color) -> Rgb {
     [c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0]
 }
@@ -86,7 +96,9 @@ impl LogoFx {
         fx.palette(material);
         fx.setup(style, FIELD, FIELD, FIELD / 2.0, FIELD / 2.0);
         let pal = match material {
-            Some(c) => c.map(rgb),
+            // (Material's tones are pastel in the dark scheme: the same hues, fuller,
+            // as edgefx's own light takes them; else the icon reads grey)
+            Some(c) => c.map(|c| vivid(rgb(c))),
             None => [[0.239, 0.510, 1.0], [0.643, 0.388, 1.0], [1.0, 0.353, 0.659], [1.0, 0.616, 0.271]],
         };
         LogoFx { fx, style, pal }
