@@ -20,6 +20,9 @@ export struct TourView {
     action-act: string,
     progress: int, // tasks done
     total: int,
+    at: int, // the one being done ("2 of 4")
+    extra: bool, // one of the extras after the finale (Skip, no count)
+    place: string, // dock | right (beside the panels at the top right)
     cheer-n: int, // celebrations so far (each one pops)
     goal-n: int, // goals done (a small tick)
     label: string, // what a screen reader says
@@ -123,6 +126,7 @@ export component TourGuide inherits Rectangle {
                     accessible-role: progress-indicator;
                     accessible-label: "Step " + min(v.total, v.progress + 1) + " of " + v.total;
                     accessible-value: v.progress;
+                    visible: !v.extra;
                     for i in v.total: Rectangle {
                         x: i * 11px + (i > v.progress && v.stage == "task" ? 12px : 0);
                         animate x { duration: Theme.motion(260ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
@@ -136,7 +140,7 @@ export component TourGuide inherits Rectangle {
                     }
                 }
                 Text {
-                    text: v.stage == "resume" ? "" : "  " + v.title;
+                    text: "  " + v.title + (v.extra ? "  ·  Extra" : "  ·  " + v.at + " of " + v.total);
                     color: root.ink2;
                     font-size: 12px;
                     font-weight: 600;
@@ -257,23 +261,24 @@ export component TourGuide inherits Rectangle {
         }
 
         // a button that helps (Open Appearance), Continue, Finish
-        if v.action-label != "" && v.stage != "cheer": HorizontalLayout {
+        if (v.action-label != "" || v.extra) && v.stage == "task": HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            PillButton {
+            if v.action-label != "": PillButton {
                 kind: 1;
                 compact: true;
                 capsule: true;
                 text: v.action-label;
                 clicked => { root.act(v.action-act); }
             }
-            if v.stage == "resume": PillButton {
+            // (only the extras can be skipped)
+            if v.extra: PillButton {
                 kind: 0;
                 compact: true;
                 capsule: true;
                 inked: !Theme.material;
-                text: "Later";
-                clicked => { root.act("later"); }
+                text: "Skip";
+                clicked => { root.act("skip"); }
             }
         }
     }

@@ -1,16 +1,20 @@
-//! The welcome screen's steps (shell/modules/welcome/Welcome.qml) as plain
-//! logic: where you are, what each step says, the wallpapers offered and
-//! which one is chosen, and what each choice asks of the shell. Nothing
-//! here touches the system: every change (light or dark, a wallpaper, the
-//! look, "done") is a request through `Ask`, which the part sends to the
-//! QML shell (`shell::ask`: RustUi.qml, then Welcome.qml's own functions,
-//! as the QML screen did them). Tests use a recorder in its place.
+//! The welcome card's steps (one card, start to finish, 29 Nov): hello, the
+//! look and light or dark (both picked in the card: a look switch restarts
+//! the shell and the card comes back at this step), a wallpaper, What
+//! Tessera offers, then Start using or Take a tour. Plain logic: where you
+//! are, what each step says, the wallpapers offered and which one is chosen,
+//! and what each choice asks of the shell. Nothing here touches the system:
+//! every change is a request through `Ask`, which the part sends to the
+//! shell (`shell::ask`, bridges.rs). Tests use a recorder in its place.
 
 use serde_json::{json, Value};
 
 pub const STEPS: usize = 5;
 
 /// The steps by name (their index)
+pub const HELLO_STEP: usize = 0;
+pub const LOOK_STEP: usize = 1;
+pub const WALL_STEP: usize = 2;
 pub const OFFERS_STEP: usize = 3;
 pub const CHOICE_STEP: usize = 4;
 
@@ -26,10 +30,10 @@ pub struct Offer {
 
 pub const OFFERS: [Offer; 9] = [
     Offer { id: "looks", name: "Looks", glyph: "palette", text: "Two complete looks, Glass and Material, in light or dark, with your own colours. Switch any time." },
-    Offer { id: "search", name: "Spotlight & search", glyph: "magnifying-glass", text: "Super and Space finds apps, files, settings and answers, and does maths and conversions as you type." },
+    Offer { id: "search", name: "Spotlight & search", glyph: "magnifying-glass", text: "Super and Space finds apps, files, settings and answers, and does sums and conversions as you type." },
     Offer { id: "assistant", name: "Assistant & voice", glyph: "sparkle", text: "Ask in words or out loud. It opens apps, sets timers and answers questions." },
     Offer { id: "island", name: "Island", glyph: "pill", text: "Music, timers, calls and transfers live at the top of the screen, and grow when you need them." },
-    Offer { id: "windows", name: "Windows & spaces", glyph: "squares-four", text: "Tile and snap windows, spread them over spaces, and see them all at once in the Overview." },
+    Offer { id: "windows", name: "Windows & spaces", glyph: "squares-four", text: "Spaces open and close as you use them: send a window to the next one, and see them all at once in the Overview." },
     Offer { id: "control", name: "Control Center", glyph: "sliders-horizontal", text: "Wi-Fi, Bluetooth, sound, brightness and Focus, one shortcut away." },
     Offer { id: "circle", name: "Circle to Search", glyph: "selection", text: "Circle anything on your screen to look it up, copy its text or translate it." },
     Offer { id: "notifications", name: "Notifications & sidebar", glyph: "bell", text: "Everything new in one place, and a sidebar for AI chats, notes and tools." },
@@ -41,17 +45,15 @@ pub trait Ask {
     fn ask(&mut self, call: &'static str, args: Value);
 }
 
-/// Where you are in the welcome
+/// Where you are in the card
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flow {
     pub step: usize,
-    /// the look picked here (applied when you start)
+    /// the look the settings have now (the card switches it at once)
     pub look: String,
-    /// the look the settings have now
-    pub current_look: String,
     /// Material's files are there (material/, beside the shell)
     pub material_available: bool,
-    /// it was put away (Set up later, Start using Tessera)
+    /// put away (Start using, Take a tour, Set up later)
     pub done: bool,
     /// the offer shown on "What Tessera offers"
     pub offer: usize,
@@ -60,12 +62,16 @@ pub struct Flow {
 }
 
 impl Flow {
-    pub fn new(current_look: &str, material_available: bool) -> Self {
-        Self { step: 0, look: current_look.to_string(), current_look: current_look.to_string(), material_available, done: false, offer: 0, tour: false }
+    pub fn new(look: &str, material_available: bool) -> Self {
+        Self { step: 0, look: look.to_string(), material_available, done: false, offer: 0, tour: false }
     }
 
-    /// Continue (Enter): the next step; on the last one, Enter takes the
-    /// tour (its first choice)
+    /// At a step (the card back after a look switch's restart)
+    pub fn at(look: &str, material_available: bool, step: usize) -> Self {
+        Self { step: step.min(STEPS - 1), ..Self::new(look, material_available) }
+    }
+
+    /// Continue (Enter): the next step; on the last one, Enter takes the tour
     pub fn next(&mut self, a: &mut dyn Ask) {
         if self.step + 1 < STEPS {
             self.step += 1;
@@ -74,16 +80,58 @@ impl Flow {
         }
     }
 
-    /// The last step's choice: Take a tour, or Start using (the tour is
-    /// offered at the next login)
-    pub fn choose(&mut self, a: &mut dyn Ask, tour: bool) {
-        if self.step == CHOICE_STEP {
-            self.tour = tour;
-            self.finish(a);
+    /// Back (Esc): false on the first step (where Esc puts it away for now)
+    pub fn back(&mut self) -> bool {
+        if self.step == 0 {
+            return false;
+        }
+        self.step -= 1;
+        true
+    }
+
+    /// Set up later: put away (welcome.done; the tour is offered next time)
+    pub fn later(&mut self, a: &mut dyn Ask) {
+        if !self.done {
+            self.done = true;
+            a.ask("welcome.later", json!([]));
         }
     }
 
-    /// An offer picked ("What Tessera offers")
+    /// The last step's choice: Take a tour, or Start using
+    pub fn choose(&mut self, a: &mut dyn Ask, tour: bool) {
+        if self.step == CHOICE_STEP && !self.done {
+            self.tour = tour;
+            self.done = true;
+            a.ask("welcome.finish", json!([if tour { "tour" } else { "start" }]));
+        }
+    }
+
+    /// A look picked in the card: the shell switches at once (it restarts
+    /// into it, and the card comes back at this step); the same look: nothing
+    pub fn pick_look(&mut self, a: &mut dyn Ask, look: &str) {
+        let ok = look == "glass" || (look == "material" && self.material_available);
+        if ok && look != self.look {
+            self.look = look.to_string();
+            a.ask("welcome.look", json!([look, self.step]));
+        }
+    }
+
+    /// Light, dark or auto (applies at once)
+    pub fn pick_mode(&self, a: &mut dyn Ask, mode: &str) {
+        if ["light", "dark", "auto"].contains(&mode) {
+            a.ask("welcome.mode", json!([mode]));
+        }
+    }
+
+    /// One of the wallpapers offered (applies at once), or "own"
+    pub fn pick_wall(&self, a: &mut dyn Ask, walls: &[Wall], id: &str) {
+        if id == "own" {
+            a.ask("welcome.pick", json!([]));
+        } else if walls.iter().any(|w| w.id == id) {
+            a.ask("welcome.wall", json!([id]));
+        }
+    }
+
     pub fn pick_offer(&mut self, i: usize) {
         if i < OFFERS.len() {
             self.offer = i;
@@ -95,69 +143,16 @@ impl Flow {
         self.step = OFFERS_STEP;
     }
 
-    /// Back (Esc)
-    /// A step back; false on the first step, where Esc puts it away for now
-    /// (not for good: it comes back at the next login until Set up later)
-    pub fn back(&mut self) -> bool {
-        if self.step == 0 {
-            return false;
-        }
-        self.step -= 1;
-        true
-    }
-
-    /// Set up later: put away for good (welcome.done)
-    pub fn later(&mut self, a: &mut dyn Ask) {
-        if !self.done {
-            self.done = true;
-            a.ask("welcome.later", json!([]));
-        }
-    }
-
-    /// Start using Tessera: done, and the look switched if it changed (the
-    /// shell runs switch-look.sh, as Settings → Appearance does)
-    pub fn finish(&mut self, a: &mut dyn Ask) {
-        if !self.done {
-            self.done = true;
-            a.ask("welcome.finish", json!([self.look, if self.tour { "tour" } else { "start" }]));
-        }
-    }
-
-    pub fn pick_look(&mut self, look: &str) {
-        if look == "glass" || (look == "material" && self.material_available) {
-            self.look = look.to_string();
-        }
-    }
-
-    /// Light, dark or auto (applies at once, as the QML)
-    pub fn pick_mode(&self, a: &mut dyn Ask, mode: &str) {
-        if ["light", "dark", "auto"].contains(&mode) {
-            a.ask("welcome.mode", json!([mode]));
-        }
-    }
-
-    /// One of the wallpapers offered (applies at once), or "own": a picture
-    /// of your own through the shell's file picker
-    pub fn pick_wall(&self, a: &mut dyn Ask, walls: &[Wall], id: &str) {
-        if id == "own" {
-            a.ask("welcome.pick", json!([]));
-        } else if walls.iter().any(|w| w.id == id) {
-            a.ask("welcome.wall", json!([id]));
-        }
-    }
-
     pub fn title(&self) -> &'static str {
-        ["Welcome to Tessera", "Light or dark?", "Choose a wallpaper", "What Tessera offers", "Ready when you are"][self.step.min(STEPS - 1)]
+        ["Welcome to Tessera", "Make it yours", "Choose a wallpaper", "What Tessera offers", "Ready when you are"][self.step.min(STEPS - 1)]
     }
 
     pub fn help(&self) -> &'static str {
         match self.step {
-            0 => "Pick a look for your desktop. You can change it any time in Settings → Appearance.",
-            1 => "Auto is light from sunrise to sunset and dark at night.",
-            2 => "Pick one of these, or a picture of your own.",
-            3 => "Pick one to see it in action.",
-            _ if self.look != self.current_look && self.look == "material" => "Tessera switches to Material first. Then start using it, or take a short tour of the real desktop.",
-            _ if self.look != self.current_look => "Tessera switches to Glass first. Then start using it, or take a short tour of the real desktop.",
+            HELLO_STEP => "A few quick choices, then a short look around. It all happens right here.",
+            LOOK_STEP => "Pick a look, then light or dark. A new look takes a moment to switch to.",
+            WALL_STEP => "Pick one of these, or a picture of your own.",
+            OFFERS_STEP => "Pick one to see it in action.",
             _ => "Start using Tessera, or take a short tour of the real desktop. It takes about three minutes.",
         }
     }
@@ -246,62 +241,68 @@ mod tests {
     }
 
     #[test]
-    fn five_steps_then_the_choice() {
+    fn five_steps_in_one_card_then_the_choice() {
         let mut a = Recorder::default();
         let mut f = Flow::new("glass", true);
-        assert_eq!((f.step, f.title()), (0, "Welcome to Tessera"));
-        // (on the first step Esc has nowhere to go back to: the window goes, not for good)
-        assert!(!f.back());
-        assert_eq!(f.step, 0);
-        assert!(!f.done);
+        assert_eq!((f.step, f.title()), (HELLO_STEP, "Welcome to Tessera"));
+        assert!(!f.back(), "nowhere to go back to: Esc puts it away for now");
+        f.next(&mut a);
+        assert_eq!((f.step, f.title()), (LOOK_STEP, "Make it yours"));
         f.next(&mut a);
         f.next(&mut a);
-        f.next(&mut a);
-        assert_eq!((f.step, f.title()), (3, "What Tessera offers"));
+        assert_eq!((f.step, f.title()), (OFFERS_STEP, "What Tessera offers"));
         f.pick_offer(6);
         f.pick_offer(99);
         assert_eq!(OFFERS[f.offer].id, "circle");
-        // (the choice is the last step's only)
         f.choose(&mut a, false);
-        assert!(!f.done);
+        assert!(!f.done, "the choice is the last step's only");
         f.next(&mut a);
-        assert_eq!((f.step, f.title()), (4, "Ready when you are"));
+        assert_eq!((f.step, f.title()), (CHOICE_STEP, "Ready when you are"));
         assert!(a.0.is_empty(), "nothing asked before the end");
-        assert_eq!(f.help(), "Start using Tessera, or take a short tour of the real desktop. It takes about three minutes.");
-        f.back();
-        f.pick_look("material");
-        f.next(&mut a);
-        assert!(f.help().starts_with("Tessera switches to Material first."));
         f.choose(&mut a, false);
         assert!(f.done);
-        assert_eq!(a.0, vec![("welcome.finish".to_string(), json!(["material", "start"]))]);
+        assert_eq!(a.0, vec![("welcome.finish".to_string(), json!(["start"]))]);
         // (once only)
         f.next(&mut a);
         f.later(&mut a);
         assert_eq!(a.0.len(), 1);
+        // Enter on the last step: the tour
+        let mut b = Recorder::default();
+        let mut g = Flow::at("glass", true, CHOICE_STEP);
+        g.next(&mut b);
+        assert_eq!(b.0, vec![("welcome.finish".to_string(), json!(["tour"]))]);
     }
 
     #[test]
-    fn later_puts_it_away_and_material_needs_its_files() {
+    fn a_look_picked_in_the_card_switches_at_once_and_comes_back_here() {
         let mut a = Recorder::default();
-        let mut f = Flow::new("material", false);
-        assert_eq!(f.looks(), vec!["glass"]);
-        f.pick_look("glass");
-        f.pick_look("material");
-        assert_eq!(f.look, "glass");
-        f.step = 4;
-        assert!(f.help().starts_with("Tessera switches to Glass first."));
-        // (Enter on the last step: the tour)
+        let mut f = Flow::at("glass", true, LOOK_STEP);
+        f.pick_look(&mut a, "glass");
+        assert!(a.0.is_empty(), "the look it has: nothing");
+        f.pick_look(&mut a, "material");
+        assert_eq!(a.0, vec![("welcome.look".to_string(), json!(["material", LOOK_STEP]))]);
+        // (after the restart the card is at that step again)
+        let back = Flow::at("material", true, LOOK_STEP);
+        assert_eq!((back.step, back.look.as_str()), (LOOK_STEP, "material"));
+        // Material's files missing: not offered, not switched to
         let mut b = Recorder::default();
-        let mut g = f.clone();
-        g.next(&mut b);
-        assert_eq!(b.0, vec![("welcome.finish".to_string(), json!(["glass", "tour"]))]);
+        let mut g = Flow::at("glass", false, LOOK_STEP);
+        assert_eq!(g.looks(), vec!["glass"]);
+        g.pick_look(&mut b, "material");
+        assert!(b.0.is_empty());
+        assert_eq!(Flow::at("glass", true, 99).step, CHOICE_STEP);
+    }
+
+    #[test]
+    fn later_puts_it_away() {
+        let mut a = Recorder::default();
+        let mut f = Flow::new("glass", true);
+        f.later(&mut a);
+        assert_eq!(a.0, vec![("welcome.later".to_string(), json!([]))]);
         let mut h = Flow::new("glass", true);
         h.to_offers();
         assert_eq!(h.step, OFFERS_STEP);
         assert!(OFFERS.iter().all(|o| !o.text.is_empty() && !crate::icons::glyph(o.glyph).is_empty()));
-        f.later(&mut a);
-        assert_eq!(a.0, vec![("welcome.later".to_string(), json!([]))]);
     }
 
     #[test]

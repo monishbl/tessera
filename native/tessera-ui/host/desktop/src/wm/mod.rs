@@ -54,6 +54,33 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tessera_core::host::{Host, Service};
 
+/// A space key that takes the focused window to another space (send, move,
+/// a new space with it): the tour's Windows & spaces task hears it (host
+/// shell tour.rs). The same with fixed or dynamic spaces, numbered per
+/// display or as one sequence: the key itself, never the ids it lands on
+pub fn moves_window(op: &str) -> bool {
+    matches!(op, "send" | "move" | "newmove")
+}
+
+fn tour_space_key(h: &mut Host, op: &str) {
+    if moves_window(op) {
+        h.ask("tour.event", json!(["movedToSpace"]));
+    }
+}
+
+#[cfg(test)]
+mod tour_tests {
+    #[test]
+    fn the_space_keys_that_move_a_window() {
+        for op in ["send", "move", "newmove"] {
+            assert!(super::moves_window(op), "{op}");
+        }
+        for op in ["focus", "new", ""] {
+            assert!(!super::moves_window(op), "{op}");
+        }
+    }
+}
+
 pub type Post = Arc<dyn Fn(Msg) + Send + Sync>;
 
 pub enum Msg {
@@ -347,6 +374,7 @@ impl Wm {
             // and N, "next" or "prev"
             "spaces.key" => {
                 let arg = a.get(1).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+                tour_space_key(h, &s(0));
                 let mut io = self.io.take();
                 self.spaces.key(&mut io, &s(0), &arg);
                 self.io.restore(io);
@@ -530,6 +558,7 @@ impl Service for Wm {
             // (keybinds.lua's TESSERA_SPACE past the keys' own names, N > 10)
             "spaces" => {
                 let arg = args.first().cloned().unwrap_or_default();
+                tour_space_key(h, func);
                 let mut io = self.io.take();
                 self.spaces.key(&mut io, func, &arg);
                 self.io.restore(io);

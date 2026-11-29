@@ -155,9 +155,8 @@
  "textActions.translateTo": "",
  "today.name": "",
  "tour.done": false,
- "tour.look": "",
  "tour.state": "off",
- "tour.step": 0,
+ "tour.step": 1,
  "translate.noAskCaptions": false,
  "translate.noAskCircle": false,
  "translate.target": "",
@@ -180,6 +179,7 @@
  "weather.enabled": true,
  "weather.location": "",
  "welcome.done": false,
+ "welcome.step": -1,
  "windowRules.defaultLayout": "tiled",
  "workspaces.layoutSuggestions": true,
  "workspaces.warpPointer": true

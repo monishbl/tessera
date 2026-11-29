@@ -1,34 +1,29 @@
-//! The welcome screen and the tour's scene (rust.surfaces: welcome).
+//! The welcome card and the tour's card (rust.surfaces: welcome): one card,
+//! start to finish (29 Nov, second design).
 //!
-//! One continuous scene: the real desktop blurred behind a full-screen layer
-//! (Glass: the glass plugin's blur, tinted dark or light; Material: a solid
-//! scrim in its tone over Hyprland's blur), up from the first welcome step
-//! to the very end. On it, first the welcome's card: the look, light or
-//! dark, a wallpaper, "What Tessera offers" (categories on the left, a short
-//! silent clip of each recorded from the real shell on the right), then the
-//! choice: Start using, or Take a tour. The tour (host/shell/src/tour.rs,
-//! the shell's state `tour`) runs on the same blur: the island is its guide,
-//! and only what a task needs comes up above the blur (Spotlight, Control
-//! Center, the Overview, Circle to Search, Notification Center: overlay
-//! surfaces above this one, which is on the top layer; the sidebar raises
-//! itself to the overlay layer while the scene is up; a window, Settings or
-//! the app moved, shows through a hole cut in the blur round it). At the end
-//! the blur shrinks to a Settings-sized card with the Badge and Start using
-//! Tessera, which fades out to the plain desktop. Reduce motion: fades.
+//! Over the desktop, blurred (Glass: the glass plugin's blur; without it a
+//! tint over Hyprland's blur; Material a scrim in its tone), one card the
+//! size of Settings: hello, the look and light or dark (picked here; a look
+//! switch restarts the shell and the card comes back at this step), a
+//! wallpaper, What Tessera offers (categories on the left, a clip of the
+//! real shell on the right), then Start using or Take a tour. The tour goes
+//! on in the same card (host shell tour.rs, the shell's state `tour`): each
+//! task's card, then Try it shrinks it up into the island, which guides the
+//! task on the real desktop with no blur; the task done, the card grows back
+//! out of the island for the next. The end: the blur shrinks into the card,
+//! the Badge assembles over Start using Tessera, and it fades out.
 //!
-//! When it opens is the host's (bridges.rs: on a new setup, Settings →
-//! About; `{"to":"welcome","open":true,…}` and `{"open":false}`), and the
-//! scene's is the tour's state. This part never changes the system: light
-//! or dark, a wallpaper, the look, "later" and the choice are asked of the
-//! shell (flow.rs's `Ask`); the tour's buttons are `tour.act`.
+//! The card is on the overlay layer and has the keyboard while it's up;
+//! there's no window at all while a task runs. The way out from anywhere:
+//! Esc three times, Super+Esc (host shortcuts.rs), `ipc call tour escape`.
+//! This part never changes the system: every choice is asked of the shell
+//! (flow.rs's `Ask`, bridges.rs; the tour's buttons are `tour.act`).
 
 pub mod ui {
     slint::include_modules!();
 }
 tessera_core::theme_global!(ui);
 
-// tessera-core's modules (shell, wayland, theme, services, util…) under the
-// names they had when everything was one crate: `crate::shell::Part`
 #[allow(unused_imports)]
 use tessera_core::*;
 
@@ -55,12 +50,11 @@ const NAME: &str = "welcome";
 /// glass plugin draws the Glass blur itself)
 const NS: &str = "tessera:welcome";
 
-/// The shell's side of flow::Ask: each call by its name
 struct ShellAsk;
 impl flow::Ask for ShellAsk {
     fn ask(&mut self, call: &'static str, args: Value) {
         match call {
-            "welcome.mode" | "welcome.wall" | "welcome.pick" | "welcome.later" | "welcome.finish" => shell::ask(call, args),
+            "welcome.mode" | "welcome.wall" | "welcome.pick" | "welcome.later" | "welcome.finish" | "welcome.look" => shell::ask(call, args),
             _ => {}
         }
     }
@@ -75,22 +69,16 @@ enum Msg {
     Wall(i32),
     Own,
     Offer(i32),
-    /// the last step: true Take a tour
     Choose(bool),
-    /// the end card's Start using Tessera
+    TourAct(String),
     EndGo,
-    /// Esc three times on the blur: the way out from anywhere
     Escape,
-    /// Take a tour's hold on the blur ran out (the guide never came up)
-    HoldOut(u64),
-    /// faded out (the card put away, or the end card's button)
+    /// the card is up in the island now (Try it): the window goes
+    Docked,
     Closed,
     Clock,
-    /// a decoded picture: (generation, which, pixels): which is "mini",
-    /// "own", "subject" or a wallpaper's index
     Picture(u64, String, Option<slint::SharedPixelBuffer<slint::Rgb8Pixel>>),
     Seed(u64, String),
-    /// an offer's clip: its next frame (the clip's generation, the pixels)
     ClipFrame(u64, clip::Frame),
 }
 
@@ -101,39 +89,35 @@ struct Win {
     a11y: Option<tessera_core::a11y::A11y>,
     settled: bool,
     glass_sent: String,
-    region_sent: String,
-    keys_sent: Option<u8>,
+    /// told the tour the card is on screen
+    acked: bool,
 }
 
 #[derive(Default)]
 pub struct Welcome {
     win: Option<Win>,
     flow: Option<Flow>,
-    /// the welcome's card is up (the host said open)
+    /// the welcome's steps are in the card
     card: bool,
+    /// Take a tour pressed: the welcome's page stays until the tour's first card comes
+    handoff: bool,
     walls: Vec<Wall>,
     gen: u64,
     clock: Option<slint::Timer>,
     showing: String,
-    /// the tour's scene as the shell's state says it
+    /// the tour's card as the shell's state says it
     scene: Scene,
-    /// the end card began here (Start using, Set up later) before the
-    /// shell's state says so: its line
+    /// Start using or Set up later: the end begun here, its line
     local_end: Option<String>,
-    /// held up between the card's choice and the tour's state (Take a tour)
-    hold: bool,
+    /// the card is shrinking into the island
+    docking: bool,
+    /// the end card was put away; the state still says the end until it hears so
+    gone: bool,
     clip_key: String,
     clip_gen: u64,
-    /// the offer's clip playing (clip.rs)
     player: Option<clip::Player>,
-    subject_loaded: bool,
-    /// the end card was put away: the shell's state still says the end
-    /// until it hears so (not drawn again)
-    gone: bool,
-    hold_gen: u64,
 }
 
-/// The Material preview's colours for a seed (LookPreview's `m`)
 fn mini_colors(seed: &str, dark: bool, style: &str) -> ui::MiniColors {
     let roles = tessera_core::theme::material_roles(seed, dark, style);
     let r = |k: &str| hex(roles.iter().find(|(n, _)| n == k).map_or("#808080", |(_, v)| v.as_str()));
@@ -153,9 +137,13 @@ fn mini_colors(seed: &str, dark: bool, style: &str) -> ui::MiniColors {
 }
 
 impl Welcome {
-    /// The window is wanted: the card, the tour's scene, or the end card
+    /// The card is wanted: the welcome's steps, the tour's card, the end
     fn wanted(&self) -> bool {
-        self.card || self.scene.on || self.local_end.is_some() || self.hold
+        self.card || self.scene.card || self.local_end.is_some()
+    }
+
+    fn ending(&self) -> Option<String> {
+        self.local_end.clone().or_else(|| self.scene.end.clone())
     }
 
     fn sync(&self, st: &State) {
@@ -186,19 +174,23 @@ impl Welcome {
                 }
             }
         }
-        // the scene
+        // the tour's card (not while the welcome's own steps show)
         let s = &self.scene;
-        ui.set_scene(true);
-        ui.set_plugin_glass(st.shell.plugin && !st.shell.look.material);
-        ui.set_hole_on(s.hole.is_some());
-        if let Some([x, y, hw, hh]) = s.hole {
-            ui.set_hole_x(x as f32);
-            ui.set_hole_y(y as f32);
-            ui.set_hole_w(hw as f32);
-            ui.set_hole_h(hh as f32);
+        let tour = !self.card && s.card && s.end.is_none() && self.local_end.is_none();
+        ui.set_tour_on(tour);
+        if tour {
+            ui.set_tour_stage(s.stage.clone().into());
+            ui.set_tour_title(s.title.clone().into());
+            ui.set_tour_text(s.text.clone().into());
+            let keys: Vec<slint::SharedString> = s.keys.iter().map(Into::into).collect();
+            ui.set_tour_keys(ModelRc::new(VecModel::from(keys)));
+            ui.set_tour_extra(s.extra);
+            ui.set_tour_more(s.more);
+            ui.set_tour_at(s.at);
+            ui.set_tour_total(s.total);
         }
-        ui.set_subject_on(s.subject);
-        let end = self.local_end.clone().or_else(|| s.end.clone());
+        ui.set_plugin_glass(st.shell.plugin && !st.shell.look.material);
+        let end = self.ending();
         ui.set_ending(end.is_some());
         if let Some(l) = end {
             ui.set_end_line(l.into());
@@ -232,8 +224,6 @@ impl Welcome {
                 }
             }
         });
-        // The Material preview's colours: the look's own seed, the setting,
-        // else the wallpaper's (LookPreview.seed)
         let set = st.shell.cfg["appearance"]["materialSeed"].as_str().unwrap_or("wallpaper");
         let hexseed = set.len() == 7 && set.starts_with('#');
         if let Some(w) = &self.win {
@@ -252,23 +242,33 @@ impl Welcome {
         }
     }
 
-    /// The offer's clip, for the look chosen (clip.rs): played while
-    /// What Tessera offers shows, decoded off the UI thread at its shown
-    /// size in pixels; stopped as soon as it doesn't show
+    /// The clip the card shows now: the offer picked, or the task's
+    fn clip_id(&self) -> Option<&'static str> {
+        if self.card {
+            let f = self.flow.as_ref()?;
+            return (f.step == flow::OFFERS_STEP).then(|| OFFERS[f.offer.min(OFFERS.len() - 1)].id);
+        }
+        if self.scene.card && self.ending().is_none() && !self.docking {
+            return self.scene.clip();
+        }
+        None
+    }
+
+    /// Plays the card's clip (clip.rs), decoded off the UI thread at its
+    /// shown size in pixels; stopped as soon as it doesn't show
     fn load_clip(&mut self, st: &State) {
-        let showing = self.card && self.flow.as_ref().is_some_and(|f| f.step == flow::OFFERS_STEP) && self.win.is_some();
-        if !showing {
+        let Some(id) = self.clip_id().filter(|_| self.win.is_some()) else {
             if self.player.take().is_some() {
                 self.clip_key.clear();
             }
             return;
-        }
-        let (Some(f), Some(w)) = (&self.flow, &self.win) else { return };
-        let id = OFFERS[f.offer.min(OFFERS.len() - 1)].id;
+        };
+        let Some(w) = &self.win else { return };
+        let look = if st.shell.look.material { "material" } else { "glass" };
         let scale = w.surface.window().scale_factor().max(1.0);
         let size = clip::decode_size(w.ui.get_clip_w(), w.ui.get_clip_h(), scale);
         let still = flow::still(&st.shell.cfg);
-        let key = format!("{}/{}/{size:?}/{still}", f.look, id);
+        let key = format!("{look}/{id}/{size:?}/{still}");
         if key == self.clip_key {
             return;
         }
@@ -276,57 +276,42 @@ impl Welcome {
         self.clip_gen += 1;
         self.player = None;
         w.ui.set_clip_ready(false);
-        let Some(path) = clip::path_of(&tessera_core::env::root(), &f.look, id) else { return };
+        let Some(path) = clip::path_of(&tessera_core::env::root(), look, id) else { return };
         let (gen, tx) = (self.clip_gen, st.tx.clone());
         self.player = Some(clip::play(path, size, still, move |px| {
             let _ = tx.send(tessera_core::Msg::Part(NAME, Box::new(Msg::ClipFrame(gen, px))));
         }));
     }
 
-    /// The picture to circle (the Circle to Search task), once
-    fn load_subject(&mut self, st: &State) {
-        if self.subject_loaded || !self.scene.subject {
-            return;
-        }
-        self.subject_loaded = true;
-        let (gen, tx) = (self.gen, st.tx.clone());
-        let path = tessera_core::env::root().join(scene::SUBJECT).to_string_lossy().into_owned();
-        std::thread::spawn(move || {
-            let px = picture::decode(&path, 960, 640);
-            let _ = tx.send(tessera_core::Msg::Part(NAME, Box::new(Msg::Picture(gen, "subject".into(), px))));
-        });
-    }
-
     fn open(&mut self, st: &mut State, v: &Value) {
-        let current = st.shell.cfg["appearance"]["look"].as_str().unwrap_or("glass").to_string();
-        let look = v["look"].as_str().unwrap_or(&current).to_string();
         if self.card {
             return;
         }
-        let mut f = Flow::new(&current, v["materialAvailable"].as_bool().unwrap_or(st.shell.look.material));
-        f.pick_look(&look);
-        self.flow = Some(f);
+        let look = st.shell.cfg["appearance"]["look"].as_str().unwrap_or("glass").to_string();
+        let step = v["step"].as_u64().unwrap_or(0) as usize;
+        self.flow = Some(Flow::at(&look, v["materialAvailable"].as_bool().unwrap_or(st.shell.look.material), step));
         self.card = true;
+        self.gone = false;
         self.walls = flow::walls(v["tahoeDir"].as_str().unwrap_or(""), v["materialDir"].as_str().unwrap_or(""), st.shell.look.dark);
         let screen = v["screen"].as_str().unwrap_or("").to_string();
         let output = Some(screen).filter(|s| st.output_named(s).is_some()).or_else(|| self.win.as_ref().map(|w| w.output.clone())).or_else(|| st.outputs_now().first().map(|o| o.1.clone()));
+        eprintln!("tessera-ui: welcome: the card opens at step {step}");
         if let Some(o) = output {
-            self.show_on(st, o);
+            self.show_on(st, o, false);
         }
     }
 
-    /// The window on `output` (made anew there when it was on another)
-    fn show_on(&mut self, st: &mut State, output: String) {
+    /// The window on `output` (made anew there when it was on another);
+    /// `from_island`: the card grows back down out of the island
+    fn show_on(&mut self, st: &mut State, output: String, from_island: bool) {
         if self.win.as_ref().is_some_and(|w| w.output != output) {
             self.drop_win(st);
         }
-        let fresh = self.win.is_none();
-        if fresh {
+        if self.win.is_none() {
             let Some(wl_output) = st.output_named(&output) else { return };
             let surface = st.prepare_surface(Spec {
-                // (the top layer: Spotlight, Control Center, the island and
-                // the other overlay panels come up above the blur)
-                layer: Layer::Top,
+                // (above everything, the island too: the card is the one thing to look at)
+                layer: Layer::Overlay,
                 namespace: NS,
                 output: Some((&wl_output, &output)),
                 anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
@@ -352,6 +337,7 @@ impl Welcome {
             on!(on_closed, Msg::Closed);
             on!(on_end_go, Msg::EndGo);
             on!(on_escape_tour, Msg::Escape);
+            on!(on_docked, Msg::Docked);
             let t = to.clone();
             ui.on_pick_look(move |l| t(Box::new(Msg::Look(l.to_string()))));
             let t = to.clone();
@@ -362,6 +348,8 @@ impl Welcome {
             ui.on_pick_offer(move |i| t(Box::new(Msg::Offer(i))));
             let t = to.clone();
             ui.on_choose(move |tour| t(Box::new(Msg::Choose(tour))));
+            let t = to.clone();
+            ui.on_tour_act(move |w| t(Box::new(Msg::TourAct(w.to_string()))));
             ui.set_image_icon(gl("image"));
             ui.set_cookie(tessera_core::surfaces::shapes::outline("cookie9").into());
             ui.set_sunny(tessera_core::surfaces::shapes::outline("sunny").into());
@@ -373,95 +361,53 @@ impl Welcome {
             ui.set_start_glyph(tessera_core::icons::glyph("arrow-right").into());
             ui.show().expect("show welcome");
             let a11y = tessera_core::a11y::A11y::new(&surface, st.tx.clone());
-            self.win = Some(Win { output: output.clone(), surface, ui, a11y, settled: false, glass_sent: String::new(), region_sent: String::new(), keys_sent: None });
+            self.win = Some(Win { output: output.clone(), surface, ui, a11y, settled: false, glass_sent: String::new(), acked: false });
         }
         let w = self.win.as_mut().unwrap();
         let scale = w.surface.window().scale_factor().max(1.0);
+        w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         w.surface.show(0, 0);
+        st.set_input_region(&w.surface, None);
         let walls: Vec<ui::WWall> = self.walls.iter().map(|x| ui::WWall { name: x.name.clone().into(), image: Default::default(), selected: false }).collect();
         w.ui.set_walls(ModelRc::new(VecModel::from(walls)));
         w.ui.set_clock(hm_short(&st.shell.cfg).into());
+        if from_island {
+            w.ui.invoke_from_island();
+        }
         w.ui.set_shown(true);
-        if self.card {
-            w.ui.invoke_focus_card();
+        w.ui.invoke_focus_card();
+        if self.card && self.clock.is_none() {
             let tx = st.tx.clone();
             let t = slint::Timer::default();
             t.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(30), move || {
                 let _ = tx.send(tessera_core::Msg::Part(NAME, Box::new(Msg::Clock)));
             });
             self.clock = Some(t);
-            self.pictures(st, scale);
         }
+        self.pictures(st, scale);
         self.sync(st);
         self.load_clip(st);
-        self.load_subject(st);
-        self.place(st);
-    }
-
-    /// The keyboard (the card and the end card take it; the tour leaves it
-    /// to the shortcuts and the panels) and where presses land (all of it
-    /// but the window shown through the hole)
-    fn place(&mut self, st: &mut State) {
-        let ending = self.local_end.is_some() || self.scene.end.is_some();
-        let keys = self.card || ending;
-        // (during the tour the blur never takes the keyboard by itself: a
-        // click on it gives it the keys, so Esc three times there stops it)
-        let on_demand = !keys && self.scene.on;
-        let hole = if self.card || ending { None } else { self.scene.hole };
-        let Some(w) = self.win.as_mut() else { return };
-        let want = if keys { 2 } else if on_demand { 1 } else { 0 };
-        if w.keys_sent != Some(want) {
-            w.keys_sent = Some(want);
-            w.surface.layer.set_keyboard_interactivity(match want {
-                2 => KeyboardInteractivity::Exclusive,
-                1 => KeyboardInteractivity::OnDemand,
-                _ => KeyboardInteractivity::None,
-            });
-            w.surface.wl.commit();
-        }
-        let (sw, sh) = (w.ui.get_screen_w() as i32, w.ui.get_screen_h() as i32);
-        let rects = scene::outside(sw, sh, hole);
-        let key = format!("{rects:?}");
-        if key != w.region_sent {
-            w.region_sent = key;
-            st.set_input_region(&w.surface, if hole.is_none() { None } else { Some(&rects) });
-            w.surface.wl.commit();
-        }
     }
 
     fn drop_win(&mut self, st: &mut State) {
         if let Some(w) = self.win.take() {
             tessera_core::services::hypr::Glass::clear_now(&w.output, NS);
-            w.surface.hide(); // (unmapped now: dropping the window alone leaves it on screen)
+            w.surface.hide();
             st.drop_surface(&w.surface);
         }
         self.clock = None;
         self.clip_key.clear();
         self.player = None;
-        self.subject_loaded = false;
+        self.docking = false;
         self.gen += 1;
     }
 
-    /// The card goes (the scene may stay: the tour, the end card)
-    fn card_away(&mut self, st: &mut State) {
-        self.card = false;
-        self.load_clip(st);
-        self.clock = None;
-        if !self.wanted() {
-            if let Some(w) = &self.win {
-                w.ui.set_shown(false); // (its fade out, then `closed`)
-            }
-        }
-        self.sync(st);
-        self.place(st);
-    }
-
-    /// The shell's state `tour`: the scene up or not, its hole, the end
+    /// The shell's state `tour`: the tour's card up or into the island, the end
     fn follow_tour(&mut self, st: &mut State) {
         let Some(s) = st.shell.get::<ShellState>() else { return };
         let next = Scene::from_state(s.get("tour"));
         if self.gone {
-            if next.on {
+            if next.card {
                 return;
             }
             self.gone = false;
@@ -469,37 +415,42 @@ impl Welcome {
         if next == self.scene {
             return;
         }
-        let was_on = self.scene.on;
-        self.scene = next;
-        if self.scene.on {
-            self.hold = false;
+        let was = std::mem::replace(&mut self.scene, next);
+        // Take a tour: the welcome's page gives way to the tour's first card
+        if self.scene.card && self.handoff {
+            self.handoff = false;
+            self.card = false;
         }
-        // (the shell's end has come: the one begun here is the same)
-        if self.scene.end.is_some() {
-            self.local_end = None;
-        }
-        eprintln!("tessera-ui: tour: scene {} (welcome window {})", if self.scene.on { "up" } else { "down" }, if self.win.is_some() { "there" } else { "not made" });
-        if self.scene.on && self.win.is_none() {
-            let out = if self.scene.output.is_empty() { st.outputs_now().first().map(|o| o.1.clone()).unwrap_or_default() } else { self.scene.output.clone() };
-            if !out.is_empty() {
-                self.show_on(st, out);
-            }
-        } else if self.scene.on {
-            // (the window kept, faded out: the hold ran out before the guide
-            // was confirmed above the blur; now it is, so the blur comes back)
-            if let Some(w) = &self.win {
-                if !w.ui.get_shown() {
-                    w.ui.set_shown(true);
+        if self.scene.card && !was.card {
+            // (back from the island after a task: the card grows down out of it)
+            let from_island = was.guiding;
+            eprintln!("tessera-ui: tour: the card comes {}", if from_island { "back out of the island" } else { "up" });
+            if self.win.is_none() || self.docking {
+                self.docking = false;
+                let out = if self.scene.output.is_empty() { st.outputs_now().first().map(|o| o.1.clone()).unwrap_or_default() } else { self.scene.output.clone() };
+                if !out.is_empty() {
+                    self.show_on(st, out, from_island);
                 }
             }
-        } else if was_on && !self.wanted() {
-            if let Some(w) = &self.win {
-                w.ui.set_shown(false);
+        } else if !self.scene.card && was.card && !self.card {
+            if self.scene.guiding {
+                // Try it: the card shrinks up into the island, the blur lifts
+                eprintln!("tessera-ui: tour: the card goes into the island");
+                self.docking = true;
+                if let Some(w) = &self.win {
+                    w.ui.invoke_to_island();
+                    w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                    st.set_input_region(&w.surface, Some(&[]));
+                    w.surface.wl.commit();
+                }
+            } else if !self.wanted() {
+                if let Some(w) = &self.win {
+                    w.ui.set_shown(false);
+                }
             }
         }
         self.sync(st);
-        self.load_subject(st);
-        self.place(st);
+        self.load_clip(st);
     }
 
     fn picture(&mut self, gen: u64, which: String, px: Option<slint::SharedPixelBuffer<slint::Rgb8Pixel>>) {
@@ -511,7 +462,6 @@ impl Welcome {
         match which.as_str() {
             "mini" => w.ui.set_wallpaper(img),
             "own" => w.ui.set_own_image(img),
-            "subject" => w.ui.set_subject(img),
             i => {
                 let Ok(i) = i.parse::<usize>() else { return };
                 let model = w.ui.get_walls();
@@ -523,8 +473,7 @@ impl Welcome {
         }
     }
 
-    /// The blur as the plugin draws it: the backdrop's rect as it is now
-    /// (full screen, or shrinking to the end card), the hole cut out
+    /// The blur as the plugin draws it: the whole screen, or shrinking into the card
     fn glass(&mut self, st: &State) {
         let Some(w) = self.win.as_mut() else { return };
         if !w.surface.mapped.get() {
@@ -533,8 +482,7 @@ impl Welcome {
         let ui = &w.ui;
         let shapes = if st.shell.plugin && !st.shell.look.material {
             let b = scene::Rect { x: ui.get_bk_x(), y: ui.get_bk_y(), w: ui.get_bk_w(), h: ui.get_bk_h() };
-            let hole = if ui.get_hole_on() && !ui.get_ending() { Some(scene::Rect { x: ui.get_hole_x(), y: ui.get_hole_y(), w: ui.get_hole_w(), h: ui.get_hole_h() }) } else { None };
-            scene::shapes(b, ui.get_bk_r(), ui.get_bk_o(), hole, st.shell.look.dark, ui.get_ending())
+            scene::shapes(b, ui.get_bk_r(), ui.get_bk_o(), st.shell.look.dark, ui.get_ending())
         } else {
             Vec::new()
         };
@@ -554,27 +502,31 @@ impl Part for Welcome {
     fn message(&mut self, st: &mut State, msg: Box<dyn Any + Send>) {
         let msg = match msg.downcast::<Value>() {
             Ok(v) => {
-                match v["open"].as_bool() {
-                    Some(true) => self.open(st, &v),
-                    Some(false) => {
-                        if self.card {
-                            self.card_away(st);
-                        }
-                    }
-                    None => {}
-                }
-                // the way out (host shell tour.rs escape): the blur and its window go now
                 if v["kill"].as_bool() == Some(true) {
-                    eprintln!("tessera-ui: tour: the scene's window goes (escape)");
+                    eprintln!("tessera-ui: tour: the card goes (escape)");
                     self.card = false;
-                    self.hold = false;
+                    self.handoff = false;
                     self.local_end = None;
                     self.scene = Scene::default();
                     self.gone = true;
                     self.drop_win(st);
                     return;
                 }
-                // (the tour's finale card: straight to What Tessera offers)
+                match v["open"].as_bool() {
+                    Some(true) => self.open(st, &v),
+                    Some(false) => {
+                        // (put away by the shell: the card stays only for what follows it)
+                        if self.card && !self.handoff && self.local_end.is_none() {
+                            self.card = false;
+                            if !self.wanted() {
+                                if let Some(w) = &self.win {
+                                    w.ui.set_shown(false);
+                                }
+                            }
+                        }
+                    }
+                    None => {}
+                }
                 if v["step"].as_str() == Some("offers") {
                     if let Some(f) = self.flow.as_mut() {
                         f.to_offers();
@@ -596,23 +548,18 @@ impl Part for Welcome {
                     }
                     f.next(&mut ask);
                 }
-                self.load_clip(st);
             }
             Msg::Back => {
                 // (Esc on the first step: away for now; it comes back at the next login)
                 if self.flow.as_mut().is_some_and(|f| !f.back()) {
-                    self.local_end = Some(tessera_core::tour::End::Later.line().to_string());
-                    self.card_away(st);
-                    return;
+                    return self.message(st, Box::new(Msg::Later));
                 }
             }
             Msg::Later => {
                 if let Some(f) = self.flow.as_mut() {
                     f.later(&mut ask);
-                    // (the same end as Start using)
                     self.local_end = Some(tessera_core::tour::End::Later.line().to_string());
-                    self.card_away(st);
-                    return;
+                    self.card = false;
                 }
             }
             Msg::Choose(tour) => {
@@ -620,33 +567,23 @@ impl Part for Welcome {
                     f.choose(&mut ask, tour);
                     if f.done {
                         if tour {
-                            // (the blur stays: the island takes over as the
-                            // guide; if it never comes above the blur, the
-                            // hold runs out and the blur goes)
-                            self.hold = true;
-                            self.hold_gen += 1;
-                            let (to, gen) = (st.shell.sender(NAME), self.hold_gen);
-                            slint::Timer::single_shot(std::time::Duration::from_millis(4000), move || to(Box::new(Msg::HoldOut(gen))));
-                            if let Some(w) = &self.win {
-                                w.ui.invoke_to_island();
-                            }
+                            // (the card stays: the tour's first card takes its place)
+                            self.handoff = true;
                         } else {
                             self.local_end = Some(tessera_core::tour::End::Later.line().to_string());
+                            self.card = false;
                         }
-                        self.card_away(st);
-                        return;
                     }
                 }
             }
             Msg::Look(l) => {
                 if let Some(f) = self.flow.as_mut() {
-                    f.pick_look(&l);
+                    f.pick_look(&mut ask, &l);
                 }
             }
             Msg::Mode(m) => {
                 if let Some(f) = &self.flow {
                     f.pick_mode(&mut ask, &m);
-                    // (at once; config.json's change confirms it)
                     if let Some(w) = &self.win {
                         w.ui.set_mode(m.into());
                     }
@@ -669,33 +606,35 @@ impl Part for Welcome {
                 if let Some(f) = self.flow.as_mut() {
                     f.pick_offer(i.max(0) as usize);
                 }
-                self.sync(st);
-                self.load_clip(st);
-                return;
             }
-            Msg::Escape => {
-                eprintln!("tessera-ui: tour: Esc three times on the blur");
-                shell::ask("tour.act", json!(["escape"]));
-                return;
-            }
-            Msg::HoldOut(gen) => {
-                if gen == self.hold_gen && self.hold {
-                    eprintln!("tessera-ui: tour: the guide didn't come above the blur: the blur goes");
-                    self.hold = false;
-                    if !self.wanted() {
-                        if let Some(w) = &self.win {
-                            w.ui.set_shown(false);
-                        }
-                    }
-                    self.sync(st);
-                    self.place(st);
-                }
+            Msg::TourAct(w) => {
+                shell::ask("tour.act", json!([w]));
                 return;
             }
             Msg::EndGo => {
-                // Start using Tessera: the card fades, then Gone
                 if let Some(w) = &self.win {
                     w.ui.set_shown(false);
+                }
+                return;
+            }
+            Msg::Escape => {
+                eprintln!("tessera-ui: tour: Esc three times on the card");
+                if self.card {
+                    if let Some(f) = self.flow.as_mut() {
+                        f.later(&mut ask);
+                    }
+                }
+                shell::ask("tour.act", json!(["escape"]));
+                self.card = false;
+                self.local_end = None;
+                self.gone = true;
+                self.drop_win(st);
+                return;
+            }
+            Msg::Docked => {
+                // (into the island: no window at all while the task runs)
+                if self.docking && !self.scene.card {
+                    self.drop_win(st);
                 }
                 return;
             }
@@ -703,7 +642,6 @@ impl Part for Welcome {
                 if self.win.as_ref().is_some_and(|w| w.ui.get_shown()) {
                     return;
                 }
-                // (the end card put away: the tour's scene is over)
                 if self.local_end.is_some() || self.scene.end.is_some() {
                     shell::ask("tour.act", json!(["ended"]));
                     self.local_end = None;
@@ -748,7 +686,7 @@ impl Part for Welcome {
             }
         }
         self.sync(st);
-        // (the offers' clip plays only while its step shows)
+        // (the clip plays only while its page shows)
         self.load_clip(st);
     }
 
@@ -758,8 +696,6 @@ impl Part for Welcome {
         }
     }
 
-    /// Light or dark, the wallpaper: chosen through the shell, shown here
-    /// once config.json says so
     fn config_changed(&mut self, st: &mut State, look: bool) {
         let Some(w) = self.win.as_ref() else { return };
         if look {
@@ -767,9 +703,6 @@ impl Part for Welcome {
             if let Some(w) = self.win.as_mut() {
                 w.glass_sent.clear();
             }
-        }
-        if let Some(f) = self.flow.as_mut() {
-            f.current_look = st.shell.cfg["appearance"]["look"].as_str().unwrap_or("glass").to_string();
         }
         if self.card {
             let showing = wallpaper::showing_now(&st.shell.cfg, st.shell.look.material);
@@ -795,11 +728,9 @@ impl Part for Welcome {
     fn output_removed(&mut self, st: &mut State, name: &str) {
         if self.win.as_ref().is_some_and(|w| w.output == name) {
             self.drop_win(st);
-            // (its display unplugged or asleep mid-way: on to another one,
-            // at the same step, so the welcome isn't gone for the session)
             if self.wanted() {
                 if let Some(other) = st.outputs_now().into_iter().map(|o| o.1).find(|n| n != name) {
-                    self.show_on(st, other);
+                    self.show_on(st, other, false);
                 }
             }
         }
@@ -815,8 +746,17 @@ impl Part for Welcome {
     fn after_frame(&mut self, st: &mut State) {
         let kbd = st.keyboard_surface();
         self.glass(st);
+        let tour_card = self.scene.card;
         let Some(w) = self.win.as_mut() else { return };
         tessera_core::picture::second_frame(&w.surface, &mut w.settled);
+        // (the tour's card on screen: the tour is told, else its watchdog takes the scene away)
+        if tour_card && w.settled && !w.acked && w.surface.mapped.get() {
+            w.acked = true;
+            shell::ask("tour.card", json!([true]));
+        }
+        if !tour_card {
+            w.acked = false;
+        }
         let focused = kbd.as_ref().is_some_and(|k| Rc::ptr_eq(k, &w.surface));
         if let Some(a) = w.a11y.as_mut() {
             a.update(false, focused);

@@ -660,10 +660,7 @@ impl Notifications {
             let wall = st.shell.get::<crate::services::wallpaper::WallTop>().filter(|w| self.nc.wall.is(w)).cloned();
             let screen = crate::surfaces::kit::screen_named(st, &win.output).unwrap_or((1920.0, 1080.0));
             let rect = (ui.get_body_x() + 16.0, ui.get_body_y() + 16.0, (ui.get_body_width() - 32.0).max(1.0), 28.0);
-            // (the tour's scene up: the title is over its blur, dark or
-            // light with the theme, not over the wallpaper)
-            let scene = st.shell.get::<tessera_core::services::bridge::ShellState>().is_some_and(|s| s.bool("tour.scene"));
-            ui.set_title_dark(if scene { !st.shell.look.dark } else { title_dark(wall.as_ref(), screen, rect) });
+            ui.set_title_dark(title_dark(wall.as_ref(), screen, rect));
         }
         let p = &self.nc;
         ui.set_glass_plugin(st.shell.plugin);

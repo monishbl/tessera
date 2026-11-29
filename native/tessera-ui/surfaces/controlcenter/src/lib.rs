@@ -736,14 +736,13 @@ impl ControlCenter {
         }
     }
 
-    /// The tour's Control Center task (host shell tour.rs): a change here is
-    /// that task done, and the module that changed pulses once
+    /// The tour's Control Center task (host shell tour.rs; opening it is the
+    /// goal, the panels' state): a module changed meanwhile pulses once
     fn tour_changed(&mut self, st: &State, id: &str) {
-        let on = st.shell.get::<tessera_core::services::bridge::ShellState>().is_some_and(|s| s.str("tour.stage") == "task" && s.str("tour.task") == "control");
+        let on = st.shell.get::<tessera_core::services::bridge::ShellState>().is_some_and(|s| s.str("tour.stage") == "task" && s.str("tour.task") == "desk");
         if !on || self.editing {
             return;
         }
-        tessera_core::shell::ask("tour.event", serde_json::json!(["controlChanged"]));
         let n = self.cheers.entry(id.to_string()).or_insert(0);
         *n += 1;
         let n = *n;

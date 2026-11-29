@@ -1,27 +1,30 @@
-//! The tour's scene as plain logic: what the shell's state `tour` asks of
-//! it, the blur's glass shapes (round a hole for a window shown through it),
-//! where presses land.
+//! The card's scene as plain logic: what the shell's state `tour` asks of
+//! the card (its page, its words, the end) and the blur's glass shape (the
+//! whole screen while the card is up, shrinking into the card at the end).
 
 use serde_json::Value;
 use tessera_core::theme::GlassShape;
 
-/// The picture to circle (the Circle to Search task): a real photo
-/// (site/film/tessera/capture/seed/photos/CREDITS.md)
-pub const SUBJECT: &str = "shell/assets/onboarding/circle-subject.jpg";
-
-/// The blur's own amount (the plugin's sigma, logical px: heavier than any
-/// panel's frost, so the desktop behind reads as a soft wash)
+/// The blur's own amount (the plugin's sigma, logical px)
 pub const BLUR: f32 = 26.0;
 
-/// What the shell's state says of the scene
+/// What the shell's state says of the tour's card
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
-    /// the blur is up
-    pub on: bool,
-    /// the window shown through it (x, y, w, h in the screen's points)
-    pub hole: Option<[i32; 4]>,
-    /// the picture to circle shows
-    pub subject: bool,
+    /// the tour's card is up (its blur with it)
+    pub card: bool,
+    /// the island guides a task (the card went into it)
+    pub guiding: bool,
+    /// intro | finale | resume | ending ("" none)
+    pub stage: String,
+    pub task: String,
+    pub title: String,
+    pub text: String,
+    pub keys: Vec<String>,
+    pub extra: bool,
+    pub more: bool,
+    pub at: i32,
+    pub total: i32,
     /// the end: its line
     pub end: Option<String>,
     pub output: String,
@@ -30,18 +33,40 @@ pub struct Scene {
 
 impl Scene {
     pub fn from_state(t: &Value) -> Scene {
-        let hole = t["hole"].as_array().filter(|a| a.len() == 4).map(|a| {
-            let n = |i: usize| a[i].as_i64().unwrap_or(0) as i32;
-            [n(0), n(1), n(2), n(3)]
-        });
+        let n = |k: &str| t[k].as_i64().unwrap_or(0) as i32;
+        let progress = n("progress");
         Scene {
-            on: t["scene"].as_bool().unwrap_or(false),
-            hole,
-            subject: t["subject"].as_bool().unwrap_or(false),
+            card: t["card"].as_bool().unwrap_or(false),
+            guiding: t["on"].as_bool().unwrap_or(false),
+            stage: t["stage"].as_str().unwrap_or("").to_string(),
+            task: t["task"].as_str().unwrap_or("").to_string(),
+            title: t["cardTitle"].as_str().unwrap_or("").to_string(),
+            text: t["cardText"].as_str().unwrap_or("").to_string(),
+            keys: t["preview"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default(),
+            extra: t["extra"].as_bool().unwrap_or(false),
+            more: t["more"].as_bool().unwrap_or(false),
+            // (the card introduces the task after the ones done)
+            at: (progress + 1).clamp(1, n("total").max(1)),
+            total: n("total").max(1),
             end: t["end"]["line"].as_str().map(String::from),
             output: t["output"].as_str().unwrap_or("").to_string(),
             still: t["still"].as_bool().unwrap_or(false),
         }
+    }
+
+    /// The clip a task's card plays (What Tessera offers' clips)
+    pub fn clip(&self) -> Option<&'static str> {
+        if self.stage != "intro" {
+            return None;
+        }
+        Some(match self.task.as_str() {
+            "search" => "search",
+            "windows" => "windows",
+            "desk" => "control",
+            "circle" => "circle",
+            "sidebar" => "notifications",
+            _ => return None,
+        })
     }
 }
 
@@ -53,55 +78,25 @@ pub struct Rect {
     pub h: f32,
 }
 
-/// One shape of the blur: no lens, rim or gloss, only the blur and its
-/// tint (dark or light), and while it's the end card a soft shadow
-fn shape(r: Rect, radius: f32, opacity: f32, dark: bool, card: bool) -> GlassShape {
-    let tint = if dark { [0.05, 0.05, 0.07, 0.46] } else { [0.96, 0.96, 0.97, 0.5] };
-    [
-        r.x, r.y, r.w, r.h, radius,
-        0.0, // mode: the lens path, with nothing bent
-        0.0, 0.0, 0.0, // refraction, depth, bevel
-        BLUR,
-        0.0, 0.0, // chroma, rim
-        tint[0], tint[1], tint[2], tint[3],
-        1.05, // saturation
-        opacity,
-        0.0, // gloss
-        if card { 0.55 } else { 0.0 },
-        if card { 36.0 } else { 0.0 },
-    ]
-}
-
-/// The blur's shapes: the backdrop as it is now (full screen, or the end
-/// card it shrinks to), or with a window's hole, the four bands round it
-/// (overlapping a pixel: no seam)
-pub fn shapes(b: Rect, radius: f32, opacity: f32, hole: Option<Rect>, dark: bool, card: bool) -> Vec<GlassShape> {
+/// The blur's shape: no lens, rim or gloss, only the blur and its tint
+/// (dark or light), and while it's the end card a soft shadow
+pub fn shapes(b: Rect, radius: f32, opacity: f32, dark: bool, card: bool) -> Vec<GlassShape> {
     if opacity <= 0.002 || b.w < 1.0 || b.h < 1.0 {
         return Vec::new();
     }
-    let Some(h) = hole.filter(|h| h.w > 0.0 && h.h > 0.0) else { return vec![shape(b, radius, opacity, dark, card)] };
-    let (x0, y0, x1, y1) = (h.x.max(b.x), h.y.max(b.y), (h.x + h.w).min(b.x + b.w), (h.y + h.h).min(b.y + b.h));
-    let mut out = Vec::new();
-    // (each band as it is, then a pixel more over the hole's edge where it has one)
-    let (top, foot, left, right) = (y0 - b.y, b.y + b.h - y1, x0 - b.x, b.x + b.w - x1);
-    let mut band = |r: Rect, size: f32| {
-        if size > 0.5 && r.w > 0.5 && r.h > 0.5 {
-            out.push(shape(r, 0.0, opacity, dark, false));
-        }
-    };
-    band(Rect { x: b.x, y: b.y, w: b.w, h: top + 1.0 }, top);
-    band(Rect { x: b.x, y: y1 - 1.0, w: b.w, h: foot + 1.0 }, foot);
-    band(Rect { x: b.x, y: y0, w: left + 1.0, h: y1 - y0 }, left);
-    band(Rect { x: x1 - 1.0, y: y0, w: right + 1.0, h: y1 - y0 }, right);
-    out
-}
-
-/// Where presses land on the scene: all of the screen but the hole (the
-/// window there gets its own), as rectangles (x, y, w, h)
-pub fn outside(sw: i32, sh: i32, hole: Option<[i32; 4]>) -> Vec<(i32, i32, i32, i32)> {
-    let Some([x, y, w, h]) = hole else { return vec![(0, 0, sw, sh)] };
-    let (x0, y0, x1, y1) = (x.clamp(0, sw), y.clamp(0, sh), (x + w).clamp(0, sw), (y + h).clamp(0, sh));
-    [(0, 0, sw, y0), (0, y1, sw, sh - y1), (0, y0, x0, y1 - y0), (x1, y0, sw - x1, y1 - y0)].into_iter().filter(|r| r.2 > 0 && r.3 > 0).collect()
+    let tint = if dark { [0.05, 0.05, 0.07, 0.46] } else { [0.96, 0.96, 0.97, 0.5] };
+    vec![[
+        b.x, b.y, b.w, b.h, radius,
+        0.0, 0.0, 0.0, 0.0,
+        BLUR,
+        0.0, 0.0,
+        tint[0], tint[1], tint[2], tint[3],
+        1.05,
+        opacity,
+        0.0,
+        if card { 0.55 } else { 0.0 },
+        if card { 36.0 } else { 0.0 },
+    ]]
 }
 
 #[cfg(test)]
@@ -110,42 +105,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_scene_from_the_state() {
-        let s = Scene::from_state(&json!({"scene": true, "hole": [10, 20, 300, 200], "subject": false, "end": null, "output": "DP-1"}));
-        assert!(s.on);
-        assert_eq!(s.hole, Some([10, 20, 300, 200]));
-        assert_eq!(s.end, None);
-        let s = Scene::from_state(&json!({"scene": true, "hole": null, "end": {"kind": "stopped", "line": "We'll continue next time."}}));
+    fn the_card_from_the_state() {
+        let s = Scene::from_state(&json!({"card": true, "stage": "intro", "task": "desk", "cardTitle": "Control Center and notifications", "cardText": "…", "preview": ["Super", "Alt", "C"], "progress": 3, "total": 4}));
+        assert!(s.card && !s.guiding);
+        assert_eq!((s.at, s.total), (4, 4));
+        assert_eq!(s.keys, vec!["Super", "Alt", "C"]);
+        assert_eq!(s.clip(), Some("control"));
+        let s = Scene::from_state(&json!({"card": false, "on": true, "stage": "task", "task": "search"}));
+        assert!(s.guiding && !s.card);
+        assert_eq!(s.clip(), None, "the task's card only");
+        let s = Scene::from_state(&json!({"card": true, "stage": "ending", "end": {"kind": "stopped", "line": "We'll continue next time."}}));
         assert_eq!(s.end.as_deref(), Some("We'll continue next time."));
-        assert_eq!(Scene::from_state(&json!(null)), Scene::default());
+        assert_eq!(Scene::from_state(&json!(null)), Scene { at: 1, total: 1, ..Scene::default() });
     }
 
     #[test]
-    fn one_shape_or_four_bands_round_the_hole() {
-        let b = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
-        let one = shapes(b, 0.0, 1.0, None, true, false);
-        assert_eq!(one.len(), 1);
-        assert_eq!(one[0][9], BLUR);
-        assert_eq!(one[0][11], 0.0, "no rim");
-        let four = shapes(b, 0.0, 1.0, Some(Rect { x: 400.0, y: 200.0, w: 800.0, h: 600.0 }), false, false);
-        assert_eq!(four.len(), 4);
-        // top band to the hole's top, the bottom from its foot
-        assert_eq!((four[0][1], four[0][3]), (0.0, 201.0));
-        assert_eq!((four[1][1], four[1][3]), (799.0, 281.0));
-        // a hole at the edge: no empty band
-        assert_eq!(shapes(b, 0.0, 1.0, Some(Rect { x: 0.0, y: 0.0, w: 1920.0, h: 500.0 }), true, false).len(), 1);
-        assert!(shapes(b, 0.0, 0.0, None, true, false).is_empty(), "faded out: none");
-        // the end card: rounded, with its shadow
-        let card = shapes(Rect { x: 440.0, y: 190.0, w: 1040.0, h: 700.0 }, 20.0, 1.0, None, true, true);
-        assert_eq!((card[0][4], card[0][19] > 0.0), (20.0, true));
-    }
-
-    #[test]
-    fn presses_land_round_the_hole() {
-        assert_eq!(outside(1920, 1080, None), vec![(0, 0, 1920, 1080)]);
-        let r = outside(1920, 1080, Some([100, 100, 800, 600]));
-        assert_eq!(r, vec![(0, 0, 1920, 100), (0, 700, 1920, 380), (0, 100, 100, 600), (900, 100, 1020, 600)]);
-        // (a window past the screen's edge: cut to it)
-        assert_eq!(outside(1920, 1080, Some([-50, 0, 2000, 1080])), Vec::<(i32, i32, i32, i32)>::new());
+    fn the_blur_whole_or_the_end_card() {
+        let full = shapes(Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 }, 0.0, 1.0, true, false);
+        assert_eq!(full.len(), 1);
+        assert_eq!((full[0][9], full[0][11], full[0][19]), (BLUR, 0.0, 0.0), "blur, no rim, no shadow");
+        let card = shapes(Rect { x: 440.0, y: 190.0, w: 1040.0, h: 700.0 }, 26.0, 1.0, false, true);
+        assert_eq!((card[0][4], card[0][19] > 0.0), (26.0, true));
+        assert!(shapes(Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 }, 0.0, 0.0, true, false).is_empty());
     }
 }

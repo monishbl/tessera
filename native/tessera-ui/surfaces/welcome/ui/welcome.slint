@@ -669,10 +669,27 @@ component BadgeBuild inherits Rectangle {
     }
 }
 
+// A key cap, drawn still (the card's preview of a task's shortcut)
+component Cap inherits Rectangle {
+    in property <string> text;
+    width: max(34px, t.preferred-width + 20px);
+    height: 34px;
+    border-radius: 8px;
+    background: Theme.material ? Theme.m3-surface-container-highest : Theme.fill;
+    border-width: 1px;
+    border-color: Theme.material ? Theme.m3-outline-variant : Theme.separator;
+    t := Text {
+        text: root.text;
+        color: Theme.label;
+        font-size: 13px;
+        font-weight: 600;
+    }
+}
+
 export component Welcome inherits Window {
     in property <bool> shown;
     in property <bool> still;
-    // the card (the welcome's steps) is up, over the scene's blur
+    // the welcome's steps are in the card (flow.rs)
     in property <bool> card-on;
     in property <int> step;
     in property <string> title-text;
@@ -689,44 +706,43 @@ export component Welcome inherits Window {
     in property <string> cookie;
     in property <string> sunny;
     in property <Gl> image-icon;
-    // What Tessera offers: the categories, the one shown, its words, its clip's frames
+    // What Tessera offers: the categories, the one shown, its words
     in property <[WOffer]> offers;
     in property <int> offer;
     in property <string> offer-title;
     in property <string> offer-text;
-    // the clip's frame now (decoded at its shown size in pixels: welcome
-    // clip.rs), once one has come; the size it's shown at
+    // the clip playing (welcome clip.rs: decoded at its shown size), once one has come
     in property <image> clip-frame;
     in property <bool> clip-ready;
-    out property <float> clip-w: root.cw / 1px;
-    out property <float> clip-h: round(root.cw * 0.5625 / 1px);
-    in property <string> badge; // the Badge (Phosphor circle-wavy)
+    in property <string> badge;
     in property <string> check;
     in property <string> tour-glyph;
     in property <string> start-glyph;
-    // The tour's scene (scene.rs): the blur is up; Glass with the plugin:
-    // the plugin draws it (nothing here); a window shown through it; the
-    // picture to circle; the end card and its line
-    in property <bool> scene;
-    in property <bool> plugin-glass;
-    in property <bool> hole-on;
-    in property <float> hole-x;
-    in property <float> hole-y;
-    in property <float> hole-w;
-    in property <float> hole-h;
-    in property <bool> subject-on;
-    in property <image> subject;
+    // the tour's pages in the card (host shell tour.rs): a task's card
+    // (Try it), the finale (Show me more, Finish), Welcome back
+    in property <bool> tour-on;
+    in property <string> tour-stage; // intro | finale | resume
+    in property <string> tour-title;
+    in property <string> tour-text;
+    in property <[string]> tour-keys;
+    in property <bool> tour-extra;
+    in property <bool> tour-more;
+    in property <int> tour-at;
+    in property <int> tour-total: 4;
+    // the end: the blur shrinks into the card, the Badge, Start using Tessera
     in property <bool> ending;
     in property <string> end-line;
+    in property <bool> plugin-glass;
     out property <float> screen-w: root.width / 1px;
     out property <float> screen-h: root.height / 1px;
-    // the backdrop as it is now, for the plugin's glass (welcome lib.rs)
     out property <float> bk-x: bx / 1px;
     out property <float> bk-y: by / 1px;
     out property <float> bk-w: bw / 1px;
     out property <float> bk-h: bh / 1px;
     out property <float> bk-r: br / 1px;
-    out property <float> bk-o: t;
+    out property <float> bk-o: t * (1 - dock);
+    out property <float> clip-w: clip-wide / 1px;
+    out property <float> clip-h: round(clip-wide * 0.5625 / 1px);
     callback next();
     callback back();
     callback later();
@@ -736,19 +752,28 @@ export component Welcome inherits Window {
     callback pick-own();
     callback pick-offer(int);
     callback choose(bool);
+    callback tour-act(string);
     callback end-go();
     callback escape-tour();
+    callback docked();
     callback closed();
     public function focus-card() {
         keys.focus();
     }
-    // Take a tour: the card rises into the island, which becomes the guide
+    // Try it: the card shrinks up into the island (which becomes the
+    // guide) and the blur lifts; then `docked`
     public function to-island() {
-        up-d = Theme.motion(still ? 0ms : 420ms);
-        up = 1;
+        dock-d = Theme.motion(still ? 0ms : 520ms);
+        dock = 1;
+    }
+    // A task done: the card grows back down out of the island
+    public function from-island() {
+        dock-d = 0ms;
+        dock = 1;
+        dock-d = still ? 0ms : 560ms;
+        dock = 0;
     }
 
-    // The whole scene fades in (the blur arriving) and, at the very end, out
     property <float> t: shown ? 1 : 0;
     animate t {
         duration: still ? 160ms : shown ? 360ms : 420ms;
@@ -757,34 +782,40 @@ export component Welcome inherits Window {
     changed t => {
         if !shown && t <= 0.001 { closed(); }
     }
-    // the card going up into the island
-    property <float> up: 0;
-    property <duration> up-d: 420ms;
-    animate up { duration: up-d; easing: cubic-bezier(0.4, 0, 0.2, 1); }
-    changed card-on => {
-        if card-on { up-d = 0ms; up = 0; } else { esc-keys.focus(); }
+    // 0 the card, 1 the island (the card shrunk up into it)
+    property <float> dock: 0;
+    property <duration> dock-d: 0ms;
+    animate dock { duration: dock-d; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+    changed dock => {
+        if dock >= 0.999 { root.docked(); }
     }
-    // The end: the blur shrinks into a Settings-sized card (Apple's way:
-    // one smooth decelerating move), then its Badge assembles
+    // The end: the blur shrinks into the card (the one the steps were in)
     property <float> shrink: ending ? 1 : 0;
     animate shrink { duration: still ? 0ms : 720ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
     property <float> build: ending && shrink > 0.55 ? 1 : 0;
     animate build { duration: still ? 0ms : 1100ms; easing: linear; }
     changed ending => {
-        if ending { end-keys.focus(); }
+        if ending { keys.focus(); }
     }
-    property <length> ew: min(1040px, root.width - 64px);
-    property <length> eh: min(700px, root.height - 64px);
-    property <length> bx: (root.width - ew) / 2 * shrink;
-    property <length> by: (root.height - eh) / 2 * shrink;
-    property <length> bw: root.width + (ew - root.width) * shrink;
-    property <length> bh: root.height + (eh - root.height) * shrink;
+    // The card: Settings' size, in the middle
+    property <length> cw: min(1040px, root.width - 64px);
+    property <length> ch: min(700px, root.height - 64px);
+    property <length> cx: (root.width - cw) / 2;
+    property <length> cy: (root.height - ch) / 2;
+    // the island it shrinks into (the open island's place, at the top)
+    property <length> iw: 420px;
+    property <length> ih: 64px;
+    property <length> ix: (root.width - iw) / 2;
+    property <length> iy: 3px;
+    property <length> bx: cx * shrink;
+    property <length> by: cy * shrink;
+    property <length> bw: root.width + (cw - root.width) * shrink;
+    property <length> bh: root.height + (ch - root.height) * shrink;
     property <length> br: Theme.radius-panel * shrink;
-    // What Tessera offers: the categories' column, the clip's width
     property <length> list-w: 236px;
-    property <length> cw: max(160px, min(stage.pw - list-w - 28px, (stage.ph - 96px) / 0.5625));
+    property <length> clip-wide: tour-on ? cw - 2 * 40px : cw - 2 * 40px - list-w - 28px;
 
-    // The step's choices slide in from the side they come from
+    // The steps' content slides in from the side it comes from
     property <int> shown-step: 0;
     property <length> slide: 0;
     property <float> fade: 1;
@@ -792,9 +823,7 @@ export component Welcome inherits Window {
     property <duration> fade-d: 200ms;
     animate slide { duration: Theme.motion(slide-d); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
     animate fade { duration: fade-d; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-    changed step => {
-        let dir = step > shown-step ? 1 : -1;
-        shown-step = step;
+    function slide-in(dir: int) {
         if still { return; }
         slide-d = 0ms;
         fade-d = 0ms;
@@ -805,59 +834,46 @@ export component Welcome inherits Window {
         slide = 0;
         fade = 1;
     }
+    changed step => {
+        let dir = step > shown-step ? 1 : -1;
+        shown-step = step;
+        slide-in(dir);
+    }
+    property <string> page: tour-on ? tour-stage + tour-title : "";
+    changed page => { slide-in(1); }
 
     background: transparent;
     no-frame: true;
     title: "Welcome to Tessera";
     default-font-family: Theme.font;
 
-    // ── The blur over the desktop (the plugin's, else a tint here over
-    // Hyprland's blur; Material: a solid scrim in its tone) ──
+    // ── The blur over the desktop: only while the card is up (the plugin
+    // draws it in Glass; else a tint over Hyprland's blur; Material a scrim) ──
     property <color> veil: Theme.material ? Theme.m3-surface-container.with-alpha(0.9 + 0.1 * shrink)
         : Theme.dark ? #0e0e12b8 : #f3f3f6c0;
-    backdrop := Rectangle {
+    Rectangle {
         x: bx;
         y: by;
         width: bw;
         height: bh;
         border-radius: br;
         clip: true;
-        opacity: t;
-        // (no window shown through it)
-        if !plugin-glass && !(hole-on && !ending): Rectangle {
+        opacity: t * (1 - dock);
+        if !plugin-glass: Rectangle {
             background: veil;
         }
-        // (a window shown through it: a frame round the hole, its inside
-        // corners the window's)
-        if !plugin-glass && hole-on && !ending: Rectangle {
-            property <length> b: 6000px;
-            x: hole-x * 1px - b;
-            y: hole-y * 1px - b;
-            width: hole-w * 1px + 2 * b;
-            height: hole-h * 1px + 2 * b;
-            border-width: b;
-            border-radius: b + 12px;
-            border-color: veil;
-            background: transparent;
-        }
-        // (the end card's hairline, soft as the glass cards' own)
         if ending: Rectangle {
             border-radius: br;
             border-width: Theme.material ? 0 : 1px;
             border-color: (Theme.dark ? #ffffff : #000000).with-alpha((Theme.dark ? 0.12 : 0.08) * shrink);
             background: transparent;
         }
-        // Clicks and scrolls on the blur do nothing (the hole's window gets
-        // its own); a click gives the blur the keys for Esc three times
         TouchArea {
             scroll-event(e) => { accept }
-            clicked => { if !card-on && !ending { esc-keys.focus(); } }
         }
     }
 
-    // The way out from anywhere: Esc three times (within 2 s) while the blur
-    // has the keys (a click on it gives them; the card and the end card
-    // handle Esc themselves)
+    // Esc three times (within 2 s): the way out from anywhere
     property <int> escs: 0;
     Timer {
         interval: 2s;
@@ -868,370 +884,351 @@ export component Welcome inherits Window {
         escs += 1;
         if escs >= 3 { escs = 0; root.escape-tour(); }
     }
-    esc-keys := FocusScope {
-        enabled: !card-on && !ending;
-        key-pressed(e) => {
-            if e.text == Key.Escape { root.esc-pressed(); return accept; }
-            reject
-        }
-    }
-
-    // ── The picture to circle (the Circle to Search task) ──
-    if subject-on && !card-on && !ending: Rectangle {
-        property <length> pw: min(520px, root.width * 0.36);
-        x: (root.width - pw) / 2;
-        y: (root.height - pw * 0.66) / 2 + 20px;
-        width: pw;
-        height: pw * 0.66 + 40px;
-        opacity: t;
-        Rectangle {
-            height: pw * 0.66;
-            border-radius: Theme.material ? 28px : 18px;
-            clip: true;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #00000040;
-            Image {
-                width: 100%;
-                height: 100%;
-                source: subject;
-                image-fit: cover;
-                accessible-role: image;
-                accessible-label: "A water lily to circle";
-            }
-        }
-        Text {
-            y: pw * 0.66 + 14px;
-            width: parent.width;
-            horizontal-alignment: center;
-            text: "Circle the flower";
-            color: Theme.material ? Theme.m3-on-surface : Theme.label;
-            font-size: 15px;
-            font-weight: 500;
-        }
-    }
 
     keys := FocusScope {
         key-pressed(e) => {
-            // (the card gone, the tour on: a click on the blur lands here
-            // too, this scope covering it; Esc three times is the way out)
-            if !card-on {
-                if e.text == Key.Escape && !ending { root.esc-pressed(); return accept; }
-                return reject;
+            if e.text == Key.Escape {
+                root.esc-pressed();
+                if card-on && !ending && escs < 3 { root.back(); }
+                return accept;
             }
-            if e.text == Key.Return { root.next(); return accept; }
-            if e.text == Key.Escape { root.back(); return accept; }
+            if e.text == Key.Return && !e.repeat {
+                if ending { root.end-go(); return accept; }
+                if card-on { root.next(); return accept; }
+                if tour-on && tour-stage == "intro" { root.tour-act("go"); return accept; }
+                if tour-on && tour-stage == "finale" { root.tour-act("finish"); return accept; }
+                if tour-on && tour-stage == "resume" { root.tour-act("resume"); return accept; }
+            }
             reject
         }
 
+        // ── The card ──
         card := Rectangle {
-            width: min(step == 3 ? 940px : 760px, root.width - 64px);
-            animate width { duration: Theme.motion(260ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-            height: cardcol.preferred-height + 64px;
-            x: round((root.width - self.width) / 2 / 1px) * 1px;
-            // (rising into the island as the tour begins)
-            y: (round((root.height - self.height) / 2 / 1px) * 1px + (1 - t) * 12px) * (1 - up) + 6px * up;
-            transform-scale: 1 - 0.82 * up;
-            transform-origin: { x: self.width / 2, y: 0 };
-            opacity: (card-on || (up > 0.001 && up < 0.999) ? 1 : 0) * t * (1 - up);
-            visible: self.opacity > 0.002;
-            border-radius: Theme.radius-panel;
-            background: Theme.material ? Theme.m3-surface-container : Theme.window-bg;
+            x: cx + (ix - cx) * dock;
+            y: cy + (iy - cy) * dock;
+            width: cw + (iw - cw) * dock;
+            height: ch + (ih - ch) * dock;
+            border-radius: Theme.radius-panel + (ih / 2 - Theme.radius-panel) * dock;
+            opacity: t * (1 - shrink);
+            visible: self.opacity > 0.002 && (card-on || tour-on);
+            background: Theme.material ? Theme.m3-surface-container : Theme.window-bg.with-alpha(0.9);
             border-width: Theme.material ? 0 : 1px;
             border-color: Theme.separator;
-            drop-shadow-blur: 40px;
-            drop-shadow-offset-y: 12px;
+            drop-shadow-blur: 40px * (1 - dock);
+            drop-shadow-offset-y: 12px * (1 - dock);
             drop-shadow-color: #00000038;
+            clip: true;
             TouchArea { }
 
-            cardcol := VerticalLayout {
-                x: 32px;
-                y: 32px;
-                width: parent.width - 64px;
-                height: self.preferred-height;
-                spacing: 28px;
+            content := Rectangle {
+                x: 40px;
+                y: 36px;
+                width: cw - 80px;
+                height: ch - 72px;
+                opacity: max(0, 1 - dock * 2.5);
 
-                // Where you are, the title and one line of help
-                head := VerticalLayout {
+                // the step's words
+                head := Rectangle {
+                  x: slide;
+                  y: 0;
+                  width: parent.width;
+                  height: head-col.preferred-height;
+                  opacity: fade;
+                  head-col := VerticalLayout {
                     spacing: 8px;
                     Text {
-                        text: "Step " + (step + 1) + " of 5";
+                        text: card-on ? "Step " + (step + 1) + " of 5" : tour-stage == "resume" ? "Tour" : tour-extra ? "Tour · Extra" : tour-stage == "finale" ? "Tour · " + tour-total + " of " + tour-total : "Tour · " + tour-at + " of " + tour-total;
                         color: Theme.secondary;
                         font-size: 13px;
                         font-weight: 500;
                     }
                     Text {
-                        text: title-text;
+                        text: card-on ? title-text : tour-title;
                         wrap: word-wrap;
                         color: Theme.label;
-                        font-size: 24px;
+                        font-size: 26px;
                         font-weight: 600;
-                        letter-spacing: -0.2px;
+                        letter-spacing: -0.3px;
                         accessible-role: text;
                     }
                     Text {
-                        text: help;
+                        text: card-on ? help : tour-text;
                         wrap: word-wrap;
                         color: Theme.secondary;
-                        font-size: 14px;
+                        font-size: 15px;
                     }
+                  }
                 }
 
-                // The step's choices
+                // the step's body
                 stage := Rectangle {
-                    property <length> pw: self.width;
-                    // (the most the step's pictures may take: the screen's
-                    // height less a margin, the card's padding, the title
-                    // and the buttons, so the card fits a short screen, #952)
-                    property <length> ph: max(96px, root.height - 48px - 64px - head.preferred-height - 2 * 28px - 44px);
-                    height: max(1px, pages.preferred-height);
-                    Rectangle {
-                        x: slide;
-                        width: parent.width;
-                        height: parent.height;
-                        opacity: fade;
-                        pages := VerticalLayout {
+                    x: slide;
+                    y: head.height + 28px;
+                    width: parent.width;
+                    height: parent.height - self.y - 44px - 24px;
+                    opacity: fade;
+
+                    // 1 · hello: the Badge
+                    if card-on && step == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 18px;
+                        HorizontalLayout {
+                            alignment: center;
+                            BadgeBuild {
+                                glyph: root.badge;
+                                k: 1;
+                                size: 120px;
+                                tint: Theme.material ? Theme.m3-primary : Theme.accent;
+                                accessible-role: image;
+                                accessible-label: "Tessera";
+                            }
+                        }
+                        Text {
+                            horizontal-alignment: center;
+                            text: "Your look, a wallpaper, then a quick tour of the real desktop.";
+                            color: Theme.secondary;
+                            font-size: 15px;
+                        }
+                    }
+
+                    // 2 · the look and light or dark
+                    if card-on && step == 1: VerticalLayout {
+                        spacing: 22px;
+                        alignment: start;
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 28px;
+                            for l in (material-available ? ["glass", "material"] : ["glass"]): VerticalLayout {
+                                property <length> mw: max(80px, min(min(340px, (stage.width - 28px) / 2), (stage.height - 150px) / 0.625));
+                                spacing: 8px;
+                                padding-top: 6px;
+                                LookMini {
+                                    width: mw;
+                                    height: round(mw * 0.625 / 1px) * 1px;
+                                    look: l;
+                                    selected: root.look == l;
+                                    wallpaper: root.wallpaper;
+                                    m: root.mini;
+                                    clock: root.clock;
+                                    cookie: root.cookie;
+                                    sunny: root.sunny;
+                                    chosen => { root.pick-look(l); }
+                                }
+                                Text {
+                                    horizontal-alignment: center;
+                                    text: l == "material" ? "Material" : "Glass";
+                                    color: Theme.label;
+                                    font-size: 16px;
+                                    font-weight: root.look == l ? 600 : 500;
+                                    accessible-role: none;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 12px;
+                            for md in [{ id: "light", name: "Light" }, { id: "dark", name: "Dark" }, { id: "auto", name: "Auto" }]: PillButton {
+                                height: 40px;
+                                kind: root.mode == md.id ? 1 : 0;
+                                text: md.name;
+                                label: md.name + (root.mode == md.id ? ", chosen" : "");
+                                clicked => { root.pick-mode(md.id); }
+                            }
+                        }
+                    }
+
+                    // 3 · a wallpaper
+                    if card-on && step == 2: Rectangle {
+                        property <int> count: walls.length + 1;
+                        property <int> lines: ceil(count / 3);
+                        property <length> tw: floor(max(60px, min((stage.width - 32px) / 3, ((stage.height - (lines - 1) * 16px) / max(1, lines) - 32px) / 0.56)) / 1px) * 1px;
+                        property <length> th: round(tw * 0.56 / 1px) * 1px + 8px + 24px;
+                        for w[i] in walls: Choice {
+                            x: (parent.width - 3 * tw - 32px) / 2 + mod(i, 3) * (tw + 16px);
+                            y: floor(i / 3) * (th + 16px);
+                            width: tw;
+                            frame-h: round(tw * 0.56 / 1px) * 1px;
+                            label: w.name;
+                            selected: w.selected;
+                            chosen => { root.pick-wall(i); }
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: w.image;
+                                image-fit: cover;
+                                accessible-role: none;
+                            }
+                            if w.image.width == 0: GIcon {
+                                g: image-icon;
+                                size: 24px;
+                                color: Theme.tertiary;
+                            }
+                        }
+                        Choice {
+                            x: (parent.width - 3 * tw - 32px) / 2 + mod(walls.length, 3) * (tw + 16px);
+                            y: floor(walls.length / 3) * (th + 16px);
+                            width: tw;
+                            frame-h: round(tw * 0.56 / 1px) * 1px;
+                            label: own-selected ? "Your picture" : "Choose a picture…";
+                            selected: own-selected;
+                            chosen => { root.pick-own(); }
+                            if own-selected: Image {
+                                width: 100%;
+                                height: 100%;
+                                source: own-image;
+                                image-fit: cover;
+                                accessible-role: none;
+                            }
+                            if !own-selected: GIcon {
+                                g: image-icon;
+                                size: 24px;
+                                color: Theme.secondary;
+                            }
+                        }
+                    }
+
+                    // 4 · What Tessera offers: the categories, the clip and its words
+                    if card-on && step == 3: HorizontalLayout {
+                        spacing: 28px;
+                        VerticalLayout {
+                            width: root.list-w;
+                            spacing: 2px;
                             alignment: start;
-                            // 1 · the look
-                            if step == 0: HorizontalLayout {
-                                alignment: center;
-                                spacing: 24px;
-                                for l in (material-available ? ["glass", "material"] : ["glass"]): VerticalLayout {
-                                    property <length> mw: max(80px, min(min(320px, (stage.pw - 24px) / 2), (stage.ph - 64px) / 0.625));
-                                    spacing: 8px;
-                                    padding-top: 8px;
-                                    LookMini {
-                                        width: mw;
-                                        height: round(mw * 0.625 / 1px) * 1px;
-                                        look: l;
-                                        selected: root.look == l;
-                                        wallpaper: root.wallpaper;
-                                        m: root.mini;
-                                        clock: root.clock;
-                                        cookie: root.cookie;
-                                        sunny: root.sunny;
-                                        chosen => { root.pick-look(l); }
-                                    }
-                                    Text {
-                                        horizontal-alignment: center;
-                                        text: l == "material" ? "Material" : "Glass";
-                                        color: Theme.label;
-                                        font-size: 16px;
-                                        font-weight: root.look == l ? 600 : 500;
-                                        accessible-role: none;
-                                    }
-                                    Text {
-                                        horizontal-alignment: center;
-                                        text: l == "material" ? "Material · experimental" : "Translucent glass";
-                                        color: Theme.secondary;
-                                        font-size: 13px;
-                                    }
+                            accessible-role: tab-list;
+                            accessible-label: "What Tessera offers";
+                            for o[i] in offers: OfferRow {
+                                o: o;
+                                selected: root.offer == i;
+                                chosen => { root.pick-offer(i); }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 14px;
+                            alignment: start;
+                            Rectangle {
+                                width: root.clip-wide;
+                                height: round(root.clip-wide * 0.5625 / 1px) * 1px;
+                                border-radius: Theme.material ? 20px : 14px;
+                                background: Theme.material ? Theme.m3-surface-container-highest : #00000040;
+                                clip: true;
+                                property <float> k: clip-ready ? 1 : 0;
+                                animate k { duration: still ? 0ms : 220ms; easing: ease-out; }
+                                Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    opacity: parent.k;
+                                    source: clip-frame;
+                                    image-fit: fill;
+                                    image-rendering: smooth;
+                                    accessible-role: image;
+                                    accessible-label: offer-title + ", a short clip";
+                                }
+                                if !clip-ready: SymIcon {
+                                    text: root.offer < offers.length ? offers[root.offer].glyph : "";
+                                    fill: true;
+                                    font-size: 48px;
+                                    color: WTone.accent.with-alpha(0.7);
                                 }
                             }
-
-                            // 2 · light, dark or auto
-                            if step == 1: HorizontalLayout {
-                                alignment: center;
-                                spacing: 16px;
-                                for md in [{ id: "light", name: "Light" }, { id: "dark", name: "Dark" }, { id: "auto", name: "Auto" }]: Choice {
-                                    property <length> tw: max(60px, min(min(200px, (stage.pw - 32px) / 3), (stage.ph - 32px) / 0.6));
-                                    property <bool> is-dark: md.id == "dark";
-                                    width: tw;
-                                    frame-h: round(tw * 0.6 / 1px) * 1px;
-                                    label: md.name;
-                                    selected: root.mode == md.id;
-                                    chosen => { root.pick-mode(md.id); }
-                                    // A window in that mode: light, dark, or one of each
-                                    Rectangle {
-                                        x: 0;
-                                        width: parent.width * (md.id == "auto" ? 0.5 : 1);
-                                        background: is-dark ? #1C1C1E : #F2F2F5;
-                                    }
-                                    if md.id == "auto": Rectangle {
-                                        x: parent.width * 0.5;
-                                        width: parent.width * 0.5;
-                                        background: #1C1C1E;
-                                    }
-                                    Rectangle {
-                                        width: parent.width * 0.56;
-                                        height: parent.height * 0.5;
-                                        border-radius: 8px;
-                                        background: is-dark ? #2C2C30 : #ffffff;
-                                        border-width: 1px;
-                                        border-color: #0000001f;
-                                        Rectangle {
-                                            x: 8px;
-                                            y: 8px;
-                                            width: parent.width * 0.5;
-                                            height: 6px;
-                                            border-radius: 3px;
-                                            background: WTone.accent;
-                                        }
-                                        Rectangle {
-                                            x: 8px;
-                                            y: 20px;
-                                            width: parent.width * 0.7;
-                                            height: 4px;
-                                            border-radius: 2px;
-                                            background: is-dark ? #ffffff4d : #00000033;
-                                        }
-                                    }
-                                }
+                            Text {
+                                text: offer-title;
+                                color: Theme.label;
+                                font-size: 18px;
+                                font-weight: 600;
                             }
-
-                            // 3 · a wallpaper
-                            if step == 2: Rectangle {
-                                property <int> count: walls.length + 1;
-                                property <int> lines: ceil(count / 3);
-                                property <length> tw: floor(max(60px, min((stage.pw - 32px) / 3, ((stage.ph - (lines - 1) * 16px) / max(1, lines) - 32px) / 0.56)) / 1px) * 1px;
-                                property <length> th: round(tw * 0.56 / 1px) * 1px + 8px + 24px;
-                                height: ceil(count / 3) * th + (ceil(count / 3) - 1) * 16px;
-                                for w[i] in walls: Choice {
-                                    x: (parent.width - 3 * tw - 32px) / 2 + mod(i, 3) * (tw + 16px);
-                                    y: floor(i / 3) * (th + 16px);
-                                    width: tw;
-                                    frame-h: round(tw * 0.56 / 1px) * 1px;
-                                    label: w.name;
-                                    selected: w.selected;
-                                    chosen => { root.pick-wall(i); }
-                                    Image {
-                                        width: 100%;
-                                        height: 100%;
-                                        source: w.image;
-                                        image-fit: cover;
-                                        accessible-role: none;
-                                    }
-                                    if w.image.width == 0: GIcon {
-                                        g: image-icon;
-                                        size: 24px;
-                                        color: Theme.tertiary;
-                                    }
-                                }
-                                // A picture of your own
-                                Choice {
-                                    x: (parent.width - 3 * tw - 32px) / 2 + mod(walls.length, 3) * (tw + 16px);
-                                    y: floor(walls.length / 3) * (th + 16px);
-                                    width: tw;
-                                    frame-h: round(tw * 0.56 / 1px) * 1px;
-                                    label: own-selected ? "Your picture" : "Choose a picture…";
-                                    selected: own-selected;
-                                    chosen => { root.pick-own(); }
-                                    if own-selected: Image {
-                                        width: 100%;
-                                        height: 100%;
-                                        source: own-image;
-                                        image-fit: cover;
-                                        accessible-role: none;
-                                    }
-                                    if !own-selected: GIcon {
-                                        g: image-icon;
-                                        size: 24px;
-                                        color: Theme.secondary;
-                                    }
-                                }
+                            Text {
+                                width: root.clip-wide;
+                                text: offer-text;
+                                wrap: word-wrap;
+                                color: Theme.secondary;
+                                font-size: 14px;
                             }
+                        }
+                    }
 
-                            // 4 · What Tessera offers: the categories, then the clip and its words
-                            if step == 3: HorizontalLayout {
-                                spacing: 28px;
-                                VerticalLayout {
-                                    width: root.list-w;
-                                    spacing: 2px;
-                                    alignment: start;
-                                    accessible-role: tab-list;
-                                    accessible-label: "What Tessera offers";
-                                    for o[i] in offers: OfferRow {
-                                        o: o;
-                                        selected: root.offer == i;
-                                        chosen => { root.pick-offer(i); }
-                                    }
-                                }
-                                VerticalLayout {
-                                    spacing: 14px;
-                                    alignment: start;
-                                    // The clip: a few seconds of the real shell, silent, looping
-                                    clip := Rectangle {
-                                        width: root.cw;
-                                        height: round(root.cw * 0.5625 / 1px) * 1px;
-                                        border-radius: Theme.material ? 20px : 14px;
-                                        background: Theme.material ? Theme.m3-surface-container-highest : #00000040;
-                                        clip: true;
-                                        // (each clip fades in as its first frame comes)
-                                        property <float> shown: clip-ready ? 1 : 0;
-                                        animate shown { duration: still ? 0ms : 220ms; easing: ease-out; }
-                                        Image {
-                                            width: 100%;
-                                            height: 100%;
-                                            opacity: clip.shown;
-                                            source: clip-frame;
-                                            image-fit: fill;
-                                            image-rendering: smooth;
-                                            accessible-role: image;
-                                            accessible-label: offer-title + ", a short clip";
-                                        }
-                                        // (no clip for it: its glyph, large)
-                                        if !clip-ready: SymIcon {
-                                            text: root.offer < offers.length ? offers[root.offer].glyph : "";
-                                            fill: true;
-                                            font-size: 48px;
-                                            color: WTone.accent.with-alpha(0.7);
-                                        }
-                                        Rectangle {
-                                            border-radius: parent.border-radius;
-                                            border-width: 1px;
-                                            border-color: Theme.separator;
-                                            background: transparent;
-                                        }
-                                    }
-                                    Text {
-                                        text: offer-title;
-                                        color: Theme.label;
-                                        font-size: 18px;
-                                        font-weight: 600;
-                                    }
-                                    Text {
-                                        width: root.cw;
-                                        text: offer-text;
-                                        wrap: word-wrap;
-                                        color: Theme.secondary;
-                                        font-size: 14px;
-                                    }
-                                }
+                    // 5 · Start using, or take the tour
+                    if card-on && step == 4: HorizontalLayout {
+                        spacing: 16px;
+                        alignment: start;
+                        BigChoice {
+                            width: (stage.width - 16px) / 2;
+                            glyph: root.tour-glyph;
+                            title: "Take a tour";
+                            line: "A few minutes on the real desktop, one step at a time. The island guides you.";
+                            primary: true;
+                            chosen => { root.choose(true); }
+                        }
+                        BigChoice {
+                            width: (stage.width - 16px) / 2;
+                            glyph: root.start-glyph;
+                            title: "Start using Tessera";
+                            line: "Jump right in. We'll offer the tour again next time.";
+                            chosen => { root.choose(false); }
+                        }
+                    }
+
+                    // the tour's card: the task in a clip, its shortcut as it's bound
+                    if tour-on: VerticalLayout {
+                        spacing: 18px;
+                        alignment: start;
+                        if tour-stage == "intro": Rectangle {
+                            width: root.clip-wide;
+                            height: min(round(root.clip-wide * 0.5625 / 1px) * 1px, stage.height - 70px);
+                            border-radius: Theme.material ? 20px : 14px;
+                            background: Theme.material ? Theme.m3-surface-container-highest : #00000040;
+                            clip: true;
+                            property <float> k: clip-ready ? 1 : 0;
+                            animate k { duration: still ? 0ms : 220ms; easing: ease-out; }
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                opacity: parent.k;
+                                source: clip-frame;
+                                image-fit: cover;
+                                image-rendering: smooth;
+                                accessible-role: image;
+                                accessible-label: tour-title + ", a short clip";
                             }
-
-                            // 5 · Start using, or take the tour
-                            if step == 4: HorizontalLayout {
-                                spacing: 16px;
-                                BigChoice {
-                                    width: (stage.pw - 16px) / 2;
-                                    glyph: root.tour-glyph;
-                                    title: "Take a tour";
-                                    line: "Learn the essentials on the real desktop, one step at a time.";
-                                    primary: true;
-                                    chosen => { root.choose(true); }
+                        }
+                        if tour-stage != "intro": HorizontalLayout {
+                            alignment: center;
+                            padding-top: 30px;
+                            BadgeBuild {
+                                glyph: root.badge;
+                                k: 1;
+                                size: 120px;
+                                tint: Theme.material ? Theme.m3-primary : Theme.accent;
+                            }
+                        }
+                        if tour-keys.length > 0: HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            accessible-role: text;
+                            for k[i] in tour-keys: HorizontalLayout {
+                                spacing: 6px;
+                                if i > 0: Text {
+                                    text: "+";
+                                    color: Theme.secondary;
+                                    vertical-alignment: center;
                                 }
-                                BigChoice {
-                                    width: (stage.pw - 16px) / 2;
-                                    glyph: root.start-glyph;
-                                    title: "Start using Tessera";
-                                    line: "Jump right in. We'll offer the tour again next time.";
-                                    chosen => { root.choose(false); }
-                                }
+                                Cap { text: k; }
                             }
                         }
                     }
                 }
 
-                // Set up later · Back · Continue
+                // the buttons
                 Rectangle {
+                    y: parent.height - 44px;
                     height: 44px;
-                    if step < 4: PillButton {
+                    if card-on && step < 4: PillButton {
                         x: 0;
                         height: 44px;
                         kind: 3;
                         text: "Set up later";
                         clicked => { root.later(); }
                     }
-                    HorizontalLayout {
+                    if card-on: HorizontalLayout {
                         x: step == 4 ? 0 : parent.width - self.preferred-width;
                         height: 44px;
                         spacing: 12px;
@@ -1248,74 +1245,116 @@ export component Welcome inherits Window {
                             clicked => { root.next(); }
                         }
                     }
+                    // the tour: Try it, Skip (the extras only), Stop for now; Show me
+                    // more and Finish; Continue and Later
+                    if tour-on && tour-stage != "resume" && tour-stage != "finale": PillButton {
+                        x: 0;
+                        height: 44px;
+                        kind: 3;
+                        text: "Stop for now";
+                        clicked => { root.tour-act("stop"); }
+                    }
+                    if tour-on: HorizontalLayout {
+                        x: parent.width - self.preferred-width;
+                        height: 44px;
+                        spacing: 12px;
+                        if tour-stage == "intro" && tour-extra: PillButton {
+                            height: 44px;
+                            kind: 0;
+                            text: "Skip";
+                            clicked => { root.tour-act("skip"); }
+                        }
+                        if tour-stage == "intro": PillButton {
+                            height: 44px;
+                            kind: 1;
+                            text: "Try it";
+                            clicked => { root.tour-act("go"); }
+                        }
+                        if tour-stage == "finale" && tour-more: PillButton {
+                            height: 44px;
+                            kind: 0;
+                            text: "Show me more";
+                            clicked => { root.tour-act("more"); }
+                        }
+                        if tour-stage == "finale": PillButton {
+                            height: 44px;
+                            kind: 1;
+                            text: "Finish";
+                            clicked => { root.tour-act("finish"); }
+                        }
+                        if tour-stage == "resume": PillButton {
+                            height: 44px;
+                            kind: 0;
+                            text: "Later";
+                            clicked => { root.tour-act("later"); }
+                        }
+                        if tour-stage == "resume": PillButton {
+                            height: 44px;
+                            kind: 1;
+                            text: "Continue";
+                            clicked => { root.tour-act("resume"); }
+                        }
+                    }
                 }
             }
         }
-    }
 
-    // ── The end card: the Badge assembles, one line, Start using Tessera ──
-    end-keys := FocusScope {
-        x: bx;
-        y: by;
-        width: bw;
-        height: bh;
-        enabled: ending;
-        key-pressed(e) => {
-            if ending && (e.text == Key.Return || e.text == " ") { root.end-go(); return accept; }
-            reject
-        }
+        // ── The end card: the blur shrunk into the card, the Badge assembles ──
         if ending: Rectangle {
-          opacity: max(0, min(1, (shrink - 0.5) * 2)) * t;
-          VerticalLayout {
-            alignment: center;
-            spacing: 0;
-            HorizontalLayout {
+            x: bx;
+            y: by;
+            width: bw;
+            height: bh;
+            opacity: max(0, min(1, (shrink - 0.5) * 2)) * t;
+            VerticalLayout {
                 alignment: center;
-                BadgeBuild {
-                    glyph: root.badge;
-                    k: still ? 1 : root.build;
-                    tint: Theme.material ? Theme.m3-primary : Theme.accent;
-                    // (it breathes once as the last tile lands)
-                    transform-scale: still ? 1 : 1 + 0.06 * max(0, 1 - abs(root.build - 0.82) / 0.12);
-                    accessible-role: image;
-                    accessible-label: "Tessera";
+                spacing: 0;
+                HorizontalLayout {
+                    alignment: center;
+                    BadgeBuild {
+                        glyph: root.badge;
+                        k: still ? 1 : root.build;
+                        tint: Theme.material ? Theme.m3-primary : Theme.accent;
+                        transform-scale: still ? 1 : 1 + 0.06 * max(0, 1 - abs(root.build - 0.82) / 0.12);
+                        accessible-role: image;
+                        accessible-label: "Tessera";
+                    }
                 }
-            }
-            Rectangle { height: 28px; }
-            Text {
-                horizontal-alignment: center;
-                text: "Tessera";
-                color: Theme.material ? Theme.m3-on-surface : Theme.label;
-                font-size: 40px;
-                font-weight: 700;
-                letter-spacing: -0.6px;
-                opacity: still ? 1 : max(0, min(1, (root.build - 0.45) / 0.3));
-                accessible-role: text;
-            }
-            Rectangle { height: 10px; }
-            Text {
-                horizontal-alignment: center;
-                text: end-line;
-                wrap: word-wrap;
-                color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
-                font-size: 16px;
-                opacity: still ? 1 : max(0, min(1, (root.build - 0.6) / 0.3));
-                accessible-role: text;
-            }
-            Rectangle { height: 36px; }
-            Rectangle {
-                height: 44px;
-                opacity: still ? 1 : max(0, min(1, (root.build - 0.72) / 0.28));
-                PillButton {
-                    x: (parent.width - self.width) / 2;
+                Rectangle { height: 28px; }
+                Text {
+                    horizontal-alignment: center;
+                    text: "Tessera";
+                    color: Theme.material ? Theme.m3-on-surface : Theme.label;
+                    font-size: 40px;
+                    font-weight: 700;
+                    letter-spacing: -0.6px;
+                    opacity: still ? 1 : max(0, min(1, (root.build - 0.45) / 0.3));
+                    accessible-role: text;
+                }
+                Rectangle { height: 10px; }
+                Text {
+                    horizontal-alignment: center;
+                    text: end-line;
+                    wrap: word-wrap;
+                    color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
+                    font-size: 16px;
+                    opacity: still ? 1 : max(0, min(1, (root.build - 0.6) / 0.3));
+                    accessible-role: text;
+                }
+                Rectangle { height: 36px; }
+                Rectangle {
                     height: 44px;
-                    kind: 1;
-                    capsule: true;
-                    text: "Start using Tessera";
-                    clicked => { root.end-go(); }
+                    opacity: still ? 1 : max(0, min(1, (root.build - 0.72) / 0.28));
+                    PillButton {
+                        x: (parent.width - self.width) / 2;
+                        height: 44px;
+                        kind: 1;
+                        capsule: true;
+                        text: "Start using Tessera";
+                        clicked => { root.end-go(); }
+                    }
                 }
             }
-          }
         }
     }
 }

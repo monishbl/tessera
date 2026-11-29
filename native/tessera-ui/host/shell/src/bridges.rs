@@ -546,7 +546,8 @@ impl Bridges {
             return;
         }
         self.w_look = cfg_str(h.cfg(), "appearance.look", "glass").to_string();
-        self.w_step = 0;
+        // (back after a look switch picked in the card: at that step)
+        self.w_step = cfg_num(h.cfg(), "welcome.step", -1.0).max(0.0) as i64;
         let f = focused(h);
         self.w_where = if f.is_empty() { first_output(h) } else { f };
         self.w_shown = true;
@@ -558,7 +559,7 @@ impl Bridges {
         h.set_state("welcome.open", json!(self.w_shown));
         if self.w_shown {
             let avail = self.material_available(h);
-            h.tell("welcome", json!({"open": true, "screen": self.w_where, "look": self.w_look, "materialAvailable": avail, "tahoeDir": self.tahoe_dir, "materialDir": self.material_dir}));
+            h.tell("welcome", json!({"open": true, "screen": self.w_where, "look": self.w_look, "step": self.w_step, "materialAvailable": avail, "tahoeDir": self.tahoe_dir, "materialDir": self.material_dir}));
         } else {
             h.tell("welcome", json!({"open": false}));
         }
@@ -566,12 +567,8 @@ impl Bridges {
 
     fn welcome_finish(&mut self, h: &mut Host) {
         set_config("welcome.done", json!(true));
+        set_config("welcome.step", json!(-1));
         self.w_shown = false;
-        let look = self.w_look.clone();
-        if look != cfg_str(h.cfg(), "appearance.look", "glass") && (look == "glass" || self.material_available(h)) {
-            set_config("appearance.look", json!(look));
-            run_owned(vec!["setsid".into(), "-f".into(), script("switch-look.sh").to_string_lossy().into_owned(), look]);
-        }
         self.tell_welcome(h);
     }
 
@@ -603,21 +600,32 @@ impl Bridges {
             "later" => {
                 if self.w_shown {
                     set_config("welcome.done", json!(true));
+                    set_config("welcome.step", json!(-1));
                     self.w_shown = false;
                     self.tell_welcome(h);
                     h.ask("tour.later", json!([]));
                 }
             }
-            // the last step's choice: [look, "tour" | "start"] (Take a tour,
-            // Start using; tour.rs runs either)
+            // the last step's choice: ["tour" | "start"] (Take a tour, Start
+            // using; tour.rs runs either; the look was picked in the card)
             "finish" => {
                 if self.w_shown {
-                    if s(0) == "glass" || (s(0) == "material" && self.material_available(h)) {
-                        self.w_look = s(0);
-                    }
-                    // (the tour first: its state is saved before a look switch restarts the shell)
-                    h.ask(if s(1) == "tour" { "tour.start" } else { "tour.later" }, json!([]));
+                    h.ask(if s(0) == "tour" { "tour.start" } else { "tour.later" }, json!([]));
                     self.welcome_finish(h);
+                }
+            }
+            // a look picked in the card: [look, step]. Switched at once (the
+            // shell restarts behind the look's cover); the card comes back at
+            // that step (welcome.step, read at the start)
+            "look" => {
+                let look = s(0);
+                if (look == "glass" || (look == "material" && self.material_available(h))) && look != cfg_str(h.cfg(), "appearance.look", "glass") {
+                    let step = a.get(1).and_then(Value::as_i64).unwrap_or(1).max(0);
+                    eprintln!("tessera-ui: welcome: the look switched to {look} in the card (back at step {step})");
+                    set_config("welcome.step", json!(step));
+                    set_config("appearance.look", json!(look));
+                    self.w_look = look.clone();
+                    run_owned(vec!["setsid".into(), "-f".into(), script("switch-look.sh").to_string_lossy().into_owned(), look]);
                 }
             }
             // What Tessera offers, again (the tour's finale card, Settings → About)
@@ -810,10 +818,13 @@ impl Bridges {
             }
             // once, on a new setup: when the desktop is up and unlocked
             "welcome" => {
-                if !cfg_bool(h.cfg(), "welcome.done", false) && !self.lk.locked && !self.w_shown && drawing(h, "welcome") {
+                // (on a new setup, or the card mid-way when a look switch
+                // restarted the shell: welcome.step)
+                let wanted = !cfg_bool(h.cfg(), "welcome.done", false) || cfg_num(h.cfg(), "welcome.step", -1.0) >= 0.0;
+                if wanted && !self.lk.locked && !self.w_shown && drawing(h, "welcome") {
                     self.welcome_open(h);
-                } else if !cfg_bool(h.cfg(), "welcome.done", false) {
-                    self.later(h, "welcome", 5000);
+                } else if wanted {
+                    self.later(h, "welcome", if cfg_num(h.cfg(), "welcome.step", -1.0) >= 0.0 { 300 } else { 5000 });
                 }
             }
             // the surfaces are up: what they are told at "ready"
@@ -931,7 +942,9 @@ impl Service for Bridges {
         if !started && !self.lk.locked && cfg_bool(h.cfg(), "lock.loginIntro", false) && !cfg_bool(h.cfg(), "appearance.reduceMotion", false) {
             self.arm_intro(h);
         }
-        self.later(h, "welcome", 2500);
+        // (back at once after a look switch picked in the card: the cover is
+        // still up, and the card is there when it lifts)
+        self.later(h, "welcome", if cfg_num(h.cfg(), "welcome.step", -1.0) >= 0.0 { 400 } else { 2500 });
         self.later(h, "initial", 1000);
         h.set_state("locked", json!(false));
         // The shell before this one ended (a crash, a kill, out of memory)

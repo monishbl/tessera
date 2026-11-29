@@ -277,9 +277,9 @@ fn spawn_quiet(cmd: Vec<String>) {
 }
 
 /// Settings → AI (the shell's Settings window)
-/// The tour's hello, on its Notifications and sidebar task ("" otherwise)
+/// The tour's hello, on its sidebar task (an extra; "" otherwise)
 pub fn tour_hello(tour: &Value) -> String {
-    if tour["stage"].as_str() != Some("task") || tour["task"].as_str() != Some("notifications") {
+    if tour["stage"].as_str() != Some("task") || tour["task"].as_str() != Some("sidebar") {
         return String::new();
     }
     match tour["name"].as_str().filter(|n| !n.is_empty()) {
@@ -864,14 +864,11 @@ impl Sidebar {
         self.place(st);
         self.booru_follow(st);
         let w = self.win.as_ref().unwrap();
-        // The tour's scene is up (host shell tour.rs): the sidebar comes up
-        // above its blur (the overlay layer; the top layer otherwise), and
-        // greets them by name on its task
+        // The tour's sidebar task (host shell tour.rs): it greets them by
+        // name (the tour has no blur while a task runs: the top layer as always)
         let tour = st.shell.get::<tessera_core::services::bridge::ShellState>().map(|s| s.get("tour").clone()).unwrap_or_default();
-        let scene = tour["scene"].as_bool() == Some(true);
-        w.surface.layer.set_layer(if scene { Layer::Overlay } else { Layer::Top });
         w.ui.set_hello(tour_hello(&tour).into());
-        if scene && tour["task"].as_str() == Some("notifications") {
+        if tour["stage"].as_str() == Some("task") && tour["task"].as_str() == Some("sidebar") {
             shell::ask("tour.event", json!(["sidebarOpened"]));
         }
         w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
@@ -1808,9 +1805,10 @@ mod tests {
 
     #[test]
     fn the_tours_hello_by_name_on_its_task_only() {
-        assert_eq!(tour_hello(&json!({"stage": "task", "task": "notifications", "name": "Ada"})), "Hi Ada! This is your sidebar: chats with the assistant, translation and more.");
-        assert!(tour_hello(&json!({"stage": "task", "task": "notifications", "name": ""})).starts_with("Hi! "));
-        assert_eq!(tour_hello(&json!({"stage": "task", "task": "control", "name": "Ada"})), "");
+        assert_eq!(tour_hello(&json!({"stage": "task", "task": "sidebar", "name": "Ada"})), "Hi Ada! This is your sidebar: chats with the assistant, translation and more.");
+        assert!(tour_hello(&json!({"stage": "task", "task": "sidebar", "name": ""})).starts_with("Hi! "));
+        assert_eq!(tour_hello(&json!({"stage": "task", "task": "desk", "name": "Ada"})), "");
+        assert_eq!(tour_hello(&json!({"stage": "intro", "task": "sidebar", "name": "Ada"})), "", "the task, not its card");
         assert_eq!(tour_hello(&json!(null)), "");
     }
 
