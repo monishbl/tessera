@@ -598,6 +598,8 @@ export struct AlertRow {
     card-buttons: [string],
     // its actions in one row under the title (alert_fit: at most three, fitted)
     acts: [AlertAct],
+    // each action's width (evenly sized: the widest label's, at least 112 px)
+    act-w: length,
     picture: image,
     has-picture: bool,
     art: image,
@@ -1610,7 +1612,9 @@ component AlertView inherits Rectangle {
         width: parent.width - self.x;
         height: 32px;
         spacing: 8px;
+        alignment: end;
         for b in a.acts: AlertButton {
+            width: a.act-w;
             text: b.label;
             role: b.role;
             ink: root.ink;

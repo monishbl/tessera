@@ -29,6 +29,9 @@ pub const GAP: f32 = 8.0;
 pub const BTN_PAD: f32 = 16.0;
 pub const BTN_PX: f32 = 13.0;
 pub const MAX_ACTS: usize = 3;
+/// a button's least width (one alone isn't a bar across the row: as wide
+/// as its row's widest label, at least this, right-aligned)
+pub const MIN_BTN: f32 = 112.0;
 /// the title's size (15 px semibold), the gap before trailing rings
 pub const TITLE_PX: f32 = 15.0;
 
@@ -129,16 +132,28 @@ fn row_need(acts: &[Act]) -> f32 {
     if n == 0 {
         return 0.0;
     }
-    let widest = acts.iter().map(|a| button_w(&a.label)).fold(0.0, f32::max);
-    widest * n as f32 + GAP * (n - 1) as f32
+    btn_size(acts) * n as f32 + GAP * (n - 1) as f32
+}
+
+/// Each button's width in a row of these: the widest label's, at least MIN_BTN
+fn btn_size(acts: &[Act]) -> f32 {
+    acts.iter().map(|a| button_w(&a.label)).fold(MIN_BTN, f32::max)
+}
+
+/// The width of each of these buttons (they're evenly sized) in a row `row`
+/// px wide: the widest label's, at least MIN_BTN, never past an even share
+pub fn btn_w(acts: &[Act], row: f32) -> f32 {
+    let n = acts.len().max(1) as f32;
+    btn_size(acts).min((row - GAP * (n - 1.0)) / n).floor()
 }
 
 /// The open island's width for an alert: its title whole (and the rings
 /// after it, `trailing` px), its actions in one row; MIN_W..MAX_W
 pub fn island_w(title: &str, trailing: f32, acts: &[Act]) -> f32 {
     let title_need = 2.0 * PAD + TEXT_X + text_w(title, TITLE_PX, true) + if trailing > 0.0 { 14.0 + trailing } else { 0.0 } + 6.0;
-    let shown = &acts[..acts.len().min(MAX_ACTS)];
-    let acts_need = 2.0 * PAD + TEXT_X + row_need(shown);
+    // (only what will show: the ones that fit the widest island)
+    let (shown, _) = fit(acts, row_w(MAX_W));
+    let acts_need = 2.0 * PAD + TEXT_X + row_need(&shown);
     title_need.max(acts_need).clamp(MIN_W, MAX_W).ceil()
 }
 
@@ -242,6 +257,31 @@ mod tests {
         let need = 2.0 * button_w("Show in folder") + GAP;
         assert!(fit(&a, need).1 == 0);
         assert_eq!(fit(&a, need - 1.0).1, 1);
+    }
+
+    #[test]
+    fn a_lone_button_isnt_a_bar() {
+        let a = acts("Open", "", &[]);
+        let w = island_w("SanDisk Ultra", 0.0, &a);
+        assert_eq!(w, MIN_W);
+        assert_eq!(btn_w(&a, row_w(w)), MIN_BTN);
+        // evenly sized: each the widest's width, within an even share
+        let b = layout();
+        let w = island_w("Arrange these 3 apps?", 0.0, &b);
+        let bw = btn_w(&b, row_w(w));
+        assert!(bw >= button_w("Save as layout").floor());
+        assert!(3.0 * bw + 2.0 * GAP <= row_w(w) + 0.5);
+    }
+
+    #[test]
+    fn dropped_ones_dont_widen_the_island() {
+        // four actions: what's dropped doesn't count towards the width
+        let a = acts("Mark all as read", "Open", &["Snooze for an hour".to_string(), "Settings".to_string()]);
+        let (shown, _) = fit(&a, row_w(MAX_W));
+        let w = island_w("12 notifications", 0.0, &a);
+        assert!(w <= MAX_W);
+        assert!(w >= 2.0 * PAD + TEXT_X + row_need(&shown) - 1.0);
+        assert!(shown.len() < a.len());
     }
 
     #[test]

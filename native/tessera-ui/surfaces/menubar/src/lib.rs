@@ -982,6 +982,7 @@ impl Menubar {
                 kids.1.set(more);
                 kids.2.set(card_buttons);
                 let (fitted, _) = alert_fit::fit(&acts_of(e), row_w);
+                let act_w = alert_fit::btn_w(&fitted, row_w);
                 kids.3.set(fitted.into_iter().map(|x| ui::AlertAct { label: x.label.into(), key: x.key.into(), role: x.role.index() }).collect());
                 ui::AlertRow {
                     uid: al.uid as i32,
@@ -1003,6 +1004,7 @@ impl Menubar {
                     more: kids.1.model(),
                     card_buttons: kids.2.model(),
                     acts: kids.3.model(),
+                    act_w,
                     has_picture: picture.is_some(),
                     picture: picture.unwrap_or_default(),
                     has_art: art.is_some(),
