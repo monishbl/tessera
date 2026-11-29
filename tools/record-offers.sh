@@ -57,7 +57,7 @@ record_look() {
     A wait 5 >/dev/null
     take control "960,0 960x540" 'ipc panels open controlCenter TESSERA-TEST; sleep 3.6'
     take circle "320,180 1280x720" "ipc panels quicklook $LILY; sleep 2.2; ipc screen circle; sleep 0.9; P $LILYPATH; sleep 1.4"
-    A key "-k Escape" wait 1 ipc 'panels quicklook ""' wait 1.5 >/dev/null
+    A key "-k Escape" wait 0.6 key "-k Escape" wait 1 ipc 'panels quicklook ""' wait 1.5 >/dev/null
     take notifications "0,0 1920x1080" 'for t in "Lunch at 1" "Your download is ready" "Maya shared a photo"; do notify-send -a Demo -- "$t" "Tap to open"; sleep 0.3; done; ipc panels open notificationCenter TESSERA-TEST; sleep 2.0; ipc panels close; sleep 0.4; ipc panels open sidebar TESSERA-TEST; sleep 1.8'
     take privacy "400,225 1120x630" 'ipc panels settings ai; sleep 3.8'
     A sh "$NOSETTINGS" wait 1 down >/dev/null

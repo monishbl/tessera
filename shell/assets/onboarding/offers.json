@@ -1,0 +1,30 @@
+{
+ "fps": 8,
+ "cols": 6,
+ "w": 400,
+ "h": 225,
+ "clips": {
+  "glass": {
+   "assistant": 33,
+   "circle": 36,
+   "control": 27,
+   "island": 36,
+   "looks": 36,
+   "notifications": 36,
+   "privacy": 34,
+   "search": 36,
+   "windows": 36
+  },
+  "material": {
+   "assistant": 33,
+   "circle": 36,
+   "control": 29,
+   "island": 36,
+   "looks": 36,
+   "notifications": 36,
+   "privacy": 32,
+   "search": 36,
+   "windows": 36
+  }
+ }
+}
