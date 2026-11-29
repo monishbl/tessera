@@ -366,6 +366,8 @@ pub struct Menubar {
     asst_fold: assistant::Fold,
     /// told the tour the guide is above its blur (host shell tour.rs)
     tour_ack: Option<bool>,
+    /// the bars are made on the overlay layer, for the tour's guide
+    tour_layer: bool,
     /// the voice's levels while it listens (or the answer's while it's read
     /// aloud): the bar's waveform and the pill's
     asst_wave: dictation::Wave,
@@ -1205,6 +1207,25 @@ impl Menubar {
         // the tour (host shell tour.rs): the island is its guide on the scene's screen
         let tour_state = shell.get("tour").clone();
         let tour_view = tour::view(&tour_state, asst_still);
+        // The tour's guide must be above its blur: the bars made again on
+        // the overlay layer while it runs (and back after). Asking Hyprland
+        // to move a mapped bar (set_layer) left it on the top layer after a
+        // look switch's restart, under the blur: the user was trapped (29 Nov).
+        // A surface made on a layer is always on it.
+        let want_layer = tour_state["lift"].as_bool() == Some(true) || tour_state["on"].as_bool() == Some(true);
+        if want_layer != self.tour_layer {
+            self.tour_layer = want_layer;
+            eprintln!("tessera-ui: tour: the menu bar made again on the {} layer", if want_layer { "overlay" } else { "top" });
+            let outs: Vec<String> = self.bars.iter().map(|b| b.output.clone()).collect();
+            for name in outs {
+                if let Some(wl) = st.output_named(&name) {
+                    self.output_removed(st, &name);
+                    self.output_added(st, &wl, &name);
+                }
+            }
+            // (told again once a bar is mapped on the new layer)
+            self.tour_ack = None;
+        }
         {
             let t = st.shell.sender(NAME);
             // (a voice command lights it too: listening, then working out the words)
@@ -1578,14 +1599,6 @@ impl Menubar {
                 b.surface.layer.set_layer(layer);
                 b.layer = layer;
                 b.surface.layer.commit();
-                // (Hyprland doesn't always move a mapped layer surface to its
-                // new layer: after a look switch's restart the bar stayed on
-                // the top layer, under the tour's blur. Mapped again, it's
-                // placed on the layer asked for)
-                if b.surface.mapped.get() {
-                    b.surface.hide();
-                    b.surface.show(0, b.height);
-                }
             }
             if exclusive != b.exclusive {
                 b.surface.layer.set_exclusive_zone(exclusive);
@@ -3432,7 +3445,7 @@ impl Part for Menubar {
         let cfg = Self::cfg(st);
         let height = if cfg.island { ISLAND_H } else { TIP_H };
         let exclusive = if cfg.auto_hide { 0 } else { BAR_H as i32 };
-        let layer = if cfg.auto_hide { Layer::Overlay } else { Layer::Top };
+        let layer = if cfg.auto_hide || self.tour_layer { Layer::Overlay } else { Layer::Top };
         let surface = st.prepare_surface(Self::spec(output, name, height, exclusive, layer));
         let ui = ui::Bar::new().expect("Bar");
         st.shell.apply_theme(&ui.global::<ui::Theme>());
