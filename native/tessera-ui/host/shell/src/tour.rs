@@ -254,6 +254,10 @@ impl Tour {
 
     fn advance(&mut self, h: &mut Host) {
         self.steps.advance();
+        // (the card comes back over a clear desktop: the task's panel closes)
+        if self.steps.card() {
+            h.ask("panels.close", json!([]));
+        }
         if self.steps.stage == Stage::Finale {
             self.finale(h);
         }
@@ -532,8 +536,8 @@ mod tests {
         // closing up: it lands on 1 again in a renumbered list (a's id 1 -> 2 -> 1):
         // the key itself says it (wm/mod.rs moves_window); the list alone can't
         assert!(!moved(&m(&[("a", 1)]), &m(&[("a", 1)])));
-        // a space closing up: every window after it one lower, nothing moved
-        assert!(!moved(&m(&[("a", 2), ("b", 3), ("c", 1)]), &m(&[("a", 1), ("b", 2), ("c", 1)])));
+        // the empty space 1 closing up: every window after it one lower, nothing moved
+        assert!(!moved(&m(&[("a", 2), ("b", 3), ("c", 4), ("d", 4)]), &m(&[("a", 1), ("b", 2), ("c", 3), ("d", 3)])));
         // a new window, a window closed, the scratchpad: not a move
         assert!(!moved(&m(&[("a", 1)]), &m(&[("a", 1), ("b", 1)])));
         assert!(!moved(&m(&[("a", 1), ("b", 1)]), &m(&[("a", 1)])));

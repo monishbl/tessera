@@ -188,9 +188,10 @@ impl Welcome {
         }
         // the tour's card (not while the welcome's own steps show)
         let s = &self.scene;
-        let tour = !self.card && s.card && s.end.is_none() && self.local_end.is_none();
+        // (while it shrinks into the island the card keeps the page it had)
+        let tour = !self.card && (s.card || self.docking) && s.end.is_none() && self.local_end.is_none();
         ui.set_tour_on(tour);
-        if tour {
+        if tour && s.card {
             ui.set_tour_stage(s.stage.clone().into());
             ui.set_tour_title(s.title.clone().into());
             ui.set_tour_text(s.text.clone().into());
