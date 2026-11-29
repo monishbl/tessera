@@ -147,7 +147,7 @@ impl Task {
         match self {
             Task::Looks => "You picked your look. You can change it any time in Settings.",
             Task::Search => "Search finds apps, files and settings, and answers sums as you type. Try it on the real desktop: the island will guide you.",
-            Task::Windows => "Spaces keep your windows apart. Send a window to another space, then see them all at once in the Overview.",
+            Task::Windows => "Spaces keep your windows apart, and come and go as you use them. Send a window to a space of its own, then see them all at once in the Overview.",
             Task::Desk => "Wi-Fi, sound and brightness live in Control Center; everything new lands in Notification Center. Open each once.",
             Task::Finale => "Search, spaces, Control Center and notifications: you know your way around.",
             Task::Circle => "Circle anything on your screen to look it up, copy its text or translate it.",
@@ -170,7 +170,7 @@ impl Task {
             Goal::LookPicked => Words { line: "Pick a look.", bind: "", hint: "", instead: None },
             Goal::SearchOpened => w("Open Search: press these together.", "spotlight", ("Open Search", "open:spotlight")),
             Goal::Calculated => Words { line: "Search does sums too. Type this:", bind: "", hint: "12*7+5", instead: None },
-            Goal::MovedToSpace => w("Send a window to space 2 (open an app first if none is open).", "ws-move-2", ("Send it to space 2", "move2")),
+            Goal::MovedToSpace => w("Send a window to space 2 of its own (open an app first if none is open).", "ws-move-2", ("Send it to space 2", "move2")),
             Goal::OverviewOpened => w("Now see every space at once.", "overview", ("Open the Overview", "open:overview")),
             Goal::ControlOpened => w("Open Control Center.", "control-center", ("Open Control Center", "open:controlCenter")),
             Goal::NotificationsOpened => w("Open Notification Center.", "notifications", ("Open Notification Center", "open:notificationCenter")),
@@ -678,7 +678,7 @@ mod tests {
         assert_eq!(t.view()["keys"], json!(["Super", "Ctrl", "Alt", "2"]));
         // (either order: the Overview first, then the window sent)
         assert_eq!(t.event(Goal::OverviewOpened), Outcome::Goal);
-        assert_eq!(t.view()["line"], "Send a window to space 2 (open an app first if none is open).");
+        assert_eq!(t.view()["line"], "Send a window to space 2 of its own (open an app first if none is open).");
         assert_eq!(t.event(Goal::MovedToSpace), Outcome::Cheer(Task::Windows));
         t.advance();
         t.go();

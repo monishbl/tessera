@@ -64,6 +64,9 @@ pub struct Tour {
     output: String,
     name: String,
     cheer_note: bool,
+    /// the cheer went on under the Overview (it covers the island): shown
+    /// again in full once it's closed
+    cheer_covered: bool,
     offer_pending: bool,
     keymap: Value,
     keybinds: Value,
@@ -92,23 +95,34 @@ pub fn name_of(passwd: &str) -> String {
 }
 
 /// The windows by address and space, as Hyprland has them now
+/// A panel open over the island (the Overview covers the whole screen)
+pub fn covers_island(open: &str) -> bool {
+    matches!(open, "overview" | "missionControl")
+}
+
 pub fn windows_now(w: &Windows) -> BTreeMap<String, i32> {
     w.clients.iter().filter(|c| c.mapped).map(|c| (c.address.clone(), c.workspace.id)).collect()
 }
 
 /// A window moved to another (ordinary) space since `was`: the Overview's
-/// drag, or any way the space keys didn't already say. Dynamic spaces
-/// renumber when one closes up, which moves every window after it by one:
-/// that's only a move when one window changed and the others didn't all
-/// shift with it
+/// drag, or any way the space keys didn't already say (they say it
+/// themselves: wm/mod.rs moves_window). Dynamic spaces renumber (Hyprland's
+/// change_id) as spaces open and close up, which changes a space's id with
+/// all its windows in it, a new window's too: that's no move. A move is a
+/// window whose company changed: it left windows behind, or joined others
+/// (a lone window to an empty space reads as a renumber: the keys say it)
 pub fn moved(was: &BTreeMap<String, i32>, now: &BTreeMap<String, i32>) -> bool {
-    let changed: Vec<(i32, i32)> = now.iter().filter_map(|(a, ws)| was.get(a).filter(|old| *old != ws && **old > 0 && *ws > 0).map(|old| (*old, *ws))).collect();
-    if changed.is_empty() {
-        return false;
-    }
-    // (a close up: every changed window one lower, and none left behind on the old ids)
-    let shift = changed.iter().all(|(o, n)| *n == *o - 1);
-    !(shift && changed.len() > 1)
+    let mates = |m: &BTreeMap<String, i32>, a: &str, ws: i32| -> Vec<String> { m.iter().filter(|(b, w)| b.as_str() != a && **w == ws).map(|(b, _)| b.clone()).collect() };
+    now.iter().any(|(a, ws)| {
+        let Some(old) = was.get(a) else { return false };
+        if old == ws || *old <= 0 || *ws <= 0 {
+            return false;
+        }
+        // (the windows it was with that are still there, and the ones it's with now that were there before)
+        let before: Vec<String> = mates(was, a, *old).into_iter().filter(|b| now.contains_key(b)).collect();
+        let after: Vec<String> = mates(now, a, *ws).into_iter().filter(|b| was.contains_key(b)).collect();
+        before != after
+    })
 }
 
 /// A note of the tour's in Notification Center (a live entry: its key
@@ -419,7 +433,17 @@ impl Service for Tour {
         match *t {
             Tick::Advance(gen) => {
                 if gen == self.gen && self.steps.stage == Stage::Cheer {
-                    self.advance(h);
+                    // (the Overview over the island: the cheer waits to be seen)
+                    let ms = if covers_island(&self.open_was) {
+                        self.cheer_covered = true;
+                        400
+                    } else if std::mem::take(&mut self.cheer_covered) {
+                        CHEER_MS
+                    } else {
+                        return self.advance(h);
+                    };
+                    let send = h.sender("Tour");
+                    slint::Timer::single_shot(std::time::Duration::from_millis(ms), move || send(Box::new(Tick::Advance(gen))));
                 }
             }
             Tick::CardWatch(gen) => {
@@ -488,13 +512,22 @@ mod tests {
     }
 
     #[test]
+    fn the_overview_holds_the_cheer() {
+        assert!(covers_island("overview") && covers_island("missionControl"));
+        assert!(!covers_island("controlCenter") && !covers_island("notificationCenter") && !covers_island(""));
+    }
+
+    #[test]
     fn a_window_moved_to_another_space() {
         // fixed spaces, or dynamic per display (ids 1..n): a moves 1 -> 2
         assert!(moved(&m(&[("a", 1), ("b", 1)]), &m(&[("a", 2), ("b", 1)])));
-        // dynamic, the second display's block (ids 101..): 101 -> 102
-        assert!(moved(&m(&[("a", 101)]), &m(&[("a", 102)])));
-        // dynamic, sequential numbering across displays: 2 -> 3 on the other display
-        assert!(moved(&m(&[("a", 2), ("b", 1)]), &m(&[("a", 3), ("b", 1)])));
+        // dynamic, the second display's block (ids 101..): onto b's space
+        assert!(moved(&m(&[("a", 101), ("b", 102)]), &m(&[("a", 102), ("b", 102)])));
+        // dynamic, sequential numbering across displays: away from b, onto c's
+        assert!(moved(&m(&[("a", 2), ("b", 2), ("c", 3)]), &m(&[("a", 3), ("b", 2), ("c", 3)])));
+        // a new window's space renumbered (change_id) right after it opened: no move
+        assert!(!moved(&m(&[("k", 1)]), &m(&[("k", 2)])));
+        assert!(!moved(&m(&[("k", 1), ("j", 1)]), &m(&[("k", 2), ("j", 2)])));
         // the only window sent to a new space past the end, its old space
         // closing up: it lands on 1 again in a renumbered list (a's id 1 -> 2 -> 1):
         // the key itself says it (wm/mod.rs moves_window); the list alone can't

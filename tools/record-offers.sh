@@ -49,6 +49,10 @@ d[ks[-1]] = v
 json.dump(c, open(p, "w"), indent=2)
 PY
 SET="python3 -I $OUT/set.py $CFGFILE"
+# (a shortcut as its Hyprland bind runs it: the shell's global shortcut)
+cat >"$OUT/global.sh" <<'SH'
+hyprctl dispatch "hl.dsp.global(\"tessera:$1\")" >/dev/null 2>&1
+SH
 
 # take NAME "x,y wxh" SECONDS SETUP BODY: SETUP runs before the recording
 # starts (the feature opened and settled), BODY while it records; the clip is
@@ -64,7 +68,7 @@ take() {
 
 record_look() {
     L=$1
-    A up "$L" "$WALL" 2 dark cfg tour.done true cfg island.enabled true cfg island.hotTemp 200 wait 2 P "move 3830 2150" >/dev/null
+    A up "$L" "$WALL" 2 dark cfg tour.done true cfg island.enabled true cfg island.hotTemp 200 cfg menubar.spacesShown '"open"' wait 2 P "move 3830 2150" >/dev/null
     take looks "400,225 1120x630" 7 'ipc panels settings appearance; sleep 1.6' \
         "sleep 0.8; for a in purple pink orange green blue; do $SET appearance.accent \$a; sleep 1.1; done; sleep 0.6"
     A sh "$NOSETTINGS" wait 1 >/dev/null
@@ -77,9 +81,13 @@ record_look() {
     take island "480,0 960x540" 6.5 'qa restore; qa streams; qa player dark; sleep 3; ipc island dismissNewest' \
         "sleep 0.6; $SET island.pinned true; sleep 5.5"
     A sh "$SET island.pinned false; qa restore" wait 1 >/dev/null
-    # (two windows to see: Settings and a calendar in a terminal, never a prompt)
-    take windows "320,180 1280x720" 5.5 "ipc panels settings appearance; sleep 1.2; $CAL sleep 1.6" \
-        'sleep 0.6; ipc panels open overview TESSERA-TEST; sleep 4.4'
+    # (dynamic spaces, as they're on by default: two windows on space 1,
+    # Settings and a calendar in a terminal, never a prompt; the calendar
+    # moved to the next space with the real shortcut's own action (its bind:
+    # Super+Ctrl+Alt+2, tessera:space-move-2; past the end, the space is
+    # made), then the Overview with both spaces)
+    take windows "0,0 1920x1080" 7 "ipc panels settings appearance; sleep 1.2; $CAL sleep 1.6" \
+        "sleep 0.8; bash $OUT/global.sh space-move-2; sleep 1.8; ipc panels open overview TESSERA-TEST; sleep 4.2"
     A sh "$NOSETTINGS" wait 8 >/dev/null
     take control "960,0 960x540" 5.5 'true' \
         'sleep 0.4; ipc panels open controlCenter TESSERA-TEST; sleep 5'
