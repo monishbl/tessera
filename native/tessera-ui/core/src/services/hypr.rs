@@ -626,7 +626,7 @@ static SENDER: std::sync::Mutex<Option<mpsc::Sender<(String, String)>>> = std::s
 
 #[cfg(test)]
 mod tests {
-    use super::find_plugin;
+    use super::{find_plugin, glass_capped, GLASS_MAX_SHAPES};
 
     #[test]
     fn eval_errors_are_read() {
