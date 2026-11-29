@@ -1567,7 +1567,8 @@ impl Menubar {
             let rows: Vec<ui::Entry> = entries.iter().map(|e| entry_struct(e, &tray_images)).collect();
             b.entries.set_keyed(rows, |r| r.id.clone());
             // the surface: layer, reserved zone, height
-            let lifted = cfg.island && over_fs && matches!(view.mode, Mode::Expanded | Mode::Pill);
+            // (the tour's blur up: the island, its guide, comes above it on the overlay layer)
+            let lifted = (cfg.island && over_fs && matches!(view.mode, Mode::Expanded | Mode::Pill)) || tour_here.scene;
             let layer = if cfg.auto_hide || lifted { Layer::Overlay } else { Layer::Top };
             let exclusive = if cfg.auto_hide { 0 } else { BAR_H as i32 };
             let height = Self::bar_height(st, b, &cfg);
