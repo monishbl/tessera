@@ -11,7 +11,7 @@ import { Squircle } from "@tessera/squircle.slint";
 import { Symbols, SymIcon } from "@tessera/symbols.slint";
 import { ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
 import { AsstIslandChat, AsstPanel, AsstView, AsstStep, AsstRow, AsstDots, AsstMsg } from "assistant.slint";
-import { MoreButton, SheetAction, SheetLabel } from "island-media.slint";
+import { MoreButton, SheetAction, SheetLabel, AlertButton } from "island-media.slint";
 import { TourGuide, TourView } from "tour.slint";
 
 // The drawn battery (BatteryGlyph): a capsule, its fill, the nub; a bolt or
@@ -566,6 +566,14 @@ export struct Ring {
     label: string,
 }
 
+// One of an alert's actions, fitted (menubar alert_fit.rs): its label, what
+// it sends back ("1", "2", "more <i>"), its role (0 primary, 1 secondary, 2 quiet)
+export struct AlertAct {
+    label: string,
+    key: string,
+    role: int,
+}
+
 export struct AlertRow {
     uid: int,
     kind: string,
@@ -588,6 +596,10 @@ export struct AlertRow {
     more: [string],
     // a notification card's own buttons (Reply, its actions: up to two)
     card-buttons: [string],
+    // its actions in one row under the title (alert_fit: at most three, fitted)
+    acts: [AlertAct],
+    // each action's width (evenly sized: the widest label's, at least 112 px)
+    act-w: length,
     picture: image,
     has-picture: bool,
     art: image,
@@ -988,7 +1000,7 @@ component AlertView inherits Rectangle {
     property <bool> in-view;
     property <length> row-h: a.has-picture && !a.has-art ? 60px : 52px;
     init => { in-view = true; }
-    height: a.hud ? 34px + (levels-open && levels.length > 0 ? levels.length * 34px + 8px : 0) : a.kind == "ringing" ? 68px : a.card ? card.preferred-height : row-h + (a.more.length > 0 ? 36px : 0);
+    height: a.hud ? 34px + (levels-open && levels.length > 0 ? levels.length * 34px + 8px : 0) : a.kind == "ringing" ? 68px : a.card ? card.preferred-height : row-h + (a.acts.length > 0 ? 40px : 0);
     opacity: in-view && !a.leaving ? 1 : 0;
     animate opacity { duration: a.leaving ? 140ms : 320ms; delay: a.leaving ? 0 : a.delay; easing: a.leaving ? ease-in : ease-out; }
 
@@ -1556,33 +1568,6 @@ component AlertView inherits Rectangle {
                     horizontal-alignment: center;
                 }
             }
-            // (centred on the row: a fixed-height child of the row sat at its top)
-            if a.action2 != "": VerticalLayout {
-                alignment: center;
-                PillButton {
-                    inked: true;
-                    ink-color: root.ink;
-                    capsule: true;
-                    compact: true;
-                    height: Theme.material ? 32px : 28px;
-                    kind: 5;
-                    text: a.action2;
-                    clicked => { root.act(a.uid, "2"); }
-                }
-            }
-            if a.action != "": VerticalLayout {
-                alignment: center;
-                PillButton {
-                    inked: true;
-                    ink-color: root.ink;
-                    capsule: true;
-                    compact: true;
-                    height: Theme.material ? 32px : 28px;
-                    kind: Theme.material ? 1 : 0;
-                    text: a.action;
-                    clicked => { root.act(a.uid, "1"); }
-                }
-            }
         }
         }
         // Close, over the glyph's top-left corner while hovered (IslandEvent's closeButton)
@@ -1617,21 +1602,24 @@ component AlertView inherits Rectangle {
             }
         }
     }
-    // More buttons, under the title's (a notification's own)
-    if !a.hud && !a.card && a.more.length > 0: HorizontalLayout {
-        y: row-h + 8px;
-        height: 28px;
+    // The actions: ONE row under the title and subtitle, from the title's
+    // edge to the right, evenly sized, the primary at the right (menubar
+    // alert_fit.rs fits them: at most three, the least important dropped,
+    // never wrapped); one style per role (AlertButton)
+    if !a.hud && !a.card && a.kind != "ringing" && a.acts.length > 0: HorizontalLayout {
+        x: row-h - 8px + 14px;
+        y: row-h + 4px;
+        width: parent.width - self.x;
+        height: 32px;
+        spacing: 8px;
         alignment: end;
-        spacing: 6px;
-        for m[i] in a.more: PillButton {
-            inked: true;
-            ink-color: root.ink;
-            capsule: true;
-            compact: true;
-            height: Theme.material ? 32px : 28px;
-            kind: 0;
-            text: m;
-            clicked => { root.act(a.uid, "more " + i); }
+        for b in a.acts: AlertButton {
+            width: a.act-w;
+            text: b.label;
+            role: b.role;
+            ink: root.ink;
+            ink2: root.ink2;
+            clicked => { root.act(a.uid, b.key); }
         }
     }
 
@@ -3152,6 +3140,8 @@ export component Island inherits Rectangle {
     out property <bool> wants-typing: asst-mode && asst.here && !asst-folded;
     in property <int> live-index;
     in property <[AlertRow]> alerts;
+    // the open island's width for its alerts: each title whole, the actions in one row (menubar alert_fit.rs)
+    in property <length> alerts-w: 392px;
     in property <string> pill-text; // over a fullscreen app (compact)
     in property <string> pill-icon;
     in property <color> pill-tint;
@@ -3331,7 +3321,7 @@ export component Island inherits Rectangle {
     property <length> side: max(lead-w, trail-w);
     property <length> area: max(dots-w, trail-w + 26px);
     property <length> compact-w: layout == "split" ? 2 * pad + 2 * side + 24px + dots-w : layout == "beside" ? 2 * pad + dots-w + 21px + area : pad + lead-w + 12px + trail-w + pad;
-    property <length> target-w: asst-mode ? asst-w : tour-mode ? min(460px, root.width - 32px) : mode == 3 ? min(420px, pill-row.preferred-width + 28px) : expanded && event-inside ? (has-card ? 440px : 392px) : expanded ? 392px : compact ? compact-w : dots-w + 14px;
+    property <length> target-w: asst-mode ? asst-w : tour-mode ? min(460px, root.width - 32px) : mode == 3 ? min(420px, pill-row.preferred-width + 28px) : expanded && event-inside ? max(has-card ? 440px : 392px, alerts-w) : expanded ? 392px : compact ? compact-w : dots-w + 14px;
     // the size it's going to, and the size it is now on its spring (Rust's;
     // below zero: none yet, the target itself)
     out property <length> want-w: target-w;
@@ -3682,7 +3672,7 @@ export component Island inherits Rectangle {
                 body := VerticalLayout {
                     x: event-inside ? 18px : 12px;
                     y: event-inside ? 16px : 36px;
-                    width: (event-inside ? (has-card ? 440px : 392px) : 392px) - 2 * self.x;
+                    width: (event-inside ? max(has-card ? 440px : 392px, alerts-w) : 392px) - 2 * self.x;
                     height: self.preferred-height;
                     alignment: start;
                     spacing: 10px;
@@ -4244,7 +4234,7 @@ export component Island inherits Rectangle {
         // (under the assistant's panel while it shows)
         y: shape.y + shape.height + 8px + (on ? 0 : -8px);
         animate y { duration: Theme.motion(300ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-        width: 392px;
+        width: max(392px, alerts-w);
         height: on ? bl.preferred-height + 28px + (alerts.length > 1 ? 10px : 0) : 0;
         opacity: on ? 1 : 0;
         animate opacity { duration: on ? 300ms : 150ms; }

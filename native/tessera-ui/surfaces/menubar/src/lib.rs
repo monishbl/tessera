@@ -38,6 +38,7 @@ pub mod dictation;
 pub mod island;
 pub mod items;
 pub mod more;
+pub mod alert_fit;
 pub mod tour;
 pub mod menus;
 pub mod settings;
@@ -312,7 +313,9 @@ pub struct Menubar {
     meter_at: Option<std::time::Instant>,
     act_rows_model: Rows<ui::ActRow>,
     alert_rows: Rows<ui::AlertRow>,
-    alert_kids: HashMap<u64, (Rows<ui::Ring>, Rows<SharedString>, Rows<SharedString>)>,
+    alert_kids: HashMap<u64, (Rows<ui::Ring>, Rows<SharedString>, Rows<SharedString>, Rows<ui::AlertAct>)>,
+    /// the open island's width for its alerts (alert_fit: each title whole, its actions in one row)
+    alerts_w: f32,
     /// a menu closes 5 s after the pointer left it (Popover.autoClose)
     menu_timer: slint::Timer,
     /// the HUD's level, on Qt's spring (spring.rs: a new step keeps the
@@ -432,7 +435,8 @@ fn alert_h(a: &ui::AlertRow) -> f32 {
     } else if a.card {
         88.0 + if a.headline.is_empty() { 0.0 } else { 34.0 } + if slint::Model::row_count(&a.card_buttons) > 0 { 34.0 } else { 0.0 }
     } else {
-        (if a.has_picture && !a.has_art { 60.0 } else { 52.0 }) + if slint::Model::row_count(&a.more) > 0 { 36.0 } else { 0.0 }
+        // (the action row under the title: alert_fit)
+        (if a.has_picture && !a.has_art { 60.0 } else { 52.0 }) + if slint::Model::row_count(&a.acts) > 0 { 40.0 } else { 0.0 }
     }
 }
 
@@ -921,6 +925,30 @@ impl Menubar {
     fn alert_rows(&mut self, material: bool, roles: &ui::Theme) -> Vec<ui::AlertRow> {
         let alerts = self.island.alerts.clone();
         self.alert_kids.retain(|uid, _| alerts.iter().any(|a| a.uid == *uid));
+        // (alert_fit: the island as wide as its widest alert needs, then each
+        // one's actions fitted to that, in one row)
+        let acts_of = |e: &serde_json::Value| -> Vec<alert_fit::Act> {
+            let s = |k: &str| e[k].as_str().unwrap_or("").to_string();
+            if s("kind") == "hud" || s("kind") == "ringing" || e["card"].is_object() {
+                return Vec::new();
+            }
+            let more: Vec<String> = e["more"].as_array().map(|m| m.iter().map(|x| x["text"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
+            alert_fit::acts(&s("action"), &s("action2"), &more)
+        };
+        let trailing = |e: &serde_json::Value| -> f32 {
+            match e["batteries"].as_array().map_or(0, |p| p.len()) {
+                0 if e["battery"].as_f64().is_some() => 34.0,
+                0 => 0.0,
+                1 => 34.0,
+                n => n as f32 * 28.0 + (n - 1) as f32 * 6.0,
+            }
+        };
+        self.alerts_w = alerts
+            .iter()
+            .filter(|al| al.event["kind"].as_str() != Some("hud") && al.event["kind"].as_str() != Some("ringing") && !al.event["card"].is_object())
+            .map(|al| alert_fit::island_w(al.event["title"].as_str().unwrap_or(""), trailing(&al.event), &acts_of(&al.event)))
+            .fold(alert_fit::MIN_W, f32::max);
+        let row_w = alert_fit::row_w(self.alerts_w);
         alerts
             .iter()
             .map(|al| {
@@ -957,6 +985,9 @@ impl Menubar {
                 kids.0.set(rings);
                 kids.1.set(more);
                 kids.2.set(card_buttons);
+                let (fitted, _) = alert_fit::fit(&acts_of(e), row_w);
+                let act_w = alert_fit::btn_w(&fitted, row_w);
+                kids.3.set(fitted.into_iter().map(|x| ui::AlertAct { label: x.label.into(), key: x.key.into(), role: x.role.index() }).collect());
                 ui::AlertRow {
                     uid: al.uid as i32,
                     kind: kind.as_str().into(),
@@ -976,6 +1007,8 @@ impl Menubar {
                     action2: s("action2").into(),
                     more: kids.1.model(),
                     card_buttons: kids.2.model(),
+                    acts: kids.3.model(),
+                    act_w,
                     has_picture: picture.is_some(),
                     picture: picture.unwrap_or_default(),
                     has_art: art.is_some(),
@@ -1559,6 +1592,7 @@ impl Menubar {
                 let more = alerts.len().saturating_sub(keep);
                 alerts.truncate(keep);
                 b.ui.set_alerts_more(more as i32);
+                b.ui.set_alerts_w(self.alerts_w);
                 self.alert_rows.set_keyed(alerts, |a| a.uid);
                 b.alerts_key = alerts_key;
             }
