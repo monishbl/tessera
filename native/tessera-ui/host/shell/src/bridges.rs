@@ -725,6 +725,12 @@ impl Bridges {
                 self.welcome_open(h);
             }
             "resend" => self.tell_welcome(h),
+            // (sandbox only: the start of a login again, for the tests of who sees what)
+            "login" if sandboxed() => {
+                self.first_login = true;
+                self.w_waits = 0;
+                self.later(h, "welcome", 300);
+            }
             // the card couldn't come on screen: put away as seen (never retried forever)
             "failed" => {
                 eprintln!("tessera-ui: welcome: the card failed to open: marked seen, the desktop goes on");
