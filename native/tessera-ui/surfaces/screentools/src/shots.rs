@@ -95,6 +95,21 @@ pub fn thumb_size(aspect: f32) -> (f32, f32) {
     (w.round() + 12.0, h.round() + 12.0)
 }
 
+/// The thumbnail picture's size in pixels for a picture `w` × `h` on a
+/// screen of this scale: exactly the card's picture area (the card less its
+/// 6 px inset) in the screen's pixels, so it's drawn 1:1 and stays sharp
+/// (a 400 px copy shrunk again by the GPU blurred small text); never larger
+/// than the picture itself
+pub fn thumb_pixels(w: u32, h: u32, scale: f32) -> (u32, u32) {
+    let (w, h) = (w.max(1), h.max(1));
+    let (cw, ch) = thumb_size(w as f32 / h as f32);
+    let s = scale.clamp(1.0, 4.0);
+    let (bw, bh) = ((cw - 12.0) * s, (ch - 12.0) * s);
+    // (covering the area, keeping its shape, as the card's `cover` draws it)
+    let k = (bw / w as f32).max(bh / h as f32).min(1.0);
+    (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1))
+}
+
 fn to_msg(tx: &Sender<Msg>, m: Sm) {
     let _ = tx.send(Msg::Part(super::NAME, Box::new(M::Shots(m))));
 }
@@ -122,6 +137,8 @@ pub struct Core {
     tx: Option<Sender<Msg>>,
     material: bool,
     screen_size: (f32, f32),
+    /// the screen's scale: the thumbnail's picture is made at its pixels
+    screen_scale: f32,
     ocr: Ocr,
     // ── the thumbnail ──
     th: Option<slint::Weak<ui::ShotThumbnail>>,
@@ -183,6 +200,7 @@ impl Default for Core {
             tx: None,
             material: false,
             screen_size: (1920.0, 1080.0),
+            screen_scale: 1.0,
             ocr: Ocr::default(),
             th: None,
             t_visible: false,
@@ -299,9 +317,11 @@ impl Core {
             self.t_loaded = (file.clone(), serial);
             self.t_status = 0;
             if let Some(tx) = self.tx.clone() {
+                let scale = self.screen_scale;
                 std::thread::spawn(move || {
                     let px = image::open(&file).ok().map(|i| {
-                        let t = i.thumbnail(400, 400).to_rgba8();
+                        let (pw, ph) = thumb_pixels(i.width(), i.height(), scale);
+                        let t = i.resize_exact(pw, ph, image::imageops::FilterType::Lanczos3).to_rgba8();
                         let (w, h) = t.dimensions();
                         (w, h, t.into_raw())
                     });
@@ -1512,6 +1532,7 @@ impl Shots {
         {
             let mut c = self.core.borrow_mut();
             c.screen_size = super::output_size(st, &screen);
+            c.screen_scale = super::output_scale(st, &screen);
         }
         match cmd.cmd.as_str() {
             "shot" | "thumbnail" => {
@@ -2187,6 +2208,20 @@ mod tests {
         assert_eq!(thumb_size(16.0 / 9.0), (212.0, 125.0));
         assert_eq!(thumb_size(0.25), (84.0, 212.0));
         assert_eq!(thumb_size(10.0), (212.0, 84.0));
+    }
+
+    #[test]
+    fn thumbnail_pictures_are_made_at_the_screens_pixels() {
+        // (a 1920 × 1080 screen at scale 1: the card's 200 × 113 area, 1:1,
+        // not a 400 px copy the GPU shrinks again)
+        assert_eq!(thumb_pixels(1920, 1080, 1.0), (201, 113));
+        assert_eq!(thumb_pixels(1920, 1080, 2.0), (402, 226));
+        // (a tall region: 72 wide at least, covering the area)
+        let (w, h) = thumb_pixels(300, 1200, 1.0);
+        assert!(w >= 72 && h >= 200 && (w as f32 / h as f32 - 0.25).abs() < 0.01);
+        // (never bigger than the picture itself)
+        assert_eq!(thumb_pixels(120, 80, 2.0), (120, 80));
+        assert_eq!(thumb_pixels(0, 0, 1.0), (1, 1));
     }
 
     #[test]

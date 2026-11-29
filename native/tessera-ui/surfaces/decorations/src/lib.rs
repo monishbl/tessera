@@ -35,7 +35,6 @@ tessera_core::gl_fn!(ui);
 use tessera_core::surfaces::{events, zones};
 use tessera_core::theme;
 use tessera_core::wayland::{Spec, State, Surface};
-use layout::M;
 use serde_json::json;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
@@ -333,9 +332,9 @@ impl Part for Decorations {
             if !st.shell.plugin || st.shell.look.material {
                 continue;
             }
-            let (gw, gh) = (ww - 2.0 * M, wh - 2.0 * M);
+            let (gx, gy, gw, gh) = layout::glass_rect(x, (ww, wh));
             let radius = if w.ui.get_tiling() { 18.0 } else { gh / 2.0 };
-            let shape = theme::shadow_margin(theme::glass_shape(&st.shell.look, w.pos.0 as f32 + x + M, w.pos.1 as f32 + M, gw, gh, radius, 1.0, 1.0), 12.0);
+            let shape = theme::shadow_margin(theme::glass_shape(&st.shell.look, gx, gy, gw, gh, radius, 1.0, 1.0), 12.0);
             let key = tessera_core::theme::glass_key(&shape);
             if key != w.glass_sent {
                 st.shell.glass.set(&w.output, NS, std::slice::from_ref(&shape));

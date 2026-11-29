@@ -175,6 +175,19 @@ pub(crate) fn output_size(st: &State, output: &str) -> (f32, f32) {
     st.output_named(output).and_then(|o| st.outputs.info(&o)).and_then(|i| i.logical_size).map_or((1920.0, 1080.0), |s| (s.0.max(1) as f32, s.1.max(1) as f32))
 }
 
+/// A screen's scale: its pixels over its logical size (1 when unknown)
+pub(crate) fn output_scale(st: &State, output: &str) -> f32 {
+    let Some(info) = st.output_named(output).and_then(|o| st.outputs.info(&o)) else { return 1.0 };
+    // (the larger sides: a turned screen's mode is the other way round)
+    let physical = info.modes.iter().find(|m| m.current).map_or(0.0, |m| m.dimensions.0.max(m.dimensions.1) as f32);
+    let logical = info.logical_size.map_or(0.0, |s| s.0.max(s.1) as f32);
+    if logical > 0.0 && physical > 0.0 {
+        (physical / logical).clamp(1.0, 4.0)
+    } else {
+        (info.scale_factor as f32).max(1.0)
+    }
+}
+
 /// The focused output's name (or the first)
 pub(crate) fn focused_output(st: &State, bridge: &Bridge) -> Option<String> {
     let all = st.outputs_now();
