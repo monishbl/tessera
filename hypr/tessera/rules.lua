@@ -37,7 +37,8 @@ hl.window_rule({ match = { title = "^Tessera Settings$" }, center = true })
 -- "Search the web", Wi-Fi sign-in pages, Quick Look, account sign-in): a
 -- floating window with no border, centred at about two thirds of the screen,
 -- its corners the theme's window corners (look.lua's rounding). Its bar is
--- glass, so Hyprland's blur shows through it; its pages are opaque, so the
+-- glass, so Hyprland's blur shows through it (with GTK 4.24 only where the
+-- app asks for it, its bar's backdrop-filter: web/src/theme.rs); its pages are opaque, so the
 -- window transparency setting never makes a page see-through. --from/--at
 -- place it themselves (a rule of their own while it opens: web/src/place.rs).
 hl.window_rule({

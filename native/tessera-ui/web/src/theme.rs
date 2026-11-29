@@ -4,6 +4,13 @@
 //! the same values every Rust surface draws with, turned into GTK CSS.
 //! Only the bar is glass (see-through, Hyprland's blur behind it: the window
 //! rule in hypr/tessera/rules.lua); pages are never transparent.
+//!
+//! GTK 4.24 hands blur to the compositor (ext-background-effect): every
+//! window gets a background effect whose blur region is only where the CSS
+//! has a `backdrop-filter: blur()`, and Hyprland then blurs nowhere else. So
+//! Glass's bar and tab strip carry one (`backdrop`), or the bar showed the
+//! wallpaper sharp through it. An older GTK ignores the property, and
+//! Hyprland blurs behind the whole window as before.
 
 use tessera_core::theme::Tokens;
 
@@ -53,9 +60,10 @@ pub fn palette(t: &Tokens) -> Palette {
         material,
         dark,
         font: t.font.as_ref().map_or_else(|| "Inter".to_string(), |f| f.to_string()),
-        // (Material: its surface container, see-through only with Material's
-        // transparency; Glass: the window's colour over Hyprland's blur)
-        bar: if material { c(&t.panel, window) } else { alpha(window, 0.62) },
+        // (Material: its surface container, always solid; Glass: the
+        // window's colour over Hyprland's blur, which the style sheet asks
+        // for: `backdrop`)
+        bar: if material { alpha(c(&t.panel, window), 1.0) } else { alpha(window, 0.62) },
         text,
         dim: c(&t.secondary, alpha(ink, 0.6)),
         field: c(&t.field_bg, alpha(ink, 0.08)),
@@ -84,6 +92,17 @@ pub fn css_color(c: Rgba) -> String {
     }
 }
 
+/// The compositor's blur under a see-through part (Glass's bar and tab
+/// strip): GTK 4.24 turns `backdrop-filter: blur()` into the window's blur
+/// region (see the top of this file). Material's bar is solid: none.
+fn backdrop(p: &Palette) -> &'static str {
+    if p.material || p.bar[3] == 255 {
+        ""
+    } else {
+        "backdrop-filter: blur(24px); "
+    }
+}
+
 /// The window's GTK style sheet
 pub fn css(p: &Palette) -> String {
     // (the bar's numbers: tessera_core::weblink::bar, which Circle to Search
@@ -92,11 +111,12 @@ pub fn css(p: &Palette) -> String {
     let k = css_color;
     let font = p.font.replace(['"', '\\', ';', '{', '}'], "");
     let pill_radius = if p.material { 28 } else { 999 };
+    let backdrop = backdrop(p);
     format!(
         r#"window.tessera-web {{ background: transparent; }}
 window.tessera-web .root {{ transition: opacity 260ms ease-out; }}
 window.tessera-web .root.entering {{ opacity: 0; }}
-.bar {{ background-color: {bar}; color: {text}; padding: {pad_y}px {pad_x}px; font-family: "{font}", "Inter", sans-serif; font-size: 13px; }}
+.bar {{ background-color: {bar}; {backdrop}color: {text}; padding: {pad_y}px {pad_x}px; font-family: "{font}", "Inter", sans-serif; font-size: 13px; }}
 .bar button {{ background: none; border: none; box-shadow: none; outline: none; min-width: {button}px; min-height: {button}px; padding: 0; border-radius: 999px; color: {text}; }}
 .bar button:hover {{ background-color: {hover}; }}
 .bar button:checked {{ color: {accent}; }}
@@ -119,7 +139,7 @@ window.tessera-web .root.entering {{ opacity: 0; }}
 popover.menu contents, popover contents {{ background-color: {menu}; color: {text}; }}
 popover modelbutton:hover {{ background-color: {selected}; color: {on_selected}; }}
 .page {{ background-color: {page}; }}
-.tabs {{ background-color: {bar}; color: {text}; padding: 0 {pad_x}px 6px {pad_x}px; font-family: "{font}", "Inter", sans-serif; font-size: 12px; }}
+.tabs {{ background-color: {bar}; {backdrop}color: {text}; padding: 0 {pad_x}px 6px {pad_x}px; font-family: "{font}", "Inter", sans-serif; font-size: 12px; }}
 .tabs scrollbar {{ opacity: 0; min-height: 0; }}
 .tab {{ border-radius: {tab_radius}px; min-height: 28px; padding: 0 3px 0 10px; color: {dim}; }}
 .tab:hover {{ background-color: {hover}; }}
@@ -218,6 +238,9 @@ mod tests {
         assert!(m.material && m.dark);
         assert_eq!(m.font, "Tessera Text Flex");
         assert_eq!(m.bar[3], 255);
+        // (solid even with Material's transparency: no blur is asked for it)
+        let see = pal(json!({"appearance": {"look": "material", "mode": "dark", "materialTransparency": 1}}));
+        assert_eq!(see.bar[3], 255);
         assert_eq!(m.page[3], 255);
         assert!(m.page[0] < 60);
         let l = pal(json!({"appearance": {"look": "material", "mode": "light", "materialSeed": "#6750A4"}}));
@@ -235,6 +258,13 @@ mod tests {
         assert!(s.contains("border-radius: 999px; min-height: 34px"));
         let m = css(&pal(json!({"appearance": {"look": "material", "mode": "light"}})));
         assert!(m.contains("border-radius: 28px; min-height: 34px"));
+        // (Glass's bar and tab strip ask the compositor for its blur, GTK
+        // 4.24's blur region; Material's are solid and ask for none)
+        assert!(s.contains("backdrop-filter: blur(24px); color:"));
+        assert_eq!(s.matches("backdrop-filter").count(), 2);
+        assert!(!m.contains("backdrop-filter"));
+        // (never behind the page or the menus: they stay opaque)
+        assert!(s.contains(&format!(".page {{ background-color: {}; }}", css_color(d.page))));
         // (the tab strip is the bar's glass, or Material's surface, under it)
         assert!(s.contains(".tabs { background-color: rgba("));
         assert!(s.contains(".tab { border-radius: 999px;") && m.contains(".tab { border-radius: 14px;"));

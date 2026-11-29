@@ -58,6 +58,15 @@ pub fn place(x: f32, y: f32, w: f32, screen_w: f32) -> (i32, i32) {
     ((0f32.max((screen_w - w).min(x - w / 2.0))).round() as i32, (0f32.max(y - M)).round() as i32)
 }
 
+/// Its glass, in the layer's own coordinates as the plugin takes them (the
+/// card inside the shadow margin, dropping 6 px as it fades in): the
+/// surface's place on the screen is never added, or the glass lands outside
+/// the popover and nothing under it is blurred (the island's Recent list
+/// read through the figures)
+pub fn glass_rect(surface: (f32, f32), progress: f32) -> (f32, f32, f32, f32) {
+    (M, M + (progress - 1.0) * 6.0, surface.0 - 2.0 * M, surface.1 - 2.0 * M)
+}
+
 /// The menu bar shows the figures (Settings → Menu bar → Resources), so
 /// their popover may open any time
 pub fn bar_figures(cfg: &serde_json::Value) -> bool {
@@ -301,7 +310,8 @@ impl Part for Resources {
         }
         let p = w.ui.get_progress();
         let (sw, sh) = w.surface.logical_size();
-        let shape = theme::glass_shape(&st.shell.look, w.pos.0 as f32 + M, w.pos.1 as f32 + M + (p - 1.0) * 6.0, sw as f32 - 2.0 * M, sh as f32 - 2.0 * M, 18.0, p, 0.35);
+        let (x, y, gw, gh) = glass_rect((sw as f32, sh as f32), p);
+        let shape = theme::glass_shape(&st.shell.look, x, y, gw, gh, 18.0, p, 0.35);
         let key = format!("{shape:?}");
         if key != w.glass_sent {
             st.shell.glass.set(&w.output, NS, if p > 0.002 { std::slice::from_ref(&shape) } else { &[] });
@@ -330,5 +340,18 @@ mod tests {
         assert_eq!(place(960.0, 40.0, 376.0, 1920.0), (772, 16));
         assert_eq!(place(10.0, 40.0, 376.0, 1920.0), (0, 16));
         assert_eq!(place(1915.0, 10.0, 376.0, 1920.0), (1544, 0));
+    }
+
+    #[test]
+    fn glass_in_the_layers_own_coordinates() {
+        // (the plugin adds the layer's place itself: a shape at the screen
+        // position fell outside the 376 px layer, so the popover had no glass)
+        let (w, h) = size(4);
+        let shown = glass_rect((w as f32, h as f32), 1.0);
+        assert_eq!(shown, (M, M, w as f32 - 2.0 * M, h as f32 - 2.0 * M));
+        assert!(shown.0 + shown.2 <= w as f32 && shown.1 + shown.3 <= h as f32);
+        // (fading in: 6 px higher, the same size)
+        let fading = glass_rect((w as f32, h as f32), 0.0);
+        assert_eq!(fading, (M, M - 6.0, shown.2, shown.3));
     }
 }
