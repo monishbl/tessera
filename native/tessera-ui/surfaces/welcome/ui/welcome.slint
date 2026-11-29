@@ -736,6 +736,8 @@ export component Welcome inherits Window {
     in property <string> intro-variant: "J";
     in property <string> intro-mode: "full";
     in property <bool> intro-update;
+    // the intro's clock (ms), welcome lib.rs's timer
+    in property <float> intro-time;
     in property <[IntroTile]> intro-tiles;
     in property <string> badge-path;
     in property <string> hole-path;
@@ -980,6 +982,7 @@ export component Welcome inherits Window {
             opacity: root.step == 0 ? root.t : root.t * (1 - root.wall);
             variant: root.intro-variant;
             mode: root.intro-mode;
+            clock: root.intro-time;
             last-line: root.intro-update ? "Tessera 2026.12 is here. Here's what's new." : "A desktop that feels like yours. Let's set it up.";
             button-text: root.intro-update ? "See what's new" : "Get started";
             play: root.t > 0.99 && !root.intro-seen;

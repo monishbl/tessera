@@ -63,6 +63,9 @@ export component Hello inherits Rectangle {
     out property <length> btn-y: by;
     out property <length> btn-w: bw;
     out property <length> btn-h: bh;
+    // the clock (ms since the screen came up: welcome lib.rs's timer, one
+    // clock for the words and the dots it draws)
+    in property <float> clock;
     // the time on its timeline (ms), for the dots (welcome lib.rs)
     out property <float> now-ms: t;
     out property <bool> ready: t >= T-btn;
@@ -82,12 +85,9 @@ export component Hello inherits Rectangle {
     property <float> ts: 3150;
     // the clock: from the start (short: from the badge closing up; still and
     // a replay: the words' own fades, then rest)
-    // (the clock starts as the screen is made, again if `play` comes later)
-    property <duration> t0;
-    init => { t0 = animation-tick(); }
-    changed play => { if play { t0 = animation-tick(); } }
+
     property <float> skip: rest ? 6400 : mode == "short" ? close - 200 : mode == "still" ? 3000 : 0;
-    property <float> t: rest ? skip : min(7000, (animation-tick() - t0) / 1ms + skip);
+    property <float> t: rest ? skip : min(7000, clock + skip);
     // the slow things that keep going once landed (the halo, the turn)
     property <float> now: animation-tick() / 1ms;
 

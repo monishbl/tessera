@@ -94,6 +94,14 @@ record_look() {
     # (Notification Center close up: its notes read at the size the welcome shows them)
     take notifications "960,0 960x540" 6 'for t in "Lunch at 1" "Your download is ready" "Maya shared a photo"; do notify-send -a Demo -- "$t" "Tap to open"; sleep 0.4; done; sleep 7' \
         'sleep 0.4; ipc panels open notificationCenter TESSERA-TEST; sleep 5.6'
+    # What's new in 2026.12: hold to ask (Super and Space held: Search becomes
+    # the assistant; real keys, vkbd), and the tour's guide lighting the keys
+    take hold "400,40 1120x630" 6 'true' \
+        'sleep 0.4; K down Alt_L down space; sleep 2.4; K up space up Alt_L; sleep 2.8'
+    A ipc "assistant close" ipc "panels close" wait 1 >/dev/null
+    take tour "480,0 960x540" 6 'ipc tour reset; sleep 0.5; ipc tour start; sleep 1.6; K tap Return; sleep 1.6' \
+        'sleep 0.6; K down Alt_L; sleep 0.9; K down space; sleep 0.5; K up space up Alt_L; sleep 3.2'
+    A ipc "tour escape" ipc "panels close" wait 1 >/dev/null
     # (the sidebar, for the tour's sidebar card: whole, the screen beside it)
     take sidebar "0,0 1920x1080" 5.5 'true' \
         'sleep 0.4; ipc panels open sidebar TESSERA-TEST; sleep 5'

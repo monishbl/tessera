@@ -1255,6 +1255,7 @@ impl Service for Bridges {
             ("polkit", "preview") => h.tell("polkit", json!({"preview": true, "finger": false})),
             ("polkit", "previewFinger") => h.tell("polkit", json!({"preview": true, "finger": true})),
             ("welcome", "open") => self.welcome_open(h),
+            ("welcome", "login") => self.welcome_call(h, "login", &json!([])),
             // (the caller is told: `tessera-ui ipc call lock lokc` exits 3, audit #563)
             (t, f) => {
                 eprintln!("tessera-ui: host: no ipc {t} {f}");

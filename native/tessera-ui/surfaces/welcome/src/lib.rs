@@ -413,13 +413,22 @@ impl Welcome {
                 let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(mw as u32, mh as u32);
                 buf.make_mut_bytes().copy_from_slice(&m);
                 ui.set_intro_mask(slint::Image::from_rgba8(buf));
-                // the ripple's dots, a tiny image a frame while it rolls out
+            }
+            {
+                // the intro's clock, a frame at a time while it plays, and the
+                // ripple's dots (a tiny image a frame while it rolls out)
+                let full = mode == "full";
                 let weak = ui.as_weak();
                 let t = slint::Timer::default();
                 let mut shown = false;
+                let start = std::time::Instant::now();
                 t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(16), move || {
                     let Some(ui) = weak.upgrade() else { return };
-                    let frame = if ui.get_intro_up() { intro::dots(stage, ui.get_intro_ms()) } else { None };
+                    let ms = start.elapsed().as_secs_f32() * 1000.0;
+                    if ui.get_intro_up() && ms < 7600.0 {
+                        ui.set_intro_time(ms);
+                    }
+                    let frame = if full && ui.get_intro_up() { intro::dots(stage, ui.get_intro_ms()) } else { None };
                     match frame {
                         Some((c, r, px)) => {
                             let mut b = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(c as u32, r as u32);
@@ -785,6 +794,10 @@ impl Part for Welcome {
                 }
                 return;
             }
+        }
+        // (past the intro its clock stops: nothing ticking under the card)
+        if self.flow.as_ref().is_some_and(|f| f.step != flow::HELLO_STEP) {
+            self.intro_timer = None;
         }
         self.sync(st);
         // (the clip plays only while its page shows)
