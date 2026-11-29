@@ -864,14 +864,14 @@ export component Welcome inherits Window {
         running: escs > 0;
         triggered => { escs = 0; }
     }
+    function esc-pressed() {
+        escs += 1;
+        if escs >= 3 { escs = 0; root.escape-tour(); }
+    }
     esc-keys := FocusScope {
         enabled: !card-on && !ending;
         key-pressed(e) => {
-            if e.text == Key.Escape {
-                escs += 1;
-                if escs >= 3 { escs = 0; root.escape-tour(); }
-                return accept;
-            }
+            if e.text == Key.Escape { root.esc-pressed(); return accept; }
             reject
         }
     }
@@ -912,7 +912,12 @@ export component Welcome inherits Window {
 
     keys := FocusScope {
         key-pressed(e) => {
-            if !card-on { return reject; }
+            // (the card gone, the tour on: a click on the blur lands here
+            // too, this scope covering it; Esc three times is the way out)
+            if !card-on {
+                if e.text == Key.Escape && !ending { root.esc-pressed(); return accept; }
+                return reject;
+            }
             if e.text == Key.Return { root.next(); return accept; }
             if e.text == Key.Escape { root.back(); return accept; }
             reject

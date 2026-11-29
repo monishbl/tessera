@@ -484,6 +484,14 @@ impl Welcome {
             if !out.is_empty() {
                 self.show_on(st, out);
             }
+        } else if self.scene.on {
+            // (the window kept, faded out: the hold ran out before the guide
+            // was confirmed above the blur; now it is, so the blur comes back)
+            if let Some(w) = &self.win {
+                if !w.ui.get_shown() {
+                    w.ui.set_shown(true);
+                }
+            }
         } else if was_on && !self.wanted() {
             if let Some(w) = &self.win {
                 w.ui.set_shown(false);
@@ -618,7 +626,7 @@ impl Part for Welcome {
                             self.hold = true;
                             self.hold_gen += 1;
                             let (to, gen) = (st.shell.sender(NAME), self.hold_gen);
-                            slint::Timer::single_shot(std::time::Duration::from_millis(2500), move || to(Box::new(Msg::HoldOut(gen))));
+                            slint::Timer::single_shot(std::time::Duration::from_millis(4000), move || to(Box::new(Msg::HoldOut(gen))));
                             if let Some(w) = &self.win {
                                 w.ui.invoke_to_island();
                             }
