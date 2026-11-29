@@ -75,6 +75,12 @@ export component SpotlightPanel inherits Window {
     // the chat's rows (core assistant_ui::chat_rows) and the voice's newest levels (the composer's waveform)
     in property <[AsstMsg]> asst-msgs;
     in property <[float]> asst-wave;
+    // Tessera's icon's frame (core assistant_logo.rs)
+    in property <image> asst-logo;
+    // (the sandbox's demo: words into the composer as if typed)
+    public function asst-type(t: string) {
+        centre.type-text(t);
+    }
     callback asst-key(string);
     callback asst-edited(string);
     callback asst-act(string, string);
@@ -180,6 +186,7 @@ export component SpotlightPanel inherits Window {
         sel: root.asst-sel;
         msgs: root.asst-msgs;
         wave: root.asst-wave;
+        logo: root.asst-logo;
         // (Search's field, exactly: its fill, rim, type and glyph's place)
         fill: Theme.material ? Theme.m3-surface-container-high.with-alpha(1 - 0.4 * (1 - Theme.panel-alpha) / 0.55) : SearchState.glass-fill;
         rim: Theme.material ? transparent : Theme.separator;

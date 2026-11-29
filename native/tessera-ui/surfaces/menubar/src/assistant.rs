@@ -316,6 +316,10 @@ impl Light {
             keyboard: KeyboardInteractivity::None,
             margin_left: 0,
         });
+        // (its input region empty before it's first shown: 29 Nov, made with the
+        // whole screen's for its first frames, it took the pointer from the
+        // assistant's panel under it, and every button there was dead)
+        st.set_input_region(&surface, Some(&[]));
         let ui = ui::AsstLight::new().expect("AsstLight");
         st.shell.apply_theme(&ui.global::<ui::Theme>());
         // (Circle to Search's style, for this renderer: the bands on the CPU)
@@ -340,7 +344,7 @@ impl Light {
         let weak = ui.as_weak();
         let r = run.clone();
         std::thread::spawn(move || draw(r, weak, style, pal, (sw, sh), still, origin));
-        self.win = Some(Win { output: output.to_string(), surface, ui, run, region_set: false, origin });
+        self.win = Some(Win { output: output.to_string(), surface, ui, run, region_set: true, origin });
     }
 }
 

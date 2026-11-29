@@ -102,6 +102,7 @@ enum W {
     AsstDraft(String),
     AsstAct(String, String),
     AsstPick(i32),
+    LogoTick,
 }
 
 /// How long Super+Space is held for the assistant (the glow goes once round
@@ -187,6 +188,12 @@ struct AsstHere {
     wave_rows: Rows<f32>,
     /// when it acts on the desktop it moves into the island (once a run)
     mover: asst::MoveOnAct,
+    /// Tessera's icon in the header (core assistant_logo.rs): its frames, the
+    /// style and look they're for, the clock that asks for the next; the level
+    logo: Option<tessera_core::assistant_logo::LogoAnim>,
+    logo_for: String,
+    logo_timer: slint::Timer,
+    level: f32,
 }
 
 struct Win {
@@ -499,6 +506,9 @@ impl Spotlight {
         if !self.asst.ai {
             return;
         }
+        if !self.asst.logo_timer.running() {
+            self.logo_start(st);
+        }
         // (pinned to the island, by its button or because it acted: the
         // conversation flies there, the existing centre-to-island morph; this
         // closes as it lands)
@@ -572,8 +582,47 @@ impl Spotlight {
         eprintln!("tessera-ui: spotlight: the assistant flies into the island");
     }
 
+    /// Tessera's icon: made for the chosen light style and look, then a
+    /// frame every 40 ms while the assistant shows here (Reduce motion, or
+    /// battery saver: one still frame)
+    fn logo_start(&mut self, st: &State) {
+        let Some(w) = &self.win else { return };
+        let th = w.ui.global::<ui::Theme>();
+        let style = tessera_core::edgefx::Style::chosen(st.shell.cfg["circle"]["glow"].as_str().unwrap_or(""));
+        let material = th.get_material();
+        let key = format!("{style:?}{material}{:?}", th.get_m3_primary());
+        if self.asst.logo.is_none() || self.asst.logo_for != key {
+            let pal = material.then(|| [th.get_m3_primary(), th.get_m3_tertiary(), th.get_m3_secondary(), th.get_m3_primary().mix(&th.get_m3_tertiary(), 0.5)]);
+            self.asst.logo = Some(tessera_core::assistant_logo::LogoAnim::new(tessera_core::assistant_logo::LogoFx::new(style, pal)));
+            self.asst.logo_for = key;
+        }
+        let still = st.shell.look.reduce_motion || tessera_core::saver::on();
+        if let Some(l) = self.asst.logo.as_mut() {
+            l.restart();
+            w.ui.set_asst_logo(if still { l.still() } else { l.tick("idle", 0.0) });
+        }
+        if !still && !self.asst.logo_timer.running() {
+            let to = Self::send(st);
+            self.asst.logo_timer.start(slint::TimerMode::Repeated, Duration::from_millis(40), move || to(Box::new(W::LogoTick)));
+        }
+    }
+
+    fn logo_tick(&mut self, st: &State) {
+        if !(self.asst.ai || self.asst.flying) || !self.open {
+            self.asst.logo_timer.stop();
+            return;
+        }
+        let a = Self::asst_state(st);
+        let mode = asst::voice_mode(&a);
+        let level = if matches!(mode, "listening" | "speaking") { self.asst.level } else { 0.0 };
+        if let (Some(l), Some(w)) = (self.asst.logo.as_mut(), &self.win) {
+            w.ui.set_asst_logo(l.tick(mode, level));
+        }
+    }
+
     /// The voice's level (listening) or the answer's (read aloud): the orb, the mic, the waveform
     fn asst_level(&mut self, l: f32) {
+        self.asst.level = l.clamp(0.0, 1.0);
         let w = self.asst.wave.get_or_insert_with(|| asst::LevelBars::new(16));
         w.push(l);
         self.asst.wave_rows.set(w.bars());
@@ -797,6 +846,20 @@ impl Part for Spotlight {
                     self.asst_level(l as f32);
                     return;
                 }
+                // (the sandbox's demo, host assistant `demo type|key`: words into the
+                // composer as if typed, a key as if pressed; wtype can't: its
+                // first key lands as Escape there)
+                if let Some(t) = v.get("assistantType").and_then(|t| t.as_str()) {
+                    if let Some(w) = &self.win {
+                        w.ui.invoke_asst_type(t.into());
+                    }
+                    return;
+                }
+                if let Some(k) = v.get("assistantKey").and_then(|t| t.as_str()) {
+                    let k = k.to_string();
+                    self.asst_message(st, W::AsstKey(k));
+                    return;
+                }
                 // (ai-brain's "acted on the desktop", as an event: EVENTS.md "Chat UI")
                 if v["assist"]["kind"].as_str() == Some("acted") {
                     let a = Self::asst_state(st);
@@ -835,6 +898,7 @@ impl Part for Spotlight {
                 }
             }
             m @ (W::AsstKey(_) | W::AsstDraft(_) | W::AsstAct(..) | W::AsstPick(_)) => self.asst_message(st, m),
+            W::LogoTick => self.logo_tick(st),
             W::Prepare => {
                 // (made, then hidden at once: left shown, its full-screen
                 // layer took every click on that screen)

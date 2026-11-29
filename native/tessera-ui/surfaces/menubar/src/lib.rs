@@ -155,6 +155,7 @@ enum M {
     AsstLightEnd,
     /// the island's glow now (the hold's ripple reaching it, island only)
     AsstGlow,
+    AsstLogoTick,
     /// a press in the assistant's panel (assistant::call_for), "Ask"
     AsstAct(String, String),
     /// a key in its bar (assistant::nav), a row clicked, the words typed
@@ -352,6 +353,12 @@ pub struct Menubar {
     asst_rows: Rows<ui::AsstRow>,
     /// the pinned island's chat (assistant_ui::chat_rows) and the words last sent to Read aloud
     asst_msgs: Rows<ui::AsstMsg>,
+    /// Tessera's icon in the pinned island's header (core assistant_logo.rs):
+    /// its frames, what they're for, their clock, the voice's level
+    asst_logo: Option<tessera_core::assistant_logo::LogoAnim>,
+    asst_logo_for: String,
+    asst_logo_timer: slint::Timer,
+    asst_logo_level: f32,
     asst_spoken: String,
     asst_panel: Vec<assistant::PanelRow>,
     asst_sel: i32,
@@ -1173,6 +1180,7 @@ impl Menubar {
         // (shown in the centre, Spotlight's window draws it: the island stays as it is)
         let asst_centre = assistant::mode_of(&asst) == "centre";
         let asst_open = !asst_stage.is_empty() && !asst_centre && self.island.activities.iter().any(|a| a.kind == "assistant");
+        self.asst_logo_sync(st, asst_open);
         self.asst_steps.set(assistant::steps(&asst));
         if !assistant::speaking(&asst) {
             self.asst_spoken.clear();
@@ -2446,7 +2454,58 @@ impl Menubar {
     /// the waves move on; 3 s of speech shrink the card to the pill
     /// The voice's level while the assistant listens: its light follows it
     /// (round the screen, or the island's glow), no whole refresh
+    /// Tessera's icon while the island holds the assistant: a frame every 40 ms
+    /// (Reduce motion, battery saver: one still frame); stopped when it closes
+    fn asst_logo_sync(&mut self, st: &State, open: bool) {
+        if !open {
+            self.asst_logo_timer.stop();
+            return;
+        }
+        let Some(b) = self.bars.first() else { return };
+        let th = b.ui.global::<ui::Theme>();
+        let style = tessera_core::edgefx::Style::chosen(st.shell.cfg["circle"]["glow"].as_str().unwrap_or(""));
+        let material = th.get_material();
+        let key = format!("{style:?}{material}{:?}", th.get_m3_primary());
+        if self.asst_logo.is_none() || self.asst_logo_for != key {
+            let pal = material.then(|| [th.get_m3_primary(), th.get_m3_tertiary(), th.get_m3_secondary(), th.get_m3_primary().mix(&th.get_m3_tertiary(), 0.5)]);
+            self.asst_logo = Some(tessera_core::assistant_logo::LogoAnim::new(tessera_core::assistant_logo::LogoFx::new(style, pal)));
+            self.asst_logo_for = key;
+        }
+        if self.asst_logo_timer.running() {
+            return;
+        }
+        let still = spring::still(&st.shell.cfg, tessera_core::saver::on());
+        if let Some(l) = self.asst_logo.as_mut() {
+            l.restart();
+            let img = if still { l.still() } else { l.tick("idle", 0.0) };
+            for b in &self.bars {
+                b.ui.set_asst_logo(img.clone());
+            }
+        }
+        if !still {
+            let t = st.shell.sender(NAME);
+            self.asst_logo_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(40), move || t(Box::new(M::AsstLogoTick)));
+        }
+    }
+
+    fn asst_logo_tick(&mut self, st: &State) {
+        let a = st.shell.get::<ShellState>().map(|s| s.get("assistant").clone()).unwrap_or_default();
+        if a["stage"].as_str().unwrap_or("").is_empty() || assistant::mode_of(&a) == "centre" {
+            self.asst_logo_timer.stop();
+            return;
+        }
+        let mode = assistant::voice_mode(&a);
+        let level = if matches!(mode, "listening" | "speaking") { self.asst_logo_level } else { 0.0 };
+        if let Some(l) = self.asst_logo.as_mut() {
+            let img = l.tick(mode, level);
+            for b in &self.bars {
+                b.ui.set_asst_logo(img.clone());
+            }
+        }
+    }
+
     fn asst_level(&mut self, st: &mut State, raw: f32) {
+        self.asst_logo_level = raw.clamp(0.0, 1.0);
         if self.asst_light.phase != tessera_core::edgefx::assist::Phase::Listening {
             return;
         }
@@ -2999,6 +3058,7 @@ impl Menubar {
                     b.ui.set_asst_glow_alpha(alpha);
                 }
             }
+            M::AsstLogoTick => self.asst_logo_tick(st),
             M::AsstAct(w, x) => {
                 if assistant::local_act(&w) {
                     match (w.as_str(), x.as_str()) {

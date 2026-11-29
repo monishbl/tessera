@@ -905,13 +905,52 @@ pub fn send_call(text: &str, source: &str) -> Option<(String, Value)> {
     (!t.is_empty()).then(|| ("assistant.ask".to_string(), serde_json::json!([t, source])))
 }
 
-/// The centre's rows while it's still the home: what you type offers the
-/// suggestions and "Search in apps" (Enter asks); none once it's a chat
+/// The host's assistant calls the panel's buttons use (host assistant/mod.rs
+/// `act` handles each: its test checks the names against its own match)
+pub const HOST_CALLS: &[&str] = &["newChat", "pin", "toSidebar", "close", "starter", "recall", "mic", "stop", "chooseModel", "confirm", "consent", "ask", "pick", "draft", "openLink"];
+
+/// What you type at the home offers at most this many chips
+pub const TYPED_CHIPS: usize = 3;
+
+/// A chip's words with what's typed in them, quoted and cut short
+fn quoted(draft: &str) -> String {
+    format!("\u{201c}{}\u{201d}", one_line(draft, 28))
+}
+
+/// The centre's chips while it's still the home and you type (29 Nov:
+/// "make this also better": an assistant, not Search's result list): at most
+/// three, in the suggestions' place: an app or action the words name (the
+/// host's suggestion), "Search the web for “…”", "Find files named “…”".
+/// One glyph style, no app art; nothing that repeats Enter ("Ask Tessera")
+/// or the header ("Ask in sidebar"). Enter asks; Tab or the arrows choose a
+/// chip, and Enter on it runs it (the host's `pick`). None once it's a chat.
 pub fn home_rows(a: &Value, draft: &str) -> Vec<PanelRow> {
-    if has_chat(a) {
+    if has_chat(a) || a["stage"].as_str() != Some("typing") || draft.trim().is_empty() {
         return Vec::new();
     }
-    panel(a, draft).into_iter().filter(|r| matches!(r.kind, "ask" | "suggest" | "apps")).collect()
+    let d = draft.trim();
+    let mut out: Vec<PanelRow> = Vec::new();
+    let rows = a["suggest"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    // (an app or action the words name: the first of the host's suggestions)
+    if let Some(x) = rows.iter().find(|x| x["section"].as_str() == Some("suggest") && !s(x, "id").is_empty() && !s(x, "title").is_empty()) {
+        let mut r = PanelRow::new("suggest", SUGGESTIONS, s(x, "title"), "");
+        r.id = s(x, "id");
+        let g = s(x, "glyph");
+        r.glyph = if g.is_empty() || g == "app-window" { "app-window".into() } else { g };
+        out.push(r);
+    }
+    let has = |id: &str| rows.iter().any(|x| x["id"].as_str() == Some(id));
+    for (id, title, glyph) in [("web", format!("Search the web for {}", quoted(d)), "globe"), ("files", format!("Find files named {}", quoted(d)), "folder")] {
+        // (the host offers them while typing; until its answer comes, the same chips)
+        if has(id) || !rows.iter().any(|x| x["section"].as_str() == Some("apps")) {
+            let mut r = PanelRow::new("apps", IN_APPS, title, "");
+            r.id = id.into();
+            r.glyph = glyph.into();
+            out.push(r);
+        }
+    }
+    out.truncate(TYPED_CHIPS);
+    out
 }
 
 // ── The results panel ───────────────────────────────────────────────────
@@ -1678,9 +1717,12 @@ mod tests {
     fn the_composer_sends_and_the_home_offers_rows() {
         assert_eq!(send_call("  hi  ", "centre"), Some(("assistant.ask".to_string(), json!(["hi", "centre"]))));
         assert_eq!(send_call("   ", "island"), None);
-        let s = json!([{"id": "web", "section": "apps", "title": "Search the web"}]);
+        let s = json!([{"id": "web", "section": "apps", "title": "Search the web"}, {"id": "files", "section": "apps", "title": "Search files"}]);
         let mut a = json!({"stage": "typing", "suggest": s, "session": 1});
-        assert_eq!(kinds(&home_rows(&a, "fire")), ["ask", "apps"]);
+        let r = home_rows(&a, "fire");
+        assert_eq!(kinds(&r), ["apps", "apps"]);
+        assert_eq!(r[0].id, "web");
+        assert_eq!(r[0].title, "Search the web for \u{201c}fire\u{201d}");
         a["request"] = json!("asked before");
         assert!(home_rows(&a, "fire").is_empty(), "a chat: no rows, Enter sends");
         let mut w = LevelBars::new(4);
@@ -1693,6 +1735,73 @@ mod tests {
         assert_eq!(w.bars()[3], 0.0);
         w.clear();
         assert!(w.bars().iter().all(|b| *b == 0.0));
+    }
+
+    #[test]
+    fn typing_at_the_home_offers_three_compact_chips() {
+        let s = json!([
+            {"id": "say:open Firefox", "section": "suggest", "title": "Open Firefox", "icon": "firefox", "glyph": "app-window"},
+            {"id": "web", "section": "apps", "title": "Search the web", "icon": "web-browser", "glyph": "globe"},
+            {"id": "files", "section": "apps", "title": "Search files", "icon": "org.gnome.Terminal", "glyph": "folder"},
+            {"id": "store", "section": "apps", "title": "Search App Store", "glyph": "storefront"},
+            {"id": "sidebar", "section": "apps", "title": "Ask in sidebar", "tessera": true, "glyph": "sidebar-simple"},
+        ]);
+        let a = json!({"stage": "typing", "suggest": s, "session": 1});
+        let r = home_rows(&a, "  fire fox  ");
+        // the app it names, the web, files: no "Ask Tessera", no store, no sidebar
+        assert_eq!(r.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["say:open Firefox", "web", "files"]);
+        assert_eq!(r[0].title, "Open Firefox");
+        assert_eq!(r[1].title, "Search the web for \u{201c}fire fox\u{201d}");
+        assert_eq!(r[2].title, "Find files named \u{201c}fire fox\u{201d}");
+        // one glyph style, never an app's own art (the files row had a terminal's)
+        assert_eq!(r.iter().map(|r| r.glyph.as_str()).collect::<Vec<_>>(), ["app-window", "globe", "folder"]);
+        assert!(r.iter().all(|r| r.icon.is_empty()));
+        assert!(r.len() <= TYPED_CHIPS);
+        // (the host's suggestions not here yet: the web and files at once, no jump later)
+        let r = home_rows(&json!({"stage": "typing", "session": 1}), "weather");
+        assert_eq!(r.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["web", "files"]);
+        // nothing typed, or not the home: none
+        assert!(home_rows(&a, "  ").is_empty());
+        assert!(home_rows(&json!({"stage": "thinking", "request": "x"}), "fire").is_empty());
+        // a long text is cut in the chip
+        let r = home_rows(&json!({"stage": "typing"}), &"x".repeat(80));
+        assert!(r[0].title.chars().count() < 60);
+        // Tab chooses a chip, Enter on it runs it, Enter with none asks
+        let sel: Vec<bool> = r.iter().map(PanelRow::selectable).collect();
+        assert_eq!(nav(&sel, -1, "tab"), Nav::Move(0));
+        assert_eq!(nav(&sel, 0, "enter"), Nav::Run(0));
+        assert_eq!(nav(&sel, -1, "enter"), Nav::Ask);
+        assert_eq!(run_call(&r[0], "x", false), Some(("assistant.pick".into(), json!(["web", "x"]))));
+    }
+
+    /// Every button of the panel and what the host is asked (29 Nov: "none of
+    /// the buttons works": they all must reach `assistant.<call>`)
+    #[test]
+    fn every_panel_button_reaches_its_host_call() {
+        for (what, arg, call, args) in [
+            ("newChat", "", "assistant.newChat", json!([])),
+            ("pin", "", "assistant.pin", json!([])),
+            ("toSidebar", "", "assistant.toSidebar", json!([])),
+            ("close", "", "assistant.close", json!([])),
+            ("starter", "today", "assistant.starter", json!(["today"])),
+            ("recall", "0", "assistant.recall", json!(["0"])),
+            ("mic", "", "assistant.mic", json!([])),
+            ("stop", "", "assistant.stop", json!([])),
+            ("model", "local:qwen2.5:3b", "assistant.chooseModel", json!(["local:qwen2.5:3b"])),
+            ("confirm", "yes", "assistant.confirm", json!([true])),
+            ("fold", "min", "", json!(null)),
+        ] {
+            if local_act(what) {
+                assert_eq!(call, "", "{what} is the surface's own");
+                continue;
+            }
+            assert_eq!(call_for(what, arg), (call.to_string(), args), "{what}");
+            // (and the host has a handler of that name: host assistant/mod.rs HOST_CALLS)
+            assert!(HOST_CALLS.contains(&call.trim_start_matches("assistant.")), "{call}");
+        }
+        // send: the composer's Enter
+        assert_eq!(send_call("hello", "centre"), Some(("assistant.ask".to_string(), json!(["hello", "centre"]))));
+        assert!(HOST_CALLS.contains(&"ask"));
     }
 
     #[test]

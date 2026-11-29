@@ -1657,6 +1657,17 @@ impl Assistant {
                 h.tell("menubar", json!({"assistantLevel": v}));
                 return true;
             }
+            // (the centre's composer: words as if typed, a key as if pressed:
+            // `demo type _ <words>`, `demo key _ tab|down|enter`; wtype can't in
+            // the sandbox, its first key comes as Escape there)
+            "type" => {
+                h.tell("spotlight", json!({"assistantType": arg(2)}));
+                return true;
+            }
+            "key" => {
+                h.tell("spotlight", json!({"assistantKey": arg(2)}));
+                return true;
+            }
             _ => return false,
         }
         self.publish(h);
@@ -2092,6 +2103,17 @@ impl Service for Assistant {
 
 #[cfg(test)]
 mod tests {
+
+    /// Every call the assistant panel's buttons send has its handler here
+    /// (29 Nov, "none of the buttons works": core assistant_ui HOST_CALLS)
+    #[test]
+    fn the_panels_calls_have_handlers() {
+        let src = include_str!("mod.rs");
+        for c in tessera_core::assistant_ui::HOST_CALLS {
+            let arm = [format!("\"{c}\" =>"), format!("\"{c}\" |"), format!("| \"{c}\" =>")];
+            assert!(arm.iter().any(|a| src.contains(a.as_str())), "no handler for assistant.{c}");
+        }
+    }
     use super::*;
 
     #[test]
