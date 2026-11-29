@@ -257,6 +257,8 @@ impl Tour {
         // (the card comes back over a clear desktop: the task's panel closes)
         if self.steps.card() {
             h.ask("panels.close", json!([]));
+            // (Circle to Search too: else it stays under the card, its Esc the card's)
+            h.ask("screen.cancelSelect", json!([]));
         }
         if self.steps.stage == Stage::Finale {
             self.finale(h);
