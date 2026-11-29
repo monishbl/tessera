@@ -958,6 +958,10 @@ impl Island {
         }
     }
 
+    /// `island demo <kind>`: device usb display audio charging battery wifi vpn
+    /// temperature notification music download connect linked parts lowbuds
+    /// connected burst output pictures; with actions: layout update cooldown
+    /// screentime quickshare recording conflict automation saver cloud digest
     fn demo(&mut self, h: &mut Host, kind: &str) {
         let d = match kind {
             "device" => json!({"kind": "device", "icon": "headphones", "title": "AirPods Pro", "subtitle": "Connected", "color": "#0A84FF", "battery": 0.85}),
@@ -978,6 +982,21 @@ impl Island {
             "parts" => json!({"kind": "device", "key": "bt:demo", "icon": "headphones", "title": "Maya's earbuds", "subtitle": "Connected", "color": "#0A84FF", "batteries": [{"label": "L", "value": 0.8}, {"label": "R", "value": 0.76}, {"label": "Case", "value": 0.18}]}),
             "lowbuds" => json!({"kind": "device", "key": "bt:demo", "icon": "headphones", "title": "Maya's earbuds", "subtitle": "Low battery · 18% left", "color": "#FF453A", "battery": 0.18}),
             "connected" => json!({"kind": "device", "key": "bt:demo", "icon": "headphones", "title": "Maya's earbuds", "subtitle": "Connected", "color": "#0A84FF", "battery": 0.8}),
+            // alerts with actions (29 Nov, alert_fit: one row, evenly sized, roles)
+            "layout" => json!({"kind": "custom", "key": "layouts:suggest", "icon": "layout", "color": "#0A84FF", "title": "Arrange these 3 apps?", "subtitle": "Firefox, Code and Kitty",
+                "action": "Arrange", "action2": "Save as layout", "more": [{"text": "Not now"}]}),
+            "update" => json!({"kind": "custom", "icon": "arrow-circle-up", "title": "Update ready", "subtitle": "Restart Tessera to finish · about a minute", "color": "#0A84FF", "action": "Restart now", "action2": "Later"}),
+            "cooldown" => json!({"kind": "temperature", "icon": "thermometer-hot", "title": "Running hot", "subtitle": "CPU 94 °C", "value": 0.9, "color": "#FF453A", "action": "Cool down", "action2": "Not now"}),
+            "screentime" => json!({"kind": "custom", "icon": "hourglass-medium", "title": "Time's up for Firefox", "subtitle": "You've used it for 2 h 10 min today", "color": "#5E5CE6", "action": "15 more minutes", "action2": "Ignore today"}),
+            "quickshare" => json!({"kind": "custom", "icon": "link", "title": "Link from Maya's phone", "subtitle": "example.com/recipes/lemon-cake", "color": "#30D158",
+                "action": "Open", "action2": "Open in browser", "more": [{"text": "Copy"}]}),
+            "recording" => json!({"kind": "recording", "icon": "record", "title": "Recording saved", "subtitle": "Screen recording 29 Nov.mp4", "color": "#FF453A", "more": [{"text": "Open"}, {"text": "Show in folder"}]}),
+            "conflict" => json!({"kind": "custom", "icon": "warning", "title": "Another notification daemon is running", "subtitle": "Also running, doing what Tessera does", "color": "#FF9F0A", "action": "Review", "more": [{"text": "Don't show again"}]}),
+            "automation" => json!({"kind": "custom", "icon": "lightning", "title": "Run \u{201c}Work mode\u{201d}?", "subtitle": "You arrived at the office · Wi-Fi Work", "color": "#BF5AF2", "action": "Run", "action2": "Not now"}),
+            "saver" => json!({"kind": "battery", "icon": "battery-warning", "title": "Low battery", "subtitle": "10% left · plug in soon", "value": 0.1, "color": "#FF453A", "action": "Battery Saver", "action2": "Not now"}),
+            "cloud" => json!({"kind": "custom", "icon": "sparkle", "title": "Send to Gemini?", "subtitle": "Your question and the selected text go to Google", "color": "#0A84FF", "action": "Send", "action2": "Not now"}),
+            "digest" => json!({"kind": "custom", "icon": "tray", "title": "12 notifications while you were away", "subtitle": "Messages, Calendar and 3 more", "color": "#0A84FF",
+                "action": "Mark all as read", "action2": "Open", "more": [{"text": "Snooze for an hour"}, {"text": "Settings"}]}),
             "burst" => {
                 for k in ["device", "charging", "audio"] {
                     self.demo(h, k);
@@ -1005,7 +1024,7 @@ impl Island {
         if ["device", "connect", "linked", "parts", "lowbuds", "connected"].contains(&kind) {
             d["picture"] = json!(device_picture("earbuds"));
         }
-        let ms = if kind == "battery" || kind == "temperature" { UNTIL_OVER } else if ["usb", "download", "connect"].contains(&kind) { LONG_MS } else { 5000 };
+        let ms = if kind == "battery" || kind == "temperature" { UNTIL_OVER } else if ["usb", "download", "connect", "layout", "update", "cooldown", "screentime", "quickshare", "recording", "conflict", "automation", "saver", "cloud", "digest"].contains(&kind) { LONG_MS } else { 5000 };
         // (the demo posts whatever the arming time: it shows at once)
         let was = self.started_at;
         self.started_at = 0;

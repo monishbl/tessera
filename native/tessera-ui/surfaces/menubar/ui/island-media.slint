@@ -99,3 +99,52 @@ export component SheetLabel inherits Text {
     height: 16px;
     vertical-alignment: center;
 }
+
+// An island alert's action (menubar alert_fit.rs decides which and their
+// roles): one style per role in each look, all the row's buttons evenly
+// sized. Material: primary filled, secondary tonal, quiet a text button.
+// Glass: primary white, secondary frosted, quiet plain words.
+export component AlertButton inherits Rectangle {
+    in property <string> text;
+    in property <int> role; // 0 primary, 1 secondary, 2 quiet
+    in property <color> ink;
+    in property <color> ink2;
+    callback clicked();
+    // (evenly sized: no width of its own, an equal share of the row)
+    min-width: 0;
+    preferred-width: 0;
+    horizontal-stretch: 1;
+    height: 32px;
+    border-radius: self.height / 2;
+    property <color> face: Theme.material
+        ? (role == 0 ? Theme.m3-primary : role == 1 ? Theme.m3-secondary-container : transparent)
+        : (role == 0 ? #F5F5F7 : role == 1 ? #ffffff29 : transparent);
+    property <color> word: Theme.material
+        ? (role == 0 ? Theme.m3-on-primary : role == 1 ? Theme.m3-on-secondary-container : Theme.m3-primary)
+        : (role == 0 ? #1c1c1e : role == 1 ? ink : ink2);
+    background: role == 2
+        ? word.with-alpha(t.pressed ? 0.14 : t.has-hover ? 0.08 : 0)
+        : face.mix(word, t.pressed ? 0.86 : t.has-hover ? 0.92 : 1);
+    animate background { duration: Theme.hover; }
+    transform-scale: t.pressed ? 0.96 : 1;
+    animate transform-scale { duration: Theme.motion(100ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.text;
+        color: word;
+        font-size: 13px;
+        font-weight: role == 2 ? 500 : 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

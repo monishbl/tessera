@@ -702,8 +702,9 @@ impl Layouts {
             "island.post",
             json!([{
                 "kind": "custom", "key": "layouts:suggest", "icon": "layout", "color": color,
-                "title": format!("Arrange {} side by side?", joined(&names)),
-                "subtitle": "Apps you often use together",
+                // (29 Nov: short enough to show whole; the apps on one line under it)
+                "title": format!("Arrange these {} apps?", names.len()),
+                "subtitle": joined(&names),
                 "action": "Arrange", "onAction": {"call": "tiling.suggestArrange", "args": [ws, addrs]},
                 "action2": "Save as layout", "onAction2": {"call": "tiling.saveLayout", "args": ["", ws]},
                 "more": [{"text": "Not now", "act": {"call": "tiling.suggestNo", "args": [ws]}}]
