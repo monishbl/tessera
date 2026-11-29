@@ -1,30 +1,313 @@
-// The welcome's first screen, on its own (30 Nov): the intro the user picks
-// from the options drops in here, nothing else in the card changes. Now: the
-// Badge and one line. `play` goes true as the screen shows (an intro
-// animation starts from it); `still`: Reduce motion, its last frame only.
+// The welcome's first screen, on its own (30 Nov, the intro the user picked:
+// J or K, one per person, chosen once and kept: welcome.intro). On pure
+// black the whole time until the card opens:
+//   1. the tiles arrive: J, the island charges up (its glow builds, it takes
+//      a breath) and multicolour tiles (the edge light's blue, violet, pink,
+//      amber) fall out of it with weight; K, they drift in from all four edges
+//   2. they fill the Tessera badge tile by tile, outer to inner, snapping in
+//      with a slight overshoot, then close up INTO the solid badge, in place
+//   3. the punch: a white flash with a violet bloom, the badge springs bigger
+//      and settles, a thin white shockwave ring runs out; a soft halo
+//      breathes behind it and it starts a very slow turn (J: the island
+//      fades away as the ripple starts)
+//   4. the dot ripple (the edge light's dot grid) rolls out to the edges and
+//      fades (welcome lib.rs draws the dots: a tiny image of their colours
+//      under a mask of round holes, both still full-screen pictures, no blur)
+//   5. "Welcome to Tessera" rises letter by letter, the three introductions
+//      one at a time, then the last line with Get started
+//   6. Get started grows into the first setup card (welcome.slint: `hand`);
+//      the wallpaper fades in behind it
+// The timeline and easings are the reference's (intro-options.html, land()
+// and the J/K branch). Reduce motion (`mode` "still"): the badge and the
+// words fade in, no tiles, no ripple. Battery saver ("short"): from the
+// badge closing up, no ripple.
 
 import { Theme } from "@tessera/theme.slint";
 
+// A tile of the mosaic: where it lands (window px), where it starts, when
+// (ms), its colour (0..3) and size (px)
+export struct IntroTile {
+    tx: float,
+    ty: float,
+    sx: float,
+    sy: float,
+    d0: float,
+    col: int,
+    g: float,
+}
+
 export component Hello inherits Rectangle {
+    // "J" (the island pours) or "K" (from the edges)
+    in property <string> variant: "J";
+    // full | still (Reduce motion) | short (battery saver)
+    in property <string> mode: "full";
+    // started (the window up); replay: straight to where it rests
     in property <bool> play;
-    in property <bool> still;
-    // the Badge's glyph (welcome lib.rs: circle-wavy) and the line under it
-    in property <string> badge;
-    in property <string> line: "Your look, a wallpaper, then a quick tour of the real desktop.";
-    // (its picture comes as children: today the card's Badge)
+    in property <bool> rest;
+    in property <[IntroTile]> tiles;
+    // the badge's outline, its hole (Path commands in a -1.1..1.1 box)
+    in property <string> badge-path;
+    in property <string> hole-path;
+    // the dot ripple: the dots' colours (one texel a dot) and the holes they show through
+    in property <image> dots;
+    in property <image> dot-mask;
+    in property <length> dots-w;
+    in property <length> dots-h;
+    // the last line and the button (someone updating: the release's)
+    in property <string> last-line: "A desktop that feels like yours. Let's set it up.";
+    in property <string> button-text: "Get started";
+    // the hand-off into the card, 0..1 (welcome.slint animates it)
+    in property <float> hand: 0;
+    // Get started's place, for the card to grow from
+    out property <length> btn-x: cx - bw / 2;
+    out property <length> btn-y: by;
+    out property <length> btn-w: bw;
+    out property <length> btn-h: bh;
+    // the time on its timeline (ms), for the dots (welcome lib.rs)
+    out property <float> now-ms: t;
+    out property <bool> ready: t >= T-btn;
+    callback get-started();
     accessible-role: groupbox;
     accessible-label: "Welcome to Tessera";
+    background: #000;
 
-    VerticalLayout {
-        alignment: center;
-        spacing: 18px;
-        @children
+    // ── the timeline (ms) ──
+    property <float> T-tags: 3600;
+    property <float> T-btn: 6000;
+    property <bool> isl: variant == "J" && mode == "full";
+    property <float> pour0: isl ? 900 : 300;
+    property <float> close: 2450;
+    property <float> close-len: 320;
+    property <float> done: close + close-len;
+    property <float> ts: 3150;
+    // the clock: from the start (short: from the badge closing up; still and
+    // a replay: the words' own fades, then rest)
+    property <duration> t0;
+    changed play => { if play { t0 = animation-tick(); } }
+    property <float> skip: rest ? 6400 : mode == "short" ? close - 200 : mode == "still" ? 3000 : 0;
+    property <float> t: !play ? skip : min(7000, (animation-tick() - t0) / 1ms + skip);
+    // the slow things that keep going once landed (the halo, the turn)
+    property <float> now: animation-tick() / 1ms;
+
+    // the stage, the reference's units (k: 1 at 1280 wide)
+    property <float> k: root.width / 1280px;
+    property <length> cx: root.width / 2;
+    property <length> R2: 62.5px * k;
+    property <length> bcy: root.height * 0.33 + 8px * k;
+    property <length> ty: bcy + R2 + 52px * k;
+    property <length> line-y: ty + 28px * k;
+    property <length> by: line-y + 26px * k;
+    property <length> bw: 150px * k;
+    property <length> bh: 40px * k;
+
+    // easings
+    pure function cl(x: float) -> float { return max(0, min(1, x)); }
+    pure function eo(x: float) -> float { return 1 - (1 - x) * (1 - x) * (1 - x); }
+    pure function eio(x: float) -> float { return x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) * (-2 * x + 2) * (-2 * x + 2) / 2; }
+    pure function back(x: float) -> float { return 1 + 2.70158 * (x - 1) * (x - 1) * (x - 1) + 1.70158 * (x - 1) * (x - 1); }
+
+    property <float> merge: mode == "still" ? cl((t - 3000) / 400) : eio(cl((t - close) / close-len));
+    property <float> after: t - done;
+    property <float> vis: 1 - hand;
+
+    // ── 1 · J: the island charges up, breathes, lets the tiles out ──
+    if isl: Rectangle {
+        property <float> charge: cl(t / 700);
+        property <float> breath: sin(cl((t - 500) / 400) * 180deg);
+        x: cx - self.width / 2;
+        y: 8px * k;
+        width: (130 + 40 * breath) * 1px * k;
+        height: (32 + 6 * breath) * 1px * k;
+        border-radius: self.height / 2;
+        background: #000;
+        border-width: 1px;
+        border-color: #b4a0ff.with-alpha(0.25 * charge);
+        drop-shadow-color: #8a6cff;
+        drop-shadow-blur: (6 + 34 * charge * (0.75 + 0.25 * sin(now / 220 * 1rad))) * 1px * k;
+        opacity: vis * (1 - cl((t - 2770) / 450));
+        visible: self.opacity > 0.001;
+    }
+
+    // ── 4 · the dot ripple, under everything else ──
+    if mode == "full": Rectangle {
+        visible: after > 0 && after < 3500;
+        opacity: vis;
+        Image {
+            x: 0;
+            y: 0;
+            width: root.dots-w;
+            height: root.dots-h;
+            source: root.dots;
+            image-fit: fill;
+            image-rendering: smooth;
+        }
+        Image {
+            x: 0;
+            y: 0;
+            width: root.dots-w;
+            height: root.dots-h;
+            source: root.dot-mask;
+            image-fit: fill;
+        }
+    }
+
+    // ── 2 · the tiles fill the badge, outer to inner, then close up ──
+    if mode != "still": Rectangle {
+        visible: merge < 1;
+        for tile in tiles: Rectangle {
+            property <float> q: cl((t - tile.d0) / 560);
+            property <float> p: back(q);
+            property <float> sq: q * q * (3 - 2 * q);
+            property <length> sz: tile.g * 1px * (0.6 + 0.48 * merge);
+            x: (tile.sx + (tile.tx - tile.sx) * p) * 1px - sz / 2;
+            y: (tile.sy + (tile.ty - tile.sy) * sq) * 1px - sz / 2;
+            width: sz;
+            height: sz;
+            visible: q > 0;
+            opacity: (1 - merge) * vis;
+            background: tile.col == 0 ? #0a84ff : tile.col == 1 ? #8a6cff : tile.col == 2 ? #ff5fa2 : #ffb547;
+            transform-rotation: (1 - q) * 6rad;
+        }
+    }
+
+    // ── 3 · the punch: the flash with its violet bloom, the shockwave ──
+    if mode != "still": Rectangle {
+        property <float> f: cl(1 - after / 450);
+        visible: after > -60 && f > 0;
+        x: cx - R2 * 4;
+        y: bcy - R2 * 4;
+        width: R2 * 8;
+        height: R2 * 8;
+        background: @radial-gradient(circle, #ffffff.with-alpha(0.55 * f) 0%, #aa96ff.with-alpha(0.25 * f) 35%, #00000000 100%);
+    }
+    if mode != "still": Rectangle {
+        property <float> sw: cl(after / 520);
+        property <length> rr: R2 * 1.1 + eo(sw) * R2 * 4;
+        visible: sw > 0 && sw < 1;
+        x: cx - rr;
+        y: bcy - rr;
+        width: rr * 2;
+        height: rr * 2;
+        border-radius: rr;
+        border-width: (3 - 2 * sw) * 1px * k;
+        border-color: #ffffff;
+        background: transparent;
+        opacity: (1 - sw) * 0.9;
+    }
+
+    // the halo that breathes behind the badge
+    Rectangle {
+        x: cx - R2 * 2.4;
+        y: bcy - R2 * 2.4;
+        width: R2 * 4.8;
+        height: R2 * 4.8;
+        opacity: merge * vis * (0.7 + 0.3 * sin(now / 600 * 1rad));
+        visible: merge > 0;
+        background: @radial-gradient(circle, #8a6cff59 17%, #8a6cff00 100%);
+    }
+
+    // the badge itself, where the tiles closed up: it springs, settles, turns slowly
+    Rectangle {
+        property <float> punch: mode == "full" && after > 0 ? 1 + 0.22 * pow(2.718282, -after / 160) * cos(after / 55 * 1rad) : 1;
+        x: cx - R2 * 1.1;
+        y: bcy - R2 * 1.1;
+        width: R2 * 2.2;
+        height: R2 * 2.2;
+        opacity: merge * vis;
+        visible: merge > 0;
+        transform-scale: punch * (1 + 0.2 * hand);
+        transform-rotation: mode == "still" ? 0deg : max(0, after) / 14000 * 1rad;
+        accessible-role: image;
+        accessible-label: "Tessera";
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-x: -1.1;
+            viewbox-y: -1.1;
+            viewbox-width: 2.2;
+            viewbox-height: 2.2;
+            commands: root.badge-path;
+            fill: @linear-gradient(135deg, #0a84ff 0%, #8a6cff 45%, #ff5fa2 80%, #ffb547 100%);
+        }
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-x: -1.1;
+            viewbox-y: -1.1;
+            viewbox-width: 2.2;
+            viewbox-height: 2.2;
+            commands: root.hole-path;
+            fill: #000;
+        }
+    }
+
+    // ── 5 · Welcome to Tessera, letter by letter ──
+    Rectangle {
+        y: ty - 36px * k;
+        height: 48px * k;
+        opacity: vis;
+        HorizontalLayout {
+            alignment: center;
+            for ch[i] in ["W", "e", "l", "c", "o", "m", "e", " ", "t", "o", " ", "T", "e", "s", "s", "e", "r", "a"]: Rectangle {
+                property <float> q: mode == "still" ? cl((t - 3000) / 500) : eo(cl((t - ts - i * 28) / 420));
+                width: letter.preferred-width;
+                letter := Text {
+                    y: (1 - q) * 14px * k;
+                    text: ch;
+                    color: #f2f2f7;
+                    opacity: q;
+                    font-size: 36px * k;
+                    font-weight: 700;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+
+    // the introductions, one at a time, then the last line
+    property <float> la: eo(cl((t - 3400) / 600));
+    property <int> tag-i: min(2, floor((t - T-tags) / 800));
+    property <float> tag-f: mod(t - T-tags, 800) / 800;
+    property <bool> tagging: mode != "still" && t >= T-tags && t < T-btn;
+    Text {
+        x: 0;
+        y: line-y - 14px * k;
+        width: root.width;
+        horizontal-alignment: center;
+        text: tagging ? (tag-i == 0 ? "Two looks: Glass and Material" : tag-i == 1 ? "An island that keeps you posted" : "AI that stays on your computer")
+            : t >= T-btn || mode == "still" ? root.last-line : "A desktop that feels like yours.";
+        color: #ebebf5b3;
+        font-size: 14px * k;
+        opacity: vis * la * (tagging ? min(cl(tag-f / 0.2), cl((1 - tag-f) / 0.2)) : t >= T-btn ? cl((t - T-btn) / 400) : mode == "still" ? cl((t - 3200) / 500) : 1);
+    }
+
+    // Get started (pressed: it grows into the card)
+    property <float> ba: mode == "still" ? cl((t - 3400) / 400) : cl((t - T-btn) / 400);
+    Rectangle {
+        x: cx - bw / 2;
+        y: by;
+        width: bw;
+        height: bh;
+        border-radius: bh / 2;
+        background: Theme.material ? Theme.m3-primary : #0a84ff;
+        opacity: ba * (1 - cl(hand * 3));
+        visible: ba > 0;
+        transform-scale: btn-ta.pressed ? 0.94 : 1;
+        accessible-role: button;
+        accessible-label: root.button-text;
+        accessible-action-default => { root.get-started(); }
         Text {
+            text: root.button-text;
+            color: Theme.material ? Theme.m3-on-primary : #ffffff;
+            font-size: 14px * k;
+            font-weight: 600;
             horizontal-alignment: center;
-            text: root.line;
-            wrap: word-wrap;
-            color: Theme.secondary;
-            font-size: 15px;
+            vertical-alignment: center;
+        }
+        btn-ta := TouchArea {
+            mouse-cursor: pointer;
+            enabled: root.ready;
+            clicked => { root.get-started(); }
         }
     }
 }

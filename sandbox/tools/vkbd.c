@@ -9,7 +9,7 @@
 //   NAME: an xkb keysym name (Super_L, Control_L, Alt_L, Shift_L, space, Tab, Return, c, 2…)
 //
 // Built by sandbox/tools/build.sh; run in the sandbox (./dev.sh run …).
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>

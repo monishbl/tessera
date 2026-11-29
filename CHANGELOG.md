@@ -1,5 +1,12 @@
 # Tessera changelog
 
+## Tessera 2026.12 · the first major release
+
+- **A new welcome.** It opens with a short intro on black: coloured tiles pour out of the island, or drift in from the edges, and fill the Tessera badge, which closes up, flashes, and sends a ripple of dots out to the edges. Then one card takes you through your look, a wallpaper and What Tessera offers. Reduce motion shows the badge and the words fading in. On battery saver the intro is shorter.
+- **A tour on the real desktop.** The island is the guide. It lights up the key caps as you press them and celebrates each step. You open apps from Search, send one to a space of its own, see both in the Overview, then open Control Center and Notification Center. After each step a tip shows what else the feature does. Stop any time; it's offered again at your next login.
+- **If you had Tessera before,** your first login after updating shows the intro, then What's new in 2026.12 (the assistant and chat, the island, voice and hold to ask, the new welcome and tour, Glass refined), then the tour if you want it. Your look and wallpaper aren't asked again, and it's shown only once.
+- **Settings → About** says Tessera 2026.12.
+
 ## Passkeys removed · 2026-11-24
 
 - **Settings → Privacy & Security → Passkeys is gone**, along with its background service. Its "Use for sudo and login" option let any program running as you approve its own `sudo`, without your password or finger.

@@ -29,6 +29,7 @@ use tessera_core::*;
 
 pub mod clip;
 pub mod flow;
+pub mod intro;
 pub mod scene;
 
 use flow::{Flow, Wall, OFFERS};
@@ -54,7 +55,7 @@ struct ShellAsk;
 impl flow::Ask for ShellAsk {
     fn ask(&mut self, call: &'static str, args: Value) {
         match call {
-            "welcome.mode" | "welcome.wall" | "welcome.pick" | "welcome.later" | "welcome.finish" | "welcome.look" => shell::ask(call, args),
+            "welcome.mode" | "welcome.wall" | "welcome.pick" | "welcome.later" | "welcome.finish" | "welcome.look" | "welcome.failed" => shell::ask(call, args),
             _ => {}
         }
     }
@@ -116,6 +117,9 @@ pub struct Welcome {
     clip_key: String,
     clip_gen: u64,
     player: Option<clip::Player>,
+    /// the intro's variant (welcome.intro: one per person) and its dots' timer
+    intro: intro::Variant,
+    intro_timer: Option<slint::Timer>,
 }
 
 fn mini_colors(seed: &str, dark: bool, style: &str) -> ui::MiniColors {
@@ -169,9 +173,19 @@ impl Welcome {
             ui.set_look(f.look.clone().into());
             ui.set_material_available(f.material_available);
             ui.set_offer(f.offer as i32);
-            let o = &OFFERS[f.offer.min(OFFERS.len() - 1)];
+            let o = f.offer_now();
             ui.set_offer_title(o.name.into());
             ui.set_offer_text(o.text.into());
+            let (at, n) = f.place();
+            ui.set_step_at(at as i32);
+            ui.set_intro_update(f.update);
+            ui.set_step_count(n as i32);
+            // (What Tessera offers, or What's new: the list for the step)
+            let list = f.offers();
+            if ui.get_offers().row_count() != list.len() || ui.get_offers().row_data(0).is_some_and(|r| r.name != list[0].name) {
+                let offers: Vec<ui::WOffer> = list.iter().map(|o| ui::WOffer { name: o.name.into(), glyph: tessera_core::icons::glyph(o.glyph).into() }).collect();
+                ui.set_offers(ModelRc::new(VecModel::from(offers)));
+            }
         }
         ui.set_mode(flow::mode(&st.shell.cfg).into());
         let own = flow::own_wall(&st.shell.cfg, &self.walls);
@@ -262,7 +276,7 @@ impl Welcome {
     fn clip_id(&self) -> Option<&'static str> {
         if self.card {
             let f = self.flow.as_ref()?;
-            return (f.step == flow::OFFERS_STEP).then(|| OFFERS[f.offer.min(OFFERS.len() - 1)].id);
+            return (f.step == flow::OFFERS_STEP || f.step == flow::NEWS_STEP).then(|| f.offer_now().id);
         }
         if self.scene.card && self.ending().is_none() && !self.docking {
             return self.scene.clip();
@@ -305,15 +319,24 @@ impl Welcome {
         }
         let look = st.shell.cfg["appearance"]["look"].as_str().unwrap_or("glass").to_string();
         let step = v["step"].as_u64().unwrap_or(0) as usize;
-        self.flow = Some(Flow::at(&look, v["materialAvailable"].as_bool().unwrap_or(st.shell.look.material), step));
+        let avail = v["materialAvailable"].as_bool().unwrap_or(st.shell.look.material);
+        // (someone updating to a new release: the intro, What's new, the choice)
+        self.flow = Some(if v["update"].as_bool() == Some(true) { Flow::update(&look, avail) } else { Flow::at(&look, avail, step) });
+        self.intro = intro::Variant::of(v["intro"].as_str().unwrap_or("")).unwrap_or(intro::Variant::J);
         self.card = true;
         self.gone = false;
         self.walls = flow::walls(v["tahoeDir"].as_str().unwrap_or(""), v["materialDir"].as_str().unwrap_or(""), st.shell.look.dark);
         let screen = v["screen"].as_str().unwrap_or("").to_string();
         let output = Some(screen).filter(|s| st.output_named(s).is_some()).or_else(|| self.win.as_ref().map(|w| w.output.clone())).or_else(|| st.outputs_now().first().map(|o| o.1.clone()));
-        eprintln!("tessera-ui: welcome: the card opens at step {step}");
+        eprintln!("tessera-ui: welcome: the card opens at step {step} (intro {}{})", self.intro.id(), if v["update"].as_bool() == Some(true) { ", what's new" } else { "" });
         if let Some(o) = output {
             self.show_on(st, o, false);
+        }
+        // (it couldn't come on screen: said, and put away as seen, never retried forever)
+        if self.win.is_none() {
+            eprintln!("tessera-ui: welcome: couldn't open the card (no screen): put away");
+            self.card = false;
+            shell::ask("welcome.failed", json!([]));
         }
     }
 
@@ -371,6 +394,48 @@ impl Welcome {
             ui.set_sunny(tessera_core::surfaces::shapes::outline("sunny").into());
             let offers: Vec<ui::WOffer> = OFFERS.iter().map(|o| ui::WOffer { name: o.name.into(), glyph: tessera_core::icons::glyph(o.glyph).into() }).collect();
             ui.set_offers(ModelRc::new(VecModel::from(offers)));
+            // the intro: its mosaic, the badge, the dots' mask (intro.rs)
+            let (sw, sh) = tessera_core::surfaces::kit::screen_named(st, &output).unwrap_or((1920.0, 1080.0));
+            let stage = intro::Stage::new(sw as f32, sh as f32);
+            let tiles: Vec<ui::IntroTile> = intro::tiles(stage, self.intro).iter().map(|t| ui::IntroTile { tx: t.tx, ty: t.ty, sx: t.sx, sy: t.sy, d0: t.d0, col: t.col as i32, g: t.g }).collect();
+            ui.set_intro_tiles(ModelRc::new(VecModel::from(tiles)));
+            ui.set_intro_variant(self.intro.id().into());
+            let mode = if flow::still(&st.shell.cfg) { "still" } else if tessera_core::saver::on() { "short" } else { "full" };
+            ui.set_intro_mode(mode.into());
+            ui.set_badge_path(intro::badge_path(1.0).into());
+            ui.set_hole_path(intro::badge_path(0.55).into());
+            let (step, cols, rows) = intro::grid(stage);
+            ui.set_intro_dots_w(cols as f32 * step);
+            ui.set_intro_dots_h(rows as f32 * step);
+            if mode == "full" {
+                let scale = surface.window().scale_factor().max(1.0);
+                let (mw, mh, m) = intro::mask(stage, scale);
+                let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(mw as u32, mh as u32);
+                buf.make_mut_bytes().copy_from_slice(&m);
+                ui.set_intro_mask(slint::Image::from_rgba8(buf));
+                // the ripple's dots, a tiny image a frame while it rolls out
+                let weak = ui.as_weak();
+                let t = slint::Timer::default();
+                let mut shown = false;
+                t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(16), move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    let frame = if ui.get_intro_up() { intro::dots(stage, ui.get_intro_ms()) } else { None };
+                    match frame {
+                        Some((c, r, px)) => {
+                            let mut b = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(c as u32, r as u32);
+                            b.make_mut_bytes().copy_from_slice(&px);
+                            ui.set_intro_dots(slint::Image::from_rgba8(b));
+                            shown = true;
+                        }
+                        None if shown => {
+                            ui.set_intro_dots(slint::Image::default());
+                            shown = false;
+                        }
+                        None => {}
+                    }
+                });
+                self.intro_timer = Some(t);
+            }
             ui.set_badge(tessera_core::icons::glyph("circle-wavy").into());
             ui.set_check(tessera_core::icons::glyph("check").into());
             ui.set_tour_glyph(tessera_core::icons::glyph("hand-pointing").into());
@@ -412,6 +477,7 @@ impl Welcome {
             st.drop_surface(&w.surface);
         }
         self.clock = None;
+        self.intro_timer = None;
         self.clip_key.clear();
         self.player = None;
         self.docking = false;
@@ -533,6 +599,12 @@ impl Part for Welcome {
             Ok(v) => {
                 if v["kill"].as_bool() == Some(true) {
                     eprintln!("tessera-ui: tour: the card goes (escape)");
+                    // (the welcome's own steps: put away as Set up later does, seen)
+                    if self.card {
+                        if let Some(f) = self.flow.as_mut() {
+                            f.later(&mut ShellAsk);
+                        }
+                    }
                     self.card = false;
                     self.handoff = false;
                     self.local_end = None;

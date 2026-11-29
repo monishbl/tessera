@@ -40,6 +40,17 @@ pub struct BuildInfo {
     pub profile: &'static str,
 }
 
+/// The release this build belongs to, by its name (30 Nov: Tessera's first
+/// major release is "Tessera 2026.12"). Settings → About shows it, the
+/// welcome's What's new is for it, and `welcome.seenRelease` keeps the one
+/// a person has seen (host bridges.rs welcome_due). "YYYY.MM": in order as text
+pub const RELEASE: &str = "2026.12";
+
+/// "Tessera 2026.12"
+pub fn release_name() -> String {
+    format!("Tessera {RELEASE}")
+}
+
 static CURRENT: OnceLock<BuildInfo> = OnceLock::new();
 
 /// The binary's build, once, before anything asks (src/main.rs)

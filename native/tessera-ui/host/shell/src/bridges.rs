@@ -279,12 +279,75 @@ enum Msg {
     RootHelper(bool),
 }
 
+/// What the welcome owes this person at the shell's start
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WelcomeDue {
+    No,
+    /// a new person (welcome.done false): the whole flow
+    New,
+    /// the card mid-way, back after a look switch it made (welcome.step)
+    Resume,
+    /// someone who had Tessera before, at their first login on a new
+    /// release (welcome.seenRelease older): the intro, What's new, the choice
+    Update,
+    /// that one was shown twice and never finished: marked seen, not again
+    GiveUp,
+}
+
+/// Shown at most this many times to someone updating (an interrupted one
+/// comes back at the next login, once more, then it's marked seen)
+pub const RELEASE_TRIES: i64 = 2;
+
+/// The welcome due now. `release`: this build's (build_info::RELEASE);
+/// `first_login`: the shell's first start in this session (never mid-session
+/// right after the update restarted it)
+pub fn welcome_due(cfg: &Value, release: &str, first_login: bool) -> WelcomeDue {
+    let w = &cfg["welcome"];
+    if w["step"].as_f64().unwrap_or(-1.0) >= 0.0 {
+        return WelcomeDue::Resume;
+    }
+    if !w["done"].as_bool().unwrap_or(false) {
+        return WelcomeDue::New;
+    }
+    let seen = w["seenRelease"].as_str().unwrap_or("");
+    // (releases are "YYYY.MM": in order as text)
+    if !first_login || seen >= release {
+        return WelcomeDue::No;
+    }
+    if w["releaseTries"].as_i64().unwrap_or(0) >= RELEASE_TRIES {
+        return WelcomeDue::GiveUp;
+    }
+    WelcomeDue::Update
+}
+
+/// The welcome's variant of the intro: TESSERA_INTRO (a debug override),
+/// else the one kept (welcome.intro), else one at random, kept
+pub fn intro_variant(env: Option<&str>, kept: &str, seed: u64) -> (String, bool) {
+    if let Some(v) = env.map(str::trim).filter(|v| *v == "J" || *v == "K") {
+        return (v.to_string(), false);
+    }
+    if kept == "J" || kept == "K" {
+        return (kept.to_string(), false);
+    }
+    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((if (z ^ (z >> 31)) & 1 == 0 { "J" } else { "K" }).to_string(), true)
+}
+
 #[derive(Default)]
 pub struct Bridges {
     gens: BTreeMap<&'static str, u64>,
     // welcome
     w_shown: bool,
     w_step: i64,
+    /// someone updating: the intro, What's new, the choice
+    w_update: bool,
+    w_intro: String,
+    /// the welcome tried to open and couldn't draw yet (given up after a few)
+    w_waits: u32,
+    /// the shell's first start in this session (Sounds marks it after us)
+    first_login: bool,
     w_look: String,
     w_where: String,
     tahoe_dir: String,
@@ -548,6 +611,18 @@ impl Bridges {
         self.w_look = cfg_str(h.cfg(), "appearance.look", "glass").to_string();
         // (back after a look switch picked in the card: at that step)
         self.w_step = cfg_num(h.cfg(), "welcome.step", -1.0).max(0.0) as i64;
+        // the intro: one of two, a person's own (chosen once, kept)
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64) ^ ((std::process::id() as u64) << 20);
+        let (v, chosen) = intro_variant(std::env::var("TESSERA_INTRO").ok().as_deref(), cfg_str(h.cfg(), "welcome.intro", ""), seed);
+        if chosen {
+            eprintln!("tessera-ui: welcome: the intro picked for this person: {v}");
+            set_config("welcome.intro", json!(v));
+        }
+        self.w_intro = v;
+        // (someone updating: counted, so an interrupted one comes back once more at most)
+        if self.w_update {
+            set_config("welcome.releaseTries", json!(cfg_num(h.cfg(), "welcome.releaseTries", 0.0) as i64 + 1));
+        }
         let f = focused(h);
         self.w_where = if f.is_empty() { first_output(h) } else { f };
         self.w_shown = true;
@@ -559,15 +634,24 @@ impl Bridges {
         h.set_state("welcome.open", json!(self.w_shown));
         if self.w_shown {
             let avail = self.material_available(h);
-            h.tell("welcome", json!({"open": true, "screen": self.w_where, "look": self.w_look, "step": self.w_step, "materialAvailable": avail, "tahoeDir": self.tahoe_dir, "materialDir": self.material_dir}));
+            h.tell("welcome", json!({"open": true, "screen": self.w_where, "look": self.w_look, "step": self.w_step, "update": self.w_update, "intro": self.w_intro, "materialAvailable": avail, "tahoeDir": self.tahoe_dir, "materialDir": self.material_dir}));
         } else {
             h.tell("welcome", json!({"open": false}));
         }
     }
 
+    /// This release's welcome seen: never shown again for it (Start using,
+    /// Take a tour, Set up later, Esc, Super+Esc, or given up)
+    fn welcome_seen(&mut self) {
+        set_config("welcome.seenRelease", json!(tessera_core::build_info::RELEASE));
+        set_config("welcome.releaseTries", json!(0));
+        self.w_update = false;
+    }
+
     fn welcome_finish(&mut self, h: &mut Host) {
         set_config("welcome.done", json!(true));
         set_config("welcome.step", json!(-1));
+        self.welcome_seen();
         self.w_shown = false;
         self.tell_welcome(h);
     }
@@ -601,6 +685,7 @@ impl Bridges {
                 if self.w_shown {
                     set_config("welcome.done", json!(true));
                     set_config("welcome.step", json!(-1));
+                    self.welcome_seen();
                     self.w_shown = false;
                     self.tell_welcome(h);
                     h.ask("tour.later", json!([]));
@@ -640,6 +725,15 @@ impl Bridges {
                 self.welcome_open(h);
             }
             "resend" => self.tell_welcome(h),
+            // the card couldn't come on screen: put away as seen (never retried forever)
+            "failed" => {
+                eprintln!("tessera-ui: welcome: the card failed to open: marked seen, the desktop goes on");
+                set_config("welcome.done", json!(true));
+                set_config("welcome.step", json!(-1));
+                self.welcome_seen();
+                self.w_shown = false;
+                self.tell_welcome(h);
+            }
             other => eprintln!("tessera-ui: host: no welcome.{other}"),
         }
     }
@@ -818,13 +912,28 @@ impl Bridges {
             }
             // once, on a new setup: when the desktop is up and unlocked
             "welcome" => {
-                // (on a new setup, or the card mid-way when a look switch
-                // restarted the shell: welcome.step)
-                let wanted = !cfg_bool(h.cfg(), "welcome.done", false) || cfg_num(h.cfg(), "welcome.step", -1.0) >= 0.0;
-                if wanted && !self.lk.locked && !self.w_shown && drawing(h, "welcome") {
+                // a new setup, the card mid-way after a look switch it made,
+                // or the first login on a new release (welcome_due)
+                let due = welcome_due(h.cfg(), tessera_core::build_info::RELEASE, self.first_login);
+                if due == WelcomeDue::GiveUp {
+                    eprintln!("tessera-ui: welcome: What's new was shown {RELEASE_TRIES} times and never finished: marked seen");
+                    self.welcome_seen();
+                    return;
+                }
+                if due == WelcomeDue::No || self.w_shown {
+                    return;
+                }
+                if !self.lk.locked && drawing(h, "welcome") {
+                    self.w_update = due == WelcomeDue::Update;
+                    eprintln!("tessera-ui: welcome: opens ({due:?})");
                     self.welcome_open(h);
-                } else if wanted {
-                    self.later(h, "welcome", if cfg_num(h.cfg(), "welcome.step", -1.0) >= 0.0 { 300 } else { 5000 });
+                } else if due == WelcomeDue::Update && self.w_waits >= 24 {
+                    // (two minutes and the welcome can't draw: said, marked seen, never blocking)
+                    eprintln!("tessera-ui: welcome: couldn't start What's new: marked seen");
+                    self.welcome_seen();
+                } else {
+                    self.w_waits += 1;
+                    self.later(h, "welcome", if due == WelcomeDue::Resume { 300 } else { 5000 });
                 }
             }
             // the surfaces are up: what they are told at "ready"
@@ -939,6 +1048,7 @@ impl Service for Bridges {
         // session's mark is made by Sounds, which starts after this)
         let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_else(|_| "none".into());
         let started = runtime_dir().join(format!("tessera-session-started-{sig}")).exists();
+        self.first_login = !started;
         if !started && !self.lk.locked && cfg_bool(h.cfg(), "lock.loginIntro", false) && !cfg_bool(h.cfg(), "appearance.reduceMotion", false) {
             self.arm_intro(h);
         }
@@ -1216,6 +1326,55 @@ impl Bridges {
         self.sets_for = dir.clone();
         let send = h.sender("Bridges");
         run_then(vec![script("wallpaper-sets.sh").to_string_lossy().into_owned(), dir], move |_, out| send(Box::new(Msg::Sets(parse_sets(&out)))));
+    }
+}
+
+#[cfg(test)]
+mod welcome_tests {
+    use super::*;
+
+    fn cfg(done: bool, seen: &str, tries: i64) -> Value {
+        json!({"welcome": {"done": done, "step": -1, "seenRelease": seen, "releaseTries": tries}})
+    }
+
+    #[test]
+    fn a_new_person_gets_the_whole_welcome() {
+        assert_eq!(welcome_due(&cfg(false, "", 0), "2026.12", true), WelcomeDue::New);
+        assert_eq!(welcome_due(&cfg(false, "", 0), "2026.12", false), WelcomeDue::New, "at any start, as before");
+        assert_eq!(welcome_due(&json!({}), "2026.12", true), WelcomeDue::New, "no settings yet");
+    }
+
+    #[test]
+    fn someone_updating_sees_whats_new_once_at_a_login() {
+        assert_eq!(welcome_due(&cfg(true, "", 0), "2026.12", true), WelcomeDue::Update);
+        assert_eq!(welcome_due(&cfg(true, "2026.11", 0), "2026.12", true), WelcomeDue::Update);
+        assert_eq!(welcome_due(&cfg(true, "", 0), "2026.12", false), WelcomeDue::No, "not mid-session after the update's restart");
+        // seen: never again for this release; the next one shows its own
+        assert_eq!(welcome_due(&cfg(true, "2026.12", 0), "2026.12", true), WelcomeDue::No);
+        assert_eq!(welcome_due(&cfg(true, "2026.12", 0), "2027.03", true), WelcomeDue::Update);
+        // (a newer one seen than this build: an older build after a newer one)
+        assert_eq!(welcome_due(&cfg(true, "2027.03", 0), "2026.12", true), WelcomeDue::No);
+    }
+
+    #[test]
+    fn an_interrupted_one_comes_back_once_more_then_is_marked_seen() {
+        // opened once (tries 1) and never finished: the next login shows it again
+        assert_eq!(welcome_due(&cfg(true, "", 1), "2026.12", true), WelcomeDue::Update);
+        // twice: given up (marked seen by the caller), never again
+        assert_eq!(welcome_due(&cfg(true, "", 2), "2026.12", true), WelcomeDue::GiveUp);
+        assert_eq!(welcome_due(&cfg(true, "", 9), "2026.12", true), WelcomeDue::GiveUp);
+        // a look switch mid-way (a new person's card): back at its step
+        assert_eq!(welcome_due(&json!({"welcome": {"done": false, "step": 1}}), "2026.12", false), WelcomeDue::Resume);
+    }
+
+    #[test]
+    fn the_intro_one_of_two_kept_and_forced() {
+        assert_eq!(intro_variant(Some("K"), "J", 1), ("K".to_string(), false), "the debug override wins");
+        assert_eq!(intro_variant(Some("x"), "J", 1), ("J".to_string(), false), "a bad override: the kept one");
+        assert_eq!(intro_variant(None, "K", 1), ("K".to_string(), false));
+        let picks: Vec<String> = (0..40).map(|s| intro_variant(None, "", s).0).collect();
+        assert!(picks.iter().any(|p| p == "J") && picks.iter().any(|p| p == "K"));
+        assert!(intro_variant(None, "", 3).1, "a new pick is kept");
     }
 }
 

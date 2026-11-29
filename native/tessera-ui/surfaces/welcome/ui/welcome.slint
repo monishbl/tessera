@@ -14,7 +14,8 @@ import { Theme } from "@tessera/theme.slint";
 import { Gl, GIcon } from "@tessera/small-icons.slint";
 import { PillButton } from "@tessera/widgets.slint";
 import { SymIcon } from "@tessera/symbols.slint";
-import { Hello } from "hello.slint";
+import { Hello, IntroTile } from "hello.slint";
+export { IntroTile }
 
 export struct WWall {
     name: string,
@@ -700,6 +701,9 @@ export component Welcome inherits Window {
     // the welcome's steps are in the card (flow.rs)
     in property <bool> card-on;
     in property <int> step;
+    // where the step is in this flow (the intro is 0) and how many it has
+    in property <int> step-at;
+    in property <int> step-count: 5;
     in property <string> title-text;
     in property <string> help;
     in property <string> look;
@@ -728,6 +732,20 @@ export component Welcome inherits Window {
     in property <string> start-glyph;
     // the tour's pages in the card (host shell tour.rs): a task's card
     // (Try it), a tip of what else it does (Continue), Welcome back
+    // the intro (hello.slint): its variant, mode, tiles, badge and dots
+    in property <string> intro-variant: "J";
+    in property <string> intro-mode: "full";
+    in property <bool> intro-update;
+    in property <[IntroTile]> intro-tiles;
+    in property <string> badge-path;
+    in property <string> hole-path;
+    in property <image> intro-dots;
+    in property <image> intro-mask;
+    in property <length> intro-dots-w;
+    in property <length> intro-dots-h;
+    // the intro's clock (ms), for the dots it draws (welcome lib.rs)
+    out property <float> intro-ms: intro-clock;
+    out property <bool> intro-up: intro-on;
     in property <bool> tour-on;
     in property <string> tour-stage; // intro | tip | resume
     in property <[WTip]> tour-tips;
@@ -749,7 +767,8 @@ export component Welcome inherits Window {
     out property <float> bk-w: bw / 1px;
     out property <float> bk-h: bh / 1px;
     out property <float> bk-r: br / 1px;
-    out property <float> bk-o: t * (1 - dock);
+    // (no blur at all under the intro: it's pure black until the card opens)
+    out property <float> bk-o: t * (1 - dock) * wall-k;
     out property <float> clip-w: clip-wide / 1px;
     out property <float> clip-h: round(clip-wide * 0.5625 / 1px);
     callback next();
@@ -769,6 +788,22 @@ export component Welcome inherits Window {
     public function focus-card() {
         keys.focus();
     }
+    // Get started: the button grows into the first setup card, the
+    // wallpaper fades in behind it (the reference's hand-off: 900 ms, the
+    // wallpaper from 150 ms over 1100 ms)
+    public function intro-go() {
+        if !card-on || step != 0 { return; }
+        intro-seen = true;
+        hand-d = 0ms;
+        hand = 0;
+        wall-d = 0ms;
+        wall = 0;
+        hand-d = still ? 0ms : 900ms;
+        hand = 1;
+        wall-d = still ? 0ms : 1250ms;
+        wall = 1;
+        root.next();
+    }
     // Try it: the card shrinks up into the island (which becomes the
     // guide) and the blur lifts; then `docked`
     public function to-island() {
@@ -783,6 +818,28 @@ export component Welcome inherits Window {
         dock = 0;
     }
 
+    // the intro: up on the first step, and while it hands over to the card
+    property <bool> intro-seen;
+    property <float> hand: 0;
+    property <duration> hand-d: 0ms;
+    animate hand { duration: hand-d; easing: cubic-bezier(0.65, 0, 0.35, 1); }
+    property <float> wall: 1;
+    property <duration> wall-d: 0ms;
+    // (the wallpaper waits 150 ms: its curve starts flat)
+    animate wall { duration: wall-d; easing: cubic-bezier(0.55, 0, 0.35, 1); }
+    property <bool> handing: hand > 0.001 && hand < 0.999;
+    property <bool> intro-on: card-on && (step == 0 || handing || wall < 0.999);
+    property <float> intro-clock;
+    // Get started's place (hello.slint's, the same sums): where the card grows from
+    property <float> ik: root.width / 1280px;
+    property <length> gw: 150px * ik;
+    property <length> gh: 40px * ik;
+    property <length> gx: (root.width - gw) / 2;
+    property <length> gy: root.height * 0.33 + 8px * ik + 62.5px * ik + 52px * ik + 28px * ik + 26px * ik;
+    property <float> hg: handing ? hand : 1;
+    // how much of the blurred desktop shows: none under the intro, fading in
+    // as the card opens, then all of it
+    property <float> wall-k: card-on && step == 0 ? 0 : card-on && step == 1 ? wall : 1;
     property <float> t: shown ? 1 : 0;
     animate t {
         duration: still ? 160ms : shown ? 360ms : 420ms;
@@ -839,6 +896,13 @@ export component Welcome inherits Window {
         fade = 1;
     }
     changed step => {
+        // (back to the first screen: the intro where it rests, the wallpaper hidden again)
+        if step == 0 && card-on {
+            hand-d = 0ms;
+            hand = 0;
+            wall-d = 0ms;
+            wall = 0;
+        }
         let dir = step > shown-step ? 1 : -1;
         shown-step = step;
         slide-in(dir);
@@ -862,7 +926,7 @@ export component Welcome inherits Window {
         height: bh;
         border-radius: br;
         clip: true;
-        opacity: t * (1 - dock);
+        opacity: t * (1 - dock) * wall-k;
         if !plugin-glass: Rectangle {
             background: veil;
         }
@@ -898,6 +962,7 @@ export component Welcome inherits Window {
             }
             if e.text == Key.Return && !e.repeat {
                 if ending { root.end-go(); return accept; }
+                if card-on && step == 0 { root.intro-go(); return accept; }
                 if card-on { root.next(); return accept; }
                 if tour-on && tour-stage == "intro" { root.tour-act("go"); return accept; }
                 if tour-on && tour-stage == "tip" { root.tour-act("next"); return accept; }
@@ -906,17 +971,43 @@ export component Welcome inherits Window {
             reject
         }
 
+        // ── The intro: the first screen, pure black (hello.slint) ──
+        if intro-on: Hello {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            opacity: root.step == 0 ? root.t : root.t * (1 - root.wall);
+            variant: root.intro-variant;
+            mode: root.intro-mode;
+            last-line: root.intro-update ? "Tessera 2026.12 is here. Here's what's new." : "A desktop that feels like yours. Let's set it up.";
+            button-text: root.intro-update ? "See what's new" : "Get started";
+            play: root.t > 0.99 && !root.intro-seen;
+            rest: root.intro-seen && root.step == 0;
+            tiles: root.intro-tiles;
+            badge-path: root.badge-path;
+            hole-path: root.hole-path;
+            dots: root.intro-dots;
+            dot-mask: root.intro-mask;
+            dots-w: root.intro-dots-w;
+            dots-h: root.intro-dots-h;
+            hand: root.hand;
+            get-started => { root.intro-go(); }
+            changed now-ms => { root.intro-clock = self.now-ms; }
+        }
+
         // ── The card ──
         card := Rectangle {
-            x: cx + (ix - cx) * dock;
-            y: cy + (iy - cy) * dock;
-            width: cw + (iw - cw) * dock;
-            height: ch + (ih - ch) * dock;
-            border-radius: Theme.radius-panel + (ih / 2 - Theme.radius-panel) * dock;
+            // (from the intro: it grows out of Get started)
+            x: gx + (cx - gx) * hg + (ix - cx) * dock;
+            y: gy + (cy - gy) * hg + (iy - cy) * dock;
+            width: gw + (cw - gw) * hg + (iw - cw) * dock;
+            height: gh + (ch - gh) * hg + (ih - ch) * dock;
+            border-radius: (gh / 2 + (Theme.radius-panel - gh / 2) * hg) + (ih / 2 - Theme.radius-panel) * dock;
             // (it fades out as it shrinks into the island, and in as it grows
             // back: never a shape of its own left over the island)
             opacity: t * (1 - shrink) * (1 - dock);
-            visible: self.opacity > 0.002 && (card-on || tour-on);
+            visible: self.opacity > 0.002 && (card-on || tour-on) && !(card-on && step == 0);
             background: Theme.material ? Theme.m3-surface-container : Theme.window-bg.with-alpha(0.9);
             border-width: Theme.material ? 0 : 1px;
             border-color: Theme.separator;
@@ -931,7 +1022,7 @@ export component Welcome inherits Window {
                 y: 36px;
                 width: cw - 80px;
                 height: ch - 72px;
-                opacity: max(0, 1 - dock * 2.5);
+                opacity: max(0, 1 - dock * 2.5) * (handing ? max(0, min(1, (hand - 0.55) / 0.45)) : 1);
 
                 // the step's words
                 head := Rectangle {
@@ -944,7 +1035,7 @@ export component Welcome inherits Window {
                     spacing: 8px;
                     Text {
                         // (the tour's progress is the island's only)
-                        text: card-on ? "Step " + (step + 1) + " of 5" : tour-stage == "tip" ? "Tip" : tour-extra ? "Tour · Extra" : "Tour";
+                        text: card-on ? "Step " + step-at + " of " + (step-count - 1) : tour-stage == "tip" ? "Tip" : tour-extra ? "Tour · Extra" : "Tour";
                         color: Theme.secondary;
                         font-size: 13px;
                         font-weight: 500;
@@ -974,24 +1065,6 @@ export component Welcome inherits Window {
                     width: parent.width;
                     height: parent.height - self.y - 44px - 24px;
                     opacity: fade;
-
-                    // 1 · hello (hello.slint: the intro picked drops in there)
-                    if card-on && step == 0: Hello {
-                        play: root.t > 0.99;
-                        still: root.still;
-                        badge: root.badge;
-                        HorizontalLayout {
-                            alignment: center;
-                            BadgeBuild {
-                                glyph: root.badge;
-                                k: 1;
-                                size: 120px;
-                                tint: Theme.material ? Theme.m3-primary : Theme.accent;
-                                accessible-role: image;
-                                accessible-label: "Tessera";
-                            }
-                        }
-                    }
 
                     // 2 · the look and light or dark
                     if card-on && step == 1: VerticalLayout {
@@ -1090,7 +1163,8 @@ export component Welcome inherits Window {
                     }
 
                     // 4 · What Tessera offers: the categories, the clip and its words
-                    if card-on && step == 3: HorizontalLayout {
+                    // (What Tessera offers, and What's new for someone updating: the same two columns)
+                    if card-on && (step == 3 || step == 5): HorizontalLayout {
                         spacing: 28px;
                         VerticalLayout {
                             width: root.list-w;
@@ -1206,7 +1280,7 @@ export component Welcome inherits Window {
                                     padding-right: 18px;
                                     spacing: 14px;
                                     Rectangle {
-                                        width: tt.preferred-width + 20px;
+                                        width: max(220px, tt.preferred-width + 20px);
                                         height: 32px;
                                         y: 10px;
                                         border-radius: 8px;
@@ -1229,6 +1303,7 @@ export component Welcome inherits Window {
                                         text: r.result;
                                         color: Theme.secondary;
                                         font-size: 15px;
+                                        horizontal-alignment: left;
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }

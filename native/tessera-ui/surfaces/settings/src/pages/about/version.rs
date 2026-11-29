@@ -126,7 +126,8 @@ pub fn row(cx: &mut Ctx, label: &str, more: &str) -> Row {
         crate::pages::devices::copy(&build_info::current().line());
         cx.toast("Version copied", None);
     });
-    let mut d = detail(b, &followed, &inst);
+    // (the release's name first: "Tessera 2026.12", then this build)
+    let mut d = format!("{}\n{}", build_info::release_name(), detail(b, &followed, &inst));
     if !more.is_empty() {
         d.push('\n');
         d.push_str(more);

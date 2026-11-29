@@ -1,7 +1,10 @@
-//! The welcome card's steps (one card, start to finish, 29 Nov): hello, the
-//! look and light or dark (both picked in the card: a look switch restarts
-//! the shell and the card comes back at this step), a wallpaper, What
-//! Tessera offers, then Start using or Take a tour. Plain logic: where you
+//! The welcome card's steps (one card, start to finish, 29 Nov): the intro
+//! (hello.slint), the look and light or dark (both picked in the card: a
+//! look switch restarts the shell and the card comes back at this step), a
+//! wallpaper, What Tessera offers, then Start using or Take a tour. Someone
+//! who had Tessera before sees it once after updating to a new release
+//! (bridges.rs welcome_due): the intro, What's new in it, then the choice;
+//! their look and wallpaper aren't asked again. Plain logic: where you
 //! are, what each step says, the wallpapers offered and which one is chosen,
 //! and what each choice asks of the shell. Nothing here touches the system:
 //! every change is a request through `Ask`, which the part sends to the
@@ -9,7 +12,7 @@
 
 use serde_json::{json, Value};
 
-pub const STEPS: usize = 5;
+pub const STEPS: usize = 6;
 
 /// The steps by name (their index)
 pub const HELLO_STEP: usize = 0;
@@ -17,6 +20,12 @@ pub const LOOK_STEP: usize = 1;
 pub const WALL_STEP: usize = 2;
 pub const OFFERS_STEP: usize = 3;
 pub const CHOICE_STEP: usize = 4;
+/// What's new in this release (someone updating: after the intro)
+pub const NEWS_STEP: usize = 5;
+
+/// The steps in order: a new person's, someone updating's
+const NEW_ORDER: [usize; 5] = [HELLO_STEP, LOOK_STEP, WALL_STEP, OFFERS_STEP, CHOICE_STEP];
+const UPDATE_ORDER: [usize; 3] = [HELLO_STEP, NEWS_STEP, CHOICE_STEP];
 
 /// One of "What Tessera offers": its id (the clip's file name), its name,
 /// its Phosphor glyph and a line about it
@@ -40,6 +49,16 @@ pub const OFFERS: [Offer; 9] = [
     Offer { id: "privacy", name: "Privacy (local AI)", glyph: "shield-check", text: "AI runs on your own computer by default. Nothing leaves it unless you say so." },
 ];
 
+/// What's new in this release (the same layout as What Tessera offers;
+/// the id is the clip's file name)
+pub const NEWS: [Offer; 5] = [
+    Offer { id: "assistant", name: "The assistant & chat", glyph: "sparkle", text: "Ask in words or out loud, right in the middle of the screen. It opens apps, sets timers, answers, and keeps your chats in the sidebar." },
+    Offer { id: "island", name: "The island", glyph: "pill", text: "Music, timers, calls and transfers at the top of the screen, with alerts that say what to do and buttons that fit." },
+    Offer { id: "hold", name: "Voice & hold to ask", glyph: "microphone", text: "Hold Super and Space and Search becomes the assistant; speak, and it listens and answers out loud." },
+    Offer { id: "tour", name: "A new welcome & tour", glyph: "hand-pointing", text: "This welcome, and a tour on the real desktop where the island guides you and lights up the keys as you press them." },
+    Offer { id: "looks", name: "Glass, refined", glyph: "drop", text: "Glass is clearer and steadier: the blur, the edges and the light as you move things, in both light and dark." },
+];
+
 /// What a step asks of the shell (the part sends it; tests record it)
 pub trait Ask {
     fn ask(&mut self, call: &'static str, args: Value);
@@ -59,22 +78,43 @@ pub struct Flow {
     pub offer: usize,
     /// the last step's choice: true Take a tour
     pub tour: bool,
+    /// someone updating: the intro, What's new, the choice
+    pub update: bool,
 }
 
 impl Flow {
     pub fn new(look: &str, material_available: bool) -> Self {
-        Self { step: 0, look: look.to_string(), material_available, done: false, offer: 0, tour: false }
+        Self { step: 0, look: look.to_string(), material_available, done: false, offer: 0, tour: false, update: false }
+    }
+
+    /// Someone updating: the intro, What's new, the choice
+    pub fn update(look: &str, material_available: bool) -> Self {
+        Self { update: true, ..Self::new(look, material_available) }
     }
 
     /// At a step (the card back after a look switch's restart)
     pub fn at(look: &str, material_available: bool, step: usize) -> Self {
-        Self { step: step.min(STEPS - 1), ..Self::new(look, material_available) }
+        let mut f = Self::new(look, material_available);
+        f.step = if NEW_ORDER.contains(&step) { step } else if step >= STEPS { CHOICE_STEP } else { HELLO_STEP };
+        f
+    }
+
+    fn order(&self) -> &'static [usize] {
+        if self.update { &UPDATE_ORDER } else { &NEW_ORDER }
+    }
+
+    /// Where the step is in this flow (from 0) and how many steps it has
+    pub fn place(&self) -> (usize, usize) {
+        let o = self.order();
+        (o.iter().position(|s| *s == self.step).unwrap_or(0), o.len())
     }
 
     /// Continue (Enter): the next step; on the last one, Enter takes the tour
     pub fn next(&mut self, a: &mut dyn Ask) {
-        if self.step + 1 < STEPS {
-            self.step += 1;
+        let (at, n) = self.place();
+        if at + 1 < n {
+            self.step = self.order()[at + 1];
+            self.offer = 0;
         } else {
             self.choose(a, true);
         }
@@ -82,11 +122,24 @@ impl Flow {
 
     /// Back (Esc): false on the first step (where Esc puts it away for now)
     pub fn back(&mut self) -> bool {
-        if self.step == 0 {
+        let (at, _) = self.place();
+        if at == 0 {
             return false;
         }
-        self.step -= 1;
+        self.step = self.order()[at - 1];
+        self.offer = 0;
         true
+    }
+
+    /// The list the two-column step shows (What Tessera offers, What's new)
+    pub fn offers(&self) -> &'static [Offer] {
+        if self.step == NEWS_STEP { &NEWS } else { &OFFERS }
+    }
+
+    /// The offer shown now
+    pub fn offer_now(&self) -> &'static Offer {
+        let l = self.offers();
+        &l[self.offer.min(l.len() - 1)]
     }
 
     /// Set up later: put away (welcome.done; the tour is offered next time)
@@ -133,7 +186,7 @@ impl Flow {
     }
 
     pub fn pick_offer(&mut self, i: usize) {
-        if i < OFFERS.len() {
+        if i < self.offers().len() {
             self.offer = i;
         }
     }
@@ -144,7 +197,7 @@ impl Flow {
     }
 
     pub fn title(&self) -> &'static str {
-        ["Welcome to Tessera", "Make it yours", "Choose a wallpaper", "What Tessera offers", "Ready when you are"][self.step.min(STEPS - 1)]
+        ["Welcome to Tessera", "Make it yours", "Choose a wallpaper", "What Tessera offers", "Ready when you are", "What's new in Tessera 2026.12"][self.step.min(STEPS - 1)]
     }
 
     pub fn help(&self) -> &'static str {
@@ -153,6 +206,7 @@ impl Flow {
             LOOK_STEP => "Pick a look, then light or dark. A new look takes a moment to switch to.",
             WALL_STEP => "Pick one of these, or a picture of your own.",
             OFFERS_STEP => "Pick one to see it in action.",
+            NEWS_STEP => "Tessera's first major release. Pick one to see it in action.",
             _ => "Start using Tessera, or take a short tour of the real desktop. It takes about three minutes.",
         }
     }
@@ -291,6 +345,32 @@ mod tests {
         g.pick_look(&mut b, "material");
         assert!(b.0.is_empty());
         assert_eq!(Flow::at("glass", true, 99).step, CHOICE_STEP);
+    }
+
+    #[test]
+    fn someone_updating_sees_the_intro_whats_new_then_the_choice() {
+        let mut a = Recorder::default();
+        let mut f = Flow::update("material", true);
+        assert_eq!((f.step, f.place()), (HELLO_STEP, (0, 3)));
+        f.next(&mut a);
+        assert_eq!((f.step, f.title(), f.place()), (NEWS_STEP, "What's new in Tessera 2026.12", (1, 3)));
+        assert_eq!(f.offers().len(), NEWS.len());
+        f.pick_offer(4);
+        assert_eq!(f.offer_now().id, "looks");
+        f.pick_offer(8);
+        assert_eq!(f.offer_now().id, "looks", "only the news");
+        f.next(&mut a);
+        assert_eq!((f.step, f.place()), (CHOICE_STEP, (2, 3)));
+        assert!(a.0.is_empty(), "no look, no wallpaper: their settings untouched");
+        assert!(f.back());
+        assert_eq!(f.step, NEWS_STEP);
+        f.next(&mut a);
+        f.choose(&mut a, true);
+        assert_eq!(a.0, vec![("welcome.finish".to_string(), json!(["tour"]))]);
+        // a new person's flow is the whole one
+        let n = Flow::new("glass", true);
+        assert_eq!(n.place(), (0, 5));
+        assert!(NEWS.iter().all(|o| !o.text.is_empty() && !crate::icons::glyph(o.glyph).is_empty()));
     }
 
     #[test]

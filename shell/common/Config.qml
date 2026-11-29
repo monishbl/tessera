@@ -488,6 +488,9 @@ Singleton {
             property JsonObject welcome: JsonObject {
                 property bool done: false
                 property int step: -1 // (Rust shell) the card's step to come back at after a look switch picked in it (-1 none)
+                property string intro: "" // (Rust shell) the welcome's intro, J or K, picked once at random and kept ("" not yet)
+                property string seenRelease: "" // (Rust shell) the release whose welcome was seen ("2026.12"): an older one shows What's new once at the next login
+                property int releaseTries: 0 // (Rust shell) times What's new opened without finishing (at 2 it's marked seen)
             }
             // (Rust shell) The first-time tour (host/shell/src/tour.rs): the
             // island guides it on the real desktop. state: off | running |
