@@ -580,6 +580,8 @@ component BigChoice inherits Rectangle {
     in property <bool> primary;
     callback chosen();
     height: 148px;
+    horizontal-stretch: 1;
+    min-width: 200px;
     border-radius: Theme.material ? 24px : 16px;
     background: primary ? (Theme.material ? Theme.m3-primary-container : Theme.accent-tint) : Theme.fill;
     border-width: Theme.material ? 0 : 1px;
