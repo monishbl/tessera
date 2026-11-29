@@ -1344,7 +1344,7 @@ export component Welcome inherits Window {
                 Rectangle {
                     y: parent.height - 44px;
                     height: 44px;
-                    if card-on && step < 4: PillButton {
+                    if card-on && step != 4: PillButton {
                         x: 0;
                         height: 44px;
                         kind: 3;
@@ -1361,7 +1361,7 @@ export component Welcome inherits Window {
                             text: "Back";
                             clicked => { root.back(); }
                         }
-                        if step < 4: PillButton {
+                        if step != 4: PillButton {
                             height: 44px;
                             kind: 1;
                             text: "Continue";
