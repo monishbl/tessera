@@ -894,9 +894,9 @@ impl Menubar {
 
     /// All at once (island.activityMode "all"): every activity but music as
     /// a row (IslandActivity), without "reset"
-    fn act_rows(&mut self, material: bool, roles: &ui::Theme) -> Vec<ui::ActRow> {
-        // (not music's, nor dictation's: theirs is the card)
-        let acts: Vec<Activity> = self.island.activities.iter().filter(|a| a.kind != "music" && a.kind != "dictation").cloned().collect();
+    fn act_rows(&mut self, material: bool, roles: &ui::Theme, card: &str) -> Vec<ui::ActRow> {
+        // (not the card's (the music's, else the focused one's), nor dictation's)
+        let acts: Vec<Activity> = self.island.activities.iter().filter(|a| a.kind != card && a.kind != "music" && a.kind != "dictation").cloned().collect();
         acts.iter()
             .map(|a| {
                 let raw = island::color(&a.color).unwrap_or(roles.get_accent());
@@ -1313,7 +1313,7 @@ impl Menubar {
             acts.iter()
                 .find(|a| a.kind == "assistant")
                 .or_else(|| acts.iter().find(|a| a.kind == "dictation"))
-                .or_else(|| if cfg.activity_mode == "all" { acts.iter().find(|a| a.kind == "music") } else { self.island.primary() })
+                .or_else(|| if cfg.activity_mode == "all" { acts.iter().find(|a| a.kind == "music").or(self.island.primary()) } else { self.island.primary() })
                 .map(|a| a.kind.clone())
                 .unwrap_or_default()
         };
@@ -1412,7 +1412,7 @@ impl Menubar {
             }
             ui.set_more_open(sheet.open_on(&b.output));
             ui.set_more_able(card_kind.is_some_and(more::has_more));
-            ui.set_stats_line(more::stats_in_view(inside, card_kind, view.pinned_rest));
+            ui.set_stats_line(more::stats_in_view(inside, card_kind, !self.island.activities.is_empty(), view.pinned_rest));
             let revealed = !cfg.auto_hide || b.hovered || panel_here || menu_here || (cfg.island && event.is_some());
             // (the scene's blur is up: only the island comes above it, never the bar's items)
             let chrome = (!over_fs || (cfg.auto_hide && (b.hovered || panel_here || menu_here))) && !tour_here.scene;
@@ -1566,7 +1566,10 @@ impl Menubar {
                 // open island over), else the focused one (all at once: the music,
                 // with the others as rows)
                 let dictation = self.island.activities.iter().find(|a| a.kind == "assistant").or_else(|| self.island.activities.iter().find(|a| a.kind == "dictation")).cloned();
-                let card = if dictation.is_some() { dictation } else if all_mode { self.island.activities.iter().find(|a| a.kind == "music").cloned() } else { primary.clone() };
+                // (all at once: the music, else the focused one, with its ⋯; the
+                // others as rows under it; 30 Nov: a timer alone was a row with
+                // the status line under it and no ⋯)
+                let card = if dictation.is_some() { dictation } else if all_mode { self.island.activities.iter().find(|a| a.kind == "music").cloned().or(primary.clone()) } else { primary.clone() };
                 let pill = self.live_struct(st, primary.as_ref(), false, &cfg, material, &theme);
                 b.ui.set_live(pill);
                 let card_live = self.live_struct(st, card.as_ref(), true, &cfg, material, &theme);
@@ -1578,7 +1581,8 @@ impl Menubar {
                 b.ui.set_asst_badge_on(other.is_some() && card.as_ref().is_some_and(|c| c.kind == "assistant"));
                 b.ui.set_card_on(card.is_some());
                 b.ui.set_all_mode(all_mode);
-                let mut rows = if all_mode { self.act_rows(material, &theme) } else { Vec::new() };
+                let card_k = card.as_ref().map(|c| c.kind.clone()).unwrap_or_default();
+                let mut rows = if all_mode { self.act_rows(material, &theme, &card_k) } else { Vec::new() };
                 // (what fits under the card and above the status line; "+N more" for the rest, #363)
                 let card_h = if card.is_some() { (if card.as_ref().is_some_and(|c| c.kind == "music") { island::music_card_h(true, true) } else if card.as_ref().is_some_and(|c| c.kind == "assistant") { 200.0 } else { 120.0 }) + 10.0 } else { 0.0 };
                 let heights: Vec<f32> = rows.iter().map(|r| if r.kind == "captions" && slint::Model::row_count(&r.lines) > 0 { (20.0 + slint::Model::row_count(&r.lines) as f32 * 18.0).max(36.0) } else if r.progress >= 0.0 { 42.0 } else { 36.0 }).collect();
