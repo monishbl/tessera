@@ -109,11 +109,13 @@ export component AlertButton inherits Rectangle {
     in property <int> role; // 0 primary, 1 secondary, 2 quiet
     in property <color> ink;
     in property <color> ink2;
+    // its own width (its label's, at least 112 px) instead of a share of the row
+    in property <bool> hug;
     callback clicked();
     // (evenly sized: no width of its own, an equal share of the row)
-    min-width: 0;
-    preferred-width: 0;
-    horizontal-stretch: 1;
+    min-width: hug ? self.preferred-width : 0;
+    preferred-width: hug ? max(112px, word-t.preferred-width + 32px) : 0;
+    horizontal-stretch: hug ? 0 : 1;
     height: 32px;
     border-radius: self.height / 2;
     property <color> face: Theme.material
@@ -131,7 +133,7 @@ export component AlertButton inherits Rectangle {
     accessible-role: button;
     accessible-label: text;
     accessible-action-default => { root.clicked(); }
-    Text {
+    word-t := Text {
         x: 10px;
         width: parent.width - 20px;
         text: root.text;
