@@ -189,7 +189,12 @@ impl Shortcuts {
             return h.ask("wm", json!(["spaces.key", op, arg]));
         }
         match name {
-            "reset" => h.ask("panels.reset", json!([])),
+            // (Super+Esc, "close everything if something is stuck": the tour's
+            // blur and guide too, host shell tour.rs)
+            "reset" => {
+                h.ask("panels.reset", json!([]));
+                h.ask("tour.act", json!(["escape"]));
+            }
             // Super+Q / Alt+F4 while an overlay of ours holds the keyboard
             // (keybinds.lua asks only then): that overlay closes, not the window under it
             // ("dismiss": keybinds.lua's TESSERA_CLOSE, the close shortcuts while a

@@ -16,11 +16,15 @@ pub struct Here {
     /// the scene's blur is up on this screen: the bar's items hide, and the
     /// island too unless it's the guide
     pub scene: bool,
+    /// the bar comes up on the overlay layer, above where the blur will be
+    /// (before the blur: it waits for the bar)
+    pub lift: bool,
 }
 
 pub fn here(t: &Value, output: &str) -> Here {
     let on_screen = t["output"].as_str().map_or(true, |o| o.is_empty() || o == output);
-    Here { guide: on_screen && t["on"].as_bool() == Some(true), scene: on_screen && t["scene"].as_bool() == Some(true) }
+    let guide = on_screen && t["on"].as_bool() == Some(true);
+    Here { guide, scene: on_screen && t["scene"].as_bool() == Some(true), lift: guide || (on_screen && t["lift"].as_bool() == Some(true)) }
 }
 
 pub fn view(t: &Value, still: bool) -> ui::TourView {
@@ -56,10 +60,12 @@ mod tests {
     #[test]
     fn the_guide_on_the_scenes_screen_only() {
         let t = json!({"on": true, "scene": true, "output": "DP-1"});
-        assert_eq!(here(&t, "DP-1"), Here { guide: true, scene: true });
+        assert_eq!(here(&t, "DP-1"), Here { guide: true, scene: true, lift: true });
+        // (after a restart: the guide first, lifted; the blur only after)
+        assert_eq!(here(&json!({"on": true, "scene": false, "lift": true, "output": "DP-1"}), "DP-1"), Here { guide: true, scene: false, lift: true });
         assert_eq!(here(&t, "HDMI-A-1"), Here::default());
         // the end card: the blur, no guide
-        assert_eq!(here(&json!({"on": false, "scene": true, "output": ""}), "DP-1"), Here { guide: false, scene: true });
+        assert_eq!(here(&json!({"on": false, "scene": true, "output": ""}), "DP-1"), Here { guide: false, scene: true, lift: false });
         assert_eq!(here(&json!(null), "DP-1"), Here::default());
     }
 }

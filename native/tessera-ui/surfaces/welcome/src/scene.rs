@@ -1,19 +1,13 @@
 //! The tour's scene as plain logic: what the shell's state `tour` asks of
 //! it, the blur's glass shapes (round a hole for a window shown through it),
-//! where presses land, and the offers' clips (frame sheets recorded from the
-//! real shell by tools/record-offers.sh).
+//! where presses land.
 
 use serde_json::Value;
-use slint::{Rgb8Pixel, SharedPixelBuffer};
 use tessera_core::theme::GlassShape;
 
 /// The picture to circle (the Circle to Search task): a real photo
 /// (site/film/tessera/capture/seed/photos/CREDITS.md)
 pub const SUBJECT: &str = "shell/assets/onboarding/circle-subject.jpg";
-
-/// The clips' folder: <look>/<offer>.jpg, a sheet of frames, and
-/// offers.json, how they're cut
-pub const CLIPS: &str = "shell/assets/onboarding";
 
 /// The blur's own amount (the plugin's sigma, logical px: heavier than any
 /// panel's frost, so the desktop behind reads as a soft wash)
@@ -110,53 +104,6 @@ pub fn outside(sw: i32, sh: i32, hole: Option<[i32; 4]>) -> Vec<(i32, i32, i32, 
     [(0, 0, sw, y0), (0, y1, sw, sh - y1), (0, y0, x0, y1 - y0), (x1, y0, sw - x1, y1 - y0)].into_iter().filter(|r| r.2 > 0 && r.3 > 0).collect()
 }
 
-/// How the sheets are cut (offers.json): each frame's size, frames a row,
-/// the frame rate, and each clip's frame count by look and offer
-#[derive(Clone, Debug, PartialEq)]
-pub struct Cut {
-    pub w: u32,
-    pub h: u32,
-    pub cols: u32,
-    pub fps: u32,
-}
-
-pub fn cut_of(manifest: &Value) -> Cut {
-    let n = |k: &str, d: u64| manifest[k].as_u64().unwrap_or(d) as u32;
-    Cut { w: n("w", 400), h: n("h", 225), cols: n("cols", 6).max(1), fps: n("fps", 8) }
-}
-
-/// A clip's frames from its sheet: `frames` of them, row by row
-pub fn split(sheet: &image::RgbImage, cut: &Cut, frames: u32) -> Vec<SharedPixelBuffer<Rgb8Pixel>> {
-    let mut out = Vec::new();
-    for i in 0..frames {
-        let (x, y) = ((i % cut.cols) * cut.w, (i / cut.cols) * cut.h);
-        if x + cut.w > sheet.width() || y + cut.h > sheet.height() {
-            break;
-        }
-        let f = image::imageops::crop_imm(sheet, x, y, cut.w, cut.h).to_image();
-        out.push(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(f.as_raw(), cut.w, cut.h));
-    }
-    out
-}
-
-/// An offer's clip in a look (that look's, else the other's): its frames
-/// and frame rate
-pub fn read_clip(root: &std::path::Path, look: &str, id: &str) -> Option<(Vec<SharedPixelBuffer<Rgb8Pixel>>, u32)> {
-    let dir = root.join(CLIPS);
-    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("offers.json")).ok()?).ok()?;
-    let cut = cut_of(&manifest);
-    for l in [look, if look == "material" { "glass" } else { "material" }] {
-        let frames = manifest["clips"][l][id].as_u64().unwrap_or(0) as u32;
-        let path = dir.join(l).join(format!("{id}.jpg"));
-        if frames == 0 || !path.exists() {
-            continue;
-        }
-        let sheet = image::ImageReader::open(&path).ok()?.with_guessed_format().ok()?.decode().ok()?.into_rgb8();
-        return Some((split(&sheet, &cut, frames), cut.fps));
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,18 +147,5 @@ mod tests {
         assert_eq!(r, vec![(0, 0, 1920, 100), (0, 700, 1920, 380), (0, 100, 100, 600), (900, 100, 1020, 600)]);
         // (a window past the screen's edge: cut to it)
         assert_eq!(outside(1920, 1080, Some([-50, 0, 2000, 1080])), Vec::<(i32, i32, i32, i32)>::new());
-    }
-
-    #[test]
-    fn a_sheet_cut_into_frames() {
-        let cut = cut_of(&json!({"w": 4, "h": 2, "cols": 3, "fps": 10}));
-        assert_eq!(cut, Cut { w: 4, h: 2, cols: 3, fps: 10 });
-        let mut sheet = image::RgbImage::new(12, 4);
-        sheet.put_pixel(4, 2, image::Rgb([255, 0, 0])); // frame 4's first pixel
-        let f = split(&sheet, &cut, 5);
-        assert_eq!(f.len(), 5);
-        assert_eq!(f[4].as_slice()[0], Rgb8Pixel { r: 255, g: 0, b: 0 });
-        assert_eq!(split(&sheet, &cut, 9).len(), 6, "no more than the sheet holds");
-        assert_eq!(cut_of(&json!({})).fps, 8);
     }
 }

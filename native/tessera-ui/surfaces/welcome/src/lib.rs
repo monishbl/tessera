@@ -32,6 +32,7 @@ tessera_core::theme_global!(ui);
 #[allow(unused_imports)]
 use tessera_core::*;
 
+pub mod clip;
 pub mod flow;
 pub mod scene;
 
@@ -78,6 +79,10 @@ enum Msg {
     Choose(bool),
     /// the end card's Start using Tessera
     EndGo,
+    /// Esc three times on the blur: the way out from anywhere
+    Escape,
+    /// Take a tour's hold on the blur ran out (the guide never came up)
+    HoldOut(u64),
     /// faded out (the card put away, or the end card's button)
     Closed,
     Clock,
@@ -85,8 +90,8 @@ enum Msg {
     /// "own", "subject" or a wallpaper's index
     Picture(u64, String, Option<slint::SharedPixelBuffer<slint::Rgb8Pixel>>),
     Seed(u64, String),
-    /// an offer's clip, its frames (generation, the clip's key, frames, fps)
-    Clip(u64, String, Vec<slint::SharedPixelBuffer<slint::Rgb8Pixel>>, u32),
+    /// an offer's clip: its next frame (the clip's generation, the pixels)
+    ClipFrame(u64, clip::Frame),
 }
 
 struct Win {
@@ -97,7 +102,7 @@ struct Win {
     settled: bool,
     glass_sent: String,
     region_sent: String,
-    keys_sent: Option<bool>,
+    keys_sent: Option<u8>,
 }
 
 #[derive(Default)]
@@ -119,10 +124,13 @@ pub struct Welcome {
     hold: bool,
     clip_key: String,
     clip_gen: u64,
+    /// the offer's clip playing (clip.rs)
+    player: Option<clip::Player>,
     subject_loaded: bool,
     /// the end card was put away: the shell's state still says the end
     /// until it hears so (not drawn again)
     gone: bool,
+    hold_gen: u64,
 }
 
 /// The Material preview's colours for a seed (LookPreview's `m`)
@@ -244,30 +252,35 @@ impl Welcome {
         }
     }
 
-    /// The offer's clip, for the look chosen (scene::clip_path): read once
-    /// it's shown, split into its frames off the UI thread
+    /// The offer's clip, for the look chosen (clip.rs): played while
+    /// What Tessera offers shows, decoded off the UI thread at its shown
+    /// size in pixels; stopped as soon as it doesn't show
     fn load_clip(&mut self, st: &State) {
-        let (Some(f), Some(_)) = (&self.flow, &self.win) else { return };
-        if f.step != flow::OFFERS_STEP {
+        let showing = self.card && self.flow.as_ref().is_some_and(|f| f.step == flow::OFFERS_STEP) && self.win.is_some();
+        if !showing {
+            if self.player.take().is_some() {
+                self.clip_key.clear();
+            }
             return;
         }
+        let (Some(f), Some(w)) = (&self.flow, &self.win) else { return };
         let id = OFFERS[f.offer.min(OFFERS.len() - 1)].id;
-        let key = format!("{}/{}", f.look, id);
+        let scale = w.surface.window().scale_factor().max(1.0);
+        let size = clip::decode_size(w.ui.get_clip_w(), w.ui.get_clip_h(), scale);
+        let still = flow::still(&st.shell.cfg);
+        let key = format!("{}/{}/{size:?}/{still}", f.look, id);
         if key == self.clip_key {
             return;
         }
-        self.clip_key = key.clone();
+        self.clip_key = key;
         self.clip_gen += 1;
-        if let Some(w) = &self.win {
-            w.ui.set_clip_frames(ModelRc::new(VecModel::<slint::Image>::default()));
-        }
+        self.player = None;
+        w.ui.set_clip_ready(false);
+        let Some(path) = clip::path_of(&tessera_core::env::root(), &f.look, id) else { return };
         let (gen, tx) = (self.clip_gen, st.tx.clone());
-        let root = tessera_core::env::root();
-        let look = f.look.clone();
-        std::thread::spawn(move || {
-            let (frames, fps) = scene::read_clip(&root, &look, id).unwrap_or_default();
-            let _ = tx.send(tessera_core::Msg::Part(NAME, Box::new(Msg::Clip(gen, key, frames, fps))));
-        });
+        self.player = Some(clip::play(path, size, still, move |px| {
+            let _ = tx.send(tessera_core::Msg::Part(NAME, Box::new(Msg::ClipFrame(gen, px))));
+        }));
     }
 
     /// The picture to circle (the Circle to Search task), once
@@ -338,6 +351,7 @@ impl Welcome {
             on!(on_pick_own, Msg::Own);
             on!(on_closed, Msg::Closed);
             on!(on_end_go, Msg::EndGo);
+            on!(on_escape_tour, Msg::Escape);
             let t = to.clone();
             ui.on_pick_look(move |l| t(Box::new(Msg::Look(l.to_string()))));
             let t = to.clone();
@@ -390,11 +404,19 @@ impl Welcome {
     fn place(&mut self, st: &mut State) {
         let ending = self.local_end.is_some() || self.scene.end.is_some();
         let keys = self.card || ending;
+        // (during the tour the blur never takes the keyboard by itself: a
+        // click on it gives it the keys, so Esc three times there stops it)
+        let on_demand = !keys && self.scene.on;
         let hole = if self.card || ending { None } else { self.scene.hole };
         let Some(w) = self.win.as_mut() else { return };
-        if w.keys_sent != Some(keys) {
-            w.keys_sent = Some(keys);
-            w.surface.layer.set_keyboard_interactivity(if keys { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
+        let want = if keys { 2 } else if on_demand { 1 } else { 0 };
+        if w.keys_sent != Some(want) {
+            w.keys_sent = Some(want);
+            w.surface.layer.set_keyboard_interactivity(match want {
+                2 => KeyboardInteractivity::Exclusive,
+                1 => KeyboardInteractivity::OnDemand,
+                _ => KeyboardInteractivity::None,
+            });
             w.surface.wl.commit();
         }
         let (sw, sh) = (w.ui.get_screen_w() as i32, w.ui.get_screen_h() as i32);
@@ -415,6 +437,7 @@ impl Welcome {
         }
         self.clock = None;
         self.clip_key.clear();
+        self.player = None;
         self.subject_loaded = false;
         self.gen += 1;
     }
@@ -422,6 +445,7 @@ impl Welcome {
     /// The card goes (the scene may stay: the tour, the end card)
     fn card_away(&mut self, st: &mut State) {
         self.card = false;
+        self.load_clip(st);
         self.clock = None;
         if !self.wanted() {
             if let Some(w) = &self.win {
@@ -454,10 +478,19 @@ impl Welcome {
         if self.scene.end.is_some() {
             self.local_end = None;
         }
+        eprintln!("tessera-ui: tour: scene {} (welcome window {})", if self.scene.on { "up" } else { "down" }, if self.win.is_some() { "there" } else { "not made" });
         if self.scene.on && self.win.is_none() {
             let out = if self.scene.output.is_empty() { st.outputs_now().first().map(|o| o.1.clone()).unwrap_or_default() } else { self.scene.output.clone() };
             if !out.is_empty() {
                 self.show_on(st, out);
+            }
+        } else if self.scene.on {
+            // (the window kept, faded out: the hold ran out before the guide
+            // was confirmed above the blur; now it is, so the blur comes back)
+            if let Some(w) = &self.win {
+                if !w.ui.get_shown() {
+                    w.ui.set_shown(true);
+                }
             }
         } else if was_on && !self.wanted() {
             if let Some(w) = &self.win {
@@ -530,6 +563,17 @@ impl Part for Welcome {
                     }
                     None => {}
                 }
+                // the way out (host shell tour.rs escape): the blur and its window go now
+                if v["kill"].as_bool() == Some(true) {
+                    eprintln!("tessera-ui: tour: the scene's window goes (escape)");
+                    self.card = false;
+                    self.hold = false;
+                    self.local_end = None;
+                    self.scene = Scene::default();
+                    self.gone = true;
+                    self.drop_win(st);
+                    return;
+                }
                 // (the tour's finale card: straight to What Tessera offers)
                 if v["step"].as_str() == Some("offers") {
                     if let Some(f) = self.flow.as_mut() {
@@ -576,8 +620,13 @@ impl Part for Welcome {
                     f.choose(&mut ask, tour);
                     if f.done {
                         if tour {
-                            // (the blur stays: the island takes over as the guide)
+                            // (the blur stays: the island takes over as the
+                            // guide; if it never comes above the blur, the
+                            // hold runs out and the blur goes)
                             self.hold = true;
+                            self.hold_gen += 1;
+                            let (to, gen) = (st.shell.sender(NAME), self.hold_gen);
+                            slint::Timer::single_shot(std::time::Duration::from_millis(4000), move || to(Box::new(Msg::HoldOut(gen))));
                             if let Some(w) = &self.win {
                                 w.ui.invoke_to_island();
                             }
@@ -624,6 +673,25 @@ impl Part for Welcome {
                 self.load_clip(st);
                 return;
             }
+            Msg::Escape => {
+                eprintln!("tessera-ui: tour: Esc three times on the blur");
+                shell::ask("tour.act", json!(["escape"]));
+                return;
+            }
+            Msg::HoldOut(gen) => {
+                if gen == self.hold_gen && self.hold {
+                    eprintln!("tessera-ui: tour: the guide didn't come above the blur: the blur goes");
+                    self.hold = false;
+                    if !self.wanted() {
+                        if let Some(w) = &self.win {
+                            w.ui.set_shown(false);
+                        }
+                    }
+                    self.sync(st);
+                    self.place(st);
+                }
+                return;
+            }
             Msg::EndGo => {
                 // Start using Tessera: the card fades, then Gone
                 if let Some(w) = &self.win {
@@ -666,18 +734,22 @@ impl Part for Welcome {
                 }
                 return;
             }
-            Msg::Clip(gen, key, frames, fps) => {
-                if gen == self.clip_gen && key == self.clip_key {
+            Msg::ClipFrame(gen, px) => {
+                if gen == self.clip_gen {
                     if let Some(w) = &self.win {
-                        let imgs: Vec<slint::Image> = frames.into_iter().map(slint::Image::from_rgb8).collect();
-                        w.ui.set_clip_fps(fps.max(1) as i32);
-                        w.ui.set_clip_frames(ModelRc::new(VecModel::from(imgs)));
+                        w.ui.set_clip_frame(slint::Image::from_rgba8(px));
+                        w.ui.set_clip_ready(true);
+                    }
+                    if let Some(p) = &self.player {
+                        p.in_flight.store(false, std::sync::atomic::Ordering::Release);
                     }
                 }
                 return;
             }
         }
         self.sync(st);
+        // (the offers' clip plays only while its step shows)
+        self.load_clip(st);
     }
 
     fn data(&mut self, st: &mut State, what: TypeId) {
