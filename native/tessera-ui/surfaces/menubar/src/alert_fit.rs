@@ -5,7 +5,12 @@
 //! - the title shows whole: the open island widens for it (and for its
 //!   actions), from 392 px up to its max; only past that is it cut;
 //! - the subtitle is at most two lines (the alert component's);
-//! - the actions sit in ONE row under the title and subtitle, at most three,
+//! - the actions sit inline, trailing on the title's row and centred on it,
+//!   when they fit beside a text column of at least 200 px within the max
+//!   (30 Nov, "fix this", "2 rows when needed, 1 row when needed": a lone
+//!   "Show screen" or "Connect" on a row of its own left a band of empty
+//!   space), so the alert is one compact row (`plan`);
+//! - else they sit in ONE row under the title and subtitle, at most three,
 //!   evenly sized: the primary at the right, then the secondary, then the
 //!   quiet ones ("Not now"); what doesn't fit is dropped, the least
 //!   important first, never wrapped onto a row of its own (the alert's
@@ -147,14 +152,97 @@ pub fn btn_w(acts: &[Act], row: f32) -> f32 {
     btn_size(acts).min((row - GAP * (n - 1.0)) / n).floor()
 }
 
-/// The open island's width for an alert: its title whole (and the rings
-/// after it, `trailing` px), its actions in one row; MIN_W..MAX_W
-pub fn island_w(title: &str, trailing: f32, acts: &[Act]) -> f32 {
-    let title_need = 2.0 * PAD + TEXT_X + text_w(title, TITLE_PX, true) + if trailing > 0.0 { 14.0 + trailing } else { 0.0 } + 6.0;
-    // (only what will show: the ones that fit the widest island)
+/// How an alert with actions is laid out (30 Nov, "2 rows when needed, 1 row
+/// when needed"): its actions inline, trailing on the title's row and centred
+/// on it, when they fit beside a text column of at least MIN_TEXT within the
+/// island's max (most one-action alerts, short two-action ones); else on a
+/// row of their own underneath, right-aligned, evenly sized
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub inline: bool,
+    /// the open island's width it wants (MIN_W..MAX_W)
+    pub w: f32,
+    /// the actions shown, in the order drawn, and each one's width
+    pub shown: Vec<Act>,
+    pub widths: Vec<f32>,
+    /// the subtitle's lines (1 or 2) in the text column at that width
+    pub sub_lines: u8,
+}
+
+/// the text column's least width beside inline actions
+pub const MIN_TEXT: f32 = 200.0;
+/// the subtitle's size (Theme.small)
+pub const SUB_PX: f32 = 12.0;
+
+/// The inline actions' width: each its label's (at least INLINE_MIN), the
+/// gaps between, and the gap before them
+fn inline_row(shown: &[Act]) -> f32 {
+    if shown.is_empty() {
+        return 0.0;
+    }
+    INLINE_GAP + shown.iter().map(inline_w).sum::<f32>() + GAP * (shown.len() - 1) as f32
+}
+
+/// What's after the text on the title's row: the rings (`trailing`) and,
+/// inline, the actions
+fn trail(trailing: f32, inline_acts: f32) -> f32 {
+    let t = trailing + inline_acts + if trailing > 0.0 && inline_acts > 0.0 { 6.0 } else { 0.0 };
+    if t > 0.0 {
+        14.0 + t
+    } else {
+        0.0
+    }
+}
+
+/// An alert's layout on its own: inline or underneath, and the width it wants
+pub fn plan(title: &str, subtitle: &str, trailing: f32, acts: &[Act]) -> Plan {
     let (shown, _) = fit(acts, row_w(MAX_W));
-    let acts_need = 2.0 * PAD + TEXT_X + row_need(&shown);
-    title_need.max(acts_need).clamp(MIN_W, MAX_W).ceil()
+    let title_w = text_w(title, TITLE_PX, true);
+    let base = 2.0 * PAD + TEXT_X + 6.0;
+    // inline: the title whole beside them (or, when it couldn't be whole
+    // anyway, the least text column) within the max
+    let tr_in = trail(trailing, inline_row(&shown));
+    let whole_inline = base + title_w.max(MIN_TEXT) + tr_in <= MAX_W;
+    let whole_below = base + title_w + trail(trailing, 0.0) <= MAX_W;
+    let inline = !shown.is_empty() && (whole_inline || (!whole_below && base + MIN_TEXT + tr_in <= MAX_W));
+    let w = if shown.is_empty() || inline {
+        base + title_w.max(if inline { MIN_TEXT } else { 0.0 }) + tr_in
+    } else {
+        (base + title_w + trail(trailing, 0.0)).max(2.0 * PAD + TEXT_X + row_need(&shown))
+    }
+    .clamp(MIN_W, MAX_W)
+    .ceil();
+    place(subtitle, trailing, &shown, inline, w)
+}
+
+/// The same alert in an island `w` wide (the widest of the alerts shown):
+/// its actions' widths and the subtitle's lines there
+pub fn place(subtitle: &str, trailing: f32, shown: &[Act], inline: bool, w: f32) -> Plan {
+    let inline = inline && !shown.is_empty();
+    let widths: Vec<f32> = if inline { shown.iter().map(inline_w).collect() } else { vec![btn_w(shown, row_w(w)); shown.len()] };
+    let text_col = w - 2.0 * PAD - TEXT_X - trail(trailing, if inline { inline_row(shown) } else { 0.0 });
+    let sub_lines = if text_w(subtitle, SUB_PX, false) > text_col.max(1.0) { 2 } else { 1 };
+    Plan { inline, w, shown: shown.to_vec(), widths, sub_lines }
+}
+
+/// The open island's width for an alert (plan's)
+pub fn island_w(title: &str, trailing: f32, acts: &[Act]) -> f32 {
+    plan(title, "", trailing, acts).w
+}
+
+/// the gap before inline actions, and an inline action's least width
+pub const INLINE_GAP: f32 = 12.0;
+pub const INLINE_MIN: f32 = 84.0;
+
+/// An inline action's width: its label's, at least INLINE_MIN
+pub fn inline_w(a: &Act) -> f32 {
+    button_w(&a.label).max(INLINE_MIN).ceil()
+}
+
+/// The alert's height: its row (52, 60 with a picture; a two-line subtitle
+/// 8 more), and the action row underneath when they're not inline
+pub fn alert_h(p: &Plan, picture: bool) -> f32 {
+    (if picture { 60.0 } else { 52.0 }) + if p.sub_lines > 1 { 8.0 } else { 0.0 } + if !p.shown.is_empty() && !p.inline { 40.0 } else { 0.0 }
 }
 
 /// The action row's width in an island `w` wide (under the title)
@@ -262,9 +350,11 @@ mod tests {
     #[test]
     fn a_lone_button_isnt_a_bar() {
         let a = acts("Open", "", &[]);
-        let w = island_w("SanDisk Ultra", 0.0, &a);
-        assert_eq!(w, MIN_W);
-        assert_eq!(btn_w(&a, row_w(w)), MIN_BTN);
+        // (one: inline now, at its own width, never a bar across the alert)
+        let p = plan("SanDisk Ultra", "Drive connected", 0.0, &a);
+        assert!(p.inline);
+        assert_eq!(p.widths, vec![INLINE_MIN]);
+        assert_eq!(btn_w(&a, row_w(MIN_W)), MIN_BTN);
         // evenly sized: each the widest's width, within an even share
         let b = layout();
         let w = island_w("Arrange these 3 apps?", 0.0, &b);
@@ -282,6 +372,62 @@ mod tests {
         assert!(w <= MAX_W);
         assert!(w >= 2.0 * PAD + TEXT_X + row_need(&shown) - 1.0);
         assert!(shown.len() < a.len());
+    }
+
+    #[test]
+    fn one_row_when_it_fits() {
+        // the earbuds: Connect beside "realme TechLife Buds T100", one compact row
+        let p = plan("realme TechLife Buds T100", "Paired with this computer, not connected", 0.0, &acts("Connect", "", &[]));
+        assert!(p.inline, "{p:?}");
+        assert_eq!(alert_h(&p, true), 60.0 + if p.sub_lines > 1 { 8.0 } else { 0.0 });
+        // the phone: Show screen beside "realme GT NEO 3T"
+        let p = plan("realme GT NEO 3T", "100% battery", 0.0, &acts("Show screen", "", &[]));
+        assert!(p.inline);
+        assert_eq!(p.sub_lines, 1);
+        assert_eq!(alert_h(&p, false), 52.0);
+        assert!(p.w >= 2.0 * PAD + TEXT_X + text_w("realme GT NEO 3T", TITLE_PX, true) + INLINE_GAP + inline_w(&p.shown[0]));
+        // a short two-action one: Restart now and Later beside "Update ready"
+        let p = plan("Update ready", "Restart Tessera to finish · about a minute", 0.0, &acts("Restart now", "Later", &[]));
+        assert!(p.inline, "{p:?}");
+        assert_eq!(p.shown.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), vec!["Later", "Restart now"]);
+        assert!(p.w <= MAX_W);
+        // a lone short button keeps its least width
+        assert_eq!(inline_w(&acts("Open", "", &[])[0]), INLINE_MIN);
+    }
+
+    #[test]
+    fn two_rows_when_it_doesnt() {
+        // the layout suggestion's three: underneath, evenly sized
+        let p = plan("Arrange these 3 apps?", "Firefox, Code and Kitty", 0.0, &layout());
+        assert!(!p.inline);
+        assert_eq!(p.shown.len(), 3);
+        assert!(p.widths.iter().all(|w| *w == p.widths[0]));
+        assert_eq!(alert_h(&p, false), 92.0);
+        // a long device name and a long action: no room for both on one row
+        let p = plan("Bose QuietComfort Ultra Earbuds (2nd generation)", "Paired with this computer, not connected", 0.0, &acts("Connect and play here", "", &[]));
+        assert!(!p.inline, "{p:?}");
+        // no actions: neither
+        let p = plan("Charging", "64% · on power", 34.0, &[]);
+        assert!(!p.inline);
+        assert_eq!(alert_h(&p, false), 52.0);
+    }
+
+    #[test]
+    fn inline_keeps_a_readable_text_column() {
+        for (t, a) in [("realme TechLife Buds T100", acts("Connect", "", &[])), ("Update ready", acts("Restart now", "Later", &[])), ("Send to Gemini?", acts("Send", "Not now", &[]))] {
+            let p = plan(t, "", 0.0, &a);
+            if p.inline {
+                let col = p.w - 2.0 * PAD - TEXT_X - 14.0 - inline_row(&p.shown);
+                assert!(col >= MIN_TEXT - 0.5, "{t}: {col}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_subtitle_takes_two_lines() {
+        let p = plan("Maya's earbuds", "Paired with this computer, not connected · keep the case open nearby to connect", 0.0, &acts("Connect", "", &[]));
+        assert_eq!(p.sub_lines, 2);
+        assert_eq!(alert_h(&p, false), 60.0);
     }
 
     #[test]

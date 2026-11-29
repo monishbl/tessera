@@ -432,7 +432,7 @@ fn alert_h(a: &ui::AlertRow) -> f32 {
         88.0 + if a.headline.is_empty() { 0.0 } else { 34.0 } + if slint::Model::row_count(&a.card_buttons) > 0 { 34.0 } else { 0.0 }
     } else {
         // (the action row under the title: alert_fit)
-        (if a.has_picture && !a.has_art { 60.0 } else { 52.0 }) + if slint::Model::row_count(&a.acts) > 0 { 40.0 } else { 0.0 }
+        (if a.has_picture && !a.has_art { 60.0 } else { 52.0 }) + if a.sub2 { 8.0 } else { 0.0 } + if slint::Model::row_count(&a.acts) > 0 && !a.act_inline { 40.0 } else { 0.0 }
     }
 }
 
@@ -890,9 +890,9 @@ impl Menubar {
 
     /// All at once (island.activityMode "all"): every activity but music as
     /// a row (IslandActivity), without "reset"
-    fn act_rows(&mut self, material: bool, roles: &ui::Theme) -> Vec<ui::ActRow> {
-        // (not music's, nor dictation's: theirs is the card)
-        let acts: Vec<Activity> = self.island.activities.iter().filter(|a| a.kind != "music" && a.kind != "dictation").cloned().collect();
+    fn act_rows(&mut self, material: bool, roles: &ui::Theme, card: &str) -> Vec<ui::ActRow> {
+        // (not the card's (the music's, else the focused one's), nor dictation's)
+        let acts: Vec<Activity> = self.island.activities.iter().filter(|a| a.kind != card && a.kind != "music" && a.kind != "dictation").cloned().collect();
         acts.iter()
             .map(|a| {
                 let raw = island::color(&a.color).unwrap_or(roles.get_accent());
@@ -942,9 +942,9 @@ impl Menubar {
         self.alerts_w = alerts
             .iter()
             .filter(|al| al.event["kind"].as_str() != Some("hud") && al.event["kind"].as_str() != Some("ringing") && !al.event["card"].is_object())
-            .map(|al| alert_fit::island_w(al.event["title"].as_str().unwrap_or(""), trailing(&al.event), &acts_of(&al.event)))
+            .map(|al| alert_fit::plan(al.event["title"].as_str().unwrap_or(""), al.event["subtitle"].as_str().unwrap_or(""), trailing(&al.event), &acts_of(&al.event)).w)
             .fold(alert_fit::MIN_W, f32::max);
-        let row_w = alert_fit::row_w(self.alerts_w);
+        let shared_w = self.alerts_w;
         alerts
             .iter()
             .map(|al| {
@@ -981,9 +981,13 @@ impl Menubar {
                 kids.0.set(rings);
                 kids.1.set(more);
                 kids.2.set(card_buttons);
-                let (fitted, _) = alert_fit::fit(&acts_of(e), row_w);
-                let act_w = alert_fit::btn_w(&fitted, row_w);
-                kids.3.set(fitted.into_iter().map(|x| ui::AlertAct { label: x.label.into(), key: x.key.into(), role: x.role.index() }).collect());
+                // (one row or two: alert_fit::plan alone, placed in the shared width)
+                let alone = alert_fit::plan(&s("title"), &s("subtitle"), trailing(e), &acts_of(e));
+                let plan = alert_fit::place(&s("subtitle"), trailing(e), &alone.shown, alone.inline, shared_w);
+                let act_inline = plan.inline;
+                let act_w = plan.widths.first().copied().unwrap_or(0.0);
+                let sub2 = plan.sub_lines > 1;
+                kids.3.set(plan.shown.iter().zip(&plan.widths).map(|(x, w)| ui::AlertAct { label: x.label.as_str().into(), key: x.key.as_str().into(), role: x.role.index(), w: *w }).collect());
                 ui::AlertRow {
                     uid: al.uid as i32,
                     kind: kind.as_str().into(),
@@ -1005,6 +1009,8 @@ impl Menubar {
                     card_buttons: kids.2.model(),
                     acts: kids.3.model(),
                     act_w,
+                    act_inline,
+                    sub2,
                     has_picture: picture.is_some(),
                     picture: picture.unwrap_or_default(),
                     has_art: art.is_some(),
@@ -1284,7 +1290,7 @@ impl Menubar {
             acts.iter()
                 .find(|a| a.kind == "assistant")
                 .or_else(|| acts.iter().find(|a| a.kind == "dictation"))
-                .or_else(|| if cfg.activity_mode == "all" { acts.iter().find(|a| a.kind == "music") } else { self.island.primary() })
+                .or_else(|| if cfg.activity_mode == "all" { acts.iter().find(|a| a.kind == "music").or(self.island.primary()) } else { self.island.primary() })
                 .map(|a| a.kind.clone())
                 .unwrap_or_default()
         };
@@ -1383,7 +1389,7 @@ impl Menubar {
             }
             ui.set_more_open(sheet.open_on(&b.output));
             ui.set_more_able(card_kind.is_some_and(more::has_more));
-            ui.set_stats_line(more::stats_in_view(inside, card_kind, view.pinned_rest));
+            ui.set_stats_line(more::stats_in_view(inside, card_kind, !self.island.activities.is_empty(), view.pinned_rest));
             let revealed = !cfg.auto_hide || b.hovered || panel_here || menu_here || (cfg.island && event.is_some());
             // (the scene's blur is up: only the island comes above it, never the bar's items)
             let chrome = !over_fs || (cfg.auto_hide && (b.hovered || panel_here || menu_here));
@@ -1536,7 +1542,10 @@ impl Menubar {
                 // open island over), else the focused one (all at once: the music,
                 // with the others as rows)
                 let dictation = self.island.activities.iter().find(|a| a.kind == "assistant").or_else(|| self.island.activities.iter().find(|a| a.kind == "dictation")).cloned();
-                let card = if dictation.is_some() { dictation } else if all_mode { self.island.activities.iter().find(|a| a.kind == "music").cloned() } else { primary.clone() };
+                // (all at once: the music, else the focused one, with its ⋯; the
+                // others as rows under it; 30 Nov: a timer alone was a row with
+                // the status line under it and no ⋯)
+                let card = if dictation.is_some() { dictation } else if all_mode { self.island.activities.iter().find(|a| a.kind == "music").cloned().or(primary.clone()) } else { primary.clone() };
                 let pill = self.live_struct(st, primary.as_ref(), false, &cfg, material, &theme);
                 b.ui.set_live(pill);
                 let card_live = self.live_struct(st, card.as_ref(), true, &cfg, material, &theme);
@@ -1548,7 +1557,8 @@ impl Menubar {
                 b.ui.set_asst_badge_on(other.is_some() && card.as_ref().is_some_and(|c| c.kind == "assistant"));
                 b.ui.set_card_on(card.is_some());
                 b.ui.set_all_mode(all_mode);
-                let mut rows = if all_mode { self.act_rows(material, &theme) } else { Vec::new() };
+                let card_k = card.as_ref().map(|c| c.kind.clone()).unwrap_or_default();
+                let mut rows = if all_mode { self.act_rows(material, &theme, &card_k) } else { Vec::new() };
                 // (what fits under the card and above the status line; "+N more" for the rest, #363)
                 let card_h = if card.is_some() { (if card.as_ref().is_some_and(|c| c.kind == "music") { island::music_card_h(true, true) } else if card.as_ref().is_some_and(|c| c.kind == "assistant") { 200.0 } else { 120.0 }) + 10.0 } else { 0.0 };
                 let heights: Vec<f32> = rows.iter().map(|r| if r.kind == "captions" && slint::Model::row_count(&r.lines) > 0 { (20.0 + slint::Model::row_count(&r.lines) as f32 * 18.0).max(36.0) } else if r.progress >= 0.0 { 42.0 } else { 36.0 }).collect();

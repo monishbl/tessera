@@ -22,8 +22,8 @@ pub fn has_more(kind: &str) -> bool {
 /// main view: only when no activity's card shows there (the idle island, or
 /// the pin's rest, which shows nothing else). Never on the music view, nor
 /// on any other activity's: there it's in the "⋯" sheet.
-pub fn stats_in_view(event_inside: bool, card: Option<&str>, pinned_rest: bool) -> bool {
-    !event_inside && (card.is_none() || pinned_rest)
+pub fn stats_in_view(event_inside: bool, card: Option<&str>, any_live: bool, pinned_rest: bool) -> bool {
+    !event_inside && ((card.is_none() && !any_live) || pinned_rest)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -196,14 +196,16 @@ mod tests {
 
     #[test]
     fn stats_never_on_the_music_view() {
-        assert!(!stats_in_view(false, Some("music"), false));
-        assert!(!stats_in_view(false, Some("timer"), false));
-        assert!(!stats_in_view(false, Some("call"), false));
+        assert!(!stats_in_view(false, Some("music"), true, false));
+        assert!(!stats_in_view(false, Some("timer"), true, false));
+        assert!(!stats_in_view(false, Some("call"), true, false));
         // the idle island has them
-        assert!(stats_in_view(false, None, false));
+        assert!(stats_in_view(false, None, false, false));
+        // live activities as rows, no card (30 Nov): not there either
+        assert!(!stats_in_view(false, None, true, false));
         // the pin's rest shows them alone (no card shows there)
-        assert!(stats_in_view(false, Some("music"), true));
+        assert!(stats_in_view(false, Some("music"), true, true));
         // an alert open: never
-        assert!(!stats_in_view(true, None, false));
+        assert!(!stats_in_view(true, None, false, false));
     }
 }

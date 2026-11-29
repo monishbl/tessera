@@ -45,6 +45,23 @@ const UNTIL_OVER: i64 = 86_400_000;
 /// The order live activities are listed in (Island.activities)
 const LIVE_ORDER: &[&str] = &["assistant", "mirroring", "casting", "dictation", "captions", "recording", "timer", "music", "stopwatch", "call", "screenShare", "sysupdate", "transfer"];
 
+/// Config.qml's island.livePieces: what a setup that never touched it shows
+/// (30 Nov: without it in the file, the timer's and stopwatch's collapsed
+/// pills showed nothing at all; the menu bar's settings.rs has the same list)
+const LIVE_PIECES: &[&str] = &[
+    "music.art", "music.title", "music.scroll", "music.bars", "music.prev", "music.play", "music.next", "timer.icon", "timer.label", "timer.time", "timer.play", "timer.skip", "stopwatch.icon", "stopwatch.time", "stopwatch.play",
+    "stopwatch.reset", "recording.icon", "recording.time", "recording.stop",
+];
+
+/// Is `kind.piece` among the pieces switched on (`livePieces`, or its default)?
+fn shows_piece(list: &Value, kind: &str, piece: &str) -> bool {
+    let want = format!("{kind}.{piece}");
+    match list.as_array() {
+        Some(l) => l.iter().any(|x| x.as_str() == Some(want.as_str())),
+        None => LIVE_PIECES.contains(&want.as_str()),
+    }
+}
+
 /// Which pieces of a collapsed live activity are on by default (Island.liveDefaults)
 fn live_defaults(kind: &str) -> Option<&'static [&'static str]> {
     Some(match kind {
@@ -100,6 +117,9 @@ pub struct Island {
     held_at: i64,
     /// kind -> the activity as its owner gave it
     live: BTreeMap<String, Value>,
+    /// `island demo live-<kind>`: live activities the host's services would
+    /// make (a call, a transfer, a recording…), held until `island demo live-clear`
+    demo_live: BTreeMap<String, Value>,
     live_sent: String,
     // the temperature watch
     temps: Vec<(f64, i64)>,
@@ -575,7 +595,7 @@ impl Island {
     /// Island.shows: is this piece of a collapsed live activity switched on?
     fn shows(&self, h: &Host, kind: &str, piece: &str) -> bool {
         if self.customised(h, kind) {
-            at(h.cfg(), "island.livePieces").as_array().is_some_and(|l| l.iter().any(|x| x.as_str() == Some(&format!("{kind}.{piece}"))))
+            shows_piece(at(h.cfg(), "island.livePieces"), kind, piece)
         } else {
             live_defaults(kind).is_some_and(|d| d.contains(&piece))
         }
@@ -666,6 +686,7 @@ impl Island {
             want.push((kind, a));
         }
         for (kind, a) in want {
+            let a = a.or_else(|| self.demo_live.get(kind).cloned());
             match a {
                 Some(a) => {
                     self.live.insert(kind.to_string(), a);
@@ -674,6 +695,10 @@ impl Island {
                     self.live.remove(kind);
                 }
             }
+        }
+        // (a demo's kinds no service here derives, a call: as they were set)
+        for (k, a) in &self.demo_live {
+            self.live.insert(k.clone(), a.clone());
         }
     }
 
@@ -860,14 +885,16 @@ impl Island {
         let asking = cfg_bool(h.cfg(), "cooling.whenHot", true) && cfg_str(h.cfg(), "cooling.hotAction", "auto") == "ask";
         if !self.hot && warm.is_some_and(|w| w >= hot_temp) {
             self.set_hot(h, true);
-            if asking {
+            // (its own uid, 0 when it wasn't shown: `newest` was the alert
+            // before it then, and each reading after rewrote that one's
+            // subtitle, "Send to Gemini?" reading "CPU 93 °C", 30 Nov)
+            self.hot_uid = if asking {
                 self.post(h, json!({"kind": "temperature", "icon": "thermometer-hot", "title": "Running hot", "subtitle": format!("CPU {} °C", t.round() as i64), "value": (t / 105.0).min(1.0), "color": "#FF453A",
-                    "action": "Cool down", "onAction": {"call": "cooldown.answer", "args": [true]}, "action2": "Not now", "onAction2": {"call": "cooldown.answer", "args": [false]}}), UNTIL_OVER);
+                    "action": "Cool down", "onAction": {"call": "cooldown.answer", "args": [true]}, "action2": "Not now", "onAction2": {"call": "cooldown.answer", "args": [false]}}), UNTIL_OVER)
             } else {
                 let text = self.hot_text(h, t);
-                self.post(h, json!({"kind": "temperature", "icon": "thermometer-hot", "title": "Running hot", "subtitle": text, "value": (t / 105.0).min(1.0), "color": "#FF453A"}), UNTIL_OVER);
-            }
-            self.hot_uid = self.newest;
+                self.post(h, json!({"kind": "temperature", "icon": "thermometer-hot", "title": "Running hot", "subtitle": text, "value": (t / 105.0).min(1.0), "color": "#FF453A"}), UNTIL_OVER)
+            };
         } else if self.hot && cool.is_some_and(|c| c <= hot_temp - 5.0) {
             self.set_hot(h, false);
         } else if self.hot && self.hot_uid != 0 {
@@ -962,6 +989,8 @@ impl Island {
     /// temperature notification music download connect linked parts lowbuds
     /// connected burst output pictures; with actions: layout update cooldown
     /// screentime quickshare recording conflict automation saver cloud digest
+    /// phone; live activities: live-call live-transfer live-screenShare
+    /// live-sysupdate (live-clear ends them)
     fn demo(&mut self, h: &mut Host, kind: &str) {
         let d = match kind {
             "device" => json!({"kind": "device", "icon": "headphones", "title": "AirPods Pro", "subtitle": "Connected", "color": "#0A84FF", "battery": 0.85}),
@@ -997,6 +1026,37 @@ impl Island {
             "cloud" => json!({"kind": "custom", "icon": "sparkle", "title": "Send to Gemini?", "subtitle": "Your question and the selected text go to Google", "color": "#0A84FF", "action": "Send", "action2": "Not now"}),
             "digest" => json!({"kind": "custom", "icon": "tray", "title": "12 notifications while you were away", "subtitle": "Messages, Calendar and 3 more", "color": "#0A84FF",
                 "action": "Mark all as read", "action2": "Open", "more": [{"text": "Snooze for an hour"}, {"text": "Settings"}]}),
+            "phone" => json!({"kind": "custom", "key": "phone", "icon": "device-mobile", "title": "realme GT NEO 3T", "subtitle": "100% battery", "color": "#30D158", "action": "Show screen"}),
+            // live activities the host's services make, for a look at their cards
+            k if k.starts_with("live-") => {
+                let c = |piece: &str, icon: &str, fill: bool, danger: bool, name: &str| json!({"piece": piece, "icon": icon, "fill": fill, "on": true, "danger": danger, "name": name, "act": null});
+                let k = &k[5..];
+                let a = match k {
+                    "call" => Some(json!({"icon": "phone", "color": "#30D158", "title": "Maya", "time": "4:12", "detail": "Signal · on a call",
+                        "controls": [c("mute", "microphone", false, false, "Mute"), c("leave", "phone-x", true, true, "Leave the call")]})),
+                    "transfer" => Some(json!({"icon": "download-simple", "color": "#0A84FF", "title": "holiday-photos.zip", "time": "42%", "detail": "Receiving from Maya's phone · 84 MB of 200 MB · 6 MB/s",
+                        "progress": 0.42, "controls": [c("open", "folder-open", false, false, "Open Downloads")]})),
+                    "screenShare" => Some(json!({"icon": "screencast", "color": "#FF453A", "title": "Sharing your screen", "time": "12:40", "detail": "With Firefox · meet.example.com",
+                        "controls": [c("stop", "stop", true, true, "Stop sharing")]})),
+                    "sysupdate" => Some(json!({"icon": "arrow-circle-up", "color": "#0A84FF", "title": "Updating · System", "time": "64%", "detail": "Installing 23 of 41 · linux-firmware", "progress": 0.64,
+                        "controls": [c("details", "terminal-window", false, false, "Show the update's details"), c("cancel", "x", false, false, "Cancel the update")]})),
+                    _ => None,
+                };
+                match a {
+                    Some(a) => {
+                        self.demo_live.insert(k.to_string(), a);
+                    }
+                    None => {
+                        for k in self.demo_live.keys() {
+                            self.live.remove(k);
+                        }
+                        self.demo_live.clear();
+                    }
+                }
+                self.derive_live(h);
+                self.push_live(h);
+                return;
+            }
             "burst" => {
                 for k in ["device", "charging", "audio"] {
                     self.demo(h, k);
@@ -1030,13 +1090,13 @@ impl Island {
         self.started_at = 0;
         let mut d = d;
         d["demo"] = json!(true);
-        self.post(h, d, ms);
+        let uid = self.post(h, d, ms);
         self.started_at = was;
         if kind == "temperature" {
-            self.hot_uid = self.newest;
+            self.hot_uid = uid;
         }
         if kind == "battery" {
-            self.low_uid = self.newest;
+            self.low_uid = uid;
         }
     }
 }
@@ -1344,6 +1404,17 @@ impl Wheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_pieces_default_when_unset() {
+        // (no livePieces in the file: Config.qml's list, the timer's pill whole)
+        assert!(shows_piece(&Value::Null, "timer", "time"));
+        assert!(shows_piece(&Value::Null, "stopwatch", "play"));
+        assert!(!shows_piece(&Value::Null, "timer", "nonsense"));
+        // set: only what's listed
+        assert!(!shows_piece(&json!(["music.art"]), "timer", "time"));
+        assert!(shows_piece(&json!(["timer.time"]), "timer", "time"));
+    }
 
     #[test]
     fn history_buttons_for_the_kinds_that_keep_one() {

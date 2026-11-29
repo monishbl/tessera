@@ -7,7 +7,7 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { SymIcon } from "@tessera/symbols.slint";
-import { PillButton } from "@tessera/widgets.slint";
+import { AlertButton } from "island-media.slint";
 
 export struct TourView {
     on: bool,
@@ -264,20 +264,22 @@ export component TourGuide inherits Rectangle {
         if (v.action-label != "" || v.extra) && v.stage == "task": HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            if v.action-label != "": PillButton {
-                kind: 1;
-                compact: true;
-                capsule: true;
+            // (the island's own buttons, 30 Nov: one style per role in every island state)
+            if v.action-label != "": AlertButton {
+                hug: true;
+                role: 0;
                 text: v.action-label;
+                ink: Theme.material ? Theme.m3-on-surface : #F5F5F7;
+                ink2: Theme.material ? Theme.m3-on-surface-variant : #ffffffa6;
                 clicked => { root.act(v.action-act); }
             }
             // (only the extras can be skipped)
-            if v.extra: PillButton {
-                kind: 0;
-                compact: true;
-                capsule: true;
-                inked: !Theme.material;
+            if v.extra: AlertButton {
+                hug: true;
+                role: 2;
                 text: "Skip";
+                ink: Theme.material ? Theme.m3-on-surface : #F5F5F7;
+                ink2: Theme.material ? Theme.m3-on-surface-variant : #ffffffa6;
                 clicked => { root.act("skip"); }
             }
         }
