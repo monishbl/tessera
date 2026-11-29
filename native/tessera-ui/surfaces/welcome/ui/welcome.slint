@@ -1284,6 +1284,7 @@ export component Welcome inherits Window {
                                     spacing: 14px;
                                     Rectangle {
                                         width: max(220px, tt.preferred-width + 20px);
+                                        horizontal-stretch: 0;
                                         height: 32px;
                                         y: 10px;
                                         border-radius: 8px;
@@ -1298,12 +1299,15 @@ export component Welcome inherits Window {
                                     }
                                     Text {
                                         text: "→";
+                                        width: 18px;
+                                        horizontal-stretch: 0;
                                         color: Theme.tertiary;
                                         font-size: 15px;
                                         vertical-alignment: center;
                                     }
                                     Text {
                                         text: r.result;
+                                        horizontal-stretch: 1;
                                         color: Theme.secondary;
                                         font-size: 15px;
                                         horizontal-alignment: left;
