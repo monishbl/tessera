@@ -35,6 +35,15 @@ pub fn place(at: (i32, i32), win: (i32, i32), mon: (i32, i32), surface_w: f32) -
     ((cx - surface_w / 2.0).round() as i32, (at.1 - mon.1) as f32 as i32 + 4 - M as i32)
 }
 
+/// The pill's glass in the surface's own coordinates, as the plugin takes
+/// them (`x`: the window's left in the surface; `win`: its size, the
+/// shadow's room included). Never the surface's place on the screen: the
+/// plugin adds that, and the glass landed at twice the pill's position
+/// (over whatever was there: a screenshot's thumbnail, other windows)
+pub fn glass_rect(x: f32, win: (f32, f32)) -> (f32, f32, f32, f32) {
+    (x + M, M, win.0 - 2.0 * M, win.1 - 2.0 * M)
+}
+
 /// Where the pill itself is drawn (global x, y, w, h; expanded, as when
 /// hovered), under the window's top centre
 pub fn pill_rect(at: (i32, i32), win: (i32, i32), material: bool) -> (f32, f32, f32, f32) {
@@ -123,6 +132,16 @@ mod tests {
         assert_eq!(size(true, true, false, false), (220.0, 32.0 + 96.0 + 8.0 + 8.0 + 24.0));
         assert_eq!(size(true, true, true, false).1, 8.0 + 112.0 + 24.0);
         assert_eq!(surface(false, true), (220, 36 + 112 + 24));
+    }
+
+    #[test]
+    fn the_pills_glass_is_in_the_surfaces_own_coordinates() {
+        // (the expanded pill, centred in its 220 px surface: x 60)
+        let (w, h) = size(false, true, false, false);
+        assert_eq!(glass_rect(60.0, (w, h)), (72.0, 12.0, 76.0, 24.0));
+        let (sw, sh) = surface(false, false);
+        let g = glass_rect(60.0, (w, h));
+        assert!(g.0 + g.2 <= sw as f32 && g.1 + g.3 <= sh as f32);
     }
 
     #[test]
