@@ -118,17 +118,22 @@ export component TourGuide inherits Rectangle {
             HorizontalLayout {
                 spacing: 5px;
                 alignment: start;
-                accessible-role: progress-indicator;
-                accessible-label: "Step " + min(v.total, v.progress + 1) + " of " + v.total;
-                accessible-value: v.progress;
-                for i in v.total: Rectangle {
-                    y: 8px;
-                    width: i == v.progress && v.stage == "task" ? 18px : 6px;
-                    animate width { duration: Theme.motion(260ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-                    height: 6px;
-                    border-radius: 3px;
-                    background: i < v.progress ? root.accent : i == v.progress && v.stage == "task" ? root.ink.with-alpha(0.85) : root.ink.with-alpha(0.25);
-                    animate background { duration: Theme.motion(260ms); }
+                Rectangle {
+                    width: v.total * 11px + 12px;
+                    accessible-role: progress-indicator;
+                    accessible-label: "Step " + min(v.total, v.progress + 1) + " of " + v.total;
+                    accessible-value: v.progress;
+                    for i in v.total: Rectangle {
+                        x: i * 11px + (i > v.progress && v.stage == "task" ? 12px : 0);
+                        animate x { duration: Theme.motion(260ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+                        y: 8px;
+                        width: i == v.progress && v.stage == "task" ? 18px : 6px;
+                        animate width { duration: Theme.motion(260ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+                        height: 6px;
+                        border-radius: 3px;
+                        background: i < v.progress ? root.accent : i == v.progress && v.stage == "task" ? root.ink.with-alpha(0.85) : root.ink.with-alpha(0.25);
+                        animate background { duration: Theme.motion(260ms); }
+                    }
                 }
                 Text {
                     text: v.stage == "resume" ? "" : "  " + v.title;
@@ -163,9 +168,11 @@ export component TourGuide inherits Rectangle {
         }
 
         // the task's words (a celebration: a check pops in beside them)
-        HorizontalLayout {
+        Rectangle {
+          opacity: wk;
+          height: words-row.preferred-height;
+          words-row := HorizontalLayout {
             spacing: 12px;
-            opacity: wk;
             if v.stage == "cheer" || v.stage == "finale": Rectangle {
                 width: 34px;
                 height: 34px;
@@ -197,16 +204,18 @@ export component TourGuide inherits Rectangle {
                     wrap: word-wrap;
                 }
             }
+          }
         }
 
         // the shortcut, its keys pressing in turn
-        if v.keys.length > 0 && v.stage == "task": HorizontalLayout {
+        if v.keys.length > 0 && v.stage == "task": Rectangle {
+          height: 36px;
+          opacity: wk;
+          accessible-role: text;
+          accessible-label: "Press " + v.line;
+          HorizontalLayout {
             spacing: 6px;
             alignment: start;
-            height: 34px;
-            opacity: wk;
-            accessible-role: text;
-            accessible-label: "Press " + v.line;
             for k[i] in v.keys: HorizontalLayout {
                 spacing: 6px;
                 if i > 0: Text {
@@ -222,6 +231,7 @@ export component TourGuide inherits Rectangle {
                     down: root.cyc > 0.08 + i * 0.09 && root.cyc < 0.62;
                 }
             }
+          }
         }
 
         // something to type, shown as it should look

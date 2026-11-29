@@ -442,6 +442,8 @@ impl Tour {
             ),
             _ => ("", String::new(), vec![], "", Value::Null),
         };
+        // (the accessible line: the task, where it is, what to do)
+        let label = if self.guiding() { format!("Tour, {} of {}: {}. {}", self.progress().min(DOING) + usize::from(self.stage == Stage::Task), DOING, title, line) } else { String::new() };
         let end = match self.stage {
             Stage::Ending(e) => json!({"kind": e.id(), "line": e.line()}),
             _ => Value::Null,
@@ -464,8 +466,7 @@ impl Tour {
             "window": task.shows_window() && self.stage == Stage::Task,
             "subject": task == Task::Circle && self.stage == Stage::Task,
             "end": end,
-            // (the accessible line: the task, where it is, what to do)
-            "label": if self.guiding() { format!("Tour, {} of {}: {}. {}", self.progress().min(DOING) + usize::from(self.stage == Stage::Task), DOING, title, line) } else { String::new() },
+            "label": label,
         })
     }
 }

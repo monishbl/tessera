@@ -772,6 +772,9 @@ export component Welcome inherits Window {
     property <length> bw: root.width + (ew - root.width) * shrink;
     property <length> bh: root.height + (eh - root.height) * shrink;
     property <length> br: Theme.radius-panel * shrink;
+    // What Tessera offers: the categories' column, the clip's width
+    property <length> list-w: 236px;
+    property <length> cw: max(160px, min(stage.pw - list-w - 28px, (stage.ph - 96px) / 0.5625));
 
     // The step's choices slide in from the side they come from
     property <int> shown-step: 0;
@@ -802,7 +805,7 @@ export component Welcome inherits Window {
 
     // ── The blur over the desktop (the plugin's, else a tint here over
     // Hyprland's blur; Material: a solid scrim in its tone) ──
-    property <color> veil: Theme.material ? Theme.m3-surface.with-alpha(0.9).mix(Theme.m3-surface-container, 1 - shrink)
+    property <color> veil: Theme.material ? Theme.m3-surface-container.with-alpha(0.9 + 0.1 * shrink)
         : Theme.dark ? #0e0e12b8 : #f3f3f6c0;
     backdrop := Rectangle {
         x: bx;
@@ -1094,10 +1097,8 @@ export component Welcome inherits Window {
                             // 4 · What Tessera offers: the categories, then the clip and its words
                             if step == 3: HorizontalLayout {
                                 spacing: 28px;
-                                property <length> list-w: 236px;
-                                property <length> cw: max(160px, min(stage.pw - list-w - 28px, (stage.ph - 96px) / 0.5625));
                                 VerticalLayout {
-                                    width: list-w;
+                                    width: root.list-w;
                                     spacing: 2px;
                                     alignment: start;
                                     accessible-role: tab-list;
@@ -1113,8 +1114,8 @@ export component Welcome inherits Window {
                                     alignment: start;
                                     // The clip: a few seconds of the real shell, silent, looping
                                     clip := Rectangle {
-                                        width: cw;
-                                        height: round(cw * 0.5625 / 1px) * 1px;
+                                        width: root.cw;
+                                        height: round(root.cw * 0.5625 / 1px) * 1px;
                                         border-radius: Theme.material ? 20px : 14px;
                                         background: Theme.material ? Theme.m3-surface-container-highest : #00000040;
                                         clip: true;
@@ -1156,7 +1157,7 @@ export component Welcome inherits Window {
                                         font-weight: 600;
                                     }
                                     Text {
-                                        width: cw;
+                                        width: root.cw;
                                         text: offer-text;
                                         wrap: word-wrap;
                                         color: Theme.secondary;
@@ -1229,10 +1230,11 @@ export component Welcome inherits Window {
             if ending && (e.text == Key.Return || e.text == " ") { root.end-go(); return accept; }
             reject
         }
-        if ending: VerticalLayout {
+        if ending: Rectangle {
+          opacity: max(0, min(1, (shrink - 0.5) * 2)) * t;
+          VerticalLayout {
             alignment: center;
             spacing: 0;
-            opacity: max(0, min(1, (shrink - 0.5) * 2)) * t;
             HorizontalLayout {
                 alignment: center;
                 BadgeBuild {
@@ -1267,10 +1269,11 @@ export component Welcome inherits Window {
                 accessible-role: text;
             }
             Rectangle { height: 36px; }
-            HorizontalLayout {
-                alignment: center;
+            Rectangle {
+                height: 44px;
                 opacity: still ? 1 : max(0, min(1, (root.build - 0.72) / 0.28));
                 PillButton {
+                    x: (parent.width - self.width) / 2;
                     height: 44px;
                     kind: 1;
                     capsule: true;
@@ -1278,6 +1281,7 @@ export component Welcome inherits Window {
                     clicked => { root.end-go(); }
                 }
             }
+          }
         }
     }
 }
