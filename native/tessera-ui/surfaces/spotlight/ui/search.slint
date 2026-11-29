@@ -2103,8 +2103,12 @@ export component SearchView inherits Rectangle {
                 x: 56px;
                 width: trailing.x - self.x - 8px;
                 clip: true;
+                // (30 Nov: long words ran past the field's end with the caret
+                // out of sight: the text as wide as it is, slid left so its end,
+                // where you type, stays in view, as Spotlight scrolls)
                 field := TextInput {
-                    width: 100%;
+                    width: max(parent.width, self.preferred-width + 4px);
+                    x: min(0px, parent.width - self.width);
                     height: 100%;
                     color: Theme.material ? Theme.m3-on-surface : Theme.label;
                     selection-background-color: Theme.material ? Theme.m3-primary-container : Theme.accent.with-alpha(0.5);
