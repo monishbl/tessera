@@ -27,19 +27,25 @@ use serde_json::Value;
 use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tessera_core::edgefx::assist::{self, Phase};
+use tessera_core::edgefx::hold;
 use tessera_core::edgefx::{Fx, Style};
 use tessera_core::icons::glyph;
 use tessera_core::wayland::{Spec, State, Surface};
 
 pub const LIGHT_NS: &str = "tessera:assistant";
 
-/// Settings → Assistant → Light: round the screen (the default), or the island only
+/// Settings → Assistant → Light: round the screen (the default), the island only, or off
+pub fn reach(cfg: &Value) -> hold::Reach {
+    hold::Reach::from_cfg(cfg["assistant"]["light"].as_str().unwrap_or("full"))
+}
+
+/// The light round the screen (not the island's only, not off)
 pub fn full_light(cfg: &Value) -> bool {
-    cfg["assistant"]["light"].as_str().unwrap_or("full") != "island"
+    reach(cfg) == hold::Reach::Screen
 }
 
 // The card's view, its steps and its rows: core's assistant_ui (the same
@@ -71,6 +77,11 @@ struct Run {
     level: AtomicU32,
     /// its last frame is on screen (it draws the next only then)
     shown: AtomicBool,
+    /// the hold's ripple: when it broke out of the field (ms since the
+    /// epoch; 0 not yet: the window made ahead as the hold began, waiting),
+    /// and its run (ms)
+    go_ms: AtomicU64,
+    ripple_ms: AtomicU32,
 }
 
 fn phase_u8(p: Phase) -> u8 {
@@ -99,6 +110,8 @@ struct Win {
     ui: ui::AsstLight,
     run: Arc<Run>,
     region_set: bool,
+    /// where its light starts (the hold's field centre; None the bottom centre)
+    origin: Option<(f32, f32)>,
 }
 
 #[derive(Default)]
@@ -111,39 +124,71 @@ pub struct Light {
     /// the hold's ripple landing as the light: until when, and its end
     ripple_until: Option<Instant>,
     ripple_end: Option<slint::Timer>,
+    /// Island only: the hold's ripple reaching the island (when it broke out, its run in ms)
+    island_at: Option<(Instant, u64)>,
 }
 
 impl Light {
-    /// Super+Space held to its end (spotlight's ring crossing the screen,
-    /// told by the host: `assistantRipple`): the light comes in as the ring
-    /// lands at the edges, holds a moment and fades (AsstLight
-    /// `ripple-glow`), unless the assistant works by then (listening,
-    /// thinking), when it stays as it does
-    pub fn ripple(&mut self, st: &mut State, output: &str, ms: u64, still: bool, end: impl FnMut() + 'static) {
-        if !full_light(&st.shell.cfg) {
+    /// Super+Space went down (option G, 29 Nov): the light's window made
+    /// ahead, its origin the field's centre (`origin`, logical px), drawing
+    /// nothing until the hold ends (`go`), so the ripple's first frame isn't
+    /// late. Only round the screen; nothing for the island or off.
+    pub fn prepare(&mut self, st: &mut State, output: &str, origin: (f32, f32), still: bool) {
+        if !full_light(&st.shell.cfg) || !matches!(self.phase, Phase::Off | Phase::Done | Phase::Ripple) {
             return;
         }
-        if self.win.as_ref().is_some_and(|w| w.output != output) {
+        if self.win.as_ref().is_some_and(|w| w.output != output || w.origin != Some(origin)) {
             self.drop_win(st);
         }
-        let last = Duration::from_millis(ms) + Duration::from_secs_f32(assist::RIPPLE_S);
-        self.ripple_until = Some(Instant::now() + last);
-        if matches!(self.phase, Phase::Off | Phase::Done | Phase::Ripple) {
-            self.phase = Phase::Ripple;
-            self.since = Some(Instant::now());
-            self.end = None;
-        }
+        self.phase = Phase::Ripple;
+        self.since = Some(Instant::now());
+        self.end = None;
+        // (waiting for the hold's end: kept until go or cancel)
+        self.ripple_until = Some(Instant::now() + Duration::from_secs(30));
         if self.win.is_none() {
-            self.make(st, output, still);
+            self.make(st, output, still, Some(origin));
         }
         if let Some(w) = &self.win {
+            w.run.go_ms.store(0, Ordering::Relaxed);
             w.run.phase.store(phase_u8(self.phase), Ordering::Relaxed);
-            w.ui.set_ripple_time(ms as i64);
-            w.ui.set_ripple_n(w.ui.get_ripple_n() + 1);
         }
+    }
+
+    /// The hold ended: the light breaks out of the field as one ripple to
+    /// the screen's edges over `ms`, lands there, holds and fades (unless
+    /// the assistant works by then). Island only: the island's outline
+    /// lights as the ripple reaches it (`island_glow`).
+    pub fn go(&mut self, st: &mut State, output: &str, origin: (f32, f32), ms: u64, still: bool, end: impl FnMut() + 'static) {
+        let total = Duration::from_millis(ms) + Duration::from_secs_f32(hold::LAND_HOLD_S + hold::LAND_FADE_S + 0.1);
+        match reach(&st.shell.cfg) {
+            hold::Reach::Off => return,
+            hold::Reach::Island => {
+                self.island_at = Some((Instant::now(), ms));
+            }
+            hold::Reach::Screen => {
+                if self.win.is_none() || self.phase != Phase::Ripple {
+                    self.prepare(st, output, origin, still);
+                }
+                if let Some(w) = &self.win {
+                    w.run.ripple_ms.store(ms as u32, Ordering::Relaxed);
+                    w.run.go_ms.store(tessera_core::util::now_ms() as u64, Ordering::Relaxed);
+                }
+            }
+        }
+        self.ripple_until = Some(Instant::now() + total);
         let t = slint::Timer::default();
-        t.start(slint::TimerMode::SingleShot, last, end);
+        t.start(slint::TimerMode::SingleShot, total, end);
         self.ripple_end = Some(t);
+    }
+
+    /// Let go early: the window made ahead goes (Search stays)
+    pub fn cancel(&mut self, st: &mut State) {
+        if self.phase == Phase::Ripple && self.win.as_ref().is_some_and(|w| w.run.go_ms.load(Ordering::Relaxed) == 0) {
+            self.phase = Phase::Off;
+            self.ripple_until = None;
+            self.ripple_end = None;
+            self.drop_win(st);
+        }
     }
 
     fn rippling(&self) -> bool {
@@ -182,7 +227,7 @@ impl Light {
             self.drop_win(st);
         }
         if self.win.is_none() && phase != Phase::Done {
-            self.make(st, output, still);
+            self.make(st, output, still, None);
         }
         if let Some(w) = &self.win {
             w.run.phase.store(phase_u8(phase), Ordering::Relaxed);
@@ -200,12 +245,19 @@ impl Light {
     /// Island only: the glow round the island now (its blur, its alpha):
     /// the same glow always, only its opacity follows the assistant
     pub fn island_glow(&self, cfg: &Value, still: bool) -> (f32, f32) {
-        if full_light(cfg) {
+        if reach(cfg) != hold::Reach::Island {
             return (0.0, 0.0);
         }
         // (done: none; the island's own animation fades it)
         let since = self.since.map_or(0.0, |t| t.elapsed().as_secs_f32());
-        let o = if self.phase == Phase::Done { 0.0 } else { assist::opacity(self.phase, self.level, since, 9.0, 0.0, still) };
+        let mut o = if matches!(self.phase, Phase::Done | Phase::Ripple) { 0.0 } else { assist::opacity(self.phase, self.level, since, 9.0, 0.0, still) };
+        // (the hold's ripple reaching the island: it lights, holds, fades)
+        if let Some((at, ms)) = self.island_at {
+            let el = at.elapsed().as_secs_f32() * 1000.0;
+            if el >= ms as f32 && !hold::ripple_done(el, ms as f32) {
+                o = o.max(hold::ripple_opacity(el, ms as f32));
+            }
+        }
         assist::island_glow(o)
     }
 
@@ -222,6 +274,9 @@ impl Light {
     /// Done fading (or gone): the window goes
     pub fn ended(&mut self, st: &mut State) {
         self.end = None;
+        if self.island_at.is_some_and(|(at, ms)| hold::ripple_done(at.elapsed().as_secs_f32() * 1000.0, ms as f32)) {
+            self.island_at = None;
+        }
         if self.phase == Phase::Ripple && !self.rippling() {
             self.phase = Phase::Off;
             self.ripple_end = None;
@@ -245,7 +300,7 @@ impl Light {
         self.win.as_ref().map(|w| &w.surface)
     }
 
-    fn make(&mut self, st: &mut State, output: &str, still: bool) {
+    fn make(&mut self, st: &mut State, output: &str, still: bool, origin: Option<(f32, f32)>) {
         let Some(wl) = st.output_named(output) else { return };
         let (sw, sh) = crate::surfaces::kit::screen_named(st, output).unwrap_or((1920.0, 1080.0));
         // (over everything, the whole screen, never the keyboard; and never
@@ -283,8 +338,8 @@ impl Light {
         run.shown.store(true, Ordering::Relaxed);
         let weak = ui.as_weak();
         let r = run.clone();
-        std::thread::spawn(move || draw(r, weak, style, pal, (sw, sh), still));
-        self.win = Some(Win { output: output.to_string(), surface, ui, run, region_set: false });
+        std::thread::spawn(move || draw(r, weak, style, pal, (sw, sh), still, origin));
+        self.win = Some(Win { output: output.to_string(), surface, ui, run, region_set: false, origin });
     }
 }
 
@@ -295,12 +350,13 @@ impl Light {
 /// on screen. The one thing of the assistant's: the whole light's opacity
 /// (`level`), the voice smoothed while it listens, a breathe while it
 /// thinks, a fade when done (edgefx::assist::opacity). Still: one frame.
-fn draw(run: Arc<Run>, weak: slint::Weak<ui::AsstLight>, style: Style, pal: Option<[slint::Color; 4]>, size: (f32, f32), still: bool) {
+fn draw(run: Arc<Run>, weak: slint::Weak<ui::AsstLight>, style: Style, pal: Option<[slint::Color; 4]>, size: (f32, f32), still: bool, origin: Option<(f32, f32)>) {
     let mut fx = Fx::default();
     fx.palette(pal);
-    if style != Style::Bands {
-        fx.setup(style, size.0, size.1, size.0 / 2.0, size.1);
-    }
+    // (from the hold's field: its centre; else the bottom centre, as from a key)
+    let (ox, oy) = origin.unwrap_or((size.0 / 2.0, size.1));
+    fx.setup(style, size.0, size.1, ox, oy);
+    let reach = fx.reach_t();
     let mut t = if still { 2.5f32 } else { 0.0 };
     let born = Instant::now();
     let mut last = Instant::now();
@@ -323,7 +379,22 @@ fn draw(run: Arc<Run>, weak: slint::Weak<ui::AsstLight>, style: Style, pal: Opti
             phase_at = Instant::now();
         }
         let since = phase_at.elapsed().as_secs_f32();
-        if assist::gone(phase, since, still) && phase != Phase::Off {
+        // The hold's ripple (option G): made ahead, nothing until the hold
+        // ends; then the style's opening from the field's centre on the
+        // ripple's ease-out (hold::ripple_t), landing, holding, fading
+        let go = run.go_ms.load(Ordering::Relaxed);
+        let ripple_el = (phase == Phase::Ripple && go > 0).then(|| tessera_core::util::now_ms() as f32 - go as f32);
+        let ripple_dur = run.ripple_ms.load(Ordering::Relaxed).max(1) as f32;
+        if phase == Phase::Ripple && go == 0 {
+            std::thread::sleep(Duration::from_millis(8));
+            last = Instant::now();
+            continue;
+        }
+        let gone = match ripple_el {
+            Some(el) => hold::ripple_done(el, ripple_dur),
+            None => assist::gone(phase, since, still) && phase != Phase::Ripple,
+        };
+        if gone && phase != Phase::Off {
             // (faded out: one last empty frame)
             let w = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
@@ -333,18 +404,26 @@ fn draw(run: Arc<Run>, weak: slint::Weak<ui::AsstLight>, style: Style, pal: Opti
             });
             break;
         }
-        if still && drawn_phase == Some(phase) {
+        // (still: one frame a phase; the ripple's cross-fade sends its opacity on)
+        if still && drawn_phase == Some(phase) && ripple_el.is_none() {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         }
+        let same = drawn_phase == Some(phase);
         drawn_phase = Some(phase);
         let now = Instant::now();
         let dt = now.duration_since(last).as_secs_f32().min(0.1);
         last = now;
         voice = if phase == Phase::Listening { assist::smooth(voice, f32::from_bits(run.level.load(Ordering::Relaxed)), dt) } else { 0.0 };
-        let o = assist::opacity(phase, voice, since, born.elapsed().as_secs_f32(), done_from, still);
+        let mut o = assist::opacity(phase, voice, since, born.elapsed().as_secs_f32(), done_from, still);
+        if let Some(el) = ripple_el {
+            // (still: landed at once, a cross-fade; else the opening travels)
+            t = if still { reach + 1.0 } else { hold::ripple_t(el, ripple_dur, reach) };
+            o = hold::ripple_opacity(el, ripple_dur);
+        }
         shown_o = o;
-        let pics = (style != Style::Bands).then(|| fx.frame(t, tessera_core::edgefx::SPREAD));
+        let draw_pics = style != Style::Bands && !(still && same && ripple_el.is_some());
+        let pics = draw_pics.then(|| fx.frame(t, tessera_core::edgefx::SPREAD));
         run.shown.store(false, Ordering::Release);
         let (w, r) = (weak.clone(), run.clone());
         let _ = slint::invoke_from_event_loop(move || {
@@ -366,13 +445,19 @@ fn draw(run: Arc<Run>, weak: slint::Weak<ui::AsstLight>, style: Style, pal: Opti
             r.shown.store(true, Ordering::Release);
         });
         if still {
+            if ripple_el.is_some() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             continue;
         }
-        let gap = if t > 2.0 { 50 } else { 16 };
+        // (60 a second while it opens, travels and lands, then 20)
+        let gap = if t > 2.0 && ripple_el.map_or(true, |el| el > ripple_dur + 300.0) { 50 } else { 16 };
         if let Some(rest) = Duration::from_millis(gap).checked_sub(now.elapsed()) {
             std::thread::sleep(rest);
         }
-        t += dt * if phase == Phase::Thinking { 2.0 } else { 1.0 };
+        if ripple_el.is_none() {
+            t += dt * if phase == Phase::Thinking { 2.0 } else { 1.0 };
+        }
     }
 }
 
@@ -386,6 +471,13 @@ mod tests {
         assert!(full_light(&json!({})));
         assert!(full_light(&json!({"assistant": {"light": "full"}})));
         assert!(!full_light(&json!({"assistant": {"light": "island"}})));
+        assert!(!full_light(&json!({"assistant": {"light": "off"}})));
+        assert_eq!(reach(&json!({"assistant": {"light": "off"}})), hold::Reach::Off);
+        assert_eq!(reach(&json!({"assistant": {"light": "island"}})), hold::Reach::Island);
+        // (off: no glow round the island either)
+        let l = Light::default();
+        assert_eq!(l.island_glow(&json!({"assistant": {"light": "off"}}), false), (0.0, 0.0));
+        assert_eq!(l.island_glow(&json!({}), false), (0.0, 0.0));
     }
 
     #[test]

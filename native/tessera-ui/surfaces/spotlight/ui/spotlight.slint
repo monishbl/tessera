@@ -88,22 +88,27 @@ export component SpotlightPanel inherits Window {
     // the voice's level (listening) or the answer's (read aloud): the orb
     in property <float> asst-level;
 
-    // The hold's ripple (28 Nov): Super+Space held to its end, the glow's
-    // loop round the field closes and bursts into a ring that crosses the
-    // whole screen, from the field's own shape to a circle past the corners,
-    // in about half a second; the edge light comes in as it lands (menubar
-    // assistant.rs, AsstLight's ripple-glow). Behind it the field becomes
-    // the assistant. Two plain rings (a crisp one, a wide faint one): no
-    // blur, no layer over the screen. Reduce motion: no ring (the light
-    // cross-fades in); battery saver: a short one. `ripple-n` changing starts it.
+    // The hold's ripple to the island (option G, 29 Nov; Settings →
+    // Assistant → Light: Island only): the light breaks out of the field as
+    // one outline that travels up to the island's place and lands on its
+    // outline (the menu bar's island then glows), in the style's colours, on
+    // an ease-out. Round the screen it's the light's own window (menu bar
+    // assistant.rs, edgefx's opening from the field). Plain strokes: no
+    // blur, no layer over the screen. `ripple-n` changing starts it.
     in property <int> ripple-n;
-    in property <duration> ripple-time: 500ms;
-    in property <bool> ripple-fade;
+    in property <duration> ripple-time: 550ms;
+    // the island's place (its compact pill: the top of the screen, in the middle)
+    in property <length> island-w: 200px;
+    in property <length> island-h: 30px;
+    in property <length> island-y: 3px;
+    // the style's colours (edgefx's palette: Glass's, or Material's tones)
+    in property <color> ripple-c1: #3d82ff;
+    in property <color> ripple-c2: #a463ff;
     property <duration> rp-t0;
     property <bool> rp-on;
     changed ripple-n => {
         rp-t0 = animation-tick();
-        rp-on = !ripple-fade;
+        rp-on = true;
     }
     Timer {
         interval: ripple-time + 40ms;
@@ -111,17 +116,11 @@ export component SpotlightPanel inherits Window {
         triggered => { rp-on = false; }
     }
     property <float> rp: rp-on ? min(1, (animation-tick() - rp-t0) / max(1ms, ripple-time)) : 1;
-    // (ease-out, gentle: it visibly travels, slowing as it lands)
-    property <float> re: 1 - (1 - rp) * (1 - rp);
-    property <length> rcx: sv.g-x + sv.g-w / 2;
-    property <length> rcy: sv.g-top + 28px;
-    property <float> rdx: max(rcx, root.width - rcx) / 1px;
-    property <float> rdy: max(rcy, root.height - rcy) / 1px;
-    property <length> reach: 2px * Math.sqrt(rdx * rdx + rdy * rdy) + 60px;
-    property <length> rw: sv.g-w + (reach - sv.g-w) * re;
-    property <length> rh: 56px + (reach - 56px) * re;
-    property <color> r-c1: Theme.material ? Theme.m3-primary : Theme.accent;
-    property <color> r-c2: Theme.material ? Theme.m3-tertiary : #bf5af2;
+    property <float> re: 1 - (1 - rp) * (1 - rp) * (1 - rp);
+    property <length> r-x: sv.g-x + ((root.width - island-w) / 2 - sv.g-x) * re;
+    property <length> r-y: sv.g-top + (island-y - sv.g-top) * re;
+    property <length> r-w: sv.g-w + (island-w - sv.g-w) * re;
+    property <length> r-h: 56px + (island-h - 56px) * re;
 
     callback dismissed(); // a click outside
     callback closed(); // the close animation ended
@@ -199,23 +198,24 @@ export component SpotlightPanel inherits Window {
         pick(i) => { root.asst-pick(i); }
     }
 
-    // the ripple's rings, over everything of this window, never taking the pointer
+    // the ripple to the island: one outline, travelling and shrinking from
+    // the field to the island's, a soft wide one under a crisp one
     if rp-on: Rectangle {
-        x: rcx - rw / 2;
-        y: rcy - rh / 2;
-        width: rw;
-        height: rh;
-        border-radius: min(rw, rh) / 2;
-        border-width: 10px + 30px * re;
-        border-color: r-c2.with-alpha(0.16 * (1 - rp));
+        x: r-x - 4px;
+        y: r-y - 4px;
+        width: r-w + 8px;
+        height: r-h + 8px;
+        border-radius: self.height / 2;
+        border-width: 6px;
+        border-color: ripple-c2.with-alpha(0.22 * (1 - rp * rp));
     }
     if rp-on: Rectangle {
-        x: rcx - rw / 2;
-        y: rcy - rh / 2;
-        width: rw;
-        height: rh;
-        border-radius: min(rw, rh) / 2;
-        border-width: 2.5px + 1.5px * re;
-        border-color: r-c1.mix(#ffffff, 0.25).with-alpha(0.95 - 0.55 * rp * rp);
+        x: r-x;
+        y: r-y;
+        width: r-w;
+        height: r-h;
+        border-radius: self.height / 2;
+        border-width: 2px;
+        border-color: ripple-c1.mix(#ffffff, 0.2).with-alpha(0.95 - 0.5 * rp * rp);
     }
 }

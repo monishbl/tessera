@@ -153,6 +153,8 @@ enum M {
     IslandEscape,
     /// the assistant's light has faded (its window goes)
     AsstLightEnd,
+    /// the island's glow now (the hold's ripple reaching it, island only)
+    AsstGlow,
     /// a press in the assistant's panel (assistant::call_for), "Ask"
     AsstAct(String, String),
     /// a key in its bar (assistant::nav), a row clicked, the words typed
@@ -365,6 +367,8 @@ pub struct Menubar {
     /// aloud): the bar's waveform and the pill's
     asst_wave: dictation::Wave,
     asst_wave_rows: Rows<f32>,
+    /// the island's glow as the hold's ripple reaches it (island only)
+    asst_glow_timers: Vec<slint::Timer>,
     asst_pill_rows: Rows<f32>,
     /// the music card: where the song was (bus, seconds, when read) and the
     /// player's volume (None: it has none, the system's is used), read each
@@ -2987,6 +2991,14 @@ impl Menubar {
                 }
             }
             M::AsstLightEnd => self.asst_light.ended(st),
+            M::AsstGlow => {
+                let still = spring::still(&st.shell.cfg, tessera_core::saver::on());
+                let (blur, alpha) = self.asst_light.island_glow(&st.shell.cfg, still);
+                for b in &self.bars {
+                    b.ui.set_asst_glow_blur(blur);
+                    b.ui.set_asst_glow_alpha(alpha);
+                }
+            }
             M::AsstAct(w, x) => {
                 if assistant::local_act(&w) {
                     match (w.as_str(), x.as_str()) {
@@ -3825,13 +3837,33 @@ impl Part for Menubar {
                     self.asst_level(st, l as f32);
                     return;
                 }
-                // Super+Space held to its end: spotlight's ring lands here as the light
+                // Super+Space (option G, spotlight lib.rs): held, the light's window
+                // made ahead from the field's centre; held to its end, the ripple
+                // round the screen (or to the island); let go early, it goes
                 if let Some(r) = v.get("assistantRipple") {
                     let screen = r["screen"].as_str().unwrap_or("").to_string();
+                    let origin = (r["x"].as_f64().unwrap_or(960.0) as f32, r["y"].as_f64().unwrap_or(250.0) as f32);
                     let ms = r["ms"].as_u64().unwrap_or(tessera_core::edgefx::assist::RIPPLE_MS);
                     let still = r["still"].as_bool().unwrap_or(false);
-                    let t = st.shell.sender(NAME);
-                    self.asst_light.ripple(st, &screen, ms, still, move || t(Box::new(M::AsstLightEnd)));
+                    match r["stage"].as_str().unwrap_or("go") {
+                        "ready" => self.asst_light.prepare(st, &screen, origin, still),
+                        "cancel" => self.asst_light.cancel(st),
+                        _ => {
+                            let t = st.shell.sender(NAME);
+                            self.asst_light.go(st, &screen, origin, ms, still, move || t(Box::new(M::AsstLightEnd)));
+                            // (island only: its outline lights as the ripple reaches it, holds, fades)
+                            if assistant::reach(&st.shell.cfg) == tessera_core::edgefx::hold::Reach::Island {
+                                self.asst_glow_timers.clear();
+                                let land = ms + (tessera_core::edgefx::hold::LAND_HOLD_S * 1000.0) as u64;
+                                for at in [ms, land, land + 50] {
+                                    let to = st.shell.sender(NAME);
+                                    let tm = slint::Timer::default();
+                                    tm.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(at), move || to(Box::new(M::AsstGlow)));
+                                    self.asst_glow_timers.push(tm);
+                                }
+                            }
+                        }
+                    }
                     return;
                 }
                 // the answer read aloud: its output level (host tts.rs, 20 a second

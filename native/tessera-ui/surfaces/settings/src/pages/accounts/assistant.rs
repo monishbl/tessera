@@ -104,8 +104,12 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     // ── Requests: how far one goes, and its light ──
     let steps = cx.i("assistant.maxSteps").clamp(1, 10) as f32;
     let set_steps = cx.num("assistant.maxSteps", 1.0);
-    let light = if cx.s("assistant.light") == "island" { 1 } else { 0 };
-    let set_light = cx.pick("assistant.light", &["full", "island"]);
+    let light = match cx.s("assistant.light").as_str() {
+        "island" => 1,
+        "off" => 2,
+        _ => 0,
+    };
+    let set_light = cx.pick("assistant.light", &["full", "island", "off"]);
     let glows = super::super::look::appearance::GLOWS;
     let glow = cx.s("circle.glow");
     let gi = glows.iter().position(|g| g.0 == glow).unwrap_or(0);
@@ -120,7 +124,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     p.group("Requests")
         .row(Row::new("Let the assistant use tools").detail(if use_tools { "It opens apps and sites, changes settings, controls media, types for you and looks things up" } else { "Off: it only chats. Nothing is opened or changed, not even “open …” or “play”" }).switch(use_tools, flip_tools))
         .row(Row::new("Most tool calls per answer").detail(format!("At most {} tool call{} for one answer, then it answers with what it has", steps as i64, if steps as i64 == 1 { "" } else { "s" })).slider(steps, 1.0, 10.0, 1.0, set_steps).width(220.0).enabled(use_tools))
-        .row(Row::new("Assistant light").detail("Round the screen or round the island while it listens and thinks").segmented(&["Full screen", "Island only"], light, set_light))
+        .row(Row::new("Assistant light").detail(["Round the screen while it listens and thinks, and as Search turns into it", "Round the island while it listens and thinks", "Off: only Search's field lights as you hold Super+Space"][light as usize]).segmented(&["Full screen", "Island only", "Off"], light, set_light))
         .row(Row::new("Light style").detail(format!("{}. The same light as Circle to Search's", glows[gi].2)).choice(&glow_names, gi as i32, gp).width(220.0));
 
     // ── Voice commands: the same part as Keyboard's ──

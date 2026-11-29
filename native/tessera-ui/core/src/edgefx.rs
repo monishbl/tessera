@@ -125,6 +125,8 @@ pub struct Fx {
     py: f32,
     /// logical px
     size: (f32, f32),
+    /// logical px a unit
+    unit: f32,
     f: Fields,
     pal: [Rgb; 4],
     /// the dot grid's resting sizes
@@ -208,11 +210,20 @@ impl Fx {
 
     /// A screen of `w`×`h` logical px, the light starting at (ox, oy)
     pub fn setup(&mut self, style: Style, w: f32, h: f32, ox: f32, oy: f32) {
+        self.setup_units(style, w, h, ox, oy, h / H_UNITS);
+    }
+
+    /// The same at `u` logical px a unit (the screen's own: its height is
+    /// 540 units). The hold's light inside Search's field is drawn at the
+    /// field's size with a finer unit (`hold::FIELD_UNIT`), so its dots and
+    /// waves are the screen's, smaller, not stretched
+    pub fn setup_units(&mut self, style: Style, w: f32, h: f32, ox: f32, oy: f32, u: f32) {
+        let u = if u.is_finite() && u > 0.01 { u } else { h / H_UNITS };
         self.style = style;
-        let u = h / H_UNITS;
         self.size = (w, h);
+        self.unit = u;
         self.wu = w / u;
-        self.hu = H_UNITS;
+        self.hu = h / u;
         self.px = ox / u;
         self.py = oy / u;
         let sw = (w / SOFT_DIV).ceil().max(1.0) as usize;
@@ -248,6 +259,21 @@ impl Fx {
         self.f = f;
         self.dots_w = (w / DOTS_DIV).ceil().max(1.0) as usize;
         self.dots_h = (h / DOTS_DIV).ceil().max(1.0) as usize;
+    }
+
+    /// How long (its own clock, s) the style's opening takes to reach the
+    /// farthest edge from where it starts: the dot ripple's and the ripple's
+    /// rings travel from the origin; the glow, the pool and the vignette come
+    /// in from the edges on their own curves
+    pub fn reach_t(&self) -> f32 {
+        let far = [(0.0, 0.0), (self.wu, 0.0), (0.0, self.hu), (self.wu, self.hu)].iter().map(|(x, y)| (x - self.px).hypot(y - self.py)).fold(0.0f32, f32::max);
+        match self.style {
+            Style::Dots => far / (620.0 * RIPPLE_SPEED),
+            Style::Ripple => far / (700.0 * RIPPLE_SPEED),
+            Style::Siri => 0.8,
+            Style::Gemini | Style::Vignette => 1.0,
+            Style::Bands => 0.6,
+        }
     }
 
     /// The pictures at `t` s since it opened, the light reaching `sp` of its
@@ -374,7 +400,7 @@ impl Fx {
         // the dots: each at its grid place, pushed out by the ripple
         let (wu, hu) = (self.wu, self.hu);
         let per = 2.0 * (wu + hu);
-        let dstep = DOTS_DIV / (self.size.1 / H_UNITS); // units per dots texel
+        let dstep = DOTS_DIV / self.unit; // units per dots texel
         let (dw, dh) = (self.dots_w as i32, self.dots_h as i32);
         let nx = (wu / G9).ceil() as i32;
         let ny = (hu / G9).ceil() as i32;
@@ -543,6 +569,161 @@ fn perimeter(x: f32, y: f32, w: f32, h: f32, per: f32) -> f32 {
     (s / per).rem_euclid(1.0)
 }
 
+
+// ── The hold (Super+Space, option G: 29 Nov) ────────────────────────────
+//
+// While Super+Space is held (800 ms) Search's field lights up two ways at
+// once: its whole border glows up with the hold (an accent stroke and a
+// bloom, 0 to full), and inside it the edge light's own pattern, the style
+// chosen (`circle.glow`), comes out from the field's centre and spreads to
+// its rounded edges: `Fx` drawn at the field's size with a finer unit, its
+// opening clock run by the hold (`inner_t`). Held to the end, the light
+// breaks out of the field as one ripple, the same style's opening drawn
+// round the screen from the field's centre (the assistant's light window,
+// menu bar assistant.rs), on an ease-out over about half a second
+// (`ripple_t`); it lands at the edges as the edge light, holds a moment and
+// fades unless the assistant works (listening, thinking, speaking).
+//
+// The assistant's light setting (`assistant.light`) decides where it goes:
+// round the screen, to the island's outline, or nowhere (the rim and the
+// inner light only). Reduce motion: no inner spread, no ripple, one
+// cross-fade of the rim and the light; battery saver: a short ripple.
+
+pub mod hold {
+    use super::Style;
+
+    /// The inner light's unit: logical px a unit (the screen's is about 2 on
+    /// a 1080 px screen; the field's light is drawn finer, at 1)
+    pub const FIELD_UNIT: f32 = 1.0;
+    /// Let go early: the rim and the inner light fade out over this long
+    pub const RELEASE_MS: u64 = 160;
+    /// Landed, the light holds this long before it fades (unless the assistant works)
+    pub const LAND_HOLD_S: f32 = 0.6;
+    pub const LAND_FADE_S: f32 = 0.6;
+
+    /// Where the light goes (`assistant.light`)
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Reach {
+        /// round the screen's edges (the default)
+        Screen,
+        /// to the island's outline (the island's own glow)
+        Island,
+        /// nowhere: the field's rim and inner light only
+        Off,
+    }
+
+    impl Reach {
+        pub fn from_cfg(s: &str) -> Reach {
+            match s {
+                "island" => Reach::Island,
+                "off" => Reach::Off,
+                _ => Reach::Screen,
+            }
+        }
+    }
+
+    /// What the hold shows, for the settings and the motion settings
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Plan {
+        /// the style's pattern spreading inside the field (else the rim only)
+        pub inner: bool,
+        /// the ripple round the screen (the light window from the field's centre)
+        pub ripple_screen: bool,
+        /// the ripple to the island's outline
+        pub ripple_island: bool,
+        /// Reduce motion: one cross-fade of the rim and the light, nothing travels
+        pub cross_fade: bool,
+        /// the ripple's run
+        pub ripple_ms: u64,
+    }
+
+    /// The style drawn inside the field: the chosen one; the bands (Slint's
+    /// own, no pictures) as the dot grid's soft glow would be wrong, so a
+    /// plain accent bloom (None) for them
+    pub fn inner_style(style: Style) -> Option<Style> {
+        match style {
+            Style::Bands => None,
+            s => Some(s),
+        }
+    }
+
+    pub fn plan(style: Style, reach: Reach, reduce_motion: bool, saver: bool, ripple_ms: u64) -> Plan {
+        let moving = !reduce_motion;
+        Plan {
+            inner: moving && inner_style(style).is_some(),
+            ripple_screen: moving && reach == Reach::Screen,
+            ripple_island: moving && reach == Reach::Island,
+            cross_fade: reduce_motion,
+            ripple_ms: if saver || reduce_motion { ripple_ms.min(super::assist::RIPPLE_SHORT_MS) } else { ripple_ms },
+        }
+    }
+
+    fn clamp01(v: f32) -> f32 {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Ease-out (cubic), as the mockup's
+    pub fn ease_out(x: f32) -> f32 {
+        1.0 - (1.0 - clamp01(x)).powi(3)
+    }
+
+    /// The rim's strength: up with the hold (p 0..1); let go early, from
+    /// where it was down to nothing over RELEASE_MS (`since_up` ms)
+    pub fn rim(p: f32, since_up: Option<u64>) -> f32 {
+        let p = clamp01(p);
+        match since_up {
+            None => p,
+            Some(ms) => p * (1.0 - ms as f32 / RELEASE_MS as f32).max(0.0),
+        }
+    }
+
+    /// The inner light's own clock for the hold's progress: its opening run
+    /// from the field's centre to its edges (`reach`, Fx::reach_t at the
+    /// field's size) as the hold goes from 0 to 1
+    pub fn inner_t(p: f32, reach: f32) -> f32 {
+        clamp01(p) * reach.max(0.05)
+    }
+
+    /// The ripple's own clock `el` ms after the hold's end: its opening run
+    /// to the farthest edge (`reach`) on an ease-out over `dur` ms, then on
+    /// at its own pace (the rim breathing, the ring gone past the edges)
+    pub fn ripple_t(el_ms: f32, dur_ms: f32, reach: f32) -> f32 {
+        let dur = dur_ms.max(1.0);
+        let el = el_ms.max(0.0);
+        if el < dur {
+            reach * ease_out(el / dur)
+        } else {
+            reach + (el - dur) / 1000.0
+        }
+    }
+
+    /// The light's opacity `el` ms after the hold's end while the assistant
+    /// rests (typing): full as it travels and lands, then LAND_HOLD_S, then
+    /// a fade over LAND_FADE_S. (Working, the assistant's own: assist::opacity)
+    pub fn ripple_opacity(el_ms: f32, dur_ms: f32) -> f32 {
+        let after = (el_ms - dur_ms.max(1.0)) / 1000.0 - LAND_HOLD_S;
+        if after <= 0.0 {
+            return 1.0;
+        }
+        let left = 1.0 - clamp01(after / LAND_FADE_S);
+        left * left
+    }
+
+    /// The ripple's light is gone (its window can go)
+    pub fn ripple_done(el_ms: f32, dur_ms: f32) -> bool {
+        (el_ms - dur_ms.max(1.0)) / 1000.0 >= LAND_HOLD_S + LAND_FADE_S
+    }
+
+    /// Island only: the outline travelling from the field to the island, 0..1
+    pub fn to_island(el_ms: f32, dur_ms: f32) -> f32 {
+        ease_out(el_ms / dur_ms.max(1.0))
+    }
+}
+
 // ── The assistant's light ───────────────────────────────────────────────
 //
 // Exactly Circle to Search's light (the style chosen in Settings →
@@ -676,6 +857,100 @@ pub mod assist {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hold_g_timeline() {
+        use hold::*;
+        // the rim follows the hold; let go, it fades from where it was in RELEASE_MS
+        assert_eq!(rim(0.3, None), 0.3);
+        assert_eq!(rim(1.4, None), 1.0);
+        assert!((rim(0.8, Some(80)) - 0.4).abs() < 1e-6);
+        assert_eq!(rim(0.8, Some(RELEASE_MS)), 0.0);
+        assert_eq!(rim(0.8, Some(5000)), 0.0);
+        // the inner light: its opening run over the hold
+        assert_eq!(inner_t(0.0, 0.4), 0.0);
+        assert!((inner_t(0.5, 0.4) - 0.2).abs() < 1e-6);
+        assert!((inner_t(2.0, 0.4) - 0.4).abs() < 1e-6);
+        // the ripple: ease-out to the far edge over its run, then its own pace
+        assert_eq!(ripple_t(0.0, 550.0, 0.7), 0.0);
+        assert!(ripple_t(275.0, 550.0, 0.7) > 0.35 * 2.0 * 0.7 / 2.0, "ease-out: past half-way at half the time");
+        assert!((ripple_t(550.0, 550.0, 0.7) - 0.7).abs() < 1e-4);
+        assert!((ripple_t(1550.0, 550.0, 0.7) - 1.7).abs() < 1e-4);
+        let mut last = -1.0;
+        for i in 0..=40 {
+            let t = ripple_t(i as f32 * 25.0, 550.0, 0.7);
+            assert!(t >= last, "never back");
+            last = t;
+        }
+        // landed: held, then faded; then gone
+        assert_eq!(ripple_opacity(300.0, 550.0), 1.0);
+        assert_eq!(ripple_opacity(550.0 + 500.0, 550.0), 1.0);
+        assert!(ripple_opacity(550.0 + 900.0, 550.0) < 1.0);
+        assert_eq!(ripple_opacity(550.0 + 1300.0, 550.0), 0.0);
+        assert!(!ripple_done(550.0 + 1000.0, 550.0));
+        assert!(ripple_done(550.0 + 1200.0, 550.0));
+        // to the island: 0 to 1, ease-out
+        assert_eq!(to_island(0.0, 500.0), 0.0);
+        assert_eq!(to_island(500.0, 500.0), 1.0);
+        assert!(to_island(250.0, 500.0) > 0.5);
+    }
+
+    #[test]
+    fn the_hold_follows_the_light_settings() {
+        use hold::*;
+        assert_eq!(Reach::from_cfg(""), Reach::Screen);
+        assert_eq!(Reach::from_cfg("full"), Reach::Screen);
+        assert_eq!(Reach::from_cfg("island"), Reach::Island);
+        assert_eq!(Reach::from_cfg("off"), Reach::Off);
+        // every style draws its own pattern inside the field; the bands (no pictures) a bloom
+        for (v, _) in CHOICES {
+            let st = Style::from_cfg(v);
+            assert_eq!(inner_style(st).is_some(), st != Style::Bands, "{v}");
+        }
+        // round the screen
+        let p = plan(Style::Dots, Reach::Screen, false, false, 550);
+        assert!(p.inner && p.ripple_screen && !p.ripple_island && !p.cross_fade);
+        assert_eq!(p.ripple_ms, 550);
+        // to the island
+        let p = plan(Style::Ripple, Reach::Island, false, false, 550);
+        assert!(p.inner && !p.ripple_screen && p.ripple_island);
+        // off: the rim and the inner light only
+        let p = plan(Style::Siri, Reach::Off, false, false, 550);
+        assert!(p.inner && !p.ripple_screen && !p.ripple_island);
+        // Reduce motion: nothing spreads or travels, one cross-fade
+        let p = plan(Style::Dots, Reach::Screen, true, false, 550);
+        assert!(!p.inner && !p.ripple_screen && !p.ripple_island && p.cross_fade);
+        // battery saver: a short ripple
+        let p = plan(Style::Dots, Reach::Screen, false, true, 550);
+        assert!(p.ripple_screen && p.ripple_ms == assist::RIPPLE_SHORT_MS);
+        // the bands: the rim and a bloom inside, the ripple still theirs
+        let p = plan(Style::Bands, Reach::Screen, false, false, 550);
+        assert!(!p.inner && p.ripple_screen);
+    }
+
+    #[test]
+    fn each_style_reaches_the_edges_from_the_field() {
+        // the opening's run to the farthest corner, from a field near the top of a 1080p screen
+        for (v, _) in CHOICES {
+            let st = Style::from_cfg(v);
+            let mut fx = Fx::default();
+            fx.setup(st, 1920.0, 1080.0, 960.0, 245.0);
+            let r = fx.reach_t();
+            assert!(r > 0.2 && r < 1.5, "{v}: {r}");
+        }
+        // inside the field, at its own finer unit: a short run, the pictures the field's size
+        let mut fx = Fx::default();
+        fx.setup_units(Style::Dots, 680.0, 56.0, 340.0, 28.0, hold::FIELD_UNIT);
+        assert!(fx.reach_t() < 0.5);
+        let (soft, dots) = fx.frame(hold::inner_t(0.6, fx.reach_t()), SPREAD);
+        assert_eq!((soft.width(), soft.height()), (170, 14));
+        let d = dots.expect("the dot grid");
+        assert_eq!((d.width(), d.height()), (340, 28));
+        // (the screen's own setup is unchanged: its height 540 units)
+        let mut fx = Fx::default();
+        fx.setup(Style::Ripple, 1920.0, 1080.0, 960.0, 1080.0);
+        assert!((fx.reach_t() - (480.0f32.hypot(540.0) / (700.0 * 1.5))).abs() < 1e-3);
+    }
 
     #[test]
     fn the_ripple_lands_as_the_light() {
