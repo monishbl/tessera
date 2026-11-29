@@ -10,6 +10,7 @@ ART = sys.argv[1] if len(sys.argv) > 1 else ""
 TRACKS = [("Midnight City", "M83", "Hurry Up, We're Dreaming"), ("Blinding Lights", "The Weeknd", "After Hours"), ("Levitating", "Dua Lipa", "Future Nostalgia")]
 # FAKEPLAYER_NAME / FAKEPLAYER_IDENTITY: its bus name (two at once) and app name
 # FAKEPLAYER_TRACK="Title|Artist": the first track instead (names with = & ? to test)
+# FAKEPLAYER_NOSEEK=1: it can't seek (CanSeek false, as a browser's live video)
 if os.environ.get("FAKEPLAYER_TRACK"):
     t, _, a = os.environ["FAKEPLAYER_TRACK"].partition("|")
     TRACKS[0] = (t, a, "")
@@ -62,7 +63,7 @@ def props(iface):
             "Metadata": GLib.Variant("a{sv}", meta()), "Volume": GLib.Variant("d", state["vol"]), "Position": GLib.Variant("x", int(pos() * 1e6)),
             "MinimumRate": GLib.Variant("d", 1.0), "MaximumRate": GLib.Variant("d", 1.0), "CanGoNext": GLib.Variant("b", True),
             "CanGoPrevious": GLib.Variant("b", True), "CanPlay": GLib.Variant("b", True), "CanPause": GLib.Variant("b", True),
-            "CanSeek": GLib.Variant("b", True), "CanControl": GLib.Variant("b", True)}
+            "CanSeek": GLib.Variant("b", not os.environ.get("FAKEPLAYER_NOSEEK")), "CanControl": GLib.Variant("b", True)}
 
 
 def changed(keys):

@@ -767,6 +767,50 @@ mod tests {
 /// How tall the music card's Apps row is in the island (island.slint's
 /// MixRows: the header 30 px, an app 34, an output 30, "+N more" 20, with
 /// the card's 8 px spacing above), by its lines' kinds
+/// The open music card (island.slint's MusicMain, row by row): with the
+/// cover behind it, 44 px of it clear above the rows (29 Nov, "I want the
+/// cover to be seen") and the title row 44; without, the small cover and
+/// the title 56; the playhead 14 + 16 + 8 when it seeks (else a 10 gap), the
+/// controls 44. island.slint's `music-h` is the same sum, and the open
+/// island is at least MUSIC_TOP + it + MUSIC_FOOT tall whatever the title,
+/// the artist or the art (29 Nov: it was cut to the title row)
+pub fn music_card_h(seekable: bool, art: bool) -> f32 {
+    (if art { ART_TOP + 44.0 } else { 56.0 }) + if seekable { 14.0 + 16.0 + 8.0 } else { 10.0 } + 44.0
+}
+/// the cover's own space above the rows (with the spaces' strip: 80 px above the title)
+pub const ART_TOP: f32 = 44.0;
+/// the open island's content top (under the spaces) and its foot
+pub const MUSIC_TOP: f32 = 36.0;
+pub const MUSIC_FOOT: f32 = 14.0;
+
+/// The open music island's height
+pub fn music_island_h(seekable: bool, art: bool) -> f32 {
+    MUSIC_TOP + music_card_h(seekable, art) + MUSIC_FOOT
+}
+
+#[cfg(test)]
+mod music_tests {
+    use super::*;
+
+    #[test]
+    fn the_music_island_fits_its_three_rows() {
+        // (MusicMain: 56 + 14 + 16 + 8 + 44; without seeking 56 + 10 + 44)
+        assert_eq!(music_card_h(true, false), 138.0);
+        assert_eq!(music_card_h(false, false), 110.0);
+        assert_eq!(music_island_h(true, false), 188.0);
+        // the cover behind it: 80 px of it above the title (the spaces' 36 and 44)
+        assert_eq!(music_card_h(true, true), 44.0 + 44.0 + 38.0 + 44.0);
+        assert_eq!(MUSIC_TOP + ART_TOP, 80.0);
+        assert_eq!(music_island_h(true, true), 220.0);
+        // the controls' row ends inside it, above its foot
+        for (s, a) in [(true, true), (true, false), (false, true), (false, false)] {
+            assert!(MUSIC_TOP + music_card_h(s, a) <= music_island_h(s, a) - MUSIC_FOOT + 0.01);
+            // and it fits the island's window, under the bar
+            assert!(music_island_h(s, a) <= 420.0 - 8.0);
+        }
+    }
+}
+
 pub fn mix_height<'a>(kinds: impl IntoIterator<Item = &'a str>) -> f32 {
     let h: f32 = kinds.into_iter().map(|k| match k {
         "mixhead" => 30.0,

@@ -410,6 +410,7 @@ export component Bar inherits Window {
     // screen and takes the keyboard (a press outside or Esc closes it)
     in property <bool> more-open;
     in property <bool> more-able;
+    in property <bool> music-thumb-always;
     in property <bool> stats-line;
     out property <bool> island-grab: island.more-grab;
     callback island-more(string);
@@ -850,6 +851,7 @@ export component Bar inherits Window {
         focus-at(i) => { root.focus-at(i); }
         more-open: root.more-open;
         more-able: root.more-able;
+        music-thumb-always: root.music-thumb-always;
         stats-line: root.stats-line;
         more(w) => { root.island-more(w); }
         cookie: root.cookie;

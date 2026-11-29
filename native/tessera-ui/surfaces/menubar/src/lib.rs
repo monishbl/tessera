@@ -1513,6 +1513,8 @@ impl Menubar {
             ui.set_spaces_shown(cfg.workspaces != "off" && !cfg.island && chrome);
             // the island
             ui.set_island_on(cfg.island || tour_here.guide);
+            // (the small cover beside the title even with the cover behind: to compare)
+            ui.set_music_thumb_always(tessera_core::env::is_set("MUSIC_THUMB"));
             ui.set_island_mode(match view.mode {
                 // (the scene's blur up and the island not its guide: hidden under it)
                 _ if tour_here.scene && !tour_here.guide => 4,
@@ -1572,7 +1574,7 @@ impl Menubar {
                 b.ui.set_all_mode(all_mode);
                 let mut rows = if all_mode { self.act_rows(material, &theme) } else { Vec::new() };
                 // (what fits under the card and above the status line; "+N more" for the rest, #363)
-                let card_h = if card.is_some() { (if card.as_ref().is_some_and(|c| c.kind == "music") { 140.0 } else if card.as_ref().is_some_and(|c| c.kind == "assistant") { 200.0 } else { 120.0 }) + 10.0 } else { 0.0 };
+                let card_h = if card.is_some() { (if card.as_ref().is_some_and(|c| c.kind == "music") { island::music_card_h(true, true) } else if card.as_ref().is_some_and(|c| c.kind == "assistant") { 200.0 } else { 120.0 }) + 10.0 } else { 0.0 };
                 let heights: Vec<f32> = rows.iter().map(|r| if r.kind == "captions" && slint::Model::row_count(&r.lines) > 0 { (20.0 + slint::Model::row_count(&r.lines) as f32 * 18.0).max(36.0) } else if r.progress >= 0.0 { 42.0 } else { 36.0 }).collect();
                 let keep = island::fit(&heights, 10.0, island::room(ISLAND_H as f32, false) - card_h - 32.0, 18.0);
                 let more = rows.len().saturating_sub(keep);
@@ -3325,7 +3327,9 @@ fn island_art_picture(img: &slint::Image, w: f32, h: f32, radius: f32, scale: f3
     for y in 0..ph {
         let ly = (y as f64 + 0.5) / scale as f64;
         let f = ly / h;
-        let fade = if f < 0.3 { 1.0 } else { (1.0 - (f - 0.3) / 0.7).max(0.0) };
+        // (29 Nov, "I want the cover to be seen": whole to 60 %, then only
+        // half fading under the rows, which the scrim darkens; was gone by the foot)
+        let fade = if f < 0.6 { 1.0 } else { 1.0 - 0.45 * (f - 0.6) / 0.4 };
         let cut = inset(ly.min(h - ly));
         let sy = ((ly - oy) / c - 0.5).clamp(0.0, (sh - 1) as f64);
         let (y0, fy) = (sy.floor() as usize, sy.fract());
@@ -3385,11 +3389,12 @@ fn background_art(img: &slint::Image, mode: u8) -> Option<slint::Image> {
         }
         return Some(slint::Image::from_rgba8(out));
     }
-    // Glass, "faded": the card's part of it (cropped to the card, 368 × 200,
+    // Glass, "faded": the open island's part of it (centre-cropped to the open
+    // music island, 392 × 186 since 29 Nov: a wide video thumbnail too,
     // as PreserveAspectCrop shows it), its edges fading to clear (edgefade.frag,
     // fade 0.28 / 0.22 / 0.28 / 0.6: left, top, right, bottom)
     if mode == 2 {
-        let aspect = 368.0 / 200.0;
+        let aspect = 392.0 / island::music_island_h(true, true) as f64;
         let (cw, ch) = if (w as f64 / h as f64) > aspect { ((h as f64 * aspect) as usize, h) } else { (w, (w as f64 / aspect) as usize) };
         let (cx, cy) = ((w - cw.min(w)) / 2, (h - ch.min(h)) / 2);
         let step = (cw / 368).max(1);
