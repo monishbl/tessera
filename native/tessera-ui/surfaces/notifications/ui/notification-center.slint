@@ -746,7 +746,9 @@ export component Center inherits Window {
                                     clip: g < 0.999;
                                     // the card's top: at the row's foot, over its stack's peek
                                     property <length> top: self.height - r.peek - card-h;
-                                    property <string> geo: (self.y + top) / 1px + " " + card-h / 1px + " " + self.width / 1px + " " + r.peek / 1px + " " + sc + " " + op;
+                                    // (its index too: a row moved by one put in above it,
+                                    // at the same place, says its new index)
+                                    property <string> geo: i + " " + (self.y + top) / 1px + " " + card-h / 1px + " " + self.width / 1px + " " + r.peek / 1px + " " + sc + " " + op;
                                     changed geo => { root.card(i, self.y + top, card-h, self.width, r.peek, sc, op); }
                                     init => {
                                         born = true;

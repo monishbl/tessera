@@ -487,6 +487,7 @@ impl Glass {
         // (a shape with no size still gets the plugin's shadow: a dot on
         // screen, as under the closed island)
         let shapes: Vec<&crate::theme::GlassShape> = shapes.iter().filter(|s| s[2] >= 1.0 && s[3] >= 1.0).collect();
+        let shapes = glass_capped(&shapes);
         let per = if GLASS_SHADOW.load(std::sync::atomic::Ordering::Relaxed) { 21 } else { 19 };
         {
             let mut live = self.live.borrow_mut();
@@ -498,7 +499,7 @@ impl Glass {
         }
         let mut cmd = format!("{} set {monitor} {ns} {}", glass_cmd(), shapes.len());
         let own_blur = GLASS_BLUR.load(std::sync::atomic::Ordering::Relaxed);
-        for s in &shapes {
+        for s in shapes {
             for (i, v) in s[..per].iter().enumerate() {
                 let v = if i == 9 && !own_blur { v.min(1.0) } else { *v };
                 cmd.push_str(&format!(" {}", (v * 1000.0).round() / 1000.0));
@@ -609,6 +610,17 @@ impl Glass {
     }
 }
 
+/// The most shapes the plugin takes for one layer (main.cpp: `n > 64` is
+/// refused whole, and the layer kept no glass at all)
+pub const GLASS_MAX_SHAPES: usize = 64;
+
+/// At most GLASS_MAX_SHAPES, the last ones kept: a part sends what's in
+/// front last (Notification Center: the top cards), so what's dropped is
+/// furthest back
+pub fn glass_capped<T>(shapes: &[T]) -> &[T] {
+    &shapes[shapes.len().saturating_sub(GLASS_MAX_SHAPES)..]
+}
+
 /// The sender thread's queue (Glass::spawn), for `Glass::clear_now`
 static SENDER: std::sync::Mutex<Option<mpsc::Sender<(String, String)>>> = std::sync::Mutex::new(None);
 
@@ -625,6 +637,15 @@ mod tests {
         assert!(eval_error(Some(0), "error: x").is_some());
         assert_eq!(eval_error(Some(1), "").as_deref(), Some("exit 1"));
         assert_eq!(eval_error(None, "").as_deref(), Some("exit ?"));
+    }
+
+    #[test]
+    fn never_more_shapes_than_the_plugin_takes() {
+        let v: Vec<u32> = (0..70).collect();
+        assert_eq!(glass_capped(&v).len(), GLASS_MAX_SHAPES);
+        // (the last ones kept: what's in front)
+        assert_eq!(glass_capped(&v)[0], 6);
+        assert_eq!(glass_capped(&v[..3]), &[0, 1, 2]);
     }
 
     #[test]
