@@ -28,53 +28,76 @@ mkdir -p "$OUT" "$DEST/glass" "$DEST/material" "$DEST/shared"
 want() { [[ ${#ONLY[@]} -eq 0 ]] || [[ " ${ONLY[*]} " == *" $1 "* ]]; }
 WALL="$ROOT/site/film/hero/assets/leaves.jpg"
 NOSETTINGS="hyprctl dispatch 'hl.dsp.window.close({ window = \"title:^Tessera Settings\$\" })' >/dev/null 2>&1"
-BLANK='kitty -o confirm_os_window_close=0 sh -c "clear; sleep 12" >/dev/null 2>&1 &'
-# (the accent changed live, as Settings does: the look's own colours follow)
-ACCENT='python3 -I -c "import json, sys; p = sys.argv[1]; c = json.load(open(p)); c.setdefault(\"appearance\", {})[\"accent\"] = sys.argv[2]; json.dump(c, open(p, \"w\"), indent=2)" "$HOME/.config/tessera/config.json"'
+CAL='kitty -o confirm_os_window_close=0 -o font_size=22 sh -c "clear; cal -3; sleep 14" >/dev/null 2>&1 &'
 
-# take NAME "x,y wxh" SETUP BODY: SETUP runs before the recording starts (the
-# feature opened and settled), BODY while it records; the shell put back after
+# (a setting changed live, as Settings does: the arena's own settings file,
+# which the sandbox sees at the same path; a value that isn't JSON is a word)
+CFGFILE="$ROOT/.sandbox/arena-$TESSERA_ARENA/home/.config/tessera/config.json"
+cat >"$OUT/set.py" <<'PY'
+import json, sys
+p, key, raw = sys.argv[1:4]
+try:
+    v = json.loads(raw)
+except ValueError:
+    v = raw
+c = json.load(open(p))
+d = c
+ks = key.split(".")
+for k in ks[:-1]:
+    d = d.setdefault(k, {})
+d[ks[-1]] = v
+json.dump(c, open(p, "w"), indent=2)
+PY
+SET="python3 -I $OUT/set.py $CFGFILE"
+
+# take NAME "x,y wxh" SECONDS SETUP BODY: SETUP runs before the recording
+# starts (the feature opened and settled), BODY while it records; the clip is
+# SECONDS long (wf-recorder writes frames only when something changes: a
+# still end is held, not lost); the shell put back after
 take() {
     want "$1" || return 0
-    A sh "$3" wait 1.2 >/dev/null
-    A rec "$L-$1" "$2" "$LEAD" 0.4 "$4" ipc "panels close" wait 1 >/dev/null
+    A sh "$4" wait 1.2 >/dev/null
+    A rec "$L-$1" "$2" "$LEAD" 0.4 "$5" ipc "panels close" wait 1 >/dev/null
+    echo "$3" >"$OUT/$L-$1.len"
     echo "took $L-$1"
 }
 
 record_look() {
     L=$1
     A up "$L" "$WALL" 2 dark cfg tour.done true cfg island.enabled true cfg island.hotTemp 200 wait 2 P "move 3830 2150" >/dev/null
-    take looks "400,225 1120x630" 'ipc panels settings appearance; sleep 1.6' \
-        "sleep 0.8; for a in purple pink orange green blue; do $ACCENT \$a; sleep 1.1; done; sleep 0.6"
+    take looks "400,225 1120x630" 7 'ipc panels settings appearance; sleep 1.6' \
+        "sleep 0.8; for a in purple pink orange green blue; do $SET appearance.accent \$a; sleep 1.1; done; sleep 0.6"
     A sh "$NOSETTINGS" wait 1 >/dev/null
-    take search "480,60 960x540" 'ipc panels open spotlight TESSERA-TEST; sleep 1' \
+    take search "480,60 960x540" 5.5 'ipc panels open spotlight TESSERA-TEST; sleep 1' \
         'sleep 0.5; key -d 170 "12*7+5"; sleep 3.2'
-    take assistant "400,40 1120x630" 'ipc assistant open centre; sleep 1.5' \
+    take assistant "400,40 1120x630" 6.5 'ipc assistant open centre; sleep 1.5' \
         'sleep 0.6; ipc assistant ask "Set a 10 minute timer" centre; sleep 5.2'
     A ipc "assistant close" ipc "timer stop" wait 1 >/dev/null
-    take island "480,0 960x540" 'qa restore; qa streams; qa player dark; sleep 3; ipc island dismissNewest' \
-        'P move 1920 900 glide 1920 30 500; sleep 5.5; P glide 3000 1400 400; sleep 0.6'
-    A sh 'qa restore' wait 1 >/dev/null
-    take windows "0,0 1920x1080" "$BLANK sleep 1.4; $BLANK sleep 1.6" \
+    # (the island pinned open: the song's three rows, its art, the playhead)
+    take island "480,0 960x540" 6.5 'qa restore; qa streams; qa player dark; sleep 3; ipc island dismissNewest' \
+        "sleep 0.6; $SET island.pinned true; sleep 5.5"
+    A sh "$SET island.pinned false; qa restore" wait 1 >/dev/null
+    # (two windows to see: Settings and a calendar in a terminal, never a prompt)
+    take windows "320,180 1280x720" 5.5 "ipc panels settings appearance; sleep 1.2; $CAL sleep 1.6" \
         'sleep 0.6; ipc panels open overview TESSERA-TEST; sleep 4.4'
-    A wait 6 >/dev/null
-    take control "960,0 960x540" 'true' \
+    A sh "$NOSETTINGS" wait 8 >/dev/null
+    take control "960,0 960x540" 5.5 'true' \
         'sleep 0.4; ipc panels open controlCenter TESSERA-TEST; sleep 5'
-    take notifications "0,0 1920x1080" 'for t in "Lunch at 1" "Your download is ready" "Maya shared a photo"; do notify-send -a Demo -- "$t" "Tap to open"; sleep 0.4; done; sleep 4; ipc island dismissNewest; ipc island dismissNewest; ipc island dismissNewest' \
+    take notifications "0,0 1920x1080" 7.5 'for t in "Lunch at 1" "Your download is ready" "Maya shared a photo"; do notify-send -a Demo -- "$t" "Tap to open"; sleep 0.4; done; sleep 7' \
         'sleep 0.4; ipc panels open notificationCenter TESSERA-TEST; sleep 3.2; ipc panels close; sleep 0.5; ipc panels open sidebar TESSERA-TEST; sleep 3'
-    take privacy "400,225 1120x630" 'ipc panels settings ai; sleep 1.6' \
+    take privacy "400,225 1120x630" 5.5 'ipc panels settings ai; sleep 1.6' \
         'sleep 0.5; P move 1900 900 glide 1900 1300 1500; sleep 3.5'
     A sh "$NOSETTINGS" wait 1 down >/dev/null
 }
 
 # A take into its clip: from the lead on, 30 fps, 1280 x 720, the last half
 # second faded into the first (a soft loop)
-clip() { # mp4 out
+clip() { # mp4 out [seconds]
     local d
     d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$1")
-    d=$(python3 -c "print(round(max(1.0, $d - $LEAD), 3))")
+    d=$(python3 -c "print(round(max(1.0, ${3:-0} or ($d - $LEAD)), 3))")
     ffmpeg -v error -y -ss "$LEAD" -i "$1" -filter_complex \
-        "[0:v]fps=30,scale=1280:720:flags=lanczos,format=yuv420p,setpts=PTS-STARTPTS,split[a][b];[b]trim=0:$FADE,setpts=PTS-STARTPTS[h];[a][h]xfade=transition=fade:duration=$FADE:offset=$(python3 -c "print($d - $FADE)"),trim=start=$FADE,setpts=PTS-STARTPTS[v]" \
+        "[0:v]fps=30,scale=1280:720:flags=lanczos,format=yuv420p,tpad=stop_mode=clone:stop_duration=10,trim=0:$d,setpts=PTS-STARTPTS,split[a][b];[b]trim=0:$FADE,setpts=PTS-STARTPTS[h];[a][h]xfade=transition=fade:duration=$FADE:offset=$(python3 -c "print($d - $FADE)"),trim=start=$FADE,setpts=PTS-STARTPTS[v]" \
         -map "[v]" -an -c:v libx264 -preset slow -crf 22 -pix_fmt yuv420p -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +faststart "$2"
 }
 
@@ -85,7 +108,7 @@ for look in glass material; do
         [[ -f $f ]] || continue
         id=$(basename "$f" .mp4); id=${id#"$look"-}
         want "$id" || continue
-        clip "$f" "$DEST/$look/$id.mp4"
+        clip "$f" "$DEST/$look/$id.mp4" "$(cat "$OUT/$look-$id.len" 2>/dev/null || echo 0)"
         echo "$look/$id: $(ffprobe -v error -show_entries format=duration -of csv=p=0 "$DEST/$look/$id.mp4") s, $(du -k "$DEST/$look/$id.mp4" | cut -f1) KB"
     done
 done
