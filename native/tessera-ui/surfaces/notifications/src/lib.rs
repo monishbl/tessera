@@ -384,6 +384,11 @@ fn theme_icon_walk(name: &str) -> Option<String> {
 /// island's alerts do, not the icon theme's picture (a green battery with a
 /// plug that didn't match anything else): (glyph, its colour), None for the rest
 fn own_glyph(n: &Note) -> Option<(&'static str, slint::Color)> {
+    // (the tour's notes: sparkles in gold, host shell tour.rs)
+    if cheer(n) {
+        let g = tessera_core::icons::glyph("sparkle");
+        return (!g.is_empty()).then(|| (g, slint::Color::from_rgb_u8(0xff, 0xb3, 0x40)));
+    }
     if !n.image.is_empty() || n.app_icon.contains('/') {
         return None;
     }
@@ -395,6 +400,11 @@ fn own_glyph(n: &Note) -> Option<(&'static str, slint::Color)> {
     };
     let g = tessera_core::icons::glyph(name);
     (!g.is_empty()).then(|| (g, slint::Color::from_rgb_u8(rgb.0, rgb.1, rgb.2)))
+}
+
+/// One of the tour's notes (its live key tour.*): drawn as a celebration
+pub fn cheer(n: &Note) -> bool {
+    n.key.starts_with("tour.") && n.app_name == "Tessera"
 }
 
 fn icon_source(n: &Note, lookup: &mut impl FnMut(&str) -> Option<String>) -> Option<(String, bool)> {
@@ -869,6 +879,7 @@ impl Notifications {
             history: self.history(&format!("n{}", n.id), &n.changes, h24),
             glyph: own.map_or("", |o| o.0).into(),
             glyph_color: own.map_or(slint::Color::default(), |o| o.1),
+            cheer: cheer(&n),
             ..Default::default()
         }
     }
@@ -1529,6 +1540,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_tours_notes_are_celebrations() {
+        let n = Note { app_name: "Tessera".into(), key: "tour.cheer".into(), app_icon: "tessera".into(), ..Default::default() };
+        assert!(cheer(&n));
+        assert_eq!(own_glyph(&n).unwrap().0, tessera_core::icons::glyph("sparkle"));
+        // (an app can't dress itself up as one)
+        assert!(!cheer(&Note { app_name: "Firefox".into(), key: "tour.cheer".into(), ..Default::default() }));
+        assert!(!cheer(&Note { app_name: "Tessera".into(), key: "sysupdate".into(), ..Default::default() }));
+    }
 
     #[test]
     fn image_cache_drops_the_oldest_and_keeps_misses() {

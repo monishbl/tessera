@@ -39,6 +39,36 @@ export struct CcMod {
     sub: string,
     order: int,
     focused: bool, // its page is open (Glass: it stays sharp)
+    cheer: int, // the tour's pulses so far: a new one pulses it once
+}
+
+// The tour's celebration in place: the module just changed pulses once, a
+// ring of the accent's light swelling out and fading (Reduce motion: none)
+component CcCheer inherits Rectangle {
+    in property <int> n;
+    in property <length> r;
+    in property <color> tint;
+    property <float> k: 1;
+    property <duration> k-d: 0ms;
+    animate k { duration: k-d; easing: cubic-bezier(0.2, 0, 0, 1); }
+    changed n => {
+        if Theme.reduce-motion || n == 0 { return; }
+        k-d = 0ms;
+        k = 0;
+        k-d = 900ms;
+        k = 1;
+    }
+    property <length> grow: 8px * k;
+    x: -grow;
+    y: -grow;
+    width: parent.width + 2 * grow;
+    height: parent.height + 2 * grow;
+    border-radius: r + grow;
+    border-width: 2px;
+    border-color: tint.with-alpha(0.9 * (1 - k));
+    drop-shadow-blur: 18px;
+    drop-shadow-color: tint.with-alpha(0.6 * (1 - k));
+    background: transparent;
 }
 
 export struct CcGal {
@@ -292,6 +322,11 @@ component GlassModule {
     // a press on it (any button): a page open beside closes, and the press
     // still acts (ControlCenterGlass' ElasticGrab is passive)
     callback pressed-any();
+    CcCheer {
+        n: m.cheer;
+        r: shape-radius;
+        tint: Theme.accent;
+    }
 
     property <bool> is-round: m.cols == 1 && m.rows == 1 && (m.kind == 0 || m.kind == 1);
     property <bool> pill: m.rows == 1 && m.cols == 2 && (m.kind == 0 || m.kind == 1 || m.kind == 4);
@@ -846,6 +881,11 @@ component QsTile {
     property <string> title: m.kind == 4 ? m.title : m.label;
     property <string> subtitle: m.kind == 4 ? m.sub : m.status;
     property <length> rest-corner: on ? min(self.height, 72px) / 2 : 20px;
+    CcCheer {
+        n: m.cheer;
+        r: rest-corner;
+        tint: Theme.m3-primary;
+    }
     property <length> corner: pressed && !editing ? rest-corner * 0.7 : rest-corner;
     animate corner { duration: Theme.motion(290ms); easing: spring(0.5); }
     property <bool> held;

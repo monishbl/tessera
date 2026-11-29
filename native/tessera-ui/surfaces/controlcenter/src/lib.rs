@@ -269,6 +269,9 @@ pub struct ControlCenter {
     menu_kbd: i32,
     /// Sound: the app whose outputs are listed under it ("" none)
     mix_pick: String,
+    /// the tour's Control Center task: each module's pulses so far (a
+    /// change in it pulses it once)
+    cheers: std::collections::HashMap<String, i32>,
 }
 
 impl Default for ControlCenter {
@@ -298,6 +301,7 @@ impl Default for ControlCenter {
             gallery: Rows::new(),
             held: live::Held::default(),
             page_hover: false,
+            cheers: Default::default(),
             menu_kbd: -1,
             mix_pick: String::new(),
         }
@@ -728,6 +732,28 @@ impl ControlCenter {
             sub: sub.into(),
             order: order as i32,
             focused: !self.page.is_empty() && self.from == p.id,
+            cheer: self.cheers.get(&p.id).copied().unwrap_or(0),
+        }
+    }
+
+    /// The tour's Control Center task (host shell tour.rs): a change here is
+    /// that task done, and the module that changed pulses once
+    fn tour_changed(&mut self, st: &State, id: &str) {
+        let on = st.shell.get::<tessera_core::services::bridge::ShellState>().is_some_and(|s| s.str("tour.stage") == "task" && s.str("tour.task") == "control");
+        if !on || self.editing {
+            return;
+        }
+        tessera_core::shell::ask("tour.event", serde_json::json!(["controlChanged"]));
+        let n = self.cheers.entry(id.to_string()).or_insert(0);
+        *n += 1;
+        let n = *n;
+        for k in 0..self.model.row_count() {
+            if let Some(mut r) = self.model.row_data(k) {
+                if r.id.as_str() == id {
+                    r.cheer = n;
+                    self.model.set_row_data(k, r);
+                }
+            }
         }
     }
 
@@ -1583,6 +1609,7 @@ impl Part for ControlCenter {
             M::Act(i) => {
                 if let Some(id) = self.id_at(i) {
                     self.act(st, &id);
+                    self.tour_changed(st, &id);
                 }
             }
             M::OpenPage(i, y) => {
@@ -1628,6 +1655,7 @@ impl Part for ControlCenter {
             M::Slide(i, v) => {
                 if let Some(id) = self.id_at(i) {
                     self.slide(st, &id, v);
+                    self.tour_changed(st, &id);
                 }
             }
             M::Press(i, down) => {

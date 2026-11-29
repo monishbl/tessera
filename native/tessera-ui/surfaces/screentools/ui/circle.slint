@@ -219,6 +219,11 @@ export component CircleSearch inherits Window {
     // the answer card's Read aloud, its Stop, New chat (circle.rs)
     callback card-act(string);
     in property <bool> speaking; // its answer read aloud now (the tts agent's)
+    // the tour's Circle to Search task done: a small "Nice circle" badge pops
+    // above the bar (Reduce motion: it simply shows)
+    in property <bool> nice;
+    property <float> nice-k: nice ? 1 : 0;
+    animate nice-k { duration: Theme.reduce-motion ? 0ms : nice ? 420ms : 200ms; easing: nice ? cubic-bezier(0.34, 1.56, 0.64, 1) : ease-out; }
 
     // Search the web (the film's beat; circle.rs web_search): the circled
     // area lifts off a dimmer screen, a window grows round it from its
@@ -813,6 +818,41 @@ export component CircleSearch inherits Window {
         opacity: bar-shown * (1 - web-up);
         visible: bar-shown > 0 && web-up < 1;
         transform-scale: 0.96 + 0.04 * bar-shown;
+
+        // "Nice circle", over the bar's top edge
+        if nice-k > 0.01: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: -self.height / 2 - 2px;
+            z: 3;
+            width: nice-row.preferred-width + 24px;
+            height: 30px;
+            border-radius: 15px;
+            background: Theme.material ? Theme.m3-primary : Theme.accent;
+            opacity: min(1, nice-k * 1.4);
+            transform-scale: 0.6 + 0.4 * nice-k;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: (Theme.material ? Theme.m3-primary : Theme.accent).with-alpha(0.45);
+            accessible-role: text;
+            accessible-label: "Nice circle";
+            nice-row := HorizontalLayout {
+                x: 12px;
+                spacing: 6px;
+                alignment: center;
+                StIcon {
+                    icon: ic-sparkle;
+                    fill: true;
+                    size: 14px;
+                    color: Theme.material ? Theme.m3-on-primary : #ffffff;
+                }
+                Text {
+                    text: "Nice circle";
+                    color: Theme.material ? Theme.m3-on-primary : #ffffff;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
 
         bar := Rectangle {
             x: 0;

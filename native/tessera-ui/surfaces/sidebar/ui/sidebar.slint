@@ -2651,4 +2651,30 @@ export component Sidebar inherits Window {
             }
         }
     }
+
+    // The tour's hello (host shell tour.rs): the sidebar greets them by
+    // name, a bubble beside it on the blur (Reduce motion: no rise)
+    in property <string> hello;
+    if hello != "": Rectangle {
+        x: slide-x + 420px + 14px;
+        y: panel-y + 18px + (1 - progress) * (Theme.reduce-motion ? 0 : 10px);
+        width: min(300px, hello-t.preferred-width + 32px);
+        height: hello-t.preferred-height + 24px;
+        opacity: progress;
+        border-radius: Theme.material ? 20px : 16px;
+        background: Theme.material ? Theme.m3-primary-container : Theme.accent;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000040;
+        accessible-role: text;
+        accessible-label: hello;
+        hello-t := Text {
+            x: 16px;
+            width: min(268px, self.preferred-width);
+            text: hello;
+            wrap: word-wrap;
+            color: Theme.material ? Theme.m3-on-primary-container : Theme.on-accent;
+            font-size: 14px;
+            font-weight: 500;
+        }
+    }
 }

@@ -91,6 +91,8 @@ pub struct RowView {
     pub hero_kind: i32,
     pub key: Glyph,
     pub key_label: SharedString,
+    /// the tour's Search task: this answer glows once (a calculation)
+    pub cheer: bool,
 }
 
 /// One of the engine's results as a card on Search's shelf (SWebCard)
@@ -457,6 +459,7 @@ macro_rules! search_view {
                             hero_kind: r.hero_kind,
                             key: g(&r.key),
                             key_label: r.key_label,
+                            cheer: r.cheer,
                         })
                         .collect();
                     self.rows.set(out);
@@ -1519,6 +1522,12 @@ impl Search {
             let themed = (rgb(t.m3_primary_container), rgb(t.m3_on_primary_container));
             Style::from_settings(&st.shell.cfg, m, dark, rgb(accent), themed)
         };
+        // the tour's Search task (host shell tour.rs): a calculation shown is
+        // that task done, and its answer glows once
+        let tour_calc = st.shell.get::<tessera_core::services::bridge::ShellState>().is_some_and(|s| s.str("tour.stage") == "task" && s.str("tour.task") == "search");
+        if tour_calc && self.rows.iter().any(|r| r.section == "Calculator") {
+            tessera_core::shell::ask("tour.event", serde_json::json!(["calculated"]));
+        }
         let out: Vec<RowView> = self
             .rows
             .iter()
@@ -1594,6 +1603,7 @@ impl Search {
                     hero_kind,
                     key: glyph(key, m, false, false),
                     key_label: key_label.into(),
+                    cheer: tour_calc && r.section == "Calculator",
                 }
             })
             .collect();

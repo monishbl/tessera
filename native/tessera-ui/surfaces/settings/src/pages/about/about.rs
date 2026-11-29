@@ -159,9 +159,13 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
         .row(Row::link("Report a bug", "about/bugreport").icon("bug").detail("Tell Tessera what went wrong, with what helps fix it").id(bug));
 
     let welcome = cx.on(|cx, _| cx.ask("about", "welcome", Value::Null));
+    let tour = cx.on(|cx, _| cx.ask("about", "tour", Value::Null));
+    let offers = cx.on(|cx, _| cx.ask("about", "offers", Value::Null));
     p.group("")
         .footer("Settings live in ~/.config/tessera/config.json and apply as you change them.")
-        .row(Row::new("Welcome screen").detail("Pick the look, light or dark, and a wallpaper again").button("Show", welcome));
+        .row(Row::new("Welcome screen").detail("Pick the look, light or dark, and a wallpaper again").button("Show", welcome))
+        .row(Row::new("What Tessera offers").detail("Short clips of what Tessera can do").button("Show", offers))
+        .row(Row::new("The tour").detail("A few minutes on the real desktop: looks, Search, spaces and more").button("Take the tour", tour));
 
     // ── Back up and restore: its own page (backup.rs) ──
     let backup = cx.link("about/backup", "");

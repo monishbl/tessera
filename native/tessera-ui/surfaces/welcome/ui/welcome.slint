@@ -1,14 +1,18 @@
-// The welcome screen (src/surfaces/welcome; compare
-// shell/modules/welcome/Welcome.qml and common/LookPreview.qml): over the
-// wallpaper, blurred and dimmed, a card with four steps (the look, light or
-// dark, a wallpaper, done), sliding in from the side they come from. Enter
-// continues, Esc goes back, Tab moves between the choices (Space or Enter
-// picks one). The card fades and rises in (300 ms, ease-out) and leaves a
-// third faster; Reduce motion: no travel or fades.
+// The welcome screen and the tour's scene (src/lib.rs, scene.rs): the real
+// desktop blurred (the plugin's glass, or a tint over Hyprland's blur;
+// Material a scrim in its tone), and on it a card with five steps (the look,
+// light or dark, a wallpaper, What Tessera offers, then Start using or Take
+// a tour), sliding in from the side they come from. Enter continues, Esc
+// goes back, Tab moves between the choices (Space or Enter picks one). The
+// tour keeps the blur (a window shows through a hole in it, the picture to
+// circle sits on it); at the end it shrinks to a Settings-sized card where
+// the Badge assembles over "Start using Tessera", which fades out. Reduce
+// motion: no travel, fades only.
 
 import { Theme } from "@tessera/theme.slint";
 import { Gl, GIcon } from "@tessera/small-icons.slint";
 import { PillButton } from "@tessera/widgets.slint";
+import { SymIcon } from "@tessera/symbols.slint";
 
 export struct WWall {
     name: string,
@@ -512,9 +516,161 @@ component LookMini inherits Rectangle {
     if fs.has-focus: Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: (mat ? 16px : 12px) + 4px; }
 }
 
+// One of "What Tessera offers" (flow.rs OFFERS): its name and glyph
+export struct WOffer {
+    name: string,
+    glyph: string,
+}
+
+// A category on the left of "What Tessera offers": its glyph and name, the
+// chosen one filled in the accent's tint
+component OfferRow inherits Rectangle {
+    in property <WOffer> o;
+    in property <bool> selected;
+    callback chosen();
+    height: 40px;
+    border-radius: Theme.material ? 20px : 10px;
+    background: selected ? (Theme.material ? Theme.m3-secondary-container : Theme.accent-tint) : t.has-hover ? Theme.fill-hover : transparent;
+    animate background { duration: Theme.hover; }
+    accessible-role: tab;
+    accessible-label: o.name;
+    accessible-item-selectable: true;
+    accessible-item-selected: selected;
+    accessible-action-default => { chosen(); }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) && !e.repeat { root.chosen(); return accept; }
+            reject
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        SymIcon {
+            width: 20px;
+            text: o.glyph;
+            fill: selected;
+            font-size: 18px;
+            color: selected ? WTone.accent : Theme.secondary;
+        }
+        Text {
+            text: o.name;
+            color: Theme.label;
+            font-size: 14px;
+            font-weight: selected ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.chosen(); }
+    }
+    if fs.has-focus: Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: parent.border-radius + 4px; }
+}
+
+// A choice on the last step: a big card, its glyph, title and line
+component BigChoice inherits Rectangle {
+    in property <string> glyph;
+    in property <string> title;
+    in property <string> line;
+    in property <bool> primary;
+    callback chosen();
+    height: 148px;
+    border-radius: Theme.material ? 24px : 16px;
+    background: primary ? (Theme.material ? Theme.m3-primary-container : Theme.accent-tint) : Theme.fill;
+    border-width: Theme.material ? 0 : 1px;
+    border-color: primary ? Theme.accent.with-alpha(0.55) : Theme.separator;
+    transform-scale: t.pressed ? 0.98 : t.has-hover ? 1.01 : 1;
+    animate transform-scale { duration: Theme.motion(160ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+    accessible-role: button;
+    accessible-label: title + ". " + line;
+    accessible-action-default => { chosen(); }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) && !e.repeat { root.chosen(); return accept; }
+            reject
+        }
+    }
+    VerticalLayout {
+        padding: 20px;
+        spacing: 6px;
+        alignment: start;
+        SymIcon {
+            height: 34px;
+            width: 34px;
+            text: glyph;
+            fill: true;
+            font-size: 28px;
+            color: primary ? (Theme.material ? Theme.m3-on-primary-container : WTone.accent) : Theme.label;
+        }
+        Text {
+            text: title;
+            color: primary && Theme.material ? Theme.m3-on-primary-container : Theme.label;
+            font-size: 18px;
+            font-weight: 600;
+            accessible-role: none;
+        }
+        Text {
+            text: line;
+            wrap: word-wrap;
+            color: primary && Theme.material ? Theme.m3-on-primary-container.with-alpha(0.8) : Theme.secondary;
+            font-size: 13px;
+            accessible-role: none;
+        }
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.chosen(); }
+    }
+    if fs.has-focus: Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: parent.border-radius + 4px; }
+}
+
+// The Badge assembling: four tiles of it fly in from the corners and lock
+// together (Tessera's tiles), then it breathes once. Still: just there.
+component BadgeBuild inherits Rectangle {
+    in property <string> glyph;
+    in property <float> k; // 0..1, its progress
+    in property <length> size: 96px;
+    in property <color> tint;
+    width: size;
+    height: size;
+    for q[i] in [{ dx: -1, dy: -1 }, { dx: 1, dy: -1 }, { dx: -1, dy: 1 }, { dx: 1, dy: 1 }]: Rectangle {
+        // (each tile a little after the one before)
+        property <float> p: max(0, min(1, (root.k - i * 0.1) / 0.6));
+        property <float> e: 1 - (1 - p) * (1 - p) * (1 - p);
+        x: (q.dx > 0 ? root.size / 2 : 0) + q.dx * (1 - e) * 46px;
+        y: (q.dy > 0 ? root.size / 2 : 0) + q.dy * (1 - e) * 46px;
+        width: root.size / 2;
+        height: root.size / 2;
+        clip: true;
+        opacity: e;
+        transform-rotation: (1 - e) * (q.dx * q.dy > 0 ? 28deg : -28deg);
+        Text {
+            x: q.dx > 0 ? -root.size / 2 : 0;
+            y: q.dy > 0 ? -root.size / 2 : 0;
+            width: root.size;
+            height: root.size;
+            text: root.glyph;
+            font-family: "Phosphor-Fill";
+            font-size: root.size;
+            color: root.tint;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
 export component Welcome inherits Window {
     in property <bool> shown;
     in property <bool> still;
+    // the card (the welcome's steps) is up, over the scene's blur
+    in property <bool> card-on;
     in property <int> step;
     in property <string> title-text;
     in property <string> help;
@@ -524,15 +680,46 @@ export component Welcome inherits Window {
     in property <[WWall]> walls;
     in property <bool> own-selected;
     in property <image> own-image;
-    in property <image> backdrop;
     in property <image> wallpaper;
     in property <MiniColors> mini;
     in property <string> clock;
     in property <string> cookie;
     in property <string> sunny;
     in property <Gl> image-icon;
+    // What Tessera offers: the categories, the one shown, its words, its clip's frames
+    in property <[WOffer]> offers;
+    in property <int> offer;
+    in property <string> offer-title;
+    in property <string> offer-text;
+    in property <[image]> clip-frames;
+    in property <int> clip-fps: 8;
+    in property <string> badge; // the Badge (Phosphor circle-wavy)
+    in property <string> check;
+    in property <string> tour-glyph;
+    in property <string> start-glyph;
+    // The tour's scene (scene.rs): the blur is up; Glass with the plugin:
+    // the plugin draws it (nothing here); a window shown through it; the
+    // picture to circle; the end card and its line
+    in property <bool> scene;
+    in property <bool> plugin-glass;
+    in property <bool> hole-on;
+    in property <float> hole-x;
+    in property <float> hole-y;
+    in property <float> hole-w;
+    in property <float> hole-h;
+    in property <bool> subject-on;
+    in property <image> subject;
+    in property <bool> ending;
+    in property <string> end-line;
     out property <float> screen-w: root.width / 1px;
     out property <float> screen-h: root.height / 1px;
+    // the backdrop as it is now, for the plugin's glass (welcome lib.rs)
+    out property <float> bk-x: bx / 1px;
+    out property <float> bk-y: by / 1px;
+    out property <float> bk-w: bw / 1px;
+    out property <float> bk-h: bh / 1px;
+    out property <float> bk-r: br / 1px;
+    out property <float> bk-o: t;
     callback next();
     callback back();
     callback later();
@@ -540,19 +727,52 @@ export component Welcome inherits Window {
     callback pick-mode(string);
     callback pick-wall(int);
     callback pick-own();
+    callback pick-offer(int);
+    callback choose(bool);
+    callback end-go();
     callback closed();
     public function focus-card() {
         keys.focus();
     }
+    // Take a tour: the card rises into the island, which becomes the guide
+    public function to-island() {
+        up-d = Theme.motion(still ? 0ms : 420ms);
+        up = 1;
+    }
 
+    // The whole scene fades in (the blur arriving) and, at the very end, out
     property <float> t: shown ? 1 : 0;
     animate t {
-        duration: Theme.motion(still ? 0ms : shown ? 300ms : 200ms);
-        easing: shown ? cubic-bezier(0.3333, 1, 0.6667, 1) : cubic-bezier(0.3333, 0, 0.6667, 0);
+        duration: still ? 160ms : shown ? 360ms : 420ms;
+        easing: shown ? cubic-bezier(0.3333, 1, 0.6667, 1) : cubic-bezier(0.4, 0, 1, 1);
     }
     changed t => {
         if !shown && t <= 0.001 { closed(); }
     }
+    // the card going up into the island
+    property <float> up: 0;
+    property <duration> up-d: 420ms;
+    animate up { duration: up-d; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+    changed card-on => {
+        if card-on { up-d = 0ms; up = 0; }
+    }
+    // The end: the blur shrinks into a Settings-sized card (Apple's way:
+    // one smooth decelerating move), then its Badge assembles
+    property <float> shrink: ending ? 1 : 0;
+    animate shrink { duration: still ? 0ms : 720ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+    property <float> build: ending && shrink > 0.55 ? 1 : 0;
+    animate build { duration: still ? 0ms : 1100ms; easing: linear; }
+    changed ending => {
+        if ending { end-keys.focus(); }
+    }
+    property <length> ew: min(1040px, root.width - 64px);
+    property <length> eh: min(700px, root.height - 64px);
+    property <length> bx: (root.width - ew) / 2 * shrink;
+    property <length> by: (root.height - eh) / 2 * shrink;
+    property <length> bw: root.width + (ew - root.width) * shrink;
+    property <length> bh: root.height + (eh - root.height) * shrink;
+    property <length> br: Theme.radius-panel * shrink;
+
     // The step's choices slide in from the side they come from
     property <int> shown-step: 0;
     property <length> slide: 0;
@@ -575,51 +795,113 @@ export component Welcome inherits Window {
         fade = 1;
     }
 
-
     background: transparent;
     no-frame: true;
-    title: "Welcome";
+    title: "Welcome to Tessera";
     default-font-family: Theme.font;
 
-    // ── The wallpaper, blurred and dimmed ──
-    Rectangle {
+    // ── The blur over the desktop (the plugin's, else a tint here over
+    // Hyprland's blur; Material: a solid scrim in its tone) ──
+    property <color> veil: Theme.material ? Theme.m3-surface.with-alpha(0.9).mix(Theme.m3-surface-container, 1 - shrink)
+        : Theme.dark ? #0e0e12b8 : #f3f3f6c0;
+    backdrop := Rectangle {
+        x: bx;
+        y: by;
+        width: bw;
+        height: bh;
+        border-radius: br;
+        clip: true;
         opacity: t;
-        background: #000000;
-        Image {
-            width: 100%;
-            height: 100%;
-            source: backdrop;
-            image-fit: cover;
-            image-rendering: smooth;
-            accessible-role: none;
+        // (no window shown through it)
+        if !plugin-glass && !(hole-on && !ending): Rectangle {
+            background: veil;
         }
-        Rectangle {
-            background: Theme.dark ? #00000073 : #ffffff4d;
+        // (a window shown through it: a frame round the hole, its inside
+        // corners the window's)
+        if !plugin-glass && hole-on && !ending: Rectangle {
+            property <length> b: 6000px;
+            x: hole-x * 1px - b;
+            y: hole-y * 1px - b;
+            width: hole-w * 1px + 2 * b;
+            height: hole-h * 1px + 2 * b;
+            border-width: b;
+            border-radius: b + 12px;
+            border-color: veil;
+            background: transparent;
         }
-        // Clicks and scrolls around the card do nothing
+        // (the end card's hairline, as a window's)
+        if ending: Rectangle {
+            border-radius: br;
+            border-width: Theme.material ? 0 : 1px;
+            border-color: Theme.separator.with-alpha(shrink);
+            background: transparent;
+        }
+        // Clicks and scrolls on the blur do nothing (the hole's window gets its own)
         TouchArea {
             scroll-event(e) => { accept }
         }
     }
 
+    // ── The picture to circle (the Circle to Search task) ──
+    if subject-on && !card-on && !ending: Rectangle {
+        property <length> pw: min(520px, root.width * 0.36);
+        x: (root.width - pw) / 2;
+        y: (root.height - pw * 0.66) / 2 + 20px;
+        width: pw;
+        height: pw * 0.66 + 40px;
+        opacity: t;
+        Rectangle {
+            height: pw * 0.66;
+            border-radius: Theme.material ? 28px : 18px;
+            clip: true;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000040;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: subject;
+                image-fit: cover;
+                accessible-role: image;
+                accessible-label: "A water lily to circle";
+            }
+        }
+        Text {
+            y: pw * 0.66 + 14px;
+            width: parent.width;
+            horizontal-alignment: center;
+            text: "Circle the flower";
+            color: Theme.material ? Theme.m3-on-surface : Theme.label;
+            font-size: 15px;
+            font-weight: 500;
+        }
+    }
+
     keys := FocusScope {
         key-pressed(e) => {
+            if !card-on { return reject; }
             if e.text == Key.Return { root.next(); return accept; }
             if e.text == Key.Escape { root.back(); return accept; }
             reject
         }
 
         card := Rectangle {
-            width: min(760px, root.width - 64px);
+            width: min(step == 3 ? 940px : 760px, root.width - 64px);
+            animate width { duration: Theme.motion(260ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
             height: cardcol.preferred-height + 64px;
             x: round((root.width - self.width) / 2 / 1px) * 1px;
-            y: round((root.height - self.height) / 2 / 1px) * 1px + (1 - t) * 12px;
-            opacity: t;
+            // (rising into the island as the tour begins)
+            y: (round((root.height - self.height) / 2 / 1px) * 1px + (1 - t) * 12px) * (1 - up) + 6px * up;
+            transform-scale: 1 - 0.82 * up;
+            transform-origin: { x: self.width / 2, y: 0 };
+            opacity: (card-on || up > 0.001 && up < 0.999 ? 1 : 0) * t * (1 - up);
+            visible: self.opacity > 0.002;
             border-radius: Theme.radius-panel;
             background: Theme.material ? Theme.m3-surface-container : Theme.window-bg;
             border-width: Theme.material ? 0 : 1px;
             border-color: Theme.separator;
-            // (no shadow: Welcome.qml's card is a fill and a 1 px border)
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 12px;
+            drop-shadow-color: #00000038;
             TouchArea { }
 
             cardcol := VerticalLayout {
@@ -627,13 +909,13 @@ export component Welcome inherits Window {
                 y: 32px;
                 width: parent.width - 64px;
                 height: self.preferred-height;
-                spacing: 32px;
+                spacing: 28px;
 
                 // Where you are, the title and one line of help
                 head := VerticalLayout {
                     spacing: 8px;
                     Text {
-                        text: "Step " + (step + 1) + " of 4";
+                        text: "Step " + (step + 1) + " of 5";
                         color: Theme.secondary;
                         font-size: 13px;
                         font-weight: 500;
@@ -660,11 +942,8 @@ export component Welcome inherits Window {
                     property <length> pw: self.width;
                     // (the most the step's pictures may take: the screen's
                     // height less a margin, the card's padding, the title
-                    // and the buttons, so the card fits a short screen,
-                    // 1366x768 at 1.5x or 1080p at 2x, with nothing cut off;
-                    // the pictures are sized from it as well as from the
-                    // width, #952)
-                    property <length> ph: max(96px, root.height - 48px - 64px - head.preferred-height - 2 * 32px - 44px);
+                    // and the buttons, so the card fits a short screen, #952)
+                    property <length> ph: max(96px, root.height - 48px - 64px - head.preferred-height - 2 * 28px - 44px);
                     height: max(1px, pages.preferred-height);
                     Rectangle {
                         x: slide;
@@ -782,8 +1061,6 @@ export component Welcome inherits Window {
                                         image-fit: cover;
                                         accessible-role: none;
                                     }
-                                    // (until its picture is read, or when it can't be: the
-                                    // picture glyph, as "Choose a picture…", not a blank box)
                                     if w.image.width == 0: GIcon {
                                         g: image-icon;
                                         size: 24px;
@@ -814,23 +1091,95 @@ export component Welcome inherits Window {
                                 }
                             }
 
-                            // 4 · done: the look you picked, on your wallpaper
-                            if step == 3: Rectangle {
-                                property <length> mw: max(80px, min(min(360px, stage.pw), (stage.ph - 8px) / 0.625));
-                                height: round(mw * 0.625 / 1px) * 1px + 8px;
-                                LookMini {
-                                    x: (parent.width - self.width) / 2;
-                                    y: 4px;
-                                    width: mw;
-                                    height: round(mw * 0.625 / 1px) * 1px;
-                                    look: root.look;
-                                    selected: false;
-                                    focusable: false;
-                                    wallpaper: root.wallpaper;
-                                    m: root.mini;
-                                    clock: root.clock;
-                                    cookie: root.cookie;
-                                    sunny: root.sunny;
+                            // 4 · What Tessera offers: the categories, then the clip and its words
+                            if step == 3: HorizontalLayout {
+                                spacing: 28px;
+                                property <length> list-w: 236px;
+                                property <length> cw: max(160px, min(stage.pw - list-w - 28px, (stage.ph - 96px) / 0.5625));
+                                VerticalLayout {
+                                    width: list-w;
+                                    spacing: 2px;
+                                    alignment: start;
+                                    accessible-role: tab-list;
+                                    accessible-label: "What Tessera offers";
+                                    for o[i] in offers: OfferRow {
+                                        o: o;
+                                        selected: root.offer == i;
+                                        chosen => { root.pick-offer(i); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 14px;
+                                    alignment: start;
+                                    // The clip: a few seconds of the real shell, silent, looping
+                                    clip := Rectangle {
+                                        width: cw;
+                                        height: round(cw * 0.5625 / 1px) * 1px;
+                                        border-radius: Theme.material ? 20px : 14px;
+                                        background: Theme.material ? Theme.m3-surface-container-highest : #00000040;
+                                        clip: true;
+                                        property <int> n: clip-frames.length;
+                                        property <int> frame: 0;
+                                        changed n => { frame = still ? floor(n / 2) : 0; }
+                                        Timer {
+                                            interval: 1000ms / max(1, clip-fps);
+                                            running: step == 3 && card-on && !still && clip.n > 1;
+                                            triggered => { clip.frame = mod(clip.frame + 1, clip.n); }
+                                        }
+                                        if clip.n > 0: Image {
+                                            width: 100%;
+                                            height: 100%;
+                                            source: clip-frames[min(clip.frame, clip.n - 1)];
+                                            image-fit: cover;
+                                            image-rendering: smooth;
+                                            accessible-role: image;
+                                            accessible-label: offer-title + ", a short clip";
+                                        }
+                                        // (no clip for it: its glyph, large)
+                                        if clip.n == 0: SymIcon {
+                                            text: root.offer < offers.length ? offers[root.offer].glyph : "";
+                                            fill: true;
+                                            font-size: 48px;
+                                            color: WTone.accent.with-alpha(0.7);
+                                        }
+                                        Rectangle {
+                                            border-radius: parent.border-radius;
+                                            border-width: 1px;
+                                            border-color: Theme.separator;
+                                            background: transparent;
+                                        }
+                                    }
+                                    Text {
+                                        text: offer-title;
+                                        color: Theme.label;
+                                        font-size: 18px;
+                                        font-weight: 600;
+                                    }
+                                    Text {
+                                        width: cw;
+                                        text: offer-text;
+                                        wrap: word-wrap;
+                                        color: Theme.secondary;
+                                        font-size: 14px;
+                                    }
+                                }
+                            }
+
+                            // 5 · Start using, or take the tour
+                            if step == 4: HorizontalLayout {
+                                spacing: 16px;
+                                BigChoice {
+                                    glyph: root.tour-glyph;
+                                    title: "Take a tour";
+                                    line: "Learn the essentials on the real desktop, one step at a time.";
+                                    primary: true;
+                                    chosen => { root.choose(true); }
+                                }
+                                BigChoice {
+                                    glyph: root.start-glyph;
+                                    title: "Start using Tessera";
+                                    line: "Jump right in. We'll offer the tour again next time.";
+                                    chosen => { root.choose(false); }
                                 }
                             }
                         }
@@ -840,8 +1189,7 @@ export component Welcome inherits Window {
                 // Set up later · Back · Continue
                 Rectangle {
                     height: 44px;
-                    // (the kit's pill buttons, 44 px here: the welcome's big buttons)
-                    if step < 3: PillButton {
+                    if step < 4: PillButton {
                         x: 0;
                         height: 44px;
                         kind: 3;
@@ -849,7 +1197,7 @@ export component Welcome inherits Window {
                         clicked => { root.later(); }
                     }
                     HorizontalLayout {
-                        x: parent.width - self.preferred-width;
+                        x: step == 4 ? 0 : parent.width - self.preferred-width;
                         height: 44px;
                         spacing: 12px;
                         if step > 0: PillButton {
@@ -858,13 +1206,76 @@ export component Welcome inherits Window {
                             text: "Back";
                             clicked => { root.back(); }
                         }
-                        PillButton {
+                        if step < 4: PillButton {
                             height: 44px;
                             kind: 1;
-                            text: step == 3 ? "Start using Tessera" : "Continue";
+                            text: "Continue";
                             clicked => { root.next(); }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // ── The end card: the Badge assembles, one line, Start using Tessera ──
+    end-keys := FocusScope {
+        x: bx;
+        y: by;
+        width: bw;
+        height: bh;
+        enabled: ending;
+        key-pressed(e) => {
+            if ending && (e.text == Key.Return || e.text == " ") { root.end-go(); return accept; }
+            reject
+        }
+        if ending: VerticalLayout {
+            alignment: center;
+            spacing: 0;
+            opacity: max(0, min(1, (shrink - 0.5) * 2)) * t;
+            HorizontalLayout {
+                alignment: center;
+                BadgeBuild {
+                    glyph: root.badge;
+                    k: still ? 1 : root.build;
+                    tint: Theme.material ? Theme.m3-primary : Theme.accent;
+                    // (it breathes once as the last tile lands)
+                    transform-scale: still ? 1 : 1 + 0.06 * max(0, 1 - abs(root.build - 0.82) / 0.12);
+                    accessible-role: image;
+                    accessible-label: "Tessera";
+                }
+            }
+            Rectangle { height: 28px; }
+            Text {
+                horizontal-alignment: center;
+                text: "Tessera";
+                color: Theme.material ? Theme.m3-on-surface : Theme.label;
+                font-size: 40px;
+                font-weight: 700;
+                letter-spacing: -0.6px;
+                opacity: still ? 1 : max(0, min(1, (root.build - 0.45) / 0.3));
+                accessible-role: text;
+            }
+            Rectangle { height: 10px; }
+            Text {
+                horizontal-alignment: center;
+                text: end-line;
+                wrap: word-wrap;
+                color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
+                font-size: 16px;
+                opacity: still ? 1 : max(0, min(1, (root.build - 0.6) / 0.3));
+                accessible-role: text;
+            }
+            Rectangle { height: 36px; }
+            HorizontalLayout {
+                alignment: center;
+                opacity: still ? 1 : max(0, min(1, (root.build - 0.72) / 0.28));
+                PillButton {
+                    height: 44px;
+                    kind: 1;
+                    capsule: true;
+                    text: "Start using Tessera";
+                    clicked => { root.end-go(); }
                 }
             }
         }
