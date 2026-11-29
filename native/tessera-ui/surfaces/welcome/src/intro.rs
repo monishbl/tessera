@@ -235,7 +235,7 @@ mod tests {
             assert!(t.windows(2).all(|w| w[0].d0 <= w[1].d0));
             // every tile lands inside the badge's ring
             assert!(t.iter().all(|x| r(x) <= s.r2 * 1.08 && r(x) >= s.r2 * 0.55));
-            assert!(t.last().unwrap().d0 + 560.0 <= 2450.0 + 1.0, "all in before they close up");
+            assert!(t.last().unwrap().d0 + 560.0 <= DONE_MS, "all in before the badge has closed up");
         }
         // J pours from the island at the top; K comes from beyond the edges
         assert!(tiles(s, Variant::J).iter().all(|x| x.sy < 100.0 && (x.sx - s.cx).abs() < 80.0));
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn the_mask_has_a_hole_at_each_dot() {
-        let s = Stage::new(320.0, 180.0);
+        let s = Stage::new(1280.0, 720.0);
         let (w, h, m) = mask(s, 1.0);
         let (step, cols, rows) = grid(s);
         assert_eq!((w, h), ((cols as f32 * step).round() as usize, (rows as f32 * step).round() as usize));

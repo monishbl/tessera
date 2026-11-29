@@ -82,10 +82,12 @@ export component Hello inherits Rectangle {
     property <float> ts: 3150;
     // the clock: from the start (short: from the badge closing up; still and
     // a replay: the words' own fades, then rest)
+    // (the clock starts as the screen is made, again if `play` comes later)
     property <duration> t0;
+    init => { t0 = animation-tick(); }
     changed play => { if play { t0 = animation-tick(); } }
     property <float> skip: rest ? 6400 : mode == "short" ? close - 200 : mode == "still" ? 3000 : 0;
-    property <float> t: !play ? skip : min(7000, (animation-tick() - t0) / 1ms + skip);
+    property <float> t: rest ? skip : min(7000, (animation-tick() - t0) / 1ms + skip);
     // the slow things that keep going once landed (the halo, the turn)
     property <float> now: animation-tick() / 1ms;
 
@@ -178,7 +180,7 @@ export component Hello inherits Rectangle {
         y: bcy - R2 * 4;
         width: R2 * 8;
         height: R2 * 8;
-        background: @radial-gradient(circle, #ffffff.with-alpha(0.55 * f) 0%, #aa96ff.with-alpha(0.25 * f) 35%, #00000000 100%);
+        background: @radial-gradient(circle, #ffffff.with-alpha(0.55 * f) 0%, #aa96ff.with-alpha(0.25 * f) 25%, #00000000 70%);
     }
     if mode != "still": Rectangle {
         property <float> sw: cl(after / 520);
@@ -203,7 +205,7 @@ export component Hello inherits Rectangle {
         height: R2 * 4.8;
         opacity: merge * vis * (0.7 + 0.3 * sin(now / 600 * 1rad));
         visible: merge > 0;
-        background: @radial-gradient(circle, #8a6cff59 17%, #8a6cff00 100%);
+        background: @radial-gradient(circle, #8a6cff59 12%, #8a6cff00 70%);
     }
 
     // the badge itself, where the tiles closed up: it springs, settles, turns slowly
