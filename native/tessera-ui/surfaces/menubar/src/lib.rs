@@ -364,6 +364,8 @@ pub struct Menubar {
     asst_light: assistant::Light,
     /// folded to the island's pill, or open (assistant::Fold)
     asst_fold: assistant::Fold,
+    /// told the tour the guide is above its blur (host shell tour.rs)
+    tour_ack: Option<bool>,
     /// the voice's levels while it listens (or the answer's while it's read
     /// aloud): the bar's waveform and the pill's
     asst_wave: dictation::Wave,
@@ -1568,7 +1570,7 @@ impl Menubar {
             b.entries.set_keyed(rows, |r| r.id.clone());
             // the surface: layer, reserved zone, height
             // (the tour's blur up: the island, its guide, comes above it on the overlay layer)
-            let lifted = (cfg.island && over_fs && matches!(view.mode, Mode::Expanded | Mode::Pill)) || tour_here.scene;
+            let lifted = (cfg.island && over_fs && matches!(view.mode, Mode::Expanded | Mode::Pill)) || tour_here.lift;
             let layer = if cfg.auto_hide || lifted { Layer::Overlay } else { Layer::Top };
             let exclusive = if cfg.auto_hide { 0 } else { BAR_H as i32 };
             let height = Self::bar_height(st, b, &cfg);
@@ -1586,6 +1588,14 @@ impl Menubar {
                 b.height = height;
                 b.surface.show(0, height);
             }
+        }
+        // The tour's guide is above its blur once a bar showing it is on the
+        // overlay layer and mapped: the tour is told, and only then is the
+        // blur drawn (never a blur over the island, 29 Nov)
+        let up = bars.iter().find(|b| b.layer == Layer::Overlay && b.surface.mapped.get() && tour::here(&tour_state, &b.output).guide).map(|b| b.output.clone());
+        if self.tour_ack != Some(up.is_some()) && (up.is_some() || self.tour_ack == Some(true) || tour_state["lift"].as_bool() == Some(true)) {
+            self.tour_ack = Some(up.is_some());
+            tessera_core::shell::ask("tour.guide", serde_json::json!([up.is_some(), up.unwrap_or_default()]));
         }
         self.bars = bars;
         self.more = sheet;

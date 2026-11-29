@@ -733,6 +733,7 @@ export component Welcome inherits Window {
     callback pick-offer(int);
     callback choose(bool);
     callback end-go();
+    callback escape-tour();
     callback closed();
     public function focus-card() {
         keys.focus();
@@ -757,7 +758,7 @@ export component Welcome inherits Window {
     property <duration> up-d: 420ms;
     animate up { duration: up-d; easing: cubic-bezier(0.4, 0, 0.2, 1); }
     changed card-on => {
-        if card-on { up-d = 0ms; up = 0; }
+        if card-on { up-d = 0ms; up = 0; } else { esc-keys.focus(); }
     }
     // The end: the blur shrinks into a Settings-sized card (Apple's way:
     // one smooth decelerating move), then its Badge assembles
@@ -842,9 +843,32 @@ export component Welcome inherits Window {
             border-color: (Theme.dark ? #ffffff : #000000).with-alpha((Theme.dark ? 0.12 : 0.08) * shrink);
             background: transparent;
         }
-        // Clicks and scrolls on the blur do nothing (the hole's window gets its own)
+        // Clicks and scrolls on the blur do nothing (the hole's window gets
+        // its own); a click gives the blur the keys for Esc three times
         TouchArea {
             scroll-event(e) => { accept }
+            clicked => { if !card-on && !ending { esc-keys.focus(); } }
+        }
+    }
+
+    // The way out from anywhere: Esc three times (within 2 s) while the blur
+    // has the keys (a click on it gives them; the card and the end card
+    // handle Esc themselves)
+    property <int> escs: 0;
+    Timer {
+        interval: 2s;
+        running: escs > 0;
+        triggered => { escs = 0; }
+    }
+    esc-keys := FocusScope {
+        enabled: !card-on && !ending;
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                escs += 1;
+                if escs >= 3 { escs = 0; root.escape-tour(); }
+                return accept;
+            }
+            reject
         }
     }
 
