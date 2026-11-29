@@ -3233,6 +3233,8 @@ export component Island inherits Rectangle {
     // the chat's rows (core assistant_ui::chat_rows) and the voice's level (the orb, the mic)
     in property <[AsstMsg]> asst-msgs;
     in property <float> asst-level;
+    // Tessera's icon's frame (core assistant_logo.rs)
+    in property <image> asst-logo;
     callback asst-act(string, string);
     callback asst-key(string);
     callback asst-pick(int);
@@ -4014,6 +4016,7 @@ export component Island inherits Rectangle {
                     msgs: root.asst-msgs;
                     wave: root.asst-wave;
                     level: root.asst-level;
+                    logo: root.asst-logo;
                     room: max(80px, min(520px, root.height - 3px - 48px - 1px - 64px - 24px));
                     extra-end: asst-badge-on ? asst-badge-el.width + 8px : 0px;
                     can-fold: !asst-folded && (asst.stage == "thinking" || asst.stage == "answer" || asst.stage == "listening");

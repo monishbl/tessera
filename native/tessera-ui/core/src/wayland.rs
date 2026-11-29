@@ -796,6 +796,8 @@ pub struct State {
     cursor: Option<WpCursorShapeDeviceV1>,
     keyboard: Option<WlKeyboard>,
     pointer_on: Option<Rc<Surface>>,
+    /// where the pointer last was on `pointer_on` (surface-local, from an enter or a motion that said)
+    pointer_at: Option<(f64, f64)>,
     keyboard_on: Option<Rc<Surface>>,
     /// shift, control, alt, logo as Slint last heard them (key events or
     /// the seat's modifiers: a virtual keyboard sends only the latter)
@@ -863,6 +865,7 @@ impl State {
             cursor: None,
             keyboard: None,
             pointer_on: None,
+            pointer_at: None,
             keyboard_on: None,
             mods_sent: [false; 4],
             surfaces: Vec::new(),
@@ -1616,7 +1619,14 @@ impl State {
     fn pointer_frame_now(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlPointer, events: &[PointerEvent]) {
         for e in events {
             let Some(s) = self.find(&e.surface) else { continue };
-            let position = LogicalPosition::new(e.position.0 as f32, e.position.1 as f32);
+            // (Hyprland gives a surface the pointer at (-1, -1), "not known", when it
+            // refocuses it on a click, and the press comes at (-1, -1) too: that's
+            // where the pointer last was on it, not off the window. 29 Nov: every
+            // assistant button was taken as a click outside, and it closed)
+            let same = self.pointer_on.as_ref().is_some_and(|p| Rc::ptr_eq(p, &s));
+            let at = pointer_position(e.position, if same { self.pointer_at } else { None });
+            let shown = at.unwrap_or(e.position);
+            let position = LogicalPosition::new(shown.0 as f32, shown.1 as f32);
             match &e.kind {
                 PointerEventKind::Enter { serial } => {
                     POINTER_SERIAL.set(*serial);
@@ -1626,7 +1636,10 @@ impl State {
                     self.set_cursor(*serial, s.cursor.get());
                     s.enters.set(s.enters.get().wrapping_add(1));
                     self.pointer_on = Some(s.clone());
-                    s.dispatch(WindowEvent::PointerMoved { position });
+                    self.pointer_at = at;
+                    if at.is_some() {
+                        s.dispatch(WindowEvent::PointerMoved { position });
+                    }
                 }
                 PointerEventKind::Leave { .. } => {
                     if crate::env::is_set("DEBUG") {
@@ -1634,8 +1647,14 @@ impl State {
                     }
                     s.dispatch(WindowEvent::PointerExited);
                     self.pointer_on = None;
+                    self.pointer_at = None;
                 }
-                PointerEventKind::Motion { .. } => s.dispatch(WindowEvent::PointerMoved { position }),
+                PointerEventKind::Motion { .. } => {
+                    if at.is_some() {
+                        self.pointer_at = at;
+                        s.dispatch(WindowEvent::PointerMoved { position });
+                    }
+                }
                 PointerEventKind::Press { button, .. } | PointerEventKind::Release { button, .. } => {
                     let button = match *button {
                         0x110 => PointerEventButton::Left,
@@ -1654,14 +1673,24 @@ impl State {
                         if wakes_on() {
                             pressed_now(&s.namespace);
                         }
+                        // (where it is not known: nothing pressed, rather than a press "outside")
+                        let Some(at) = at else {
+                            if crate::env::is_set("DEBUG") {
+                                eprintln!("debug: press on {} where the pointer isn't known: ignored", s.namespace);
+                            }
+                            continue;
+                        };
                         // (off the window: on another screen, the panel holding the pointer)
                         let (w, h) = s.logical_size();
-                        if off_window(e.position, (w, h)) {
+                        if off_window(at, (w, h)) {
                             if crate::env::is_set("DEBUG") || wakes_on() {
                                 eprintln!("press off {} at {:?} ({w}x{h}): elsewhere", s.namespace, e.position);
                             }
                             self.each_part(|p, st| p.pointer_pressed_outside(st, &s));
                             continue;
+                        }
+                        if at != e.position && crate::env::is_set("DEBUG") {
+                            eprintln!("debug: press on {} at {:?}, reported {:?}", s.namespace, at, e.position);
                         }
                         self.each_part(|p, st| p.pointer_pressed(st, &s));
                         s.dispatch(WindowEvent::PointerPressed { position, button });
@@ -1959,6 +1988,18 @@ pub fn layer_changed_at() -> i64 {
     LAYER_CHANGE_AT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The pointer's surface-local position for an event: the one reported,
+/// unless the compositor said "not known" (exactly (-1, -1): Hyprland's,
+/// as it gives a layer the pointer on a click), when it's the last known
+/// on that surface (`last`), else none
+pub fn pointer_position(reported: (f64, f64), last: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    if reported == (-1.0, -1.0) {
+        last
+    } else {
+        Some(reported)
+    }
+}
+
 /// A press at this surface-local position is off the window (`size`
 /// logical px; 0: not known yet, never off)
 pub fn off_window(at: (f64, f64), size: (u32, u32)) -> bool {
@@ -2094,7 +2135,19 @@ pub fn wakes_on() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{off_window, shortcut_text};
+    use super::{off_window, pointer_position, shortcut_text};
+
+    #[test]
+    fn a_press_where_the_pointer_isnt_known_is_where_it_last_was() {
+        // (29 Nov: Hyprland re-enters a layer at (-1, -1) and presses there; the
+        // assistant took every button press as a click outside and closed)
+        assert_eq!(pointer_position((-1.0, -1.0), Some((1200.0, 244.0))), Some((1200.0, 244.0)));
+        assert_eq!(pointer_position((-1.0, -1.0), None), None);
+        assert_eq!(pointer_position((742.5, 366.5), Some((1.0, 1.0))), Some((742.5, 366.5)));
+        // (a real press off the window, another screen's, stays off it)
+        assert_eq!(pointer_position((-1620.0, 500.0), Some((5.0, 5.0))), Some((-1620.0, 500.0)));
+        assert!(off_window(pointer_position((-1620.0, 500.0), None).unwrap(), (1920, 1080)));
+    }
 
     #[test]
     fn a_press_off_the_window_is_elsewhere() {

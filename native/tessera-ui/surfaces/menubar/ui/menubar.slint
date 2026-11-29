@@ -515,6 +515,7 @@ export component Bar inherits Window {
     in property <bool> asst-folded;
     in property <[float]> asst-wave;
     in property <[float]> asst-pill-bars;
+    in property <image> asst-logo;
     // the pinned island's chat (core assistant_ui::chat_rows) and the voice's level
     in property <[AsstMsg]> asst-msgs;
     in property <float> asst-level;
@@ -865,6 +866,7 @@ export component Bar inherits Window {
         asst-folded: root.asst-folded;
         asst-wave: root.asst-wave;
         asst-pill-bars: root.asst-pill-bars;
+        asst-logo: root.asst-logo;
         asst-msgs: root.asst-msgs;
         asst-level: root.asst-level;
         asst-badge: root.asst-badge;

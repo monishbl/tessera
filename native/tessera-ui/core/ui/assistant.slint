@@ -1256,16 +1256,49 @@ export component AsstOrb {
     }
 }
 
+// Tessera's icon (29 Nov): the Badge, the logo, turning slowly and filled
+// with the edge light in the chosen style (core assistant_logo.rs draws the
+// frames: `source`); it swells with the voice (`level`: yours listening, the
+// answer's read aloud). The picture has room round the badge for its glow.
+export component AsstLogo {
+    in property <image> source;
+    in property <length> size: 30px;
+    in property <float> level;
+    in property <string> mode: "idle";
+    in property <bool> reduce-motion;
+    property <float> lv: (mode == "listening" || mode == "speaking") && !reduce-motion ? max(0, min(1, level)) : 0;
+    animate lv { duration: 90ms; easing: ease-out; }
+    property <float> k: 1 + 0.22 * lv;
+    width: size;
+    height: size;
+    accessible-role: image;
+    accessible-label: "Tessera";
+    Image {
+        // (the badge is 0.94 of the picture: the rest its glow)
+        width: root.size * root.k / 0.94;
+        height: self.width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        source: root.source;
+        image-fit: fill;
+        image-rendering: smooth;
+        accessible-role: none;
+    }
+}
+
 // A suggestion of the centre's home: its glyph and words, a soft tile
+// (also what you type offers: chosen with the keys, `selected`)
 component AsstStarterChip inherits Rectangle {
     in property <AsstStarter> s;
     in property <color> ink;
+    in property <bool> selected;
     callback clicked();
     height: 40px;
     border-radius: Theme.material ? 20px : 12px;
-    background: ink.with-alpha(t.pressed ? 0.16 : t.has-hover ? 0.11 : 0.06);
-    border-width: Theme.material ? 0 : 1px;
-    border-color: ink.with-alpha(0.08);
+    property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
+    background: selected ? accent.with-alpha(0.22) : ink.with-alpha(t.pressed ? 0.16 : t.has-hover ? 0.11 : 0.06);
+    border-width: selected ? 1.5px : Theme.material ? 0 : 1px;
+    border-color: selected ? accent.with-alpha(0.8) : ink.with-alpha(0.08);
     animate background { duration: 120ms; }
     accessible-role: button;
     accessible-label: s.title;
@@ -1941,6 +1974,8 @@ export component AsstComposer inherits Rectangle {
     in property <color> ink;
     in property <color> ink2;
     in property <string> placeholder: "Ask Tessera";
+    // "Press Enter to ask" beside what's typed (the centre's)
+    in property <bool> enter-hint;
     callback key(string);
     callback edited(string);
     callback act(string, string);
@@ -1964,7 +1999,7 @@ export component AsstComposer inherits Rectangle {
     }
     property <length> line-h: probe.preferred-height;
     property <length> wave-w: listening && wave.length > 0 ? wv.preferred-width + 10px : 0px;
-    property <length> field-w: max(40px, pill.width - 16px - 2 * btn - 10px - wave-w);
+    property <length> field-w: max(40px, pill.width - 16px - 2 * btn - 10px - wave-w - (show-hint ? hint-t.preferred-width + 12px : 0px));
     property <length> box-h: max(line-h, min(field.preferred-height, 4 * line-h));
     height: max(btn, box-h) + 10px + 2 * pad-y;
     accessible-role: groupbox;
@@ -1973,6 +2008,12 @@ export component AsstComposer inherits Rectangle {
     public function focus-field() {
         field.focus();
     }
+    public function set-text(t: string) {
+        field.text = t;
+        field.set-selection-offsets(t.character-count, t.character-count);
+        root.edited(t);
+    }
+    property <bool> show-hint: enter-hint && has-text && !listening && pill.width > 380px;
     changed active => { if active { field.focus(); } }
     init => { if active { field.focus(); } }
 
@@ -2063,6 +2104,16 @@ export component AsstComposer inherits Rectangle {
             }
         }
 
+        // typed: Enter asks
+        hint-t := Text {
+            visible: show-hint;
+            x: parent.width - 4px - 2 * btn - 6px - self.width - 10px;
+            y: (parent.height - self.height) / 2;
+            text: "Press Enter to ask";
+            color: ink2;
+            font-size: 12px;
+            accessible-role: none;
+        }
         // listening: your voice, live
         wv := AsstWave {
             visible: listening && wave.length > 0;
@@ -2154,6 +2205,8 @@ export component AsstIslandChat inherits Rectangle {
     in property <[AsstMsg]> msgs;
     in property <[float]> wave;
     in property <float> level;
+    // Tessera's icon's frame (assistant_logo.rs)
+    in property <image> logo;
     in property <bool> active;
     in property <bool> can-fold;
     // the island's badge of its other activities, drawn beside the buttons
@@ -2187,13 +2240,13 @@ export component AsstIslandChat inherits Rectangle {
     }
 
     // ── the header ──
-    AsstOrb {
+    AsstLogo {
         x: 14px;
         y: (head-h - self.height) / 2;
-        size: 26px;
+        size: 28px;
+        source: root.logo;
         mode: a.mode;
         level: root.level;
-        running: root.visible;
         reduce-motion: root.reduce-motion;
     }
     property <length> buttons-w: (can-fold ? 3 : 2) * (btn + 4px) + 12px + (extra-end > 0 ? extra-end : 0px);
@@ -2325,13 +2378,22 @@ export component AsstCentre inherits Rectangle {
     in property <length> max-h: 480px;
     // the voice's level (listening) or the answer's (read aloud): the orb, the mic
     in property <float> level;
+    // Tessera's icon's frame (assistant_logo.rs)
+    in property <image> logo;
     // up | down | tab | backtab | enter | escape
     callback key(string);
     callback edited(string);
     callback act(string, string);
     callback pick(int);
+    // (the sandbox's demo: words into the composer as if typed)
+    public function type-text(t: string) {
+        comp.set-text(t);
+    }
     property <bool> chat: a.chat;
-    property <bool> show-rows: !chat && rows.length > 0;
+    // (29 Nov: what you type at the home offers compact chips in the
+    // suggestions' place, not Search's result list: `rows` are those chips)
+    property <bool> show-rows: false;
+    property <bool> typed: !chat && rows.length > 0;
     property <bool> show-home: !chat && !show-rows && morph > 0.5;
     property <bool> models-open;
     changed show-home => { if !show-home { models-open = false; } }
@@ -2357,7 +2419,7 @@ export component AsstCentre inherits Rectangle {
     TouchArea { }
 
     // ── The header: Spotlight's field, becoming the assistant's ──
-    // the glyph: Spotlight's search glyph, then Tessera's orb
+    // the glyph: Spotlight's search glyph, then Tessera's icon
     SymIcon {
         x: lead-x;
         y: (bar-h - self.height) / 2;
@@ -2368,17 +2430,19 @@ export component AsstCentre inherits Rectangle {
         color: ink2;
         opacity: max(0, 1 - morph * 2);
     }
-    AsstOrb {
-        x: lead-x - 3px;
+    AsstLogo {
+        x: lead-x - 5px;
         y: (bar-h - self.height) / 2;
-        size: 28px;
+        size: 32px;
         opacity: max(0, min(1, morph * 2 - 0.6));
+        source: root.logo;
         mode: a.mode;
         level: root.level;
-        running: root.active;
         reduce-motion: root.reduce-motion;
     }
-    // "Search" becoming "Tessera" and what it's doing
+    // "Search" becoming the greeting (29 Nov: one header row, the icon, the
+    // greeting and the buttons; no second orb and greeting under it), or,
+    // while it works, what it's doing
     Text {
         x: 58px;
         y: 0;
@@ -2390,28 +2454,27 @@ export component AsstCentre inherits Rectangle {
         opacity: max(0, 1 - morph * 2);
         accessible-role: none;
     }
-    HorizontalLayout {
+    property <string> state-words: a.mode == "listening" ? "Listening…" : a.mode == "thinking" ? (a.status != "" ? a.status : a.answer != "" ? "Writing…" : "Thinking…") : a.mode == "speaking" ? "Reading aloud" : "";
+    VerticalLayout {
         x: 58px;
         y: 0;
         width: max(0px, parent.width - 58px - 3 * 36px - 13px - (chat ? 36px : 0px) - 8px);
         height: bar-h;
-        spacing: 10px;
+        alignment: center;
+        spacing: 1px;
         opacity: max(0, min(1, morph * 2 - 0.6));
         Text {
-            text: "Tessera";
-            color: ink;
-            font-size: 17px;
+            text: state-words != "" ? state-words : a.greeting != "" ? a.greeting : "Hi, what can I do?";
+            color: state-words != "" && a.mode == "listening" ? (Theme.material ? Theme.m3-primary : Theme.accent-ink) : ink;
+            font-size: 16px;
             font-weight: 600;
-            vertical-alignment: center;
-        }
-        Text {
-            text: a.mode == "listening" ? "Listening…" : a.mode == "thinking" ? (a.status != "" ? a.status : a.answer != "" ? "Writing…" : "Thinking…") : a.mode == "speaking" ? "Reading aloud" : "";
-            color: a.mode == "listening" ? (Theme.material ? Theme.m3-primary : Theme.accent-ink) : ink2;
-            font-size: 14px;
-            font-weight: 500;
-            vertical-alignment: center;
             overflow: elide;
-            horizontal-stretch: 1;
+        }
+        if !chat && state-words == "": Text {
+            text: "Ask anything, or start with one of these";
+            color: ink2;
+            font-size: 12px;
+            overflow: elide;
         }
     }
 
@@ -2508,39 +2571,25 @@ export component AsstCentre inherits Rectangle {
         visible: show-home;
         padding-left: 20px;
         padding-right: 20px;
-        padding-top: 16px;
+        padding-top: 14px;
         padding-bottom: 6px;
         spacing: 14px;
-        // the orb and the greeting
-        HorizontalLayout {
-            spacing: 14px;
-            AsstOrb {
-                size: 44px;
-                mode: a.mode;
-                level: root.level;
-                running: show-home && root.active;
-                reduce-motion: root.reduce-motion;
-            }
-            VerticalLayout {
-                alignment: center;
-                spacing: 2px;
-                Text {
-                    text: a.greeting != "" ? a.greeting : "Hi, what can I do?";
-                    color: ink;
-                    font-size: 19px;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-                Text {
-                    text: "Ask anything, or start with one of these";
-                    color: ink2;
-                    font-size: 13px;
-                    overflow: elide;
-                }
+        // what you type: up to three chips for it, in the suggestions' place
+        // (the same height: nothing jumps as they come and change)
+        if typed: HorizontalLayout {
+            spacing: 8px;
+            for r[i] in root.rows: AsstStarterChip {
+                min-width: 0px;
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                s: { id: "", title: r.title, icon: r.glyph };
+                selected: i == root.sel;
+                ink: root.ink;
+                clicked => { root.pick(i); }
             }
         }
         // the suggestions: one row of equal chips (three at most)
-        if a.starters.length > 0: HorizontalLayout {
+        if !typed && a.starters.length > 0: HorizontalLayout {
             spacing: 8px;
             for st in a.starters: AsstStarterChip {
                 // (equal widths, whatever their words: none asks for more)
@@ -2667,6 +2716,7 @@ export component AsstCentre inherits Rectangle {
         opacity: max(0, min(1, morph * 2 - 0.6));
         visible: morph > 0.5;
         size: 2;
+        enter-hint: true;
         a: root.a;
         active: root.active && morph > 0.5;
         wave: root.wave;
