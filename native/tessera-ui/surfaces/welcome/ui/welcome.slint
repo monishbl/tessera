@@ -896,7 +896,7 @@ export component Welcome inherits Window {
             y: (round((root.height - self.height) / 2 / 1px) * 1px + (1 - t) * 12px) * (1 - up) + 6px * up;
             transform-scale: 1 - 0.82 * up;
             transform-origin: { x: self.width / 2, y: 0 };
-            opacity: (card-on || up > 0.001 && up < 0.999 ? 1 : 0) * t * (1 - up);
+            opacity: (card-on || (up > 0.001 && up < 0.999) ? 1 : 0) * t * (1 - up);
             visible: self.opacity > 0.002;
             border-radius: Theme.radius-panel;
             background: Theme.material ? Theme.m3-surface-container : Theme.window-bg;

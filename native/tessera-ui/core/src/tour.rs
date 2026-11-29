@@ -105,13 +105,80 @@ const ALL_GOALS: [Goal; 11] = [
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Words {
     pub line: &'static str,
-    pub keys: &'static [&'static str],
+    /// the shortcut's id in hypr/tessera/keymap.json: the guide shows the
+    /// keys it's bound to now (your changes in keybinds.json too), "" none
+    pub bind: &'static str,
     pub hint: &'static str,
     pub action: Option<(&'static str, &'static str)>,
+    /// the way without the keys, when nothing is bound to it (a button)
+    pub instead: Option<(&'static str, &'static str)>,
 }
 
-const fn w(line: &'static str, keys: &'static [&'static str]) -> Words {
-    Words { line, keys, hint: "", action: None }
+const fn w(line: &'static str, bind: &'static str, instead: (&'static str, &'static str)) -> Words {
+    Words { line, bind, hint: "", action: None, instead: Some(instead) }
+}
+
+/// The keys bound to a shortcut now, as Hyprland binds them
+/// (keybinds.lua): your change in keybinds.json (`keybinds[id]`: other keys,
+/// or `disabled`), else the default in keymap.json; if that one is off,
+/// another default or a shortcut of your own with the same action. None:
+/// nothing is bound to it. A saved change that still says a default's old
+/// keys counts as no change (keybinds.lua OLD_DEFAULTS).
+pub fn bound_keys(defaults: &Value, user: &Value, id: &str) -> Option<String> {
+    // (keymap.json unreadable: its defaults as this file knows them)
+    let Some(list) = defaults.as_array() else { return default_keys(id) };
+    let entry = list.iter().find(|e| e["id"] == id)?;
+    let change = &user["keybinds"];
+    let keys_of = |e: &Value| -> Option<String> {
+        let eid = e["id"].as_str().unwrap_or("");
+        let c = &change[eid];
+        if c["disabled"].as_bool() == Some(true) {
+            return None;
+        }
+        let old = eid.strip_prefix("ws-move-").and_then(|n| n.parse::<u32>().ok()).map(|n| format!("$MOD + SHIFT + {}", n % 10));
+        match c["keys"].as_str().filter(|k| !k.trim().is_empty()) {
+            Some(k) if old.as_deref().map_or(true, |o| norm(o) != norm(k)) => Some(k.to_string()),
+            _ => e["keys"].as_str().map(String::from),
+        }
+    };
+    if let Some(k) = keys_of(entry) {
+        return Some(k);
+    }
+    let action = &entry["action"];
+    // (the same action: the same thing to do, or the same shell call, held or not)
+    let same = |e: &Value| !action.is_null() && (e["action"] == *action || (action.get("shell").is_some() && e["action"].get("shell") == action.get("shell")));
+    list.iter().filter(|e| e["id"] != id && same(e)).find_map(keys_of).or_else(|| {
+        user["shortcuts"].as_array()?.iter().filter(|e| e["disabled"].as_bool() != Some(true) && same(e)).find_map(|e| e["keys"].as_str().map(String::from))
+    })
+}
+
+fn norm(k: &str) -> String {
+    let mut p: Vec<String> = k.to_uppercase().split('+').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    p.sort();
+    p.join("+")
+}
+
+/// Keys as key caps: "$MOD + ALT + C" -> Super, Alt, C
+pub fn caps(keys: &str) -> Vec<String> {
+    keys.split('+')
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(|k| match k.to_uppercase().as_str() {
+            "$MOD" | "SUPER" | "MOD4" | "WIN" => "Super".to_string(),
+            "SHIFT" => "Shift".into(),
+            "CTRL" | "CONTROL" => "Ctrl".into(),
+            "ALT" | "MOD1" => "Alt".into(),
+            "RETURN" | "ENTER" => "Enter".into(),
+            "SPACE" => "Space".into(),
+            "TAB" => "Tab".into(),
+            "ESCAPE" => "Esc".into(),
+            u if u.chars().count() == 1 => u.to_string(),
+            _ => {
+                let mut c = k.chars();
+                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+            }
+        })
+        .collect()
 }
 
 impl Task {
@@ -154,18 +221,18 @@ impl Task {
     /// The words for its goal `g` (the shortcuts are the defaults, hypr/tessera/keymap.json)
     pub fn words(self, g: usize) -> Words {
         match (self, g) {
-            (Task::Looks, _) => Words { line: "Tessera comes in two looks. Open Appearance and try the other one.", keys: &[], hint: "", action: Some(("Open Appearance", "appearance")) },
-            (Task::Search, 0) => w("Press Super and Space together to open Search.", &["Super", "Space"]),
-            (Task::Search, _) => Words { line: "Search does maths too. Type this:", keys: &[], hint: "12*7+5", action: None },
-            (Task::Windows, 0) => w("Open an app. Super and Enter opens a terminal.", &["Super", "Enter"]),
-            (Task::Windows, 1) => w("Send it to space 2.", &["Super", "Ctrl", "Alt", "2"]),
-            (Task::Windows, _) => w("Now see every space at once.", &["Super", "Tab"]),
-            (Task::Control, 0) => w("Open Control Center.", &["Super", "Alt", "C"]),
-            (Task::Control, _) => w("Change something: drag the brightness or flip a switch.", &[]),
-            (Task::Circle, _) => w("Open Circle to Search, then circle the picture.", &["Super", "Shift", "Space"]),
-            (Task::Notifications, 0) => w("Open your notifications.", &["Super", "N"]),
-            (Task::Notifications, _) => w("And the sidebar, for AI and tools.", &["Super", "A"]),
-            (Task::Finale, _) => Words { line: "Looks, Search, spaces, Control Center, Circle to Search and the sidebar. You know your way around.", keys: &[], hint: "", action: Some(("Finish", "finish")) },
+            (Task::Looks, _) => Words { line: "Tessera comes in two looks. Open Appearance and try the other one.", bind: "", hint: "", action: Some(("Open Appearance", "appearance")), instead: None },
+            (Task::Search, 0) => w("Open Search: press these together.", "spotlight", ("Open Search", "open:spotlight")),
+            (Task::Search, _) => Words { line: "Search does maths too. Type this:", bind: "", hint: "12*7+5", action: None, instead: None },
+            (Task::Windows, 0) => w("Open an app: a terminal.", "terminal", ("Open a terminal", "terminal")),
+            (Task::Windows, 1) => w("Send it to space 2.", "ws-move-2", ("Send it to space 2", "move2")),
+            (Task::Windows, _) => w("Now see every space at once.", "overview", ("Open the Overview", "open:overview")),
+            (Task::Control, 0) => w("Open Control Center.", "control-center", ("Open Control Center", "open:controlCenter")),
+            (Task::Control, _) => Words { line: "Change something: drag the brightness or flip a switch.", bind: "", hint: "", action: None, instead: None },
+            (Task::Circle, _) => w("Open Circle to Search, then circle the picture.", "circle-search", ("Circle to Search", "circle")),
+            (Task::Notifications, 0) => w("Open your notifications.", "notifications", ("Open notifications", "open:notificationCenter")),
+            (Task::Notifications, _) => w("And the sidebar, for AI and tools.", "sidebar", ("Open the sidebar", "open:sidebar")),
+            (Task::Finale, _) => Words { line: "Looks, Search, spaces, Control Center, Circle to Search and the sidebar. You know your way around.", bind: "", hint: "", action: Some(("Finish", "finish")), instead: None },
         }
     }
     /// The celebration's words, which lead into the next task
@@ -419,7 +486,15 @@ impl Tour {
     }
 
     /// The island guide's state (`tour` in the shell's state)
+    /// The view with the shortcuts as they're bound by default only (tests)
     pub fn view(&self) -> Value {
+        self.view_with(&|id| default_keys(id))
+    }
+
+    /// The island guide's state: `keys` says what a shortcut is bound to now
+    /// (bound_keys), None when nothing is: then the guide says so and its
+    /// button does it instead
+    pub fn view_with(&self, keys: &dyn Fn(&str) -> Option<String>) -> Value {
         let task = self.task_now();
         let stage = match self.stage {
             Stage::Off => "",
@@ -433,13 +508,17 @@ impl Tour {
         let (title, line, keys, hint, action) = match self.stage {
             Stage::Resume => ("Welcome back", format!("Pick up where you left off: {}.", task.title().to_lowercase()), vec![], "", json!({"label": "Continue", "act": "resume"})),
             Stage::Cheer => (task.title(), task.cheer().to_string(), vec![], "", Value::Null),
-            Stage::Task | Stage::Finale => (
-                task.title(),
-                words.line.to_string(),
-                words.keys.to_vec(),
-                words.hint,
-                words.action.map_or(Value::Null, |(l, a)| json!({"label": l, "act": a})),
-            ),
+            Stage::Task | Stage::Finale => {
+                let bound = if words.bind.is_empty() { None } else { keys(words.bind) };
+                let unbound = !words.bind.is_empty() && bound.is_none();
+                (
+                    task.title(),
+                    if unbound { format!("{} There's no shortcut for it now, so use the button.", words.line.split(':').next().unwrap_or(words.line).trim_end_matches('.').to_string() + ".") } else { words.line.to_string() },
+                    bound.map(|k| caps(&k)).unwrap_or_default(),
+                    words.hint,
+                    if unbound { words.instead } else { words.action }.map_or(Value::Null, |(l, a)| json!({"label": l, "act": a})),
+                )
+            }
             _ => ("", String::new(), vec![], "", Value::Null),
         };
         // (the accessible line: the task, where it is, what to do)
@@ -469,6 +548,24 @@ impl Tour {
             "label": label,
         })
     }
+}
+
+/// The default keys (keymap.json's, for the tests and the view without settings)
+fn default_keys(id: &str) -> Option<String> {
+    Some(
+        match id {
+            "spotlight" => "$MOD + Space",
+            "terminal" => "$MOD + Return",
+            "ws-move-2" => "$MOD + CTRL + ALT + 2",
+            "overview" => "$MOD + Tab",
+            "control-center" => "$MOD + ALT + C",
+            "circle-search" => "$MOD + SHIFT + Space",
+            "notifications" => "$MOD + N",
+            "sidebar" => "$MOD + A",
+            _ => return None,
+        }
+        .to_string(),
+    )
 }
 
 #[cfg(test)]
@@ -602,10 +699,53 @@ mod tests {
         assert_eq!(t.saved().state, "off");
     }
 
+    fn keymap() -> Value {
+        json!([
+            {"id": "spotlight", "keys": "$MOD + Space", "action": {"shell": "spotlight", "release": "spotlightRelease"}},
+            {"id": "sidebar", "keys": "$MOD + A", "action": {"shell": "sidebar"}},
+            {"id": "sidebar-b", "keys": "$MOD + B", "action": {"shell": "sidebar"}},
+            {"id": "ws-move-2", "keys": "$MOD + CTRL + ALT + 2", "action": {"space": "move", "n": 2}},
+        ])
+    }
+
+    #[test]
+    fn a_rebound_spotlight_key_shows_in_the_guide() {
+        let user = json!({"keybinds": {"spotlight": {"keys": "$MOD + ALT + K"}}});
+        let t = Tour { stage: Stage::Task, task: 1, ..Tour::default() };
+        let v = t.view_with(&|id| bound_keys(&keymap(), &user, id));
+        assert_eq!(v["keys"], json!(["Super", "Alt", "K"]));
+        assert_eq!(v["action"], Value::Null);
+        // (untouched: the default)
+        assert_eq!(bound_keys(&keymap(), &json!({}), "spotlight").as_deref(), Some("$MOD + Space"));
+    }
+
+    #[test]
+    fn unbound_the_guide_says_so_and_offers_a_button() {
+        let user = json!({"keybinds": {"spotlight": {"disabled": true}}});
+        assert_eq!(bound_keys(&keymap(), &user, "spotlight"), None);
+        let t = Tour { stage: Stage::Task, task: 1, ..Tour::default() };
+        let v = t.view_with(&|id| bound_keys(&keymap(), &user, id));
+        assert_eq!(v["keys"], json!([]));
+        assert_eq!(v["line"], "Open Search. There's no shortcut for it now, so use the button.");
+        assert_eq!(v["action"]["act"], "open:spotlight");
+        // a shortcut of your own for it counts
+        let mine = json!({"keybinds": {"spotlight": {"disabled": true}}, "shortcuts": [{"id": "u1", "keys": "$MOD + F", "action": {"shell": "spotlight"}}]});
+        assert_eq!(bound_keys(&keymap(), &mine, "spotlight").as_deref(), Some("$MOD + F"));
+        // the main one off, another default with the same action
+        let off = json!({"keybinds": {"sidebar": {"disabled": true}}});
+        assert_eq!(bound_keys(&keymap(), &off, "sidebar").as_deref(), Some("$MOD + B"));
+        // a saved change with a default's old keys is no change
+        let old = json!({"keybinds": {"ws-move-2": {"keys": "$MOD + SHIFT + 2"}}});
+        assert_eq!(bound_keys(&keymap(), &old, "ws-move-2").as_deref(), Some("$MOD + CTRL + ALT + 2"));
+        assert_eq!(bound_keys(&keymap(), &json!({}), "nope"), None);
+        assert_eq!(bound_keys(&Value::Null, &json!({}), "overview").as_deref(), Some("$MOD + Tab"));
+    }
+
     #[test]
     fn the_words_and_keys() {
-        assert_eq!(Task::Search.words(0).keys, &["Super", "Space"]);
-        assert_eq!(Task::Windows.words(1).keys, &["Super", "Ctrl", "Alt", "2"]);
+        assert_eq!(Task::Search.words(0).bind, "spotlight");
+        assert_eq!(caps("$MOD + CTRL + ALT + 2"), vec!["Super", "Ctrl", "Alt", "2"]);
+        assert_eq!(caps("SUPER+return"), vec!["Super", "Enter"]);
         assert_eq!(Goal::from_id("movedToSpace"), Some(Goal::MovedToSpace));
         assert_eq!(Goal::from_id("nope"), None);
         assert_eq!(Goal::of_panel("notificationCenter"), Some(Goal::NotificationsOpened));
@@ -618,7 +758,7 @@ mod tests {
             }
         }
         let v = Tour { stage: Stage::Task, task: 1, ..Tour::default() }.view();
-        assert_eq!(v["label"], "Tour, 2 of 6: Find anything. Press Super and Space together to open Search.");
+        assert_eq!(v["label"], "Tour, 2 of 6: Find anything. Open Search: press these together.");
         assert_eq!(v["keys"], json!(["Super", "Space"]));
         assert_eq!(Tour::default().view()["on"], false);
     }

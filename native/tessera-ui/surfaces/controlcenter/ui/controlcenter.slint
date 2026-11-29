@@ -59,16 +59,19 @@ component CcCheer inherits Rectangle {
         k = 1;
     }
     property <length> grow: 8px * k;
-    x: -grow;
-    y: -grow;
-    width: parent.width + 2 * grow;
-    height: parent.height + 2 * grow;
-    border-radius: r + grow;
-    border-width: 2px;
-    border-color: tint.with-alpha(0.9 * (1 - k));
-    drop-shadow-blur: 18px;
-    drop-shadow-color: tint.with-alpha(0.6 * (1 - k));
     background: transparent;
+    if k < 0.999: Rectangle {
+        x: -grow;
+        y: -grow;
+        width: root.width + 2 * grow;
+        height: root.height + 2 * grow;
+        border-radius: r + grow;
+        border-width: 2px;
+        border-color: tint.with-alpha(0.9 * (1 - k));
+        drop-shadow-blur: 18px;
+        drop-shadow-color: tint.with-alpha(0.6 * (1 - k));
+        background: transparent;
+    }
 }
 
 export struct CcGal {

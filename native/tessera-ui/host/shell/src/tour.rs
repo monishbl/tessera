@@ -68,6 +68,16 @@ pub struct Tour {
     cheer_note: bool,
     /// waiting for the desktop (offer at the start)
     offer_pending: bool,
+    /// the shortcuts as bound now: keymap.json's defaults, your keybinds.json
+    /// (read as each task begins, as Settings → Keyboard and the cheatsheet read them)
+    keymap: Value,
+    keybinds: Value,
+}
+
+/// The default shortcuts (hypr/tessera/keymap.json) and yours (keybinds.json)
+fn read_keys() -> (Value, Value) {
+    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
+    (read(tessera_core::env::root().join("hypr/tessera/keymap.json")), read(config_dir().join("keybinds.json")))
 }
 
 /// The person's first name (the passwd entry's full name), "" none
@@ -150,7 +160,8 @@ impl Tour {
 
     /// The state the scene and the guide draw, and the settings kept
     fn publish(&mut self, h: &mut Host) {
-        let mut v = self.steps.view();
+        let (km, kb) = (&self.keymap, &self.keybinds);
+        let mut v = self.steps.view_with(&|id| tessera_core::tour::bound_keys(km, kb, id));
         if self.steps.scene() && self.output.is_empty() {
             let f = focused(h);
             self.output = if f.is_empty() { crate::panels::first_output(h) } else { f };
@@ -183,6 +194,7 @@ impl Tour {
 
     /// A task began: what it starts from
     fn began(&mut self, h: &mut Host) {
+        (self.keymap, self.keybinds) = read_keys();
         if self.steps.stage == Stage::Task && self.steps.task_now() == Task::Looks {
             set_config("tour.look", json!(Self::look(h)));
         }
@@ -272,6 +284,15 @@ impl Tour {
             }
             // the Looks task's help: Settings → Appearance (shown through the blur)
             "appearance" => h.ask("panels.openSettings", json!(["appearance"])),
+            // a task's way without its keys, when nothing is bound to them
+            w if w.starts_with("open:") => {
+                let out = self.output.clone();
+                h.ask("panels.show", json!([&w[5..], out]));
+            }
+            // (the terminal you chose, with nothing run in it: open-app.sh terminal)
+            "terminal" => launch_terminal(&[], false),
+            "move2" => run_owned(vec!["hyprctl".into(), "dispatch".into(), "movetoworkspace".into(), "2".into()]),
+            "circle" => h.ask("screen.do", json!(["select", "circle"])),
             // the end card put away (its fade done): the scene goes
             "ended" => self.steps.ended(),
             _ => return,
