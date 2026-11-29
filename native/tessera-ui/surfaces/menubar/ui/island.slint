@@ -3520,7 +3520,7 @@ export component Island inherits Rectangle {
             // a Rectangle's circular corners showed a second rounding)
             Squircle {
                 radius: radius;
-                fill: @linear-gradient(180deg, #00000047 0%, #00000012 14%, #0000001c 32%, #00000094 48%, #000000c4 62%, #000000db 100%);
+                fill: @linear-gradient(180deg, #00000047 0%, #00000012 12%, #0000001c 22%, #000000a8 36%, #000000c4 50%, #000000db 100%);
                 opacity: expanded && !event-inside && !recent-over && !pinned-rest ? 1 : 0;
                 animate opacity { duration: Theme.popover; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
             }
@@ -3541,7 +3541,7 @@ export component Island inherits Rectangle {
                 image-fit: cover;
             }
             Rectangle {
-                background: @linear-gradient(180deg, Theme.m3-surface-container-highest.with-alpha(0.34) 0%, Theme.m3-surface-container-highest.with-alpha(0.08) 14%, Theme.m3-surface-container-highest.with-alpha(0.14) 32%, Theme.m3-surface-container-highest.with-alpha(0.78) 48%, Theme.m3-surface-container-highest.with-alpha(0.9) 62%, Theme.m3-surface-container-highest.with-alpha(0.95) 100%);
+                background: @linear-gradient(180deg, Theme.m3-surface-container-highest.with-alpha(0.34) 0%, Theme.m3-surface-container-highest.with-alpha(0.08) 12%, Theme.m3-surface-container-highest.with-alpha(0.14) 22%, Theme.m3-surface-container-highest.with-alpha(0.84) 36%, Theme.m3-surface-container-highest.with-alpha(0.9) 50%, Theme.m3-surface-container-highest.with-alpha(0.95) 100%);
             }
         }
         if !Theme.material && music-shown && !island-art && card.faded && card.has-bg-art && !card.side: Rectangle {
@@ -3553,7 +3553,7 @@ export component Island inherits Rectangle {
             }
             Squircle {
                 radius: radius;
-                fill: @linear-gradient(180deg, #00000047 0%, #00000012 14%, #0000001c 32%, #00000094 48%, #000000c4 62%, #000000db 100%);
+                fill: @linear-gradient(180deg, #00000047 0%, #00000012 12%, #0000001c 22%, #000000a8 36%, #000000c4 50%, #000000db 100%);
             }
         }
         // running hot, closed: the chip's glow (no ripples: Slint has no shaders)

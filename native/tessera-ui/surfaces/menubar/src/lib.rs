@@ -4181,9 +4181,12 @@ mod art_tests {
         assert_eq!(at(w / 2, 4).r, 200);
         assert_eq!(at(0, 0).a, 0);
         assert_eq!(at(w - 1, 0).a, 0);
-        // (fading out towards the bottom, clear at it)
-        assert!(at(w / 2, h * 6 / 10).a < 255 && at(w / 2, h * 6 / 10).a > 0);
-        assert_eq!(at(w / 2, h - 1).a, 0);
+        // (29 Nov, the cover seen: whole to 60 %, then half fading under the
+        // rows, which the scrim darkens; no longer clear at the foot)
+        assert_eq!(at(w / 2, h / 2).a, 255);
+        assert!(at(w / 2, h * 8 / 10).a < 255 && at(w / 2, h * 8 / 10).a > 128);
+        let foot = at(w / 2, h - 1).a;
+        assert!((130..=150).contains(&foot), "{foot}");
     }
 }
 
