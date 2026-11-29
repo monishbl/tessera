@@ -74,6 +74,13 @@ pub fn mime_for(list: &[Value]) -> Value {
 }
 
 /// Shaken: four or more turns among the samples ((ms, x), the last 0.7 s),
+/// Whether a held button may put the shelf's drop strips down: not while one
+/// of the shell's panels is open (`open`, the shell state's open panel). Made
+/// mid-press, they cost the panel that holds the keyboard its press (30 Nov)
+pub fn probe_allowed(open: &str) -> bool {
+    open.trim().is_empty()
+}
+
 /// each after at least `reach` px the other way
 pub fn shaken(samples: &[(i64, f64)], reach: f64) -> bool {
     let mut turns = 0;
@@ -151,4 +158,11 @@ mod tests {
         let tiny: Vec<(i64, f64)> = [0.0, 5.0, 0.0, 5.0, 0.0, 5.0, 0.0].iter().enumerate().map(|(i, x)| (i as i64 * 50, *x)).collect();
         assert!(!shaken(&tiny, 40.0));
     }
+    #[test]
+    fn no_drop_strips_while_a_panel_is_open() {
+        assert!(probe_allowed(""));
+        assert!(!probe_allowed("spotlight"));
+        assert!(!probe_allowed("controlCenter"));
+    }
+
 }

@@ -367,6 +367,15 @@ impl Sharing {
         }
     }
     fn shelf_follow_due(&mut self, h: &mut Host) {
+        // (30 Nov: not while one of the shell's panels is open. Its strips,
+        // made 120 ms into the press, made Hyprland hand the pointer round
+        // again, and the panel that holds the keyboard (Search, the
+        // assistant) lost the press it was in: a click held for longer than
+        // that did nothing, and nearly every button in the assistant was dead
+        // on a real mouse. A file isn't dragged to the shelf from a panel)
+        if !logic::probe_allowed(h.state("open").as_str().unwrap_or("")) {
+            return;
+        }
         // Most clicks are over before this: only a held button is followed
         if self.shelf.down && !self.shelf.window_move {
             self.shelf.probing = true;
