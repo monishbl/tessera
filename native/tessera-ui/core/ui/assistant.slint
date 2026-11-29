@@ -2728,28 +2728,11 @@ export component AsstLight inherits Window {
     in property <image> dots;
     in property <float> level; // the whole light's opacity, 0..1
     in property <bool> reduce-motion;
-    // The hold's ripple landing (28 Nov): Search's glow bursts into a ring
-    // that crosses the screen (spotlight.slint), and as it reaches the edges
-    // the light comes in, holds a moment and fades. `ripple-n` changing
-    // starts it, `ripple-time` the ring's run; the light follows the
-    // assistant again after (`level`)
-    in property <int> ripple-n;
-    in property <duration> ripple-time: 500ms;
-    property <duration> r-t0;
-    property <bool> r-on;
-    changed ripple-n => {
-        r-t0 = animation-tick();
-        r-on = true;
-    }
-    Timer {
-        interval: ripple-time + 1500ms;
-        running: r-on;
-        triggered => { r-on = false; }
-    }
-    property <float> r-p: r-on ? (animation-tick() - r-t0) / max(1ms, ripple-time) : 9;
-    // (in over the ring's last 40 %, held 350 ms, out over 900 ms)
-    property <float> ripple-glow: !r-on ? 0 : r-p < 0.6 ? 0 : r-p < 1 ? (r-p - 0.6) / 0.4 : max(0, 1 - max(0ms, (r-p - 1) * ripple-time - 350ms) / 900ms);
-    property <float> shown: max(level, ripple-glow);
+    // The hold's ripple (option G, 29 Nov) is the style's own opening drawn
+    // from Search's field (menu bar assistant.rs: `soft` and `dots` from
+    // edgefx, `level` its opacity). Reduce motion: one cross-fade of it
+    property <float> shown: level;
+    animate shown { duration: reduce-motion ? 280ms : 0ms; easing: ease-in-out; }
     // (kept for the bands' ring of colours: Material's tones, else Glass's)
     in property <color> c1: #3d82ff;
     in property <color> c2: #a463ff;

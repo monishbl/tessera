@@ -18,150 +18,78 @@ global SLook {
     out property <float> ca: 1 - 0.4 * (1 - Theme.panel-alpha) / 0.55;
 }
 
-// Super+Space held: a soft glow of the look's accent travels once round the
-// field's outline, clockwise from the search glyph (the middle of its left
-// end), its progress following the hold (`p`, 0..1). A 2 px line: a short
-// bright head (a dot with a soft bloom), a tail fading behind it, and the
-// way it came faintly lit, so the loop closing reads as the hold's end. The
-// path is the field's own rounded rectangle (its corner radius, 1 px in from
-// its edge): pieces of it as SVG commands, worked out here per frame.
-// `o` fades it all (let go early: out in 160 ms). Reduce motion: no
-// travelling glow, the whole outline fading in once over the hold.
-component HoldGlow {
-    in property <float> p;
+// Super+Space held (option G, 29 Nov): the field's whole border glows up
+// with the hold (`rim`, 0..1: an accent stroke, a white hairline in it and
+// a bloom of three soft strokes outside it, no blur), and inside it the edge
+// light's own pattern, the style chosen (Settings → Appearance → Circle to
+// Search → Edge light), comes out from the field's centre and spreads to
+// its rounded edges: edgefx's pictures drawn at the field's size by
+// spotlight lib.rs (`soft`, `dots`), clipped to the field's shape. The
+// bands (no pictures) show a soft accent bloom from the centre instead.
+// `o` fades it all (let go early: out in 160 ms). Reduce motion: the rim
+// only, fading in over the hold.
+component HoldG {
+    in property <float> rim;
     in property <float> o: 1;
     in property <length> radius: 28px;
     in property <color> accent;
-    in property <bool> still;
-    // the outline, in px, 1 px inside the field's edge
-    property <float> W: root.width / 1px;
-    property <float> H: root.height / 1px;
-    property <float> x0: 1;
-    property <float> y0: 1;
-    property <float> x1: W - 1;
-    property <float> y1: H - 1;
-    property <float> r: max(0, min(radius / 1px - 1, (y1 - y0) / 2));
-    property <float> q: 3.14159265 * r / 2;
-    property <float> lt: max(0, x1 - x0 - 2 * r);
-    property <float> lv: max(0, y1 - y0 - 2 * r);
-    // where each of its nine pieces ends, from the left end's middle, clockwise:
-    // up the left side, the top-left corner, the top, top-right, the right
-    // side, bottom-right, the bottom, bottom-left, up to the start
-    property <float> e0: lv / 2;
-    property <float> e1: e0 + q;
-    property <float> e2: e1 + lt;
-    property <float> e3: e2 + q;
-    property <float> e4: e3 + lv;
-    property <float> e5: e4 + q;
-    property <float> e6: e5 + lt;
-    property <float> e7: e6 + q;
-    property <float> len: e7 + lv / 2;
-    property <float> head: max(0, min(1, p)) * len;
-    // the tail: about a sixth of the way round, shorter at the start
-    property <float> tail: min(head, min(150, len * 0.17));
-    property <int> n: 10;
-
-    pure function px(s: float) -> float {
-        if s <= e0 { return x0; }
-        if s <= e1 { return x0 + r + r * Math.cos(180deg + (s - e0) / max(0.001, q) * 90deg); }
-        if s <= e2 { return x0 + r + (s - e1); }
-        if s <= e3 { return x1 - r + r * Math.cos(270deg + (s - e2) / max(0.001, q) * 90deg); }
-        if s <= e4 { return x1; }
-        if s <= e5 { return x1 - r + r * Math.cos((s - e4) / max(0.001, q) * 90deg); }
-        if s <= e6 { return x1 - r - (s - e5); }
-        if s <= e7 { return x0 + r + r * Math.cos(90deg + (s - e6) / max(0.001, q) * 90deg); }
-        return x0;
-    }
-    pure function py(s: float) -> float {
-        if s <= e0 { return (y0 + y1) / 2 - s; }
-        if s <= e1 { return y0 + r + r * Math.sin(180deg + (s - e0) / max(0.001, q) * 90deg); }
-        if s <= e2 { return y0; }
-        if s <= e3 { return y0 + r + r * Math.sin(270deg + (s - e2) / max(0.001, q) * 90deg); }
-        if s <= e4 { return y0 + r + (s - e3); }
-        if s <= e5 { return y1 - r + r * Math.sin((s - e4) / max(0.001, q) * 90deg); }
-        if s <= e6 { return y1; }
-        if s <= e7 { return y1 - r + r * Math.sin(90deg + (s - e6) / max(0.001, q) * 90deg); }
-        return y1 - r - (s - e7);
-    }
-    pure function at(s: float) -> string {
-        return (round(px(s) * 100) / 100) + " " + (round(py(s) * 100) / 100);
-    }
-    // the part of piece k (its end `e`, after `b4`; corners are arcs) inside a..b
-    pure function piece(k: int, b4: float, e: float, a: float, b: float) -> string {
-        if b <= b4 || a >= e { return ""; }
-        return (Math.mod(k, 2) == 1 ? "A " + r + " " + r + " 0 0 1 " : "L ") + at(min(b, e)) + " ";
-    }
-    pure function seg(a: float, b: float) -> string {
-        if b - a < 0.05 { return ""; }
-        return "M " + at(a) + " " + piece(0, 0, e0, a, b) + piece(1, e0, e1, a, b) + piece(2, e1, e2, a, b)
-            + piece(3, e2, e3, a, b) + piece(4, e3, e4, a, b) + piece(5, e4, e5, a, b) + piece(6, e5, e6, a, b)
-            + piece(7, e6, e7, a, b) + piece(8, e7, len + 1, a, b);
-    }
-
+    // the style's pattern inside (none: Reduce motion), or the bands' bloom
+    in property <bool> inner;
+    in property <bool> bloom;
+    in property <image> soft;
+    in property <image> dots;
     opacity: o;
     accessible-role: progress-indicator;
     accessible-label: "Hold for the assistant";
-    accessible-value: round(p * 100) + "%";
+    accessible-value: round(rim * 100) + "%";
 
-    // Reduce motion: the whole outline, fading in once
-    if still: Path {
-        width: root.width;
-        height: root.height;
-        // (its own coordinates as they are: px in the field, no fitting)
-        fit: preserve;
-        commands: seg(0, len);
-        stroke: accent.with-alpha(0.85 * max(0, min(1, p)));
-        stroke-width: 2px;
+    // the light inside, from the centre
+    Rectangle {
+        clip: true;
+        border-radius: root.radius;
+        if inner: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.soft;
+            image-fit: fill;
+            image-rendering: smooth;
+        }
+        if inner: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.dots;
+            image-fit: fill;
+            image-rendering: smooth;
+        }
+        if bloom: Rectangle {
+            background: @radial-gradient(circle, root.accent.with-alpha(0.42 * root.rim) 0%, root.accent.with-alpha(0.12 * root.rim) 45%, root.accent.with-alpha(0) 75%);
+        }
     }
-    // the way it came, faintly lit (under the tail too)
-    if !still && head > 0.5: Path {
-        width: root.width;
-        height: root.height;
-        // (its own coordinates as they are: px in the field, no fitting)
-        fit: preserve;
-        commands: seg(0, head);
-        stroke: accent.with-alpha(0.3);
-        stroke-width: 2px;
+    // the bloom: three soft strokes outside the field's edge
+    for k in [{ d: 7px, w: 3px, a: 0.07 }, { d: 4px, w: 2px, a: 0.14 }, { d: 2px, w: 2px, a: 0.26 }]: Rectangle {
+        x: -k.d;
+        y: -k.d;
+        width: root.width + 2 * k.d;
+        height: root.height + 2 * k.d;
+        border-radius: root.radius + k.d;
+        border-width: k.w;
+        border-color: root.accent.with-alpha(k.a * root.rim);
     }
-    // the tail: n layers, each from further back to the head, stacked, so
-    // it brightens smoothly towards the head (pieces end to end left seams);
-    // and a wide soft halo the same way
-    for i in (still || tail < 0.5 ? 0 : n): Path {
-        width: root.width;
-        height: root.height;
-        fit: preserve;
-        commands: seg(head - tail * (n - i) / n, head);
-        stroke: accent.with-alpha(0.045);
-        stroke-width: 7px;
+    // the rim: the accent, a white hairline in it
+    Rectangle {
+        border-radius: root.radius;
+        border-width: 2px;
+        border-color: root.accent.with-alpha(0.25 + 0.75 * root.rim);
+        opacity: min(1, root.rim * 4);
     }
-    for i in (still || tail < 0.5 ? 0 : n): Path {
-        width: root.width;
-        height: root.height;
-        fit: preserve;
-        commands: seg(head - tail * (n - i) / n, head);
-        stroke: accent.with-alpha(0.2);
-        stroke-width: 2px;
-    }
-    // the head: a bright dot in a soft bloom
-    if !still && p > 0.001: Rectangle {
-        x: (px(head) - 7) * 1px;
-        y: (py(head) - 7) * 1px;
-        width: 14px;
-        height: 14px;
-        border-radius: 7px;
-        background: accent.with-alpha(0.16);
-        drop-shadow-blur: 10px;
-        drop-shadow-color: accent.with-alpha(0.55);
-    }
-    if !still && p > 0.001: Rectangle {
-        x: (px(head) - 2) * 1px;
-        y: (py(head) - 2) * 1px;
-        width: 4px;
-        height: 4px;
-        border-radius: 2px;
-        background: accent.mix(#ffffff, 0.55);
-        drop-shadow-blur: 5px;
-        drop-shadow-color: accent;
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: root.width - 2px;
+        height: root.height - 2px;
+        border-radius: root.radius - 1px;
+        border-width: 1px;
+        border-color: #ffffff.with-alpha(0.4 * root.rim);
     }
 }
 
@@ -1401,6 +1329,12 @@ export global SearchState {
     // Super+Space held down: the hold's glow goes round the field (800 ms), then the assistant (spotlight lib.rs)
     in property <bool> holding;
     in property <duration> hold-time: 800ms;
+    // the edge light's pattern inside the field as the hold goes (spotlight
+    // lib.rs draws edgefx's pictures at the field's size); the bands' bloom
+    in property <bool> hold-inner;
+    in property <bool> hold-bloom;
+    in property <image> hold-soft;
+    in property <image> hold-dots;
     // The inline AI answer
     in property <bool> answering;
     in property <bool> quick-busy;
@@ -1683,7 +1617,7 @@ export component SearchView inherits Rectangle {
     property <bool> has-text: field.text != "";
     // Super+Space held (SearchState.holding): the glow's progress, 0..1 over
     // the hold (800 ms) from when it starts; let go early, it stays where it
-    // got to and fades out in 160 ms (HoldGlow). The clock is read only while
+    // got to and fades out in 160 ms (HoldG). The clock is read only while
     // it runs or fades: nothing redraws otherwise.
     property <bool> h-on: SearchState.holding;
     property <duration> h-t0;
@@ -2211,16 +2145,19 @@ export component SearchView inherits Rectangle {
                 }
             }
             // Super+Space held: the glow goes round the field's outline
-            // (HoldGlow); round, Search becomes the assistant (let go
+            // (HoldG); round, Search becomes the assistant (let go
             // before: Search stays, the glow fades)
-            if hold-o > 0.001: HoldGlow {
+            if hold-o > 0.001: HoldG {
                 width: parent.width;
                 height: parent.height;
-                p: hold-p;
+                rim: hold-p;
                 o: hold-o;
                 radius: parent.border-radius;
                 accent: Theme.material ? Theme.m3-primary : Theme.accent;
-                still: Theme.reduce-motion;
+                inner: SearchState.hold-inner && !Theme.reduce-motion;
+                bloom: SearchState.hold-bloom && !Theme.reduce-motion;
+                soft: SearchState.hold-soft;
+                dots: SearchState.hold-dots;
             }
         }
     }

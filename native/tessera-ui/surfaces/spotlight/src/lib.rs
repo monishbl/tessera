@@ -93,6 +93,8 @@ enum W {
     Prepare,
     /// Super+Space was held long enough: the assistant
     HoldDone,
+    /// the hold's light inside the field: its next frame
+    HoldTick,
     /// Search has flown up into the island (island mode): it closes
     FlyDone,
     /// the assistant's bar and rows (centre mode): a key, the words typed, a press, a row
@@ -205,6 +207,28 @@ pub struct Spotlight {
     hold_timer: slint::Timer,
     fly_timer: slint::Timer,
     asst: AsstHere,
+    /// the hold's light (option G): its pictures inside the field, where its ripple goes
+    hold_g: Option<HoldG>,
+    hold_tick: slint::Timer,
+}
+
+/// The hold's light (option G, 29 Nov: edgefx::hold): the edge light's
+/// pattern drawn at the field's size from its centre, as the hold goes;
+/// the ripple's plan and origin for the menu bar's light
+struct HoldG {
+    fx: Option<tessera_core::edgefx::Fx>,
+    reach: f32,
+    /// the field's width the pictures are drawn at (Search may still be
+    /// opening, its field growing: drawn again at its width when it changes)
+    w: f32,
+    style: tessera_core::edgefx::Style,
+    t0: std::time::Instant,
+    hold_ms: u64,
+    plan: tessera_core::edgefx::hold::Plan,
+    to: tessera_core::edgefx::hold::Reach,
+    origin: (f32, f32),
+    output: String,
+    reduce: bool,
 }
 
 impl Default for Spotlight {
@@ -218,6 +242,8 @@ impl Default for Spotlight {
             hold_timer: slint::Timer::default(),
             fly_timer: slint::Timer::default(),
             asst: AsstHere { sel: -1, ..Default::default() },
+            hold_g: None,
+            hold_tick: slint::Timer::default(),
         }
     }
 }
@@ -328,46 +354,129 @@ impl Spotlight {
         }
     }
 
-    /// The hold's glow starts round the field's outline (search.slint
-    /// HoldGlow); its end, still held, is the assistant
+    /// The hold starts (option G, search.slint HoldG): the field's rim glows
+    /// up with it, and inside it the edge light's own pattern (the style
+    /// chosen) spreads from the centre, drawn here at the field's size each
+    /// frame; the menu bar's light window is made ahead for the ripple. Its
+    /// end, still held, is the assistant
     fn start_fill(&mut self, st: &State) {
+        use tessera_core::edgefx::{hold, Fx, Style};
         let Some(w) = &self.win else { return };
-        w.ui.global::<ui::SearchState>().set_hold_time(self.hold.left(now_ms()) as i64);
+        let left = self.hold.left(now_ms());
+        w.ui.global::<ui::SearchState>().set_hold_time(left as i64);
         w.ui.global::<ui::SearchState>().set_holding(true);
         let to = Self::send(st);
-        self.hold_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(self.hold.left(now_ms()).max(1)), move || to(Box::new(W::HoldDone)));
+        self.hold_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(left.max(1)), move || to(Box::new(W::HoldDone)));
+        // the light: the style, where it goes, the motion settings
+        let cfg = &st.shell.cfg;
+        let style = Style::chosen(cfg["circle"]["glow"].as_str().unwrap_or(""));
+        let reach = hold::Reach::from_cfg(cfg["assistant"]["light"].as_str().unwrap_or("full"));
+        let reduce = st.shell.look.reduce_motion;
+        let ms = tessera_core::edgefx::assist::ripple_ms(std::env::var("TESSERA_ASSIST_RIPPLE_MS").ok().as_deref(), false);
+        let plan = hold::plan(style, reach, reduce, tessera_core::saver::on(), ms);
+        let (gx, gy, gw) = (w.ui.get_search_g_x(), w.ui.get_search_g_top(), w.ui.get_search_g_w());
+        let origin = (gx + gw / 2.0, gy + 28.0);
+        let th = w.ui.global::<ui::Theme>();
+        let pal = th.get_material().then(|| [th.get_m3_primary(), th.get_m3_tertiary(), th.get_m3_secondary(), th.get_m3_primary().mix(&th.get_m3_tertiary(), 0.5)]);
+        let ss = w.ui.global::<ui::SearchState>();
+        ss.set_hold_inner(plan.inner);
+        ss.set_hold_bloom(!reduce && hold::inner_style(style).is_none());
+        let fx = plan.inner.then(|| {
+            let mut fx = Fx::default();
+            fx.palette(pal);
+            fx.setup_units(style, gw.max(56.0), 56.0, gw.max(56.0) / 2.0, 28.0, hold::FIELD_UNIT);
+            fx
+        });
+        let reach_t = fx.as_ref().map_or(0.5, |f| f.reach_t());
+        // (the island's ripple in the style's colours)
+        let (c1, c2) = match pal {
+            Some(p) => (p[0], p[1]),
+            None => (slint::Color::from_rgb_u8(0x3d, 0x82, 0xff), slint::Color::from_rgb_u8(0xa4, 0x63, 0xff)),
+        };
+        w.ui.set_ripple_c1(c1);
+        w.ui.set_ripple_c2(c2);
+        if reach == hold::Reach::Screen {
+            let _ = st.tx.send(tessera_core::Msg::Part("menubar", Box::new(serde_json::json!({"assistantRipple": {"stage": "ready", "screen": w.output, "x": origin.0, "y": origin.1, "still": reduce}}))));
+        }
+        let output = w.output.clone();
+        self.hold_g = Some(HoldG { fx, reach: reach_t, w: gw, style, t0: std::time::Instant::now(), hold_ms: left.max(1), plan, to: reach, origin, output, reduce });
+        self.hold_frame();
+        if plan.inner {
+            let to = Self::send(st);
+            self.hold_tick.start(slint::TimerMode::Repeated, Duration::from_millis(16), move || to(Box::new(W::HoldTick)));
+        }
     }
 
-    /// The key let go: before the fill's end, Search stays as it is
-    fn hold_up(&mut self) {
+    /// The hold's light inside the field now: the style's opening run by
+    /// the hold's progress (edgefx::hold::inner_t)
+    fn hold_frame(&mut self) {
+        let (Some(g), Some(w)) = (&mut self.hold_g, &self.win) else { return };
+        // (the field's width now: Search opening, it grows to it)
+        let gw = w.ui.get_search_g_w();
+        if (gw - g.w).abs() > 1.0 && gw > 56.0 {
+            if let Some(fx) = &mut g.fx {
+                fx.setup_units(g.style, gw, 56.0, gw / 2.0, 28.0, tessera_core::edgefx::hold::FIELD_UNIT);
+                g.reach = fx.reach_t();
+            }
+            g.w = gw;
+        }
+        let Some(fx) = &g.fx else { return };
+        let p = g.t0.elapsed().as_millis() as f32 / g.hold_ms as f32;
+        let (soft, dots) = fx.frame(tessera_core::edgefx::hold::inner_t(p, g.reach), tessera_core::edgefx::SPREAD);
+        let ss = w.ui.global::<ui::SearchState>();
+        ss.set_hold_soft(slint::Image::from_rgba8_premultiplied(soft));
+        ss.set_hold_dots(dots.map(slint::Image::from_rgba8_premultiplied).unwrap_or_default());
+    }
+
+    /// The hold over (let go, done, closed): its pictures stop
+    fn hold_stop(&mut self) {
+        self.hold_tick.stop();
+    }
+
+    /// The key let go: before the fill's end, Search stays as it is; the
+    /// rim and the inner light fade out (160 ms), the light made ahead goes
+    fn hold_up(&mut self, st: &State) {
         if self.hold.release() {
             self.hold_timer.stop();
+            self.hold_stop();
             if let Some(w) = &self.win {
                 w.ui.global::<ui::SearchState>().set_holding(false);
+            }
+            if let Some(g) = self.hold_g.take() {
+                if g.to == tessera_core::edgefx::hold::Reach::Screen {
+                    let _ = st.tx.send(tessera_core::Msg::Part("menubar", Box::new(serde_json::json!({"assistantRipple": {"stage": "cancel"}}))));
+                }
             }
         }
     }
 
-    /// Held to the end: the assistant, always in the centre (28 Nov): the
-    /// glow's loop closes and bursts into a ring that crosses the screen and
-    /// lands as the edge light (menubar assistant.rs), while the field
-    /// becomes the assistant's bar in place, ready to type into at once
+    /// Held to the end: the assistant, always in the centre: the field
+    /// becomes its bar in place, ready to type into at once, and the light
+    /// breaks out of it as one ripple (option G): round the screen, the menu
+    /// bar's light window draws the style's opening from the field's centre
+    /// and lands as the edge light; to the island, an outline travels up to
+    /// its place and the island glows; off, nothing past the field.
     fn hold_done(&mut self, st: &mut State) {
+        use tessera_core::edgefx::hold::Reach;
         if !self.hold.done() || !self.open {
             return;
         }
+        self.hold_stop();
         let Some(w) = &self.win else { return };
         w.ui.global::<ui::SearchState>().set_holding(false);
         self.asst.ai = true;
         w.ui.set_ai(true);
         tessera_core::shell::ask("assistant.open", serde_json::json!(["hold"]));
-        let reduce = st.shell.look.reduce_motion;
-        let ms = tessera_core::edgefx::assist::ripple_ms(std::env::var("TESSERA_ASSIST_RIPPLE_MS").ok().as_deref(), reduce || tessera_core::saver::on());
-        w.ui.set_ripple_time(ms as i64);
-        w.ui.set_ripple_fade(reduce);
-        w.ui.set_ripple_n(w.ui.get_ripple_n() + 1);
-        let _ = st.tx.send(tessera_core::Msg::Part("menubar", Box::new(serde_json::json!({"assistantRipple": {"screen": w.output, "ms": ms, "still": reduce}}))));
-        eprintln!("tessera-ui: spotlight: Super+Space held: the assistant (centre, ripple {ms} ms)");
+        let Some(g) = self.hold_g.take() else { return };
+        let ms = g.plan.ripple_ms;
+        if g.to != Reach::Off {
+            let _ = st.tx.send(tessera_core::Msg::Part("menubar", Box::new(serde_json::json!({"assistantRipple": {"stage": "go", "screen": g.output, "x": g.origin.0, "y": g.origin.1, "ms": ms, "still": g.reduce}}))));
+        }
+        if g.plan.ripple_island {
+            w.ui.set_ripple_time(ms as i64);
+            w.ui.set_ripple_n(w.ui.get_ripple_n() + 1);
+        }
+        eprintln!("tessera-ui: spotlight: Super+Space held: the assistant (centre; light {:?}, ripple {ms} ms)", g.to);
     }
 
     fn asst_state(st: &State) -> serde_json::Value {
@@ -567,6 +676,8 @@ impl Spotlight {
         self.open = false;
         self.hold = Hold::default();
         self.hold_timer.stop();
+        self.hold_stop();
+        self.hold_g = None;
         // (the assistant in it closes with it: a click outside, Esc, the keyboard gone elsewhere)
         if self.asst.ai {
             self.asst.ai = false;
@@ -646,7 +757,7 @@ impl Part for Spotlight {
             "close" => self.close(false),
             // Super+Space down, and let go (host-shell shortcuts.rs)
             "hold" => self.hold_down(st),
-            "holdUp" => self.hold_up(),
+            "holdUp" => self.hold_up(st),
             _ => {}
         }
     }
@@ -716,6 +827,7 @@ impl Part for Spotlight {
             W::Dismissed => self.close(true),
             W::Closed => self.closed(st),
             W::HoldDone => self.hold_done(st),
+            W::HoldTick => self.hold_frame(),
             W::FlyDone => {
                 // (landed in the island: Search closes behind it)
                 if self.asst.flying {
