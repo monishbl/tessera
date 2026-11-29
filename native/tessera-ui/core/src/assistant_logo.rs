@@ -151,12 +151,17 @@ impl LogoFx {
                 if cov <= 0.0 && halo < 0.004 {
                     continue;
                 }
-                // the base: a deep tint of the palette round the badge
-                let base = self.pal(th / TAU + 0.15 + t / 16.0);
-                let mut c = [base[0] * 0.20, base[1] * 0.20, base[2] * 0.22];
-                let mut a = 0.94;
-                // the light, along the ray from the centre
-                let q = 1.0 - inner;
+                // the base: the palette round the badge, meeting one colour in
+                // the middle (no wedges where the hues turn), lit from its rim in
+                let rim_hue = self.pal(th / TAU + 0.15 + t / 16.0);
+                let mid = self.pal(t / 16.0 + 0.6);
+                let m = inner.powf(0.6);
+                let base = [rim_hue[0] + (mid[0] - rim_hue[0]) * m, rim_hue[1] + (mid[1] - rim_hue[1]) * m, rim_hue[2] + (mid[2] - rim_hue[2]) * m];
+                let glow = 0.62 - 0.30 * inner;
+                let mut c = [base[0] * glow, base[1] * glow, base[2] * glow];
+                let mut a = 1.0;
+                // the light, along the ray from the centre (its edge band widened)
+                let q = (1.0 - inner).powf(0.45);
                 let (lx, ly) = sample_at(th, q.min(0.999), FIELD);
                 let mut light = sample(&soft, lx, ly);
                 if let Some(d) = &dots {
@@ -175,7 +180,7 @@ impl LogoFx {
                 let core = self.pal(t / 8.0 + 0.5);
                 let ck = 0.10 * (1.0 - inner * 0.5);
                 for k in 0..3 {
-                    c[k] = c[k] * (1.0 - light[3]) + light[k] * 1.15 + core[k] * ck;
+                    c[k] = c[k] * (1.0 - 0.6 * light[3]) + light[k] * 1.5 + core[k] * ck;
                 }
                 a = a * (1.0 - light[3]) + light[3];
                 // the rim: a fine highlight just inside it

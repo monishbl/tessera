@@ -1624,7 +1624,18 @@ impl State {
             // where the pointer last was on it, not off the window. 29 Nov: every
             // assistant button was taken as a click outside, and it closed)
             let same = self.pointer_on.as_ref().is_some_and(|p| Rc::ptr_eq(p, &s));
-            let at = pointer_position(e.position, if same { self.pointer_at } else { None });
+            let mut at = pointer_position(e.position, if same { self.pointer_at } else { None });
+            // (a press with no motion before it, the pointer brought here by the
+            // click itself: where Hyprland has it, on a surface over the whole screen)
+            if at.is_none() && matches!(e.kind, PointerEventKind::Press { .. }) {
+                at = pointer_from_compositor(&s.output, s.logical_size());
+                if crate::env::is_set("DEBUG") {
+                    eprintln!("debug: press on {} at (-1, -1): Hyprland has the pointer at {:?}", s.namespace, at);
+                }
+                if at.is_some() {
+                    self.pointer_at = at;
+                }
+            }
             let shown = at.unwrap_or(e.position);
             let position = LogicalPosition::new(shown.0 as f32, shown.1 as f32);
             match &e.kind {
@@ -1693,6 +1704,10 @@ impl State {
                             eprintln!("debug: press on {} at {:?}, reported {:?}", s.namespace, at, e.position);
                         }
                         self.each_part(|p, st| p.pointer_pressed(st, &s));
+                        // (the place known only now: the window hears the pointer there first)
+                        if e.position == (-1.0, -1.0) {
+                            s.dispatch(WindowEvent::PointerMoved { position });
+                        }
                         s.dispatch(WindowEvent::PointerPressed { position, button });
                     } else {
                         if wakes_on() {
@@ -2000,6 +2015,27 @@ pub fn pointer_position(reported: (f64, f64), last: Option<(f64, f64)>) -> Optio
     }
 }
 
+/// Where the pointer is on a surface over the whole of `output` (`size` its
+/// logical px), as Hyprland says (`cursorpos`, `monitors`): for a press it
+/// reported at (-1, -1) with no motion before it
+fn pointer_from_compositor(output: &str, size: (u32, u32)) -> Option<(f64, f64)> {
+    let j = |c: &str| crate::services::hypr::request(c).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    local_pointer(&j("j/cursorpos")?, &j("j/monitors")?, output, size)
+}
+
+/// The pointer (`cursor`: Hyprland's cursorpos) on `output`'s screen, when a
+/// surface of `size` covers that whole screen (else None: not known there)
+pub fn local_pointer(cursor: &serde_json::Value, monitors: &serde_json::Value, output: &str, size: (u32, u32)) -> Option<(f64, f64)> {
+    let m = monitors.as_array()?.iter().find(|m| m["name"].as_str() == Some(output))?;
+    let scale = m["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0);
+    let (lw, lh) = (m["width"].as_f64()? / scale, m["height"].as_f64()? / scale);
+    if (lw - size.0 as f64).abs() > 2.0 || (lh - size.1 as f64).abs() > 2.0 {
+        return None;
+    }
+    let (x, y) = (cursor["x"].as_f64()? - m["x"].as_f64()?, cursor["y"].as_f64()? - m["y"].as_f64()?);
+    (x >= 0.0 && y >= 0.0 && x < lw && y < lh).then_some((x, y))
+}
+
 /// A press at this surface-local position is off the window (`size`
 /// logical px; 0: not known yet, never off)
 pub fn off_window(at: (f64, f64), size: (u32, u32)) -> bool {
@@ -2135,7 +2171,24 @@ pub fn wakes_on() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{off_window, pointer_position, shortcut_text};
+    use super::{local_pointer, off_window, pointer_position, shortcut_text};
+
+    #[test]
+    fn where_hyprland_has_the_pointer_on_a_screen() {
+        let mons = serde_json::json!([
+            {"name": "eDP-1", "x": 0, "y": 0, "width": 2880, "height": 1800, "scale": 1.5},
+            {"name": "HDMI-A-1", "x": 1920, "y": 0, "width": 1920, "height": 1080, "scale": 1.0},
+        ]);
+        let cur = serde_json::json!({"x": 1200.0, "y": 244.0});
+        assert_eq!(local_pointer(&cur, &mons, "eDP-1", (1920, 1200)), Some((1200.0, 244.0)));
+        // (another screen's surface: the pointer isn't on it)
+        assert_eq!(local_pointer(&cur, &mons, "HDMI-A-1", (1920, 1080)), None);
+        let cur2 = serde_json::json!({"x": 2000.0, "y": 50.0});
+        assert_eq!(local_pointer(&cur2, &mons, "HDMI-A-1", (1920, 1080)), Some((80.0, 50.0)));
+        // (a surface that isn't the whole screen: not known where it is)
+        assert_eq!(local_pointer(&cur, &mons, "eDP-1", (1920, 32)), None);
+        assert_eq!(local_pointer(&cur, &mons, "nope", (1920, 1200)), None);
+    }
 
     #[test]
     fn a_press_where_the_pointer_isnt_known_is_where_it_last_was() {

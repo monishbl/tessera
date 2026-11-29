@@ -2014,7 +2014,15 @@ export component AsstComposer inherits Rectangle {
         root.edited(t);
     }
     property <bool> show-hint: enter-hint && has-text && !listening && pill.width > 380px;
-    changed active => { if active { field.focus(); } }
+    changed active => {
+        if active {
+            field.focus();
+        } else if field.text != "" {
+            // (closed: what was typed goes; it opens empty next time)
+            field.text = "";
+            root.edited("");
+        }
+    }
     init => { if active { field.focus(); } }
 
     function send() {
