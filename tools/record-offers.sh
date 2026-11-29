@@ -29,27 +29,38 @@ LILY="$ROOT/site/film/tessera/capture/seed/photos/lily-photo.jpg"
 # (the circle round the flower: capture.sh's path)
 LILYPATH="move 1093 448 down glide 1065 433 70 glide 1033 422 62 glide 999 415 56 glide 964 410 49 glide 926 412 43 glide 890 420 39 glide 857 434 35 glide 827 450 33 glide 805 471 31 glide 791 494 30 glide 784 517 28 glide 781 541 28 glide 784 564 28 glide 797 586 28 glide 816 605 28 glide 841 622 28 glide 870 635 28 glide 905 641 28 glide 941 640 28 glide 976 636 28 glide 1010 629 29 glide 1042 617 30 glide 1068 601 32 glide 1091 582 34 glide 1110 562 37 glide 1121 539 41 glide 1122 515 46 glide 1114 493 52 glide 1101 472 60 glide 1082 454 68 glide 1056 440 77 up"
 
-# One look's takes: each recorded whole-screen at 1x, the shell put back between
-take() { # name body
+# One look's takes at 1x, each only the part of the screen its feature is
+# in (16:9, so a frame of the sheet shows it large enough to read), the shell
+# put back between
+take() { # name "x,y wxh" body
     want "$1" || return 0
-    A rec "$L-$1" "0,0 1920x1080" "$LEAD" 0.6 "$2" ipc "panels close" sh 'hyprctl dispatch killactive >/dev/null 2>&1; true' wait 1.2 >/dev/null
+    A rec "$L-$1" "$2" "$LEAD" 0.6 "$3" ipc "panels close" wait 1.2 >/dev/null
     echo "took $L-$1"
 }
+# (Settings, opened by a take: closed again)
+NOSETTINGS='ipc panels toggleSettings'
+# (windows to look at: a blank terminal each, which closes by itself, never a prompt)
+BLANK='kitty -o confirm_os_window_close=0 sh -c "clear; sleep 6" >/dev/null 2>&1 &'
+
 
 record_look() {
     L=$1
     A up "$L" "$WALL" 1 dark cfg tour.done true cfg island.enabled true wait 2 P "move 1915 1075" >/dev/null
-    take looks 'ipc panels settings appearance; sleep 1.4; P move 900 420 glide 1040 420 900; sleep 1.2; P glide 1240 420 900; sleep 1.2'
-    take search 'ipc panels open spotlight TESSERA-TEST; sleep 0.8; key -d 120 "12*7+5"; sleep 1.6; key -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace; key -d 90 "terminal"; sleep 1.4'
-    take assistant 'ipc assistant open centre; sleep 3.6'
-    take island 'ipc timer toggle; sleep 0.6; ipc island demo parts; sleep 1.4; P move 960 300 glide 960 14 400; sleep 2.4; P glide 1500 700 300'
-    take windows 'kitty >/dev/null 2>&1 & sleep 1.2; kitty >/dev/null 2>&1 & sleep 1.4; ipc panels open overview TESSERA-TEST; sleep 2.4'
-    take control 'ipc panels open controlCenter TESSERA-TEST; sleep 3.6'
-    take circle "ipc panels quicklook $LILY; sleep 2.2; ipc screen circle; sleep 0.9; P $LILYPATH; sleep 1.4"
-    inbox 'ipc panels quicklook ""' >/dev/null 2>&1
-    take notifications 'for t in "Lunch at 1" "Your download is ready" "Maya shared a photo"; do notify-send -a Demo -- "$t" "Tap to open"; sleep 0.3; done; ipc panels open notificationCenter TESSERA-TEST; sleep 2.0; ipc panels close; sleep 0.4; ipc panels open sidebar TESSERA-TEST; sleep 1.8'
-    take privacy 'ipc panels settings ai; sleep 3.8'
-    A down >/dev/null
+    take looks "400,225 1120x630" 'ipc panels settings appearance; sleep 1.4; P move 900 420 glide 1040 420 900; sleep 1.2; P glide 1240 420 900; sleep 1.2'
+    A ipc "$NOSETTINGS" wait 1 >/dev/null
+    take search "480,60 960x540" 'ipc panels open spotlight TESSERA-TEST; sleep 0.8; key -d 120 "12*7+5"; sleep 1.6; key -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace; key -d 90 "weather"; sleep 1.4'
+    take assistant "400,40 1120x630" 'ipc assistant open centre; sleep 3.6'
+    A ipc "assistant close" wait 1 >/dev/null
+    take island "560,0 800x450" 'ipc timer toggle; sleep 0.6; ipc island demo parts; sleep 1.4; P move 960 300 glide 960 14 400; sleep 2.4; P glide 1500 700 300'
+    A ipc "timer toggle" wait 1 >/dev/null
+    take windows "0,0 1920x1080" "$BLANK sleep 1.2; $BLANK sleep 1.4; ipc panels open overview TESSERA-TEST; sleep 2.4"
+    A wait 5 >/dev/null
+    take control "960,0 960x540" 'ipc panels open controlCenter TESSERA-TEST; sleep 3.6'
+    take circle "320,180 1280x720" "ipc panels quicklook $LILY; sleep 2.2; ipc screen circle; sleep 0.9; P $LILYPATH; sleep 1.4"
+    inbox 'ipc panels quicklook ""; key -k Escape' >/dev/null 2>&1
+    take notifications "0,0 1920x1080" 'for t in "Lunch at 1" "Your download is ready" "Maya shared a photo"; do notify-send -a Demo -- "$t" "Tap to open"; sleep 0.3; done; ipc panels open notificationCenter TESSERA-TEST; sleep 2.0; ipc panels close; sleep 0.4; ipc panels open sidebar TESSERA-TEST; sleep 1.8'
+    take privacy "400,225 1120x630" 'ipc panels settings ai; sleep 3.8'
+    A ipc "$NOSETTINGS" wait 1 down >/dev/null
 }
 
 # A recording into its sheet: FRAMES frames at FPS from after the lead, W x H each

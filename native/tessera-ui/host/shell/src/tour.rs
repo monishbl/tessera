@@ -291,7 +291,8 @@ impl Tour {
             }
             // (the terminal you chose, with nothing run in it: open-app.sh terminal)
             "terminal" => launch_terminal(&[], false),
-            "move2" => run_owned(vec!["hyprctl".into(), "dispatch".into(), "movetoworkspace".into(), "2".into()]),
+            // (the focused window to space 2, following it: as its shortcut does)
+            "move2" => tessera_core::services::hypr::dispatch("hl.dsp.window.move({ workspace = 2, follow = true })"),
             "circle" => h.ask("screen.do", json!(["select", "circle"])),
             // the end card put away (its fade done): the scene goes
             "ended" => self.steps.ended(),

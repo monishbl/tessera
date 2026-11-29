@@ -658,7 +658,8 @@ component BadgeBuild inherits Rectangle {
             width: root.size;
             height: root.size;
             text: root.glyph;
-            font-family: "Phosphor-Fill";
+            // (the Badge as the logo draws it: its rounded-star outline)
+            font-family: "Phosphor-Bold";
             font-size: root.size;
             color: root.tint;
             horizontal-alignment: center;
@@ -834,11 +835,11 @@ export component Welcome inherits Window {
             border-color: veil;
             background: transparent;
         }
-        // (the end card's hairline, as a window's)
+        // (the end card's hairline, soft as the glass cards' own)
         if ending: Rectangle {
             border-radius: br;
             border-width: Theme.material ? 0 : 1px;
-            border-color: Theme.separator.with-alpha(shrink);
+            border-color: (Theme.dark ? #ffffff : #000000).with-alpha((Theme.dark ? 0.12 : 0.08) * shrink);
             background: transparent;
         }
         // Clicks and scrolls on the blur do nothing (the hole's window gets its own)

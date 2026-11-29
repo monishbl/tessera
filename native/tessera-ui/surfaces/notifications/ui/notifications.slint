@@ -85,9 +85,11 @@ component CheerWash inherits Rectangle {
         width: 90px;
         background: @linear-gradient(90deg, #ffffff00 0%, #ffffff38 50%, #ffffff00 100%);
     }
+    // (the confetti under the icon, in the card's left column: never over
+    // the time or the words)
     for i in 9: Rectangle {
-        x: root.width - 18px - mod(i * 37, 90) * 1px;
-        y: 8px + mod(i * 23, 26) * 1px;
+        x: 12px + mod(i * 13, 30) * 1px;
+        y: 56px + mod(i * 23, max(1, floor((root.height - 66px) / 1px))) * 1px;
         width: mod(i, 3) == 0 ? 4px : 6px;
         height: mod(i, 3) == 0 ? 8px : 3px;
         border-radius: 1px;
