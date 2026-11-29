@@ -38,7 +38,7 @@ take() { # name "x,y wxh" body
     echo "took $L-$1"
 }
 # (Settings, opened by a take: closed again)
-NOSETTINGS='ipc panels toggleSettings'
+NOSETTINGS="hyprctl dispatch 'hl.dsp.window.close({ window = \"title:^Tessera Settings\$\" })' >/dev/null 2>&1"
 # (windows to look at: a blank terminal each, which closes by itself, never a prompt)
 BLANK='kitty -o confirm_os_window_close=0 sh -c "clear; sleep 6" >/dev/null 2>&1 &'
 
@@ -47,7 +47,7 @@ record_look() {
     L=$1
     A up "$L" "$WALL" 1 dark cfg tour.done true cfg island.enabled true wait 2 P "move 1915 1075" >/dev/null
     take looks "400,225 1120x630" 'ipc panels settings appearance; sleep 1.4; P move 900 420 glide 1040 420 900; sleep 1.2; P glide 1240 420 900; sleep 1.2'
-    A ipc "$NOSETTINGS" wait 1 >/dev/null
+    A sh "$NOSETTINGS" wait 1 >/dev/null
     take search "480,60 960x540" 'ipc panels open spotlight TESSERA-TEST; sleep 0.8; key -d 120 "12*7+5"; sleep 1.6; key -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace; key -d 90 "weather"; sleep 1.4'
     take assistant "400,40 1120x630" 'ipc assistant open centre; sleep 3.6'
     A ipc "assistant close" wait 1 >/dev/null
@@ -57,10 +57,10 @@ record_look() {
     A wait 5 >/dev/null
     take control "960,0 960x540" 'ipc panels open controlCenter TESSERA-TEST; sleep 3.6'
     take circle "320,180 1280x720" "ipc panels quicklook $LILY; sleep 2.2; ipc screen circle; sleep 0.9; P $LILYPATH; sleep 1.4"
-    inbox 'ipc panels quicklook ""; key -k Escape' >/dev/null 2>&1
+    A key "-k Escape" wait 1 ipc 'panels quicklook ""' wait 1.5 >/dev/null
     take notifications "0,0 1920x1080" 'for t in "Lunch at 1" "Your download is ready" "Maya shared a photo"; do notify-send -a Demo -- "$t" "Tap to open"; sleep 0.3; done; ipc panels open notificationCenter TESSERA-TEST; sleep 2.0; ipc panels close; sleep 0.4; ipc panels open sidebar TESSERA-TEST; sleep 1.8'
     take privacy "400,225 1120x630" 'ipc panels settings ai; sleep 3.8'
-    A ipc "$NOSETTINGS" wait 1 down >/dev/null
+    A sh "$NOSETTINGS" wait 1 down >/dev/null
 }
 
 # A recording into its sheet: FRAMES frames at FPS from after the lead, W x H each
