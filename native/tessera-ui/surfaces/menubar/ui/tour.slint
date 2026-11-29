@@ -1,9 +1,10 @@
 // The tour's guide: the island grown into it while the tour runs (host
 // shell tour.rs, the shell's state `tour`; menubar lib.rs fills TourView).
-// It says the task and what to do, shows the shortcut as key caps that
-// press down in turn, the progress, and "Stop for now" (there is no Skip).
-// A task done: a check pops in and the next task's lead-in shows; the
-// finale: confetti. Reduce motion: no pressing, popping or falling, fades.
+// It says the task and what to do, shows the shortcut as key caps lit live
+// as each key is held (dim again when let go), and when the whole shortcut
+// arrives the caps pop together before it acts (host shortcuts.rs holds it
+// that moment); the progress, and "Stop for now" (only the extras Skip). A
+// task done: a check pops in. Reduce motion: no pressing or popping, fades.
 
 import { Theme } from "@tessera/theme.slint";
 import { SymIcon } from "@tessera/symbols.slint";
@@ -11,7 +12,7 @@ import { AlertButton } from "island-media.slint";
 
 export struct TourView {
     on: bool,
-    stage: string, // resume | task | cheer | finale
+    stage: string, // task | cheer
     title: string,
     line: string,
     keys: [string],
@@ -22,7 +23,9 @@ export struct TourView {
     total: int,
     at: int, // the one being done ("2 of 4")
     extra: bool, // one of the extras after the finale (Skip, no count)
-    place: string, // dock | right (beside the panels at the top right)
+    beside: bool, // out of the island beside Control Center / Notification Center (while open)
+    held: [bool], // each cap's key held now (the modifiers)
+    combo-n: int, // the shortcut arrived (each one pops)
     cheer-n: int, // celebrations so far (each one pops)
     goal-n: int, // goals done (a small tick)
     label: string, // what a screen reader says
@@ -38,7 +41,10 @@ component TourKey inherits Rectangle {
     in property <bool> down;
     in property <bool> still;
     in property <color> ink;
+    // the whole shortcut arrived: a quick pop
+    in property <float> pop: 0;
     property <length> lift: still || !down ? 4px : 0px;
+    transform-scale: 1 + 0.12 * pop;
     animate lift { duration: still ? 0ms : 70ms; easing: ease-out; }
     width: max(34px, label.preferred-width + 20px);
     height: 34px;
@@ -75,13 +81,36 @@ export component TourGuide inherits Rectangle {
     in property <color> ink;
     in property <color> ink2;
     callback act(string);
-    out property <length> want-h: col.preferred-height + 32px + (v.stage == "finale" ? 12px : 0);
+    out property <length> want-h: col.preferred-height + 32px;
     accessible-role: groupbox;
     accessible-label: v.label;
     property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
 
-    // the keys' cycle: one after another down, held, all up together
-    property <float> cyc: v.still ? 0 : mod(animation-tick() / 1ms, 1900) / 1900;
+    // the shortcut arrived: every cap down together, a quick pop (shortcuts.rs
+    // holds the shortcut for it, TOUR_POP_MS), then they rise again
+    property <int> combos: v.combo-n;
+    property <float> kp: 0;
+    property <duration> kp-d: 0ms;
+    animate kp { duration: kp-d; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    property <bool> popping: false;
+    changed combos => {
+        popping = true;
+        kp-d = 0ms;
+        kp = 0;
+        kp-d = v.still ? 0ms : 180ms;
+        kp = 1;
+        pop-end.running = true;
+    }
+    pop-end := Timer {
+        interval: 420ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.kp-d = v.still ? 0ms : 160ms;
+            root.kp = 0;
+            root.popping = false;
+        }
+    }
     // a celebration popping in (and a goal's small tick)
     property <float> pop: 0;
     property <int> cheers: v.cheer-n;
@@ -177,14 +206,14 @@ export component TourGuide inherits Rectangle {
           height: words-row.preferred-height;
           words-row := HorizontalLayout {
             spacing: 12px;
-            if v.stage == "cheer" || v.stage == "finale": Rectangle {
+            if v.stage == "cheer": Rectangle {
                 width: 34px;
                 height: 34px;
                 border-radius: 17px;
                 background: root.accent;
                 transform-scale: v.still ? 1 : max(0.01, root.pop);
                 SymIcon {
-                    text: v.stage == "finale" ? v.badge : v.check;
+                    text: v.check;
                     fill: true;
                     font-size: 18px;
                     color: Theme.material ? Theme.m3-on-primary : #ffffff;
@@ -193,7 +222,7 @@ export component TourGuide inherits Rectangle {
             VerticalLayout {
                 spacing: 3px;
                 alignment: center;
-                if v.stage == "resume" || v.stage == "finale": Text {
+                if v.stage == "resume": Text {
                     text: v.title;
                     color: root.ink;
                     font-size: 17px;
@@ -211,9 +240,9 @@ export component TourGuide inherits Rectangle {
           }
         }
 
-        // the shortcut, its keys pressing in turn
+        // the shortcut, its keys lit as they're held
         if v.keys.length > 0 && v.stage == "task": Rectangle {
-          height: 36px;
+          height: 38px;
           opacity: wk;
           accessible-role: text;
           accessible-label: "Press " + v.line;
@@ -232,7 +261,8 @@ export component TourGuide inherits Rectangle {
                     text: k;
                     ink: root.ink;
                     still: v.still;
-                    down: root.cyc > 0.08 + i * 0.09 && root.cyc < 0.62;
+                    down: root.popping || (i < v.held.length && v.held[i]);
+                    pop: root.kp;
                 }
             }
           }
@@ -282,29 +312,6 @@ export component TourGuide inherits Rectangle {
                 ink2: Theme.material ? Theme.m3-on-surface-variant : #ffffffa6;
                 clicked => { root.act("skip"); }
             }
-        }
-    }
-
-    // The finale's confetti: falling once through the island (not with Reduce motion)
-    property <duration> fin-t0;
-    property <bool> fin: v.stage == "finale" && !v.still;
-    changed fin => { if fin { fin-t0 = animation-tick(); } }
-    property <float> fall: fin ? min(1.4, (animation-tick() - fin-t0) / 2600ms) : 2;
-    if fin && root.fall < 1.4: Rectangle {
-        clip: true;
-        for i in 28: Rectangle {
-            property <float> sx: mod(i * 37 + 11, 100) / 100;
-            property <float> sp: 0.7 + mod(i * 53, 40) / 100;
-            property <float> dl: mod(i * 29, 30) / 100;
-            property <float> f: max(0, root.fall * sp - dl);
-            x: sx * (root.width - 8px) + (mod(i, 2) == 0 ? 1 : -1) * f * 30px;
-            y: -10px + f * (root.height + 20px);
-            width: mod(i, 3) == 0 ? 5px : 7px;
-            height: mod(i, 3) == 0 ? 9px : 4px;
-            border-radius: 1px;
-            transform-rotation: (i * 47 + f * 540) * 1deg;
-            opacity: f > 0 && f < 1 ? 1 : 0;
-            background: mod(i, 4) == 0 ? root.accent : mod(i, 4) == 1 ? #ffd60a : mod(i, 4) == 2 ? #ff6482 : #64d2ff;
         }
     }
 }

@@ -1,38 +1,54 @@
 //! The first-time tour (tessera_core::tour): runs its steps, hears what the
 //! shell does, celebrates, and keeps where it is in the settings (tour.*).
 //!
-//! One card, start to finish (29 Nov, second design): the card (the welcome
-//! surface: its blur only while it's up) introduces each task; Try it shrinks
-//! it into the island, which guides the task on the real desktop (no blur, no
-//! layer juggling: the menu bar stays where it always is); done, the island
-//! celebrates and the card grows back for the next one.
+//! One card, start to finish: the card (the welcome surface: its blur only
+//! while it's up) introduces each task; Try it shrinks it into the island,
+//! which guides the task on the real desktop (no blur, the menu bar where it
+//! always is); done, the island celebrates, the panel the task opened closes,
+//! and the card grows back: a tip, then the next task. After the last one the
+//! end card (Start using Tessera), with the extras as a small link.
+//!
+//! The guide is the island. It steps out beside Control Center and
+//! Notification Center only while one of them is open (`besideNow`), and is
+//! back in the island the moment it closes.
+//!
+//! Live keys (30 Nov): while a step waits for a shortcut, keybinds.lua tells
+//! each modifier held or let go (TESSERA_TOUR_KEYS, non-consuming: no key is
+//! ever taken) and the island lights those caps (`held`); the shortcut
+//! itself reaches the shell's own handling (shortcuts.rs), which holds it a
+//! moment for the guide's pop (`comboN`, tour.combo) and then runs it. Its
+//! hold is the shortcut service's own timer: nothing to restore if the tour
+//! goes, and the flag is cleared at every start (a tour that died).
 //!
 //! What it says: the shell's state `tour` (Tour::view_with, the keys as
-//! they're bound now, plus `output`, `still`, `cheerN`, `goalN`, `name`).
+//! they're bound now, plus `output`, `still`, `cheerN`, `goalN`, `comboN`,
+//! `held`, `grab`, `besideNow`, `name`).
 //!
 //! What it hears, never a timer:
 //!   Search, the Overview, Control Center, Notification Center, the sidebar
 //!   opened: the state `open` (panels.rs)
-//!   a sum shown            tour.event [calculated]      (Spotlight)
+//!   an app opened: a new window in the clients' list (closed again when the
+//!   spaces step is done)
 //!   a window to another space: the space keys themselves (wm/mod.rs: send,
 //!   move, a new space with it; fixed or dynamic spaces, either numbering),
-//!   and the clients' list (a window whose space changed: the Overview's drag)
+//!   and the clients' list (a window whose company changed: the Overview's drag)
 //!   a circle drawn         tour.event [circled]         (Circle to Search)
 //!
-//! Calls: tour.start, tour.later, tour.event [goal], tour.card [shown], tour.act
-//! [go | more | skip | stop | later | resume | finish | ended | escape |
-//! open:<panel> | move2 | circle]. IPC (`tessera-ui ipc call tour …`): start,
-//! stop, resume, finish, escape, go, more, skip, state, event <goal>;
-//! sandbox only: step <n>, offer, reset.
+//! Calls: tour.start, tour.later, tour.event [goal], tour.card [shown],
+//! tour.key [role, down], tour.combo [name], tour.act [go | next | more |
+//! skip | stop | later | resume | finish | ended | escape | open:<panel> |
+//! move2 | circle]. IPC (`tessera-ui ipc call tour …`): start, stop, resume,
+//! finish, escape, go, next, more, skip, state, event <goal>; sandbox only:
+//! step <n>, offer, reset.
 
 use crate::common::*;
 use crate::panels::focused;
 use serde_json::{json, Value};
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tessera_core::host::{Host, Service};
 use tessera_core::services::clients::Windows;
-use tessera_core::tour::{Goal, Outcome, Stage, Task, Tour as Steps, TASKS};
+use tessera_core::tour::{End, Goal, Outcome, Stage, Task, Tour as Steps, TASKS};
 
 /// How long a celebration shows in the island before the card grows back
 const CHEER_MS: u64 = 2400;
@@ -46,7 +62,7 @@ enum Tick {
     Advance(u64),
     Offer,
     CardWatch(u64),
-    /// the finale card's button (notify-send --wait printed its key)
+    /// the finale note's button (notify-send --wait printed its key)
     Finale(String),
 }
 
@@ -55,15 +71,26 @@ pub struct Tour {
     steps: Steps,
     /// the last `open` seen (a panel opening is heard once)
     open_was: String,
-    /// address -> its workspace id, as the task began (a window moved)
+    /// address -> its workspace id, as the task began (a window moved, an app opened)
     windows: BTreeMap<String, i32>,
+    /// the windows the tour's app steps opened (closed when spaces are done)
+    opened: Vec<String>,
     gen: u64,
     cheer_n: u64,
     goal_n: u64,
+    /// the shortcut the guide waited for, pressed (each one pops)
+    combo_n: u64,
+    /// the modifiers held now, by role (keybinds.lua: mod, super, ctrl, alt, shift)
+    held: BTreeSet<String>,
+    /// TESSERA_TOUR_KEYS is set in Hyprland
+    keys_on: bool,
     saved: Option<tessera_core::tour::Saved>,
     output: String,
     name: String,
+    /// the names to type: the file manager, a second app
+    apps: [String; 2],
     cheer_note: bool,
+    finale_sent: bool,
     /// the cheer went on under the Overview (it covers the island): shown
     /// again in full once it's closed
     cheer_covered: bool,
@@ -74,6 +101,62 @@ pub struct Tour {
     card_shown: bool,
     watch_gen: u64,
     card_was: bool,
+}
+
+/// The two apps the tour opens from Search, by the names to type: the file
+/// manager first, then a terminal or a browser (installed ones, shown in
+/// Search); "Files" and "Terminal" when none is found
+pub fn pick_apps(entries: &[tessera_core::services::apps::Entry]) -> [String; 2] {
+    let shown: Vec<_> = entries.iter().filter(|e| !e.no_display && !e.name.is_empty()).collect();
+    let find = |wanted: &[&str], not: &str| -> Option<String> {
+        wanted.iter().find_map(|w| shown.iter().find(|e| e.name != not && (e.id.to_lowercase().contains(w) || e.exec.split_whitespace().next().is_some_and(|x| x.ends_with(w)))).map(|e| e.name.clone()))
+    };
+    let first = find(&["nautilus", "dolphin", "thunar", "nemo", "caja", "pcmanfm"], "").unwrap_or_else(|| "Files".into());
+    let second = find(&["kitty", "foot", "alacritty", "konsole", "gnome-terminal", "ptyxis", "wezterm", "firefox", "chromium", "brave"], &first).unwrap_or_else(|| "Terminal".into());
+    [first, second]
+}
+
+/// A key cap's role in the live keys ("Super" is $MOD's cap: bound_keys)
+pub fn cap_role(cap: &str) -> Option<&'static str> {
+    Some(match cap {
+        "Super" => "mod",
+        "Ctrl" => "ctrl",
+        "Alt" => "alt",
+        "Shift" => "shift",
+        _ => return None,
+    })
+}
+
+/// Which caps are lit: the modifiers held now (the key itself only shows
+/// pressed in the pop, when the shortcut arrives)
+pub fn caps_held(caps: &[String], held: &BTreeSet<String>) -> Vec<bool> {
+    caps.iter().map(|c| cap_role(c).is_some_and(|r| held.contains(r))).collect()
+}
+
+/// The shell's name for a shortcut id's action (keymap.json): what its bind
+/// hands the shell (`tessera:<name>`), the one the guide holds for its pop
+pub fn action_name(keymap: &Value, id: &str) -> String {
+    let Some(e) = keymap.as_array().and_then(|l| l.iter().find(|e| e["id"] == id)) else {
+        return match id {
+            "spotlight" => "spotlight",
+            "overview" => "overview",
+            "control-center" => "controlCenter",
+            "notifications" => "notificationCenter",
+            "circle-search" => "circleSearch",
+            "sidebar" => "sidebar",
+            "ws-move-2" => "space-move-2",
+            _ => "",
+        }
+        .to_string();
+    };
+    let a = &e["action"];
+    if let Some(s) = a["shell"].as_str() {
+        return s.to_string();
+    }
+    match (a["space"].as_str(), a["n"].as_i64()) {
+        (Some(op), Some(n)) => format!("space-{op}-{n}"),
+        _ => String::new(),
+    }
 }
 
 /// The default shortcuts (hypr/tessera/keymap.json) and yours (keybinds.json)
@@ -170,7 +253,7 @@ impl Tour {
 
     fn publish(&mut self, h: &mut Host) {
         let (km, kb) = (&self.keymap, &self.keybinds);
-        let mut v = self.steps.view_with(&|id| tessera_core::tour::bound_keys(km, kb, id));
+        let mut v = self.steps.view_with(&|id| tessera_core::tour::bound_keys(km, kb, id), [&self.apps[0], &self.apps[1]]);
         if self.steps.on() && self.output.is_empty() {
             let f = focused(h);
             self.output = if f.is_empty() { crate::panels::first_output(h) } else { f };
@@ -191,6 +274,17 @@ impl Tour {
                 slint::Timer::single_shot(std::time::Duration::from_millis(CARD_WAIT_MS), move || send(Box::new(Tick::CardWatch(gen))));
             }
         }
+        // the live keys: the caps held, the shortcut the guide holds for its pop
+        let caps: Vec<String> = v["keys"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+        let waiting = self.steps.stage == Stage::Task && !caps.is_empty();
+        let grab = if waiting { action_name(&self.keymap, v["bind"].as_str().unwrap_or("")) } else { String::new() };
+        self.keys_flag(waiting);
+        v["held"] = json!(caps_held(&caps, &self.held));
+        v["grab"] = json!(grab);
+        v["comboN"] = json!(self.combo_n);
+        // the guide steps out beside its panels only while one is open
+        let beside = v["beside"].as_array().is_some_and(|b| b.iter().any(|p| p.as_str() == Some(self.open_was.as_str())));
+        v["besideNow"] = json!(self.steps.guiding() && beside);
         v["scene"] = json!(card);
         v["output"] = json!(self.output);
         v["still"] = json!(Self::still(h));
@@ -213,12 +307,30 @@ impl Tour {
         }
     }
 
+    /// TESSERA_TOUR_KEYS in Hyprland: the modifiers told while a step waits
+    /// for its shortcut (keybinds.lua; they're only ever told, never taken)
+    fn keys_flag(&mut self, on: bool) {
+        if on == self.keys_on {
+            return;
+        }
+        self.keys_on = on;
+        if !on {
+            self.held.clear();
+        }
+        let lua = if on { "TESSERA_TOUR_KEYS = true" } else { "TESSERA_TOUR_KEYS = nil" };
+        std::thread::spawn(move || tessera_core::services::hypr::eval_logged(lua));
+    }
+
     /// A task begins on the real desktop: its keys read again, the windows
-    /// as they are now (what moves after counts), the panel open now known
+    /// as they are now (what moves or opens after counts), the panel open now known
     fn began(&mut self, h: &mut Host) {
         (self.keymap, self.keybinds) = read_keys();
         self.windows = h.st.shell.get::<Windows>().map(windows_now).unwrap_or_default();
         self.open_was = h.state("open").as_str().unwrap_or("").to_string();
+        self.held.clear();
+        if let Some(a) = h.st.shell.get::<tessera_core::services::apps::Apps>() {
+            self.apps = pick_apps(&a.entries);
+        }
         eprintln!("tessera-ui: tour: task {} begins ({} windows)", self.steps.task_now().id(), self.windows.len());
     }
 
@@ -253,14 +365,32 @@ impl Tour {
     }
 
     fn advance(&mut self, h: &mut Host) {
+        let task = self.steps.task_now();
         self.steps.advance();
-        // (the card comes back over a clear desktop: the task's panel closes)
+        // (the card comes back over a clear desktop: the task's panel closes,
+        // Circle to Search too: else it stays under the card, its Esc the card's)
         if self.steps.card() {
             h.ask("panels.close", json!([]));
-            // (Circle to Search too: else it stays under the card, its Esc the card's)
             h.ask("screen.cancelSelect", json!([]));
         }
-        if self.steps.stage == Stage::Finale {
+        // the apps the tour opened, closed once the spaces are seen
+        if task == Task::Spaces {
+            self.close_opened();
+        }
+        self.after(h);
+    }
+
+    fn close_opened(&mut self) {
+        for addr in std::mem::take(&mut self.opened) {
+            eprintln!("tessera-ui: tour: closes the app it opened ({addr})");
+            tessera_core::services::hypr::dispatch(format!("hl.dsp.window.close({{ window = \"address:{addr}\" }})"));
+        }
+    }
+
+    /// After a step: the end reached sounds and leaves its note, then publish
+    fn after(&mut self, h: &mut Host) {
+        if self.steps.stage == Stage::Ending(End::Done) && !self.finale_sent {
+            self.finale_sent = true;
             self.finale(h);
         }
         self.publish(h);
@@ -268,14 +398,15 @@ impl Tour {
 
     fn finale(&mut self, h: &mut Host) {
         h.ask("sound.play", json!(["tourFinale"]));
-        if !Self::still(h) {
-            h.tell("menubar", json!({"assistantRipple": {"screen": self.output, "ms": 900, "still": false}}));
+        if self.cheer_note {
+            self.cheer_note = false;
+            note("tour.cheer", "You did it", "", &[], "remove", None);
         }
         let send = h.sender("Tour");
         note(
             "tour.finale",
             "You know your way around",
-            "You picked your look, searched, sent a window to another space, and opened Control Center and Notification Center.",
+            "You picked your look, opened apps from Search, sent a window to a space of its own, and opened Control Center and Notification Center.",
             &[("tour", "Take the tour again"), ("offers", "What Tessera offers")],
             "",
             Some(Box::new(move |k| send(Box::new(Tick::Finale(k))))),
@@ -285,6 +416,8 @@ impl Tour {
     fn start(&mut self, h: &mut Host) {
         self.steps.start();
         self.output.clear();
+        self.finale_sent = false;
+        self.opened.clear();
         self.publish(h);
     }
 
@@ -312,28 +445,20 @@ impl Tour {
                 self.steps.go();
                 self.began(h);
             }
-            "more" => self.steps.more(),
-            "skip" => {
-                self.steps.skip();
-                if self.steps.stage == Stage::Finale {
-                    self.finale(h);
-                }
+            // Continue, on a tip
+            "next" => self.steps.next(),
+            "more" => {
+                self.steps.more();
+                self.finale_sent = true;
             }
+            "skip" => self.steps.skip(),
             "stop" | "later" => self.steps.stop(),
-            "resume" => {
-                self.steps.resume();
-                if self.steps.stage == Stage::Finale {
-                    self.finale(h);
-                }
+            "resume" => self.steps.resume(),
+            "finish" => self.steps.finish(),
+            "ended" => {
+                self.steps.ended();
+                self.close_opened();
             }
-            "finish" => {
-                self.steps.finish();
-                if self.cheer_note {
-                    self.cheer_note = false;
-                    note("tour.cheer", "You did it", "", &[], "remove", None);
-                }
-            }
-            "ended" => self.steps.ended(),
             "escape" => return self.escape(h, "asked"),
             // a goal's way without its keys, when nothing is bound to them
             w if w.starts_with("open:") => {
@@ -344,7 +469,7 @@ impl Tour {
             "circle" => h.ask("screen.do", json!(["select", "circle"])),
             _ => return,
         }
-        self.publish(h);
+        self.after(h);
     }
 }
 
@@ -360,23 +485,24 @@ impl Service for Tour {
     }
     fn start(&mut self, h: &mut Host) {
         h.st.shell.want("clients");
+        h.st.shell.want("apps");
         self.name = first_name();
+        self.apps = ["Files".into(), "Terminal".into()];
         (self.keymap, self.keybinds) = read_keys();
+        // (a tour that died with its key watch on: off again, whatever it left)
+        std::thread::spawn(|| tessera_core::services::hypr::eval_logged("TESSERA_TOUR_KEYS = nil"));
         self.steps = Steps::from_settings(h.cfg());
         self.saved = Some(self.steps.saved());
-        match self.steps.stage {
+        if self.steps.stage == Stage::Resume {
             // paused: offered at a login only, once the desktop is up
-            Stage::Resume => {
-                self.steps.stage = Stage::Off;
-                if first_start() {
-                    self.offer_pending = true;
-                    let send = h.sender("Tour");
-                    slint::Timer::single_shot(std::time::Duration::from_millis(OFFER_MS), move || send(Box::new(Tick::Offer)));
-                }
-                self.publish(h);
+            self.steps.stage = Stage::Off;
+            if first_start() {
+                self.offer_pending = true;
+                let send = h.sender("Tour");
+                slint::Timer::single_shot(std::time::Duration::from_millis(OFFER_MS), move || send(Box::new(Tick::Offer)));
             }
-            _ => self.publish(h),
         }
+        self.publish(h);
     }
     fn call(&mut self, h: &mut Host, call: &str, args: &Value) {
         let a = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or("").to_string();
@@ -398,6 +524,23 @@ impl Service for Tour {
                     self.card_shown = true;
                 }
             }
+            // a modifier held or let go (keybinds.lua, through shortcuts.rs)
+            "tour.key" => {
+                if !self.keys_on {
+                    return;
+                }
+                let role = a(0);
+                let changed = if args.get(1).and_then(Value::as_bool) == Some(true) { self.held.insert(role) } else { self.held.remove(&role) };
+                if changed {
+                    self.publish(h);
+                }
+            }
+            // the shortcut the guide waited for: its pop (shortcuts.rs runs it after)
+            "tour.combo" => {
+                eprintln!("tessera-ui: tour: the shortcut {} pressed (the guide's pop)", a(0));
+                self.combo_n += 1;
+                self.publish(h);
+            }
             "tour.act" => self.act(h, &a(0)),
             _ => {}
         }
@@ -406,7 +549,7 @@ impl Service for Tour {
         let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
         match func {
             "start" => self.start(h),
-            "stop" | "resume" | "finish" | "later" | "ended" | "escape" | "go" | "more" | "skip" => self.act(h, func),
+            "stop" | "resume" | "finish" | "later" | "ended" | "escape" | "go" | "next" | "more" | "skip" => self.act(h, func),
             "event" => match Goal::from_id(&arg(0)) {
                 Some(g) => self.heard(h, g),
                 None => return Some(format!("no goal {}\n", arg(0))),
@@ -418,13 +561,11 @@ impl Service for Tour {
                     "step" => {
                         let n: usize = arg(0).parse().unwrap_or(1);
                         self.steps = Steps { stage: Stage::Intro, task: n.clamp(1, TASKS.len() - 1), ..Steps::default() };
-                        if self.steps.task_now() == Task::Finale {
-                            self.steps.stage = Stage::Finale;
-                        }
                     }
                     "offer" => self.steps.stage = Stage::Resume,
                     _ => {
                         self.steps = Steps::default();
+                        self.finale_sent = false;
                         self.gen += 1;
                     }
                 }
@@ -481,8 +622,12 @@ impl Service for Tour {
         let open = h.state("open").as_str().unwrap_or("").to_string();
         if open != self.open_was {
             self.open_was = open.clone();
-            if let Some(g) = Goal::of_panel(&open) {
+            if let Some(g) = Goal::of_panel(&open).filter(|_| self.steps.stage == Stage::Task) {
                 self.heard(h, g);
+            }
+            // (the guide steps out beside a panel, or back into the island)
+            if self.steps.guiding() {
+                self.publish(h);
             }
         }
     }
@@ -492,6 +637,14 @@ impl Service for Tour {
         }
         let Some(now) = h.st.shell.get::<Windows>().map(windows_now) else { return };
         let was = std::mem::replace(&mut self.windows, now.clone());
+        // an app opened: a window that wasn't there (the task's app)
+        if let Some(g) = self.steps.app_goal() {
+            if let Some(new) = now.keys().find(|a| !was.contains_key(*a)) {
+                eprintln!("tessera-ui: tour: an app opened ({new})");
+                self.opened.push(new.clone());
+                self.heard(h, g);
+            }
+        }
         if moved(&was, &now) {
             self.heard(h, Goal::MovedToSpace);
         }
@@ -521,6 +674,27 @@ mod tests {
     fn the_overview_holds_the_cheer() {
         assert!(covers_island("overview") && covers_island("missionControl"));
         assert!(!covers_island("controlCenter") && !covers_island("notificationCenter") && !covers_island(""));
+    }
+
+    #[test]
+    fn the_apps_to_open_and_the_live_keys() {
+        use tessera_core::services::apps::Entry;
+        let e = |id: &str, name: &str, exec: &str| Entry { id: id.into(), name: name.into(), exec: exec.into(), ..Default::default() };
+        let list = vec![e("org.mozilla.firefox", "Firefox", "firefox %u"), e("org.kde.dolphin", "Dolphin", "dolphin %u"), e("kitty", "kitty", "kitty")];
+        assert_eq!(pick_apps(&list), ["Dolphin".to_string(), "kitty".to_string()], "the file manager, then a terminal");
+        assert_eq!(pick_apps(&[]), ["Files".to_string(), "Terminal".to_string()]);
+        assert_eq!(pick_apps(&[e("firefox", "Firefox", "firefox")]), ["Files".to_string(), "Firefox".to_string()]);
+        // the caps lit by what's held; the key itself only in the pop
+        let caps: Vec<String> = ["Super", "Ctrl", "Alt", "2"].iter().map(|s| s.to_string()).collect();
+        let held: BTreeSet<String> = ["mod", "alt"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(caps_held(&caps, &held), vec![true, false, true, false]);
+        assert_eq!(caps_held(&caps, &BTreeSet::new()), vec![false; 4]);
+        // the shortcut the guide holds, by what its bind hands the shell
+        let km = json!([{"id": "spotlight", "action": {"shell": "spotlight"}}, {"id": "ws-move-2", "action": {"space": "move", "n": 2}}]);
+        assert_eq!(action_name(&km, "spotlight"), "spotlight");
+        assert_eq!(action_name(&km, "ws-move-2"), "space-move-2");
+        assert_eq!(action_name(&Value::Null, "control-center"), "controlCenter");
+        assert_eq!(action_name(&km, ""), "");
     }
 
     #[test]

@@ -61,10 +61,43 @@ pub fn space_key(name: &str) -> Option<(&str, &str)> {
     SPACE_OPS.contains(&op).then_some((op, arg))
 }
 
+/// The roles keybinds.lua tells the tour's live key caps about (a modifier
+/// held or let go: `tourKeyDown-<role>`, `tourKeyUp-<role>`; "mod" is the
+/// one $MOD is)
+pub const TOUR_KEY_ROLES: &[&str] = &["mod", "super", "ctrl", "alt", "shift"];
+
+fn tour_key_names() -> Vec<String> {
+    TOUR_KEY_ROLES.iter().flat_map(|r| [format!("tourKeyDown-{r}"), format!("tourKeyUp-{r}")]).collect()
+}
+
+/// A tour key name's role and whether it went down (None: not one)
+pub fn tour_key(name: &str) -> Option<(&str, bool)> {
+    if let Some(r) = name.strip_prefix("tourKeyDown-") {
+        return TOUR_KEY_ROLES.contains(&r).then_some((r, true));
+    }
+    let r = name.strip_prefix("tourKeyUp-")?;
+    TOUR_KEY_ROLES.contains(&r).then_some((r, false))
+}
+
+/// How long the tour's guide holds the shortcut it waits for: the caps pop,
+/// then the shortcut does what it does. The hold is the shell's own (this
+/// service, a timer of its own): the binds are never changed, and the
+/// shortcut runs after this whether the tour is there to see it or not
+pub const TOUR_POP_MS: u64 = 380;
+
+/// The shortcut the tour's guide waits for now, from the shell's state
+/// `tour` ("grab": set only while a task's step waits for it)
+pub fn tour_holds(tour: &Value, name: &str) -> bool {
+    tour["stage"].as_str() == Some("task") && !name.is_empty() && tour["grab"].as_str() == Some(name)
+}
+
 /// The names registered with Hyprland
 pub fn names() -> Vec<String> {
-    PANELS.iter().map(|p| p.to_string()).chain(SNAPS.iter().map(|l| format!("snap-{l}"))).chain(OTHERS.iter().map(|n| n.to_string())).chain(space_names()).collect()
+    PANELS.iter().map(|p| p.to_string()).chain(SNAPS.iter().map(|l| format!("snap-{l}"))).chain(OTHERS.iter().map(|n| n.to_string())).chain(space_names()).chain(tour_key_names()).collect()
 }
+
+/// A shortcut held for the tour's pop, done now
+struct Held(String);
 
 /// What a selection's search looks for: the primary selection (the text
 /// selected anywhere), else the clipboard's text when nothing is selected;
@@ -91,6 +124,8 @@ fn search_selection(cfg: &Value) {
 #[derive(Default)]
 pub struct Shortcuts {
     super_down: i64,
+    /// the shortcut held for the tour's pop (TOUR_POP_MS)
+    held: Option<String>,
     /// the volume and brightness the keys last set, and when: a key held
     /// down repeats faster than the sound server answers, so the next step
     /// goes on from here, not from a reading a step behind
@@ -162,6 +197,28 @@ impl Shortcuts {
     }
 
     fn run(&mut self, h: &mut Host, name: &str) {
+        // the tour's live key caps: a modifier held or let go (keybinds.lua)
+        if let Some((role, down)) = tour_key(name) {
+            return h.ask("tour.key", json!([role, down]));
+        }
+        // the shortcut the tour's guide waits for: the caps pop first, then
+        // it runs (held here, never longer than TOUR_POP_MS, tour or not)
+        if tour_holds(h.state("tour"), name) && self.held.is_none() {
+            self.held = Some(name.to_string());
+            h.ask("tour.combo", json!([name]));
+            let send = h.sender("Shortcuts");
+            let n = name.to_string();
+            slint::Timer::single_shot(std::time::Duration::from_millis(TOUR_POP_MS), move || send(Box::new(Held(n))));
+            return;
+        }
+        // (its key let go while it was held: it runs with the press, below)
+        if name == "spotlightRelease" && self.held.as_deref() == Some("spotlight") {
+            return;
+        }
+        self.run_now(h, name);
+    }
+
+    fn run_now(&mut self, h: &mut Host, name: &str) {
         let screen = focused(h);
         // Super+Space: Search at once, as before; held down, Search fills its
         // hold indicator and becomes the assistant (spotlight lib.rs; let go
@@ -347,6 +404,17 @@ impl Service for Shortcuts {
         self.run(h, func);
         None
     }
+    fn message(&mut self, h: &mut Host, msg: Box<dyn std::any::Any + Send>) {
+        let Ok(held) = msg.downcast::<Held>() else { return };
+        if self.held.take().as_deref() != Some(held.0.as_str()) {
+            return;
+        }
+        self.run_now(h, &held.0);
+        // (Search's hold is for a key still down: it went up during the pop)
+        if held.0 == "spotlight" {
+            self.run_now(h, "spotlightRelease");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -360,6 +428,43 @@ mod tests {
         assert_eq!(selection_words(" \n ", "  "), "");
         assert_eq!(selection_words(&"word ".repeat(200), "").chars().count(), 399);
         assert!(names().contains(&"searchSelection".to_string()));
+    }
+
+    #[test]
+    fn the_tours_keys_and_the_shortcut_it_holds() {
+        assert_eq!(tour_key("tourKeyDown-mod"), Some(("mod", true)));
+        assert_eq!(tour_key("tourKeyUp-shift"), Some(("shift", false)));
+        assert_eq!(tour_key("tourKeyDown-hyper"), None);
+        assert_eq!(tour_key("spotlight"), None);
+        let n = names();
+        assert!(n.iter().any(|x| x == "tourKeyDown-ctrl") && n.iter().any(|x| x == "tourKeyUp-mod"));
+        // held only while a task's step waits for exactly that one
+        let t = json!({"stage": "task", "grab": "spotlight"});
+        assert!(tour_holds(&t, "spotlight"));
+        assert!(!tour_holds(&t, "overview"));
+        assert!(!tour_holds(&json!({"stage": "cheer", "grab": "spotlight"}), "spotlight"));
+        assert!(!tour_holds(&json!({"stage": "task", "grab": ""}), ""));
+        assert!(!tour_holds(&Value::Null, "spotlight"), "no tour: never held");
+        assert!(TOUR_POP_MS <= 500, "a held key never waits long");
+    }
+
+    /// The tour never changes a bind: its key observers in keybinds.lua only
+    /// tell (non-consuming, gated by TESSERA_TOUR_KEYS), and nothing in it
+    /// unbinds or enters a submap, so a tour that dies leaves every key working
+    #[test]
+    fn the_tours_key_watch_never_takes_a_key() {
+        let lua = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../hypr/tessera/keybinds.lua")).unwrap();
+        let at = lua.find("The tour's live key caps").expect("the tour's key observers");
+        let block = &lua[at..];
+        let block = &block[..block.find("\nend\n").map_or(block.len(), |e| e + 5)];
+        assert!(block.contains("TESSERA_TOUR_KEYS"));
+        for bind in block.lines().filter(|l| l.contains("hl.bind")) {
+            assert!(bind.contains("non_consuming = true"), "{bind}");
+        }
+        for bad in ["unbind", "submap", "TESSERA_TOUR_KEYS ="] {
+            assert!(!block.contains(bad), "{bad} in the tour's key watch");
+        }
+        assert!(!lua.contains("hl.unbind"), "nothing unbinds a key");
     }
 
     #[test]

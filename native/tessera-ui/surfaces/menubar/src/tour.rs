@@ -4,8 +4,10 @@
 //! the real desktop (over the other activities, as the assistant's card
 //! takes the open island). There's no blur while it guides: the card that
 //! introduces each task is the welcome surface's, and it's gone by then.
-//! For Control Center and Notification Center the guide steps out of the
-//! island to the right, beside where those panels open (`place`).
+//! While Control Center or Notification Center is open the guide steps out
+//! of the island to the right, beside them (`besideNow`), and is back in the
+//! island the moment they close. The key caps light as they're held
+//! (`held`) and pop when the shortcut arrives (`comboN`).
 
 use crate::ui;
 use serde_json::Value;
@@ -41,7 +43,9 @@ pub fn view(t: &Value, still: bool) -> ui::TourView {
         total: n("total").max(1),
         at: at.clamp(1, n("total").max(1)),
         extra: t["extra"].as_bool() == Some(true),
-        place: s("place").into(),
+        beside: t["besideNow"].as_bool() == Some(true),
+        held: tessera_core::rows::shared(t["held"].as_array().map(|a| a.iter().map(|b| b.as_bool() == Some(true)).collect::<Vec<bool>>()).unwrap_or_default()),
+        combo_n: n("comboN"),
         cheer_n: n("cheerN"),
         goal_n: n("goalN"),
         label: s("label").into(),

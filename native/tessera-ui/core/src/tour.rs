@@ -1,17 +1,22 @@
-//! The first-time tour, after the welcome's card (29 Nov, second design:
-//! "one card, start to finish"). The card is the welcome's: hello, the look
-//! and light or dark, a wallpaper, What Tessera offers, then Start using or
-//! Take a tour. The tour goes on in the same card: each task is introduced
-//! there, then the card shrinks up into the island, the blur lifts, and the
-//! task is done on the real desktop with the island as the guide (the
-//! task, its keys as they're bound, "2 of 4"); done, the island celebrates
-//! and grows back into the card for the next one. The blur is up only while
-//! the card is.
+//! The first-time tour, after the welcome's card (30 Nov, third round). The
+//! card is the welcome's: hello, the look and light or dark, a wallpaper,
+//! What Tessera offers, then Start using or Take a tour. The tour goes on in
+//! the same card: each task is introduced there, then the card shrinks up
+//! into the island, the blur lifts, and the task is done on the real
+//! desktop with the island as the guide (the task, its keys as they're
+//! bound and as they're held right now, "2 of 4"); done, the island
+//! celebrates, the panel the task opened closes, and the card grows back
+//! out of the island: a tip of what else the feature does, then the next
+//! task. The blur is up only while the card is.
 //!
 //! The look picked in the card is the first task (done before the tour
-//! starts). Then: Search and a sum; a window sent to another space and the
-//! Overview; Control Center and Notification Center. The finale offers two
-//! more, skippable: Circle to Search and the sidebar.
+//! starts). Then: an app opened from Search (a tip: Search does sums, units,
+//! files and the web); a second app the same way, one of them sent to a
+//! space of its own with the space keys, and the Overview with both (the
+//! apps it opened close after); Control Center and Notification Center.
+//! After the last one, straight to the end card (Start using Tessera), which
+//! offers two more as a small link, skippable: Circle to Search and the
+//! sidebar.
 //!
 //! Every goal is done only by what the shell says happened (host shell
 //! tour.rs): never a timer. Plain logic here, every transition tested.
@@ -26,15 +31,14 @@ use serde_json::{json, Value};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Task {
     Looks,
-    Search,
-    Windows,
+    Apps,
+    Spaces,
     Desk,
-    Finale,
     Circle,
     Sidebar,
 }
 
-pub const TASKS: [Task; 7] = [Task::Looks, Task::Search, Task::Windows, Task::Desk, Task::Finale, Task::Circle, Task::Sidebar];
+pub const TASKS: [Task; 6] = [Task::Looks, Task::Apps, Task::Spaces, Task::Desk, Task::Circle, Task::Sidebar];
 
 /// The tasks counted in "2 of 4" (the extras aren't)
 pub const MAIN: usize = 4;
@@ -43,7 +47,8 @@ pub const MAIN: usize = 4;
 pub enum Goal {
     LookPicked,
     SearchOpened,
-    Calculated,
+    AppOpened,
+    SecondApp,
     MovedToSpace,
     OverviewOpened,
     ControlOpened,
@@ -52,10 +57,11 @@ pub enum Goal {
     SidebarOpened,
 }
 
-const ALL_GOALS: [Goal; 9] = [
+const ALL_GOALS: [Goal; 10] = [
     Goal::LookPicked,
     Goal::SearchOpened,
-    Goal::Calculated,
+    Goal::AppOpened,
+    Goal::SecondApp,
     Goal::MovedToSpace,
     Goal::OverviewOpened,
     Goal::ControlOpened,
@@ -69,7 +75,8 @@ impl Goal {
         match self {
             Goal::LookPicked => "lookPicked",
             Goal::SearchOpened => "searchOpened",
-            Goal::Calculated => "calculated",
+            Goal::AppOpened => "appOpened",
+            Goal::SecondApp => "secondApp",
             Goal::MovedToSpace => "movedToSpace",
             Goal::OverviewOpened => "overviewOpened",
             Goal::ControlOpened => "controlOpened",
@@ -92,28 +99,41 @@ impl Goal {
             _ => return None,
         })
     }
-    /// Goals this one can't happen without (a sum shows only in Search)
-    fn implies(self) -> &'static [Goal] {
-        match self {
-            Goal::Calculated => &[Goal::SearchOpened],
-            _ => &[],
-        }
-    }
 }
 
 /// A goal's words in the island: what to do, the shortcut's id in
 /// hypr/tessera/keymap.json (shown as it's bound now: bound_keys), what to
-/// type, the button when nothing is bound to it
+/// type (`app`: the app's name, given by the host), the button when nothing
+/// is bound to it
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Words {
     pub line: &'static str,
     pub bind: &'static str,
-    pub hint: &'static str,
+    pub hint: Hint,
     pub instead: Option<(&'static str, &'static str)>,
 }
 
+/// What to type, under the line
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hint {
+    None,
+    /// the first app's name (the file manager)
+    First,
+    /// the second app's name
+    Second,
+}
+
 const fn w(line: &'static str, bind: &'static str, instead: (&'static str, &'static str)) -> Words {
-    Words { line, bind, hint: "", instead: Some(instead) }
+    Words { line, bind, hint: Hint::None, instead: Some(instead) }
+}
+
+/// A tip after a task: what else the feature does (one card, tiny examples)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tip {
+    pub title: &'static str,
+    pub text: &'static str,
+    /// (what you type or do, what you get)
+    pub rows: &'static [(&'static str, &'static str)],
 }
 
 impl Task {
@@ -123,10 +143,9 @@ impl Task {
     pub fn id(self) -> &'static str {
         match self {
             Task::Looks => "looks",
-            Task::Search => "search",
-            Task::Windows => "windows",
+            Task::Apps => "apps",
+            Task::Spaces => "spaces",
             Task::Desk => "desk",
-            Task::Finale => "finale",
             Task::Circle => "circle",
             Task::Sidebar => "sidebar",
         }
@@ -134,10 +153,9 @@ impl Task {
     pub fn title(self) -> &'static str {
         match self {
             Task::Looks => "Make it yours",
-            Task::Search => "Find anything",
-            Task::Windows => "Windows and spaces",
+            Task::Apps => "Open an app",
+            Task::Spaces => "Windows and spaces",
             Task::Desk => "Control Center and notifications",
-            Task::Finale => "You're all set",
             Task::Circle => "Circle to Search",
             Task::Sidebar => "The sidebar",
         }
@@ -146,10 +164,9 @@ impl Task {
     pub fn intro(self) -> &'static str {
         match self {
             Task::Looks => "You picked your look. You can change it any time in Settings.",
-            Task::Search => "Search finds apps, files and settings, and answers sums as you type. Try it on the real desktop: the island will guide you.",
-            Task::Windows => "Spaces keep your windows apart, and come and go as you use them. Send a window to a space of its own, then see them all at once in the Overview.",
+            Task::Apps => "Search opens any app by its name. Try it on the real desktop: the island will guide you, and light up the keys as you press them.",
+            Task::Spaces => "Spaces keep your windows apart, and come and go as you use them. Open a second app, send one to a space of its own, then see them all in the Overview.",
             Task::Desk => "Wi-Fi, sound and brightness live in Control Center; everything new lands in Notification Center. Open each once.",
-            Task::Finale => "Search, spaces, Control Center and notifications: you know your way around.",
             Task::Circle => "Circle anything on your screen to look it up, copy its text or translate it.",
             Task::Sidebar => "Chats with the assistant, translation and more, one shortcut away.",
         }
@@ -157,47 +174,66 @@ impl Task {
     pub fn goals(self) -> &'static [Goal] {
         match self {
             Task::Looks => &[Goal::LookPicked],
-            Task::Search => &[Goal::SearchOpened, Goal::Calculated],
-            Task::Windows => &[Goal::MovedToSpace, Goal::OverviewOpened],
+            Task::Apps => &[Goal::SearchOpened, Goal::AppOpened],
+            Task::Spaces => &[Goal::SecondApp, Goal::MovedToSpace, Goal::OverviewOpened],
             Task::Desk => &[Goal::ControlOpened, Goal::NotificationsOpened],
-            Task::Finale => &[],
             Task::Circle => &[Goal::Circled],
             Task::Sidebar => &[Goal::SidebarOpened],
         }
     }
     pub fn words(self, g: Goal) -> Words {
         match g {
-            Goal::LookPicked => Words { line: "Pick a look.", bind: "", hint: "", instead: None },
+            Goal::LookPicked => Words { line: "Pick a look.", bind: "", hint: Hint::None, instead: None },
             Goal::SearchOpened => w("Open Search: press these together.", "spotlight", ("Open Search", "open:spotlight")),
-            Goal::Calculated => Words { line: "Search does sums too. Type this:", bind: "", hint: "12*7+5", instead: None },
-            Goal::MovedToSpace => w("Send a window to space 2 of its own (open an app first if none is open).", "ws-move-2", ("Send it to space 2", "move2")),
-            Goal::OverviewOpened => w("Now see every space at once.", "overview", ("Open the Overview", "open:overview")),
+            Goal::AppOpened => Words { line: "Type its name, then press Enter:", bind: "", hint: Hint::First, instead: None },
+            Goal::SecondApp => Words { line: "Open a second app the same way: Search, then", bind: "spotlight", hint: Hint::Second, instead: Some(("Open Search", "open:spotlight")) },
+            Goal::MovedToSpace => w("Send this window to a space of its own.", "ws-move-2", ("Send it to space 2", "move2")),
+            Goal::OverviewOpened => w("Now see both spaces at once.", "overview", ("Open the Overview", "open:overview")),
             Goal::ControlOpened => w("Open Control Center.", "control-center", ("Open Control Center", "open:controlCenter")),
             Goal::NotificationsOpened => w("Open Notification Center.", "notifications", ("Open Notification Center", "open:notificationCenter")),
             Goal::Circled => w("Open Circle to Search, then circle anything.", "circle-search", ("Circle to Search", "circle")),
             Goal::SidebarOpened => w("Open the sidebar.", "sidebar", ("Open the sidebar", "open:sidebar")),
         }
     }
-    /// The celebration's words, leading on
+    /// The celebration's words
     pub fn cheer(self) -> &'static str {
         match self {
             Task::Looks => "Looking good.",
-            Task::Search => "89. Apps, files and answers, one shortcut away.",
-            Task::Windows => "Every space in one view.",
+            Task::Apps => "Any app, one shortcut away.",
+            Task::Spaces => "Every space in one view.",
             Task::Desk => "That's the everyday switches and everything new.",
-            Task::Finale => "",
             Task::Circle => "Nice circle.",
             Task::Sidebar => "That's the sidebar.",
+        }
+    }
+    /// What else the feature does, on a card after the task
+    pub fn tip(self) -> Option<Tip> {
+        match self {
+            Task::Apps => Some(Tip {
+                title: "Search does more",
+                text: "The same box does sums, converts units, finds files and searches the web.",
+                rows: &[("12*7+5", "89"), ("5 km in miles", "3.11 miles"), ("invoice.pdf", "your files"), ("weather in Paris", "the web")],
+            }),
+            Task::Spaces => Some(Tip {
+                title: "Spaces, your way",
+                text: "Spaces open and close as you use them.",
+                rows: &[("Drag a window onto a space", "in the Overview"), ("Type in the Overview", "finds a window"), ("The space keys with another number", "sends it there")],
+            }),
+            Task::Desk => Some(Tip {
+                title: "Control Center does more",
+                text: "Everything you switch often, in one place.",
+                rows: &[("Drag a slider", "brightness and sound"), ("Click a tile's arrow", "its details: networks, devices"), ("Clear all", "every notification at once")],
+            }),
+            _ => None,
         }
     }
     pub fn extra(self) -> bool {
         matches!(self, Task::Circle | Task::Sidebar)
     }
-    /// Where the island's guide sits while the task runs: docked at the top
-    /// centre, or out beside the panels at the top right (Control Center and
-    /// Notification Center open there: never under or over them)
-    pub fn place(self) -> &'static str {
-        if self == Task::Desk { "right" } else { "dock" }
+    /// The panels the guide steps out beside while they're open (they open
+    /// at the top right: never under or over them); else it's the island
+    pub fn beside(self) -> &'static [&'static str] {
+        if self == Task::Desk { &["controlCenter", "notificationCenter"] } else { &[] }
     }
 }
 
@@ -235,11 +271,11 @@ pub enum Stage {
     Intro,
     /// the island guides the task on the real desktop (no blur)
     Task,
-    /// the island celebrates, then grows back into the card
+    /// the island celebrates, then the card grows back out of it
     Cheer,
-    /// the card: all set (Show me more, Finish)
-    Finale,
-    /// the card shrinks and fades
+    /// the card: what else the feature does (Continue)
+    Tip,
+    /// the card shrinks and fades (Start using Tessera)
     Ending(End),
 }
 
@@ -265,7 +301,7 @@ pub struct Tour {
     pub got: u8,
     pub done: bool,
     pub paused: bool,
-    /// the extras were offered and done or skipped (the finale doesn't offer them again)
+    /// the extras were offered and done or skipped (the end card doesn't offer them again)
     pub more_done: bool,
 }
 
@@ -289,7 +325,6 @@ impl Tour {
         let done = t["done"].as_bool().unwrap_or(false);
         let mut tour = Tour { task, done, paused: state == "paused", ..Tour::default() };
         tour.stage = match state {
-            "running" if TASKS[task] == Task::Finale => Stage::Finale,
             "running" => Stage::Intro,
             "paused" if !done => Stage::Resume,
             _ => Stage::Off,
@@ -307,7 +342,7 @@ impl Tour {
 
     /// The card (and its blur) is up
     pub fn card(&self) -> bool {
-        matches!(self.stage, Stage::Resume | Stage::Intro | Stage::Finale | Stage::Ending(_))
+        matches!(self.stage, Stage::Resume | Stage::Intro | Stage::Tip | Stage::Ending(_))
     }
 
     /// The island is the guide (no blur)
@@ -316,9 +351,9 @@ impl Tour {
     }
 
     /// Take a tour (the card's choice, Settings → About): the look was
-    /// picked in the card, so the first task done, Search next
+    /// picked in the card, so the first task done, an app next
     pub fn start(&mut self) {
-        *self = Tour { stage: Stage::Intro, task: Task::Search.index(), done: self.done, ..Tour::default() };
+        *self = Tour { stage: Stage::Intro, task: Task::Apps.index(), done: self.done, ..Tour::default() };
     }
 
     /// Try it, on a task's card: the card goes into the island
@@ -329,8 +364,8 @@ impl Tour {
         }
     }
 
-    /// Something happened. Any goal of the task counts, in any order (and
-    /// what it implies); the task is done when they all are
+    /// Something happened. Any goal of the task counts, in any order; the
+    /// task is done when they all are
     pub fn event(&mut self, g: Goal) -> Outcome {
         if self.stage != Stage::Task {
             return Outcome::None;
@@ -340,11 +375,6 @@ impl Tour {
         let Some(at) = goals.iter().position(|x| *x == g) else { return Outcome::None };
         let before = self.got;
         self.got |= 1 << at;
-        for i in g.implies() {
-            if let Some(j) = goals.iter().position(|x| x == i) {
-                self.got |= 1 << j;
-            }
-        }
         if self.got == before {
             return Outcome::None;
         }
@@ -361,38 +391,64 @@ impl Tour {
         self.task_now().goals().iter().enumerate().find(|(i, _)| self.got & (1 << i) == 0).map(|(_, g)| *g)
     }
 
-    /// After the celebration: the next task's card, or the finale's
+    /// A new window counts as the task's app: the first app (Apps) or the
+    /// second (Spaces), whichever the task waits for
+    pub fn app_goal(&self) -> Option<Goal> {
+        match self.task_now() {
+            Task::Apps => Some(Goal::AppOpened),
+            Task::Spaces => Some(Goal::SecondApp),
+            _ => None,
+        }
+    }
+
+    /// After the celebration: the task's tip, else what comes next
     pub fn advance(&mut self) {
         if self.stage != Stage::Cheer {
             return;
         }
-        self.next_after(self.task_now());
+        if self.task_now().tip().is_some() {
+            self.stage = Stage::Tip;
+        } else {
+            self.next_after(self.task_now());
+        }
+    }
+
+    /// Continue, on a tip's card
+    pub fn next(&mut self) {
+        if self.stage == Stage::Tip {
+            self.next_after(self.task_now());
+        }
     }
 
     fn next_after(&mut self, t: Task) {
         self.got = 0;
         match t {
-            Task::Desk | Task::Sidebar => {
-                if t == Task::Sidebar {
-                    self.more_done = true;
-                }
-                self.task = Task::Finale.index();
-                self.stage = Stage::Finale;
+            // the last main task: straight to the end card
+            Task::Desk => {
+                self.done = true;
+                self.paused = false;
+                self.stage = Stage::Ending(End::Done);
             }
             Task::Circle => {
                 self.task = Task::Sidebar.index();
                 self.stage = Stage::Intro;
             }
+            Task::Sidebar => {
+                self.more_done = true;
+                self.done = true;
+                self.paused = false;
+                self.stage = Stage::Ending(End::Done);
+            }
             _ => {
                 self.task = clamp_task(self.task + 1);
-                self.stage = if self.task_now() == Task::Finale { Stage::Finale } else { Stage::Intro };
+                self.stage = Stage::Intro;
             }
         }
     }
 
-    /// Show me more, on the finale: the extras
+    /// Show me more, the end card's link: the extras
     pub fn more(&mut self) {
-        if self.stage == Stage::Finale && !self.more_done {
+        if self.stage == Stage::Ending(End::Done) && !self.more_done {
             self.task = Task::Circle.index();
             self.got = 0;
             self.stage = Stage::Intro;
@@ -411,15 +467,20 @@ impl Tour {
         if !self.on() || matches!(self.stage, Stage::Ending(_)) {
             return;
         }
-        if self.stage == Stage::Cheer {
+        // (among the extras the tour is done already: they just end)
+        if self.task_now().extra() {
+            self.more_done = true;
+            self.stage = Stage::Ending(End::Done);
+            return;
+        }
+        if matches!(self.stage, Stage::Cheer | Stage::Tip) {
             let t = self.task_now();
             self.next_after(t);
+            if matches!(self.stage, Stage::Ending(_)) {
+                return;
+            }
         }
         self.got = 0;
-        // (stopped among the extras or at the finale: what's left is the finale)
-        if self.task_now().extra() {
-            self.task = Task::Finale.index();
-        }
         self.paused = true;
         self.stage = Stage::Ending(End::Stopped);
     }
@@ -428,18 +489,19 @@ impl Tour {
         if self.stage == Stage::Resume {
             self.paused = false;
             self.got = 0;
-            self.stage = if self.task_now() == Task::Finale { Stage::Finale } else { Stage::Intro };
+            self.stage = Stage::Intro;
         }
     }
 
     /// Start using, at the card's choice
     pub fn start_using(&mut self) {
         let done = self.done;
-        *self = Tour { stage: Stage::Ending(End::Later), task: Task::Search.index(), done, paused: !done, ..Tour::default() };
+        *self = Tour { stage: Stage::Ending(End::Later), task: Task::Apps.index(), done, paused: !done, ..Tour::default() };
     }
 
+    /// Done now, from anywhere (`ipc call tour finish`): the end card
     pub fn finish(&mut self) {
-        if self.stage == Stage::Finale {
+        if self.on() && !matches!(self.stage, Stage::Ending(_)) {
             self.done = true;
             self.paused = false;
             self.stage = Stage::Ending(End::Done);
@@ -454,40 +516,39 @@ impl Tour {
 
     pub fn saved(&self) -> Saved {
         let state = match self.stage {
-            Stage::Intro | Stage::Task | Stage::Cheer | Stage::Finale => "running",
+            Stage::Intro | Stage::Task | Stage::Cheer | Stage::Tip => "running",
             _ if self.done => "off",
             Stage::Resume => "paused",
             _ if self.paused => "paused",
             _ => "off",
         };
-        // (celebrating: what comes next is where a restart picks up)
-        let step = if self.stage == Stage::Cheer {
-            let mut t = self.clone();
-            t.advance();
-            t.task
-        } else {
-            self.task
-        };
-        Saved { state, step, done: self.done }
+        // (celebrating or on the tip: what comes next is where a restart picks up)
+        let mut t = self.clone();
+        if matches!(t.stage, Stage::Cheer | Stage::Tip) {
+            let task = t.task_now();
+            t.next_after(task);
+        }
+        let state = if matches!(self.stage, Stage::Cheer | Stage::Tip) && t.done { "off" } else { state };
+        Saved { state, step: t.task, done: t.done }
     }
 
     /// The main tasks done (the look always, then each one celebrated)
     pub fn progress(&self) -> usize {
         let t = self.task_now();
-        if t.extra() || t == Task::Finale {
+        if t.extra() || self.done {
             return MAIN;
         }
-        let before = t.index();
-        (before + usize::from(self.stage == Stage::Cheer)).min(MAIN)
+        (t.index() + usize::from(matches!(self.stage, Stage::Cheer | Stage::Tip))).min(MAIN)
     }
 
     /// The view without settings (the shortcuts' defaults: tests)
     pub fn view(&self) -> Value {
-        self.view_with(&|id| default_keys(id))
+        self.view_with(&|id| default_keys(id), ["Files", "Terminal"])
     }
 
-    /// The state the card and the island draw (`tour` in the shell's state)
-    pub fn view_with(&self, keys: &dyn Fn(&str) -> Option<String>) -> Value {
+    /// The state the card and the island draw (`tour` in the shell's state);
+    /// `apps`: the names to type for the first and second app
+    pub fn view_with(&self, keys: &dyn Fn(&str) -> Option<String>, apps: [&str; 2]) -> Value {
         let task = self.task_now();
         let stage = match self.stage {
             Stage::Off => "",
@@ -495,11 +556,11 @@ impl Tour {
             Stage::Intro => "intro",
             Stage::Task => "task",
             Stage::Cheer => "cheer",
-            Stage::Finale => "finale",
+            Stage::Tip => "tip",
             Stage::Ending(_) => "ending",
         };
         // the island's words: the goal now, its keys as bound (or a button)
-        let (mut line, mut caps, mut hint, mut action) = (String::new(), Vec::new(), "", Value::Null);
+        let (mut line, mut caps, mut hint, mut action, mut bind) = (String::new(), Vec::new(), String::new(), Value::Null, "");
         if self.stage == Stage::Task {
             if let Some(g) = self.goal_now() {
                 let wd = task.words(g);
@@ -510,21 +571,31 @@ impl Tour {
                 } else {
                     line = wd.line.to_string();
                     caps = bound.map(|k| caps_of(&k)).unwrap_or_default();
+                    bind = wd.bind;
                 }
-                hint = wd.hint;
+                hint = match wd.hint {
+                    Hint::None => String::new(),
+                    Hint::First => apps[0].to_string(),
+                    Hint::Second => apps[1].to_string(),
+                };
             }
         } else if self.stage == Stage::Cheer {
             line = task.cheer().to_string();
         }
         // the card's words
-        let (card_title, card_text) = match self.stage {
-            Stage::Resume => ("Welcome back".to_string(), format!("Pick up where you left off: {}.", task.title())),
-            Stage::Intro | Stage::Finale => (task.title().to_string(), task.intro().to_string()),
+        let tip = if self.stage == Stage::Tip { task.tip() } else { None };
+        let (card_title, card_text) = match (self.stage, tip) {
+            (Stage::Resume, _) => ("Welcome back".to_string(), format!("Pick up where you left off: {}.", task.title())),
+            (Stage::Intro, _) => (task.title().to_string(), task.intro().to_string()),
+            (Stage::Tip, Some(t)) => (t.title.to_string(), t.text.to_string()),
             _ => (String::new(), String::new()),
         };
+        let tips: Vec<Value> = tip.map(|t| t.rows.iter().map(|(a, b)| json!({"try": a, "get": b})).collect()).unwrap_or_default();
         // the card's preview of the task's first keys
+        // (the task's own shortcut: Search's only when it's the task's only one)
         let preview: Vec<String> = if self.stage == Stage::Intro {
-            task.goals().first().map(|g| task.words(*g)).and_then(|wd| if wd.bind.is_empty() { None } else { keys(wd.bind) }).map(|k| caps_of(&k)).unwrap_or_default()
+            let binds: Vec<&str> = task.goals().iter().map(|g| task.words(*g).bind).filter(|b| !b.is_empty()).collect();
+            binds.iter().find(|b| **b != "spotlight").or(binds.first()).and_then(|b| keys(b)).map(|k| caps_of(&k)).unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -540,18 +611,20 @@ impl Tour {
             "stage": stage,
             "task": task.id(),
             "extra": task.extra(),
-            "place": task.place(),
+            "beside": task.beside(),
             "title": task.title(),
             "line": line,
             "keys": caps,
+            "bind": bind,
             "hint": hint,
             "action": action,
             "progress": progress,
             "total": MAIN,
             "cardTitle": card_title,
             "cardText": card_text,
+            "tips": tips,
             "preview": preview,
-            "more": self.stage == Stage::Finale && !self.more_done,
+            "more": self.stage == Stage::Ending(End::Done) && !self.more_done,
             "end": end,
             "label": label,
         })
@@ -657,49 +730,64 @@ mod tests {
     fn the_card_then_the_island_task_by_task_counting_each() {
         let mut t = Tour::default();
         t.start();
-        // (the look was picked in the card: 1 of 4 done, Search's card)
-        assert_eq!((t.stage, t.task_now(), t.progress()), (Stage::Intro, Task::Search, 1));
+        // (the look was picked in the card: 1 of 4 done, the app's card)
+        assert_eq!((t.stage, t.task_now(), t.progress()), (Stage::Intro, Task::Apps, 1));
         assert!(t.card() && !t.guiding());
         assert_eq!(t.view()["preview"], json!(["Super", "Space"]));
         // (nothing counts on a card)
         assert_eq!(t.event(Goal::SearchOpened), Outcome::None);
         t.go();
         assert!(t.guiding() && !t.card(), "the island guides, no blur");
-        assert_eq!(t.view()["label"], "Tour, 2 of 4: Find anything. Open Search: press these together.");
+        assert_eq!(t.view()["label"], "Tour, 2 of 4: Open an app. Open Search: press these together.");
+        assert_eq!(t.view()["bind"], "spotlight", "the shortcut the guide takes over while it waits");
         assert_eq!(t.event(Goal::SearchOpened), Outcome::Goal);
         assert_eq!(t.event(Goal::SearchOpened), Outcome::None, "once");
-        assert_eq!(t.view()["hint"], "12*7+5");
-        assert_eq!(t.event(Goal::Calculated), Outcome::Cheer(Task::Search));
+        assert_eq!(t.app_goal(), Some(Goal::AppOpened));
+        let v = t.view_with(&|id| default_keys(id), ["Dolphin", "Firefox"]);
+        assert_eq!((v["line"].as_str().unwrap(), v["hint"].as_str().unwrap(), v["bind"].as_str().unwrap()), ("Type its name, then press Enter:", "Dolphin", ""));
+        assert_eq!(t.event(Goal::AppOpened), Outcome::Cheer(Task::Apps));
         assert_eq!(t.progress(), 2);
-        assert_eq!(t.saved().step, Task::Windows.index(), "a restart while celebrating goes on");
+        // the tip, on the card
         t.advance();
-        assert_eq!((t.stage, t.task_now()), (Stage::Intro, Task::Windows));
+        assert_eq!((t.stage, t.card()), (Stage::Tip, true));
+        assert_eq!(t.view()["cardTitle"], "Search does more");
+        assert_eq!(t.view()["tips"][1], json!({"try": "5 km in miles", "get": "3.11 miles"}));
+        assert_eq!(t.saved().step, Task::Spaces.index(), "a restart on the tip goes on");
+        t.next();
+        assert_eq!((t.stage, t.task_now()), (Stage::Intro, Task::Spaces));
         t.go();
+        let v = t.view_with(&|id| default_keys(id), ["Dolphin", "Firefox"]);
+        assert_eq!((v["keys"].clone(), v["hint"].as_str().unwrap()), (json!(["Super", "Space"]), "Firefox"));
+        assert_eq!(t.app_goal(), Some(Goal::SecondApp));
+        assert_eq!(t.event(Goal::SecondApp), Outcome::Goal);
         assert_eq!(t.view()["keys"], json!(["Super", "Ctrl", "Alt", "2"]));
         // (either order: the Overview first, then the window sent)
         assert_eq!(t.event(Goal::OverviewOpened), Outcome::Goal);
-        assert_eq!(t.view()["line"], "Send a window to space 2 of its own (open an app first if none is open).");
-        assert_eq!(t.event(Goal::MovedToSpace), Outcome::Cheer(Task::Windows));
+        assert_eq!(t.view()["line"], "Send this window to a space of its own.");
+        assert_eq!(t.event(Goal::MovedToSpace), Outcome::Cheer(Task::Spaces));
         t.advance();
+        assert_eq!(t.view()["cardTitle"], "Spaces, your way");
+        t.next();
         t.go();
-        assert_eq!(t.view()["place"], "right", "beside the panels at the top right");
+        assert_eq!(t.view()["beside"], json!(["controlCenter", "notificationCenter"]), "beside those panels while they're open");
         assert_eq!(t.event(Goal::NotificationsOpened), Outcome::Goal);
         assert_eq!(t.event(Goal::ControlOpened), Outcome::Cheer(Task::Desk));
         assert_eq!(t.progress(), 4);
         t.advance();
-        assert_eq!(t.stage, Stage::Finale);
-        assert!(t.view()["more"].as_bool().unwrap());
-        t.finish();
+        assert_eq!(t.stage, Stage::Tip);
+        t.next();
+        // no finale card: straight to the end
         assert_eq!(t.stage, Stage::Ending(End::Done));
         assert!(t.done && t.card());
-        assert_eq!(t.saved(), Saved { state: "off", step: Task::Finale.index(), done: true });
+        assert!(t.view()["more"].as_bool().unwrap(), "the end card's small link");
+        assert_eq!(t.saved(), Saved { state: "off", step: Task::Desk.index(), done: true });
         t.ended();
         assert_eq!(t.stage, Stage::Off);
     }
 
     #[test]
-    fn show_me_more_then_the_extras_skippable() {
-        let mut t = Tour { stage: Stage::Finale, task: Task::Finale.index(), ..Tour::default() };
+    fn show_me_more_from_the_end_then_the_extras_skippable() {
+        let mut t = Tour { stage: Stage::Ending(End::Done), task: Task::Desk.index(), done: true, ..Tour::default() };
         t.more();
         assert_eq!((t.stage, t.task_now()), (Stage::Intro, Task::Circle));
         assert_eq!(t.progress(), MAIN, "the extras aren't counted");
@@ -708,46 +796,48 @@ mod tests {
         t.advance();
         assert_eq!((t.stage, t.task_now()), (Stage::Intro, Task::Sidebar));
         t.skip();
-        assert_eq!(t.stage, Stage::Finale);
+        assert_eq!(t.stage, Stage::Ending(End::Done));
         assert!(!t.view()["more"].as_bool().unwrap(), "offered once");
         // (a main task can't be skipped)
-        let mut m = Tour { stage: Stage::Task, task: Task::Search.index(), ..Tour::default() };
+        let mut m = Tour { stage: Stage::Task, task: Task::Apps.index(), ..Tour::default() };
         m.skip();
         assert_eq!(m.stage, Stage::Task);
+        // stopped among the extras: just the end
+        let mut x = Tour { stage: Stage::Task, task: Task::Circle.index(), done: true, ..Tour::default() };
+        x.stop();
+        assert_eq!(x.stage, Stage::Ending(End::Done));
     }
 
     #[test]
     fn stop_then_resume_at_the_same_task() {
-        let mut t = Tour { stage: Stage::Task, task: Task::Windows.index(), got: 1, ..Tour::default() };
+        let mut t = Tour { stage: Stage::Task, task: Task::Spaces.index(), got: 1, ..Tour::default() };
         t.stop();
         assert_eq!(t.stage, Stage::Ending(End::Stopped));
-        assert_eq!(t.saved(), Saved { state: "paused", step: Task::Windows.index(), done: false });
-        let mut t = Tour::from_settings(&cfg("paused", Task::Windows.index(), false));
+        assert_eq!(t.saved(), Saved { state: "paused", step: Task::Spaces.index(), done: false });
+        let mut t = Tour::from_settings(&cfg("paused", Task::Spaces.index(), false));
         assert_eq!(t.stage, Stage::Resume);
         assert!(t.card());
         assert_eq!(t.view()["cardText"], "Pick up where you left off: Windows and spaces.");
         t.resume();
-        assert_eq!((t.stage, t.task_now(), t.got), (Stage::Intro, Task::Windows, 0));
-        // stopped while celebrating: the next one waits
-        let mut c = Tour { stage: Stage::Task, task: Task::Search.index(), ..Tour::default() };
-        c.go();
-        c.event(Goal::Calculated);
+        assert_eq!((t.stage, t.task_now(), t.got), (Stage::Intro, Task::Spaces, 0));
+        // stopped while celebrating or on the tip: the next one waits
+        let mut c = Tour { stage: Stage::Task, task: Task::Apps.index(), ..Tour::default() };
+        c.event(Goal::SearchOpened);
+        c.event(Goal::AppOpened);
         c.stop();
-        assert_eq!(c.saved().step, Task::Windows.index());
-        // among the extras: the finale waits
-        let mut x = Tour { stage: Stage::Intro, task: Task::Circle.index(), ..Tour::default() };
-        x.stop();
-        assert_eq!(x.saved().step, Task::Finale.index());
+        assert_eq!((c.stage, c.saved().step), (Stage::Ending(End::Stopped), Task::Spaces.index()));
+        // stopped on the last tip: that's done
+        let mut d = Tour { stage: Stage::Tip, task: Task::Desk.index(), ..Tour::default() };
+        d.stop();
+        assert_eq!(d.stage, Stage::Ending(End::Done));
     }
 
     #[test]
     fn a_restart_carries_on_at_the_tasks_card() {
         let t = Tour::from_settings(&cfg("running", Task::Desk.index(), false));
         assert_eq!((t.stage, t.task_now()), (Stage::Intro, Task::Desk));
-        let t = Tour::from_settings(&cfg("running", Task::Finale.index(), false));
-        assert_eq!(t.stage, Stage::Finale);
         assert_eq!(Tour::from_settings(&cfg("running", 99, false)).task_now(), Task::Sidebar, "out of range: the last");
-        assert_eq!(Tour::from_settings(&cfg("running", 0, false)).task_now(), Task::Search, "the look is the card's");
+        assert_eq!(Tour::from_settings(&cfg("running", 0, false)).task_now(), Task::Apps, "the look is the card's");
     }
 
     #[test]
@@ -755,7 +845,7 @@ mod tests {
         let mut t = Tour::default();
         t.start_using();
         assert_eq!(t.stage, Stage::Ending(End::Later));
-        assert_eq!(t.saved(), Saved { state: "paused", step: Task::Search.index(), done: false });
+        assert_eq!(t.saved(), Saved { state: "paused", step: Task::Apps.index(), done: false });
     }
 
     fn keymap() -> Value {
@@ -771,21 +861,22 @@ mod tests {
     fn a_rebound_key_shows_in_the_guide_and_the_card() {
         let user = json!({"keybinds": {"spotlight": {"keys": "$MOD + ALT + K"}, "ws-move-2": {"keys": "$MOD + SHIFT + M"}}});
         let k = |id: &str| bound_keys(&keymap(), &user, id);
-        let mut t = Tour { stage: Stage::Intro, task: Task::Search.index(), ..Tour::default() };
-        assert_eq!(t.view_with(&k)["preview"], json!(["Super", "Alt", "K"]));
+        let mut t = Tour { stage: Stage::Intro, task: Task::Apps.index(), ..Tour::default() };
+        assert_eq!(t.view_with(&k, ["Files", "Terminal"])["preview"], json!(["Super", "Alt", "K"]));
         t.go();
-        assert_eq!(t.view_with(&k)["keys"], json!(["Super", "Alt", "K"]));
-        let t = Tour { stage: Stage::Task, task: Task::Windows.index(), ..Tour::default() };
-        assert_eq!(t.view_with(&k)["keys"], json!(["Super", "Shift", "M"]));
+        assert_eq!(t.view_with(&k, ["Files", "Terminal"])["keys"], json!(["Super", "Alt", "K"]));
+        let t = Tour { stage: Stage::Task, task: Task::Spaces.index(), got: 1, ..Tour::default() };
+        assert_eq!(t.view_with(&k, ["Files", "Terminal"])["keys"], json!(["Super", "Shift", "M"]));
     }
 
     #[test]
     fn unbound_the_guide_says_so_and_offers_a_button() {
         let user = json!({"keybinds": {"spotlight": {"disabled": true}}});
         assert_eq!(bound_keys(&keymap(), &user, "spotlight"), None);
-        let t = Tour { stage: Stage::Task, task: Task::Search.index(), ..Tour::default() };
-        let v = t.view_with(&|id| bound_keys(&keymap(), &user, id));
+        let t = Tour { stage: Stage::Task, task: Task::Apps.index(), ..Tour::default() };
+        let v = t.view_with(&|id| bound_keys(&keymap(), &user, id), ["Files", "Terminal"]);
         assert_eq!(v["keys"], json!([]));
+        assert_eq!(v["bind"], "", "nothing to take over");
         assert_eq!(v["line"], "Open Search. There's no shortcut for it now, so use the button.");
         assert_eq!(v["action"]["act"], "open:spotlight");
         let mine = json!({"keybinds": {"spotlight": {"disabled": true}}, "shortcuts": [{"id": "u1", "keys": "$MOD + F", "action": {"shell": "spotlight"}}]});
@@ -801,6 +892,7 @@ mod tests {
     #[test]
     fn the_goals_by_name_and_panel() {
         assert_eq!(Goal::from_id("movedToSpace"), Some(Goal::MovedToSpace));
+        assert_eq!(Goal::from_id("secondApp"), Some(Goal::SecondApp));
         assert_eq!(Goal::from_id("nope"), None);
         assert_eq!(Goal::of_panel("notificationCenter"), Some(Goal::NotificationsOpened));
         assert_eq!(Goal::of_panel("missionControl"), Some(Goal::OverviewOpened));
@@ -810,5 +902,6 @@ mod tests {
                 assert!(!t.words(*g).line.is_empty());
             }
         }
+        assert_eq!(Tour { stage: Stage::Task, task: Task::Desk.index(), ..Tour::default() }.app_goal(), None);
     }
 }

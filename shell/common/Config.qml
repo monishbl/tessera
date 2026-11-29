@@ -494,7 +494,7 @@ Singleton {
             // paused (offered again at the next login, at `step`)
             property JsonObject tour: JsonObject {
                 property string state: "off"
-                property int step: 1 // the task it's on: 1 search, 2 windows and spaces, 3 control center and notifications, 4 the finale, 5 circle to search, 6 the sidebar (0, the look, is the card's)
+                property int step: 1 // the task it's on: 1 an app from Search, 2 windows and spaces, 3 control center and notifications, 4 circle to search, 5 the sidebar (0, the look, is the card's)
                 property bool done: false // finished once: never offered again (Settings → About can start it)
             }
             // Today (services/Today.qml): the morning screen on the first

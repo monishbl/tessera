@@ -1,0 +1,30 @@
+// The welcome's first screen, on its own (30 Nov): the intro the user picks
+// from the options drops in here, nothing else in the card changes. Now: the
+// Badge and one line. `play` goes true as the screen shows (an intro
+// animation starts from it); `still`: Reduce motion, its last frame only.
+
+import { Theme } from "@tessera/theme.slint";
+
+export component Hello inherits Rectangle {
+    in property <bool> play;
+    in property <bool> still;
+    // the Badge's glyph (welcome lib.rs: circle-wavy) and the line under it
+    in property <string> badge;
+    in property <string> line: "Your look, a wallpaper, then a quick tour of the real desktop.";
+    // (its picture comes as children: today the card's Badge)
+    accessible-role: groupbox;
+    accessible-label: "Welcome to Tessera";
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 18px;
+        @children
+        Text {
+            horizontal-alignment: center;
+            text: root.line;
+            wrap: word-wrap;
+            color: Theme.secondary;
+            font-size: 15px;
+        }
+    }
+}

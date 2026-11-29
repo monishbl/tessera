@@ -154,6 +154,8 @@ case "${1:-help}" in
     run)     shift; nested "$@" ;;
     ipc)     shift; nested env QS=qs "$ROOT/shell/assets/scripts/shell-ipc.sh" call "$@" ;; # (either look's root)
     pointer) shift; nested "$ROOT/.sandbox/bin/vptr" "$@" ;;
+    # real key presses (standard keycodes: the compositor's binds fire): vkbd.c
+    keys)    shift; nested "$ROOT/.sandbox/bin/vkbd" "$@" ;;
     enter)   box ;;
     # CPU / memory / frames per scripted phase: ./dev.sh perf [secs] [phase...]
     perf)    shift; "$ROOT/sandbox/perf.sh" "$@" ;;

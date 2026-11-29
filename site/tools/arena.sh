@@ -12,8 +12,9 @@
 #   shot NAME            the whole test screen → OUT/NAME.png
 #   ipc "ARGS"           tessera-ui ipc call ARGS
 #   P "ARGS"             the virtual pointer (physical pixels)
-#   key "ARGS"           wtype ARGS
-#   sh "COMMANDS"        commands inside the sandbox (ipc, P and key defined)
+#   key "ARGS"           wtype ARGS (typing; its combos don't reach Hyprland's binds)
+#   K "ARGS"             real keys, standard keycodes: vkbd ARGS ("down Super_L tap space up Super_L")
+#   sh "COMMANDS"        commands inside the sandbox (ipc, P, key and K defined)
 #   cfg KEY JSON         one setting (the shell follows the file)
 #   wait S               sleep S seconds
 #   rec NAME "x,y wxh" LEAD TAIL "BODY"   a recording → OUT/NAME.mp4
@@ -78,6 +79,7 @@ while (($#)); do
     ipc) inbox "ipc $1" >/dev/null 2>&1; shift ;;
     P) inbox "P $1" >/dev/null 2>&1; shift ;;
     key) inbox "key $1" >/dev/null 2>&1; shift ;;
+    K) inbox "K $1" >/dev/null 2>&1; shift ;;
     sh) inbox "$1" >/dev/null 2>&1; shift ;;
     cfg) cfg "$1" "$2"; shift 2 ;;
     wait) sleep "$1"; shift ;;

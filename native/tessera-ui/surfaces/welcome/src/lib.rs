@@ -197,12 +197,15 @@ impl Welcome {
             ui.set_tour_text(s.text.clone().into());
             let keys: Vec<slint::SharedString> = s.keys.iter().map(Into::into).collect();
             ui.set_tour_keys(ModelRc::new(VecModel::from(keys)));
+            let tips: Vec<ui::WTip> = s.tips.iter().map(|(a, r)| ui::WTip { act: a.into(), result: r.into() }).collect();
+            ui.set_tour_tips(ModelRc::new(VecModel::from(tips)));
             ui.set_tour_extra(s.extra);
-            ui.set_tour_more(s.more);
             ui.set_tour_at(s.at);
             ui.set_tour_total(s.total);
         }
         ui.set_plugin_glass(st.shell.plugin && !st.shell.look.material);
+        // (the end card's small link: the extras, once the tour is done)
+        ui.set_tour_more(s.more && self.local_end.is_none());
         let end = self.ending();
         ui.set_ending(end.is_some());
         if let Some(l) = end {
@@ -438,12 +441,12 @@ impl Welcome {
             // (back from the island after a task: the card grows down out of it)
             let from_island = was.guiding;
             eprintln!("tessera-ui: tour: the card comes {}", if from_island { "back out of the island" } else { "up" });
-            if self.win.is_none() || self.docking {
-                self.docking = false;
-                let out = if self.scene.output.is_empty() { st.outputs_now().first().map(|o| o.1.clone()).unwrap_or_default() } else { self.scene.output.clone() };
-                if !out.is_empty() {
-                    self.show_on(st, out, from_island);
-                }
+            // (always shown again, the window kept or made anew: a card left
+            // shrunk at the island's spot was the gray pill over the guide)
+            self.docking = false;
+            let out = self.win.as_ref().map(|w| w.output.clone()).filter(|_| self.scene.output.is_empty()).unwrap_or_else(|| if self.scene.output.is_empty() { st.outputs_now().first().map(|o| o.1.clone()).unwrap_or_default() } else { self.scene.output.clone() });
+            if !out.is_empty() {
+                self.show_on(st, out, from_island);
             }
         } else if !self.scene.card && was.card && !self.card {
             if self.scene.guiding {
@@ -468,6 +471,12 @@ impl Welcome {
                     hide(w, st);
                 }
             }
+        }
+        // (the island guides and nothing else wants the card: no window of
+        // ours is left on screen, whatever happened to the morph's timer)
+        if self.scene.guiding && !self.scene.card && !self.card && self.local_end.is_none() && !self.docking && self.win.is_some() {
+            eprintln!("tessera-ui: tour: a card left over while the island guides: gone");
+            self.drop_win(st);
         }
         self.sync(st);
         self.load_clip(st);

@@ -1,18 +1,20 @@
-// The welcome screen and the tour's scene (src/lib.rs, scene.rs): the real
+// The welcome screen and the tour's card (src/lib.rs, scene.rs): the real
 // desktop blurred (the plugin's glass, or a tint over Hyprland's blur;
-// Material a scrim in its tone), and on it a card with five steps (the look,
-// light or dark, a wallpaper, What Tessera offers, then Start using or Take
-// a tour), sliding in from the side they come from. Enter continues, Esc
-// goes back, Tab moves between the choices (Space or Enter picks one). The
-// tour keeps the blur (a window shows through a hole in it, the picture to
-// circle sits on it); at the end it shrinks to a Settings-sized card where
-// the Badge assembles over "Start using Tessera", which fades out. Reduce
-// motion: no travel, fades only.
+// Material a scrim in its tone), and on it one card: five steps (hello, the
+// look and light or dark, a wallpaper, What Tessera offers, then Start using
+// or Take a tour), sliding in from the side they come from; then the tour's
+// pages (a task's card, a tip, Welcome back). Try it shrinks the card into
+// the island, fading as it goes (nothing of it stays there: the island is the
+// guide); a task done, it grows back out. At the end the blur shrinks into
+// the card where the Badge assembles over "Start using Tessera", which fades
+// out. Enter continues, Esc goes back, Tab moves between the choices.
+// Reduce motion: no travel, fades only.
 
 import { Theme } from "@tessera/theme.slint";
 import { Gl, GIcon } from "@tessera/small-icons.slint";
 import { PillButton } from "@tessera/widgets.slint";
 import { SymIcon } from "@tessera/symbols.slint";
+import { Hello } from "hello.slint";
 
 export struct WWall {
     name: string,
@@ -516,6 +518,12 @@ component LookMini inherits Rectangle {
     if fs.has-focus: Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: (mat ? 16px : 12px) + 4px; }
 }
 
+// A tip's row: what to try, what you get (tessera_core::tour::Tip)
+export struct WTip {
+    act: string,
+    result: string,
+}
+
 // One of "What Tessera offers" (flow.rs OFFERS): its name and glyph
 export struct WOffer {
     name: string,
@@ -719,9 +727,10 @@ export component Welcome inherits Window {
     in property <string> tour-glyph;
     in property <string> start-glyph;
     // the tour's pages in the card (host shell tour.rs): a task's card
-    // (Try it), the finale (Show me more, Finish), Welcome back
+    // (Try it), a tip of what else it does (Continue), Welcome back
     in property <bool> tour-on;
-    in property <string> tour-stage; // intro | finale | resume
+    in property <string> tour-stage; // intro | tip | resume
+    in property <[WTip]> tour-tips;
     in property <string> tour-title;
     in property <string> tour-text;
     in property <[string]> tour-keys;
@@ -891,7 +900,7 @@ export component Welcome inherits Window {
                 if ending { root.end-go(); return accept; }
                 if card-on { root.next(); return accept; }
                 if tour-on && tour-stage == "intro" { root.tour-act("go"); return accept; }
-                if tour-on && tour-stage == "finale" { root.tour-act("finish"); return accept; }
+                if tour-on && tour-stage == "tip" { root.tour-act("next"); return accept; }
                 if tour-on && tour-stage == "resume" { root.tour-act("resume"); return accept; }
             }
             reject
@@ -904,7 +913,9 @@ export component Welcome inherits Window {
             width: cw + (iw - cw) * dock;
             height: ch + (ih - ch) * dock;
             border-radius: Theme.radius-panel + (ih / 2 - Theme.radius-panel) * dock;
-            opacity: t * (1 - shrink);
+            // (it fades out as it shrinks into the island, and in as it grows
+            // back: never a shape of its own left over the island)
+            opacity: t * (1 - shrink) * (1 - dock);
             visible: self.opacity > 0.002 && (card-on || tour-on);
             background: Theme.material ? Theme.m3-surface-container : Theme.window-bg.with-alpha(0.9);
             border-width: Theme.material ? 0 : 1px;
@@ -932,7 +943,8 @@ export component Welcome inherits Window {
                   head-col := VerticalLayout {
                     spacing: 8px;
                     Text {
-                        text: card-on ? "Step " + (step + 1) + " of 5" : tour-stage == "resume" ? "Tour" : tour-extra ? "Tour · Extra" : tour-stage == "finale" ? "Tour · " + tour-total + " of " + tour-total : "Tour · " + tour-at + " of " + tour-total;
+                        // (the tour's progress is the island's only)
+                        text: card-on ? "Step " + (step + 1) + " of 5" : tour-stage == "tip" ? "Tip" : tour-extra ? "Tour · Extra" : "Tour";
                         color: Theme.secondary;
                         font-size: 13px;
                         font-weight: 500;
@@ -963,10 +975,11 @@ export component Welcome inherits Window {
                     height: parent.height - self.y - 44px - 24px;
                     opacity: fade;
 
-                    // 1 · hello: the Badge
-                    if card-on && step == 0: VerticalLayout {
-                        alignment: center;
-                        spacing: 18px;
+                    // 1 · hello (hello.slint: the intro picked drops in there)
+                    if card-on && step == 0: Hello {
+                        play: root.t > 0.99;
+                        still: root.still;
+                        badge: root.badge;
                         HorizontalLayout {
                             alignment: center;
                             BadgeBuild {
@@ -977,12 +990,6 @@ export component Welcome inherits Window {
                                 accessible-role: image;
                                 accessible-label: "Tessera";
                             }
-                        }
-                        Text {
-                            horizontal-alignment: center;
-                            text: "Your look, a wallpaper, then a quick tour of the real desktop.";
-                            color: Theme.secondary;
-                            font-size: 15px;
                         }
                     }
 
@@ -1185,7 +1192,50 @@ export component Welcome inherits Window {
                                 accessible-label: tour-title + ", a short clip";
                             }
                         }
-                        if tour-stage != "intro": HorizontalLayout {
+                        // a tip: what to try, what you get
+                        if tour-stage == "tip": VerticalLayout {
+                            spacing: 10px;
+                            for r in tour-tips: Rectangle {
+                                height: 52px;
+                                border-radius: Theme.material ? 16px : 12px;
+                                background: Theme.material ? Theme.m3-surface-container-high : #ffffff0d;
+                                border-width: Theme.material ? 0 : 1px;
+                                border-color: Theme.separator;
+                                HorizontalLayout {
+                                    padding-left: 18px;
+                                    padding-right: 18px;
+                                    spacing: 14px;
+                                    Rectangle {
+                                        width: tt.preferred-width + 20px;
+                                        height: 32px;
+                                        y: 10px;
+                                        border-radius: 8px;
+                                        background: Theme.material ? Theme.m3-surface-container-highest : Theme.fill;
+                                        tt := Text {
+                                            text: r.act;
+                                            color: Theme.label;
+                                            font-size: 14px;
+                                            font-weight: 600;
+                                            font-family: "monospace";
+                                        }
+                                    }
+                                    Text {
+                                        text: "→";
+                                        color: Theme.tertiary;
+                                        font-size: 15px;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: r.result;
+                                        color: Theme.secondary;
+                                        font-size: 15px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                        if tour-stage == "resume": HorizontalLayout {
                             alignment: center;
                             padding-top: 30px;
                             BadgeBuild {
@@ -1240,9 +1290,9 @@ export component Welcome inherits Window {
                             clicked => { root.next(); }
                         }
                     }
-                    // the tour: Try it, Skip (the extras only), Stop for now; Show me
-                    // more and Finish; Continue and Later
-                    if tour-on && tour-stage != "resume" && tour-stage != "finale": PillButton {
+                    // the tour: Try it, Skip (the extras only), Stop for now; a tip's
+                    // Continue; Welcome back's Continue and Later
+                    if tour-on && tour-stage != "resume": PillButton {
                         x: 0;
                         height: 44px;
                         kind: 3;
@@ -1265,17 +1315,11 @@ export component Welcome inherits Window {
                             text: "Try it";
                             clicked => { root.tour-act("go"); }
                         }
-                        if tour-stage == "finale" && tour-more: PillButton {
-                            height: 44px;
-                            kind: 0;
-                            text: "Show me more";
-                            clicked => { root.tour-act("more"); }
-                        }
-                        if tour-stage == "finale": PillButton {
+                        if tour-stage == "tip": PillButton {
                             height: 44px;
                             kind: 1;
-                            text: "Finish";
-                            clicked => { root.tour-act("finish"); }
+                            text: "Continue";
+                            clicked => { root.tour-act("next"); }
                         }
                         if tour-stage == "resume": PillButton {
                             height: 44px;
@@ -1347,6 +1391,30 @@ export component Welcome inherits Window {
                         capsule: true;
                         text: "Start using Tessera";
                         clicked => { root.end-go(); }
+                    }
+                }
+                // the extras, as a small link (once, after the tour's last task)
+                Rectangle { height: 14px; }
+                Rectangle {
+                    height: 24px;
+                    visible: root.tour-more;
+                    opacity: still ? 1 : max(0, min(1, (root.build - 0.8) / 0.2));
+                    more-t := Text {
+                        text: "Show me more";
+                        color: more-ta.has-hover ? (Theme.material ? Theme.m3-primary : Theme.accent) : Theme.secondary;
+                        font-size: 14px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: button;
+                        accessible-label: "Show me more";
+                        accessible-action-default => { root.tour-act("more"); }
+                    }
+                    more-ta := TouchArea {
+                        x: (parent.width - more-t.preferred-width - 16px) / 2;
+                        width: more-t.preferred-width + 16px;
+                        mouse-cursor: pointer;
+                        clicked => { root.tour-act("more"); }
                     }
                 }
             }

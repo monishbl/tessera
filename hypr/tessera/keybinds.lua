@@ -400,3 +400,31 @@ pcall(hl.bind, "Escape", shortcut("dictateEscape"), { non_consuming = true })
 -- Moving or resizing a window with Super and the mouse isn't a tap either
 pcall(hl.bind, MOD .. " + mouse:272", shortcut("superTapCancel"), { non_consuming = true })
 pcall(hl.bind, MOD .. " + mouse:273", shortcut("superTapCancel"), { non_consuming = true })
+
+-- The tour's live key caps (host/shell/src/tour.rs, 30 Nov): while a tour
+-- step waits for its shortcut the shell sets TESSERA_TOUR_KEYS, and each
+-- modifier going down or up is told to it (tourKeyDown-<role>,
+-- tourKeyUp-<role>; "mod" for the one $MOD is), so the island lights the
+-- caps as they're held. Non-consuming and only telling: the keys and every
+-- shortcut work exactly as always, with the shell up or not, flag or not.
+-- The shortcut itself isn't touched here: the shell's own handling of it
+-- (shortcuts.rs) holds it a moment for the guide's pop, then does it.
+do
+    local roles = {
+        Super_L = "super", Super_R = "super", Control_L = "ctrl", Control_R = "ctrl",
+        Alt_L = "alt", Alt_R = "alt", Shift_L = "shift", Shift_R = "shift",
+    }
+    for key, role in pairs(roles) do
+        local function tell(dir)
+            return function()
+                if not rawget(_G, "TESSERA_TOUR_KEYS") then return end
+                if role == MOD:lower() then
+                    hl.dispatch(hl.dsp.global("tessera:tourKey" .. dir .. "-mod"))
+                end
+                hl.dispatch(hl.dsp.global("tessera:tourKey" .. dir .. "-" .. role))
+            end
+        end
+        pcall(hl.bind, key, tell("Down"), { non_consuming = true, ignore_mods = true })
+        pcall(hl.bind, key, tell("Up"), { release = true, non_consuming = true, ignore_mods = true })
+    end
+end

@@ -12,3 +12,10 @@ wayland-scanner client-header "$XML" gen/wlr-virtual-pointer-unstable-v1-client-
 wayland-scanner private-code "$XML" gen/wlr-virtual-pointer-unstable-v1-protocol.c
 gcc -O2 -Wall -Igen -o "$OUT/vptr" vptr.c gen/wlr-virtual-pointer-unstable-v1-protocol.c -lwayland-client -lm
 echo "built $OUT/vptr"
+# the virtual keyboard (real keycodes: vkbd.c; virtual-keyboard-v1 from
+# wayland-protocols-misc, kept here: MIT, THIRD_PARTY_NOTICES.md)
+VK=virtual-keyboard-unstable-v1.xml
+wayland-scanner client-header "$VK" gen/virtual-keyboard-unstable-v1-client-protocol.h
+wayland-scanner private-code "$VK" gen/virtual-keyboard-unstable-v1-protocol.c
+gcc -O2 -Wall -Igen -o "$OUT/vkbd" vkbd.c gen/virtual-keyboard-unstable-v1-protocol.c -lwayland-client -lxkbcommon
+echo "built $OUT/vkbd"

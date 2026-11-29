@@ -15,12 +15,14 @@ pub struct Scene {
     pub card: bool,
     /// the island guides a task (the card went into it)
     pub guiding: bool,
-    /// intro | finale | resume | ending ("" none)
+    /// intro | tip | resume | ending ("" none)
     pub stage: String,
     pub task: String,
     pub title: String,
     pub text: String,
     pub keys: Vec<String>,
+    /// a tip's rows: what to try, what you get
+    pub tips: Vec<(String, String)>,
     pub extra: bool,
     pub more: bool,
     pub at: i32,
@@ -43,6 +45,7 @@ impl Scene {
             title: t["cardTitle"].as_str().unwrap_or("").to_string(),
             text: t["cardText"].as_str().unwrap_or("").to_string(),
             keys: t["preview"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default(),
+            tips: t["tips"].as_array().map(|a| a.iter().map(|r| (r["try"].as_str().unwrap_or("").to_string(), r["get"].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default(),
             extra: t["extra"].as_bool().unwrap_or(false),
             more: t["more"].as_bool().unwrap_or(false),
             // (the card introduces the task after the ones done)
@@ -60,8 +63,8 @@ impl Scene {
             return None;
         }
         Some(match self.task.as_str() {
-            "search" => "search",
-            "windows" => "windows",
+            "apps" => "search",
+            "spaces" => "windows",
             "desk" => "control",
             "circle" => "circle",
             "sidebar" => "sidebar",
@@ -111,12 +114,16 @@ mod tests {
         assert_eq!((s.at, s.total), (4, 4));
         assert_eq!(s.keys, vec!["Super", "Alt", "C"]);
         assert_eq!(s.clip(), Some("control"));
-        let s = Scene::from_state(&json!({"card": false, "on": true, "stage": "task", "task": "search"}));
+        let s = Scene::from_state(&json!({"card": false, "on": true, "stage": "task", "task": "apps"}));
         assert!(s.guiding && !s.card);
         assert_eq!(s.clip(), None, "the task's card only");
         let s = Scene::from_state(&json!({"card": true, "stage": "ending", "end": {"kind": "stopped", "line": "We'll continue next time."}}));
         assert_eq!(s.end.as_deref(), Some("We'll continue next time."));
         assert_eq!(Scene::from_state(&json!(null)), Scene { at: 1, total: 1, ..Scene::default() });
+        let s = Scene::from_state(&json!({"card": true, "stage": "tip", "task": "apps", "tips": [{"try": "12*7+5", "get": "89"}]}));
+        assert_eq!(s.tips, vec![("12*7+5".to_string(), "89".to_string())]);
+        assert_eq!(s.clip(), None, "a tip has no clip");
+        assert_eq!(Scene::from_state(&json!({"stage": "intro", "task": "spaces"})).clip(), Some("windows"));
     }
 
     #[test]
