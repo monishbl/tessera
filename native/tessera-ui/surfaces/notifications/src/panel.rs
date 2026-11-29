@@ -1068,6 +1068,9 @@ impl Notifications {
                 let x = bx + pad;
                 if ui.get_anything() {
                     let (top, scroll, lh) = (ui.get_list_top(), ui.get_list_scroll(), ui.get_list_height());
+                    // what the list shows: its own clip, inside the panel's
+                    // (the column scrolls too)
+                    let (lo, hi) = (top.max(by + pad), (top + lh).min(by + bh - pad));
                     let rows = ui.get_rows();
                     // (bottom row first: the plugin draws each shape over the
                     // ones before, all from one copy of what's behind, so a
@@ -1081,21 +1084,22 @@ impl Notifications {
                         let Some(&[y, h, cw, peek, sc, op]) = self.nc.cards.get(&(i as i32)) else { continue };
                         // (8 px of room above the list for the close badges)
                         let v = 8.0 + y - scroll;
-                        let fade = ((v + 8.0) / 8.0).min((lh + 8.0 - (v + h + peek)) / 8.0).clamp(0.0, 1.0);
-                        if fade <= 0.0 || op <= 0.002 {
+                        if op <= 0.002 || top + v > hi || top + v + h + peek < lo {
                             continue;
                         }
                         let front = stack::RBox::new(x, top + v, cw, h, 18.0);
                         // the cards peeking out (no shadow: it fell over the
-                        // front card's glass), then the card
+                        // front card's glass), then the card; each cut to
+                        // what the list shows of it
                         for d in (1..=r.edges.max(0) as usize).rev() {
-                            let b = stack::behind(front, d);
+                            let Some((b, fade)) = stack::behind(front, d).clipped(lo, hi) else { continue };
                             let g = theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * stack::fade(d), 1.0);
                             shapes.push(theme::shadow_margin(g, 0.0));
                         }
                         // (fanning out: scaled about its foot, fading in)
                         let (sw, sh) = (cw * sc, h * sc);
-                        shapes.push(theme::glass_shape(look, x + (cw - sw) / 2.0, top + v + h - sh, sw, sh, 18.0 * sc, o * fade * op, 1.0));
+                        let Some((b, fade)) = stack::RBox::new(x + (cw - sw) / 2.0, top + v + h - sh, sw, sh, 18.0 * sc).clipped(lo, hi) else { continue };
+                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * op, 1.0));
                     }
                 } else {
                     shapes.push(theme::glass_shape(look, x, by + pad + 28.0 + 10.0, bw - 2.0 * pad, 84.0, 18.0, o, 1.0));

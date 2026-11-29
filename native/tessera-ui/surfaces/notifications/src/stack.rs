@@ -224,6 +224,24 @@ impl RBox {
     pub fn bottom(&self) -> f32 {
         self.y + self.h
     }
+
+    /// The part of it inside the band `lo..hi` (the list's visible rows, as
+    /// the list's clip shows the card), with a strength 0..1 that fades the
+    /// last 8 px away; None when nothing of it shows. A card cut by the
+    /// list's foot keeps glass under what's shown of it: it used to lose all
+    /// its glass once more than 8 px of it went past the foot, while its
+    /// text still showed (the user: "a notification at the bottom has no
+    /// blur or rounding"). The plugin rounds every corner, so the radius
+    /// shrinks to fit a thin sliver.
+    pub fn clipped(&self, lo: f32, hi: f32) -> Option<(RBox, f32)> {
+        let y0 = self.y.max(lo);
+        let y1 = self.bottom().min(hi);
+        let h = y1 - y0;
+        if h < 1.0 || self.w < 1.0 {
+            return None;
+        }
+        Some((RBox::new(self.x, y0, self.w, h, self.r.min(h / 2.0)), (h / 8.0).min(1.0)))
+    }
 }
 
 /// The card `depth` steps behind `front` in Notification Center: as tall,
@@ -482,6 +500,22 @@ pub fn banner_path(w: f32, h: f32, r: f32, depth: usize, circular: bool, edge: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_follows_what_the_list_shows() {
+        let card = RBox::new(16.0, 380.0, 340.0, 80.0, 18.0);
+        // (all of it shown)
+        assert_eq!(card.clipped(0.0, 600.0), Some((card, 1.0)));
+        // (cut 40 px by the list's foot at 420: glass under the 40 px shown, not none)
+        assert_eq!(card.clipped(0.0, 420.0), Some((RBox::new(16.0, 380.0, 340.0, 40.0, 18.0), 1.0)));
+        // (scrolled half under the list's top)
+        assert_eq!(card.clipped(420.0, 900.0), Some((RBox::new(16.0, 420.0, 340.0, 40.0, 18.0), 1.0)));
+        // (a 4 px sliver: half strength, corners that fit it)
+        assert_eq!(card.clipped(0.0, 384.0), Some((RBox::new(16.0, 380.0, 340.0, 4.0, 2.0), 0.5)));
+        // (out of sight)
+        assert_eq!(card.clipped(0.0, 380.0), None);
+        assert_eq!(card.clipped(460.0, 900.0), None);
+    }
 
     #[test]
     fn depths_peeks_and_fades() {
