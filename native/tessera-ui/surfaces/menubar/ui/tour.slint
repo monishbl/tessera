@@ -35,24 +35,24 @@ component TourKey inherits Rectangle {
     in property <bool> down;
     in property <bool> still;
     in property <color> ink;
-    property <length> lift: still || !down ? 3px : 1px;
+    property <length> lift: still || !down ? 4px : 0px;
     animate lift { duration: still ? 0ms : 70ms; easing: ease-out; }
     width: max(34px, label.preferred-width + 20px);
     height: 34px;
     accessible-role: none;
     // the cap's edge
     Rectangle {
-        y: 3px;
-        height: parent.height - 3px;
+        y: 4px;
+        height: parent.height - 4px;
         border-radius: 8px;
-        background: Theme.material ? Theme.m3-outline-variant : #00000099;
+        background: Theme.material ? Theme.m3-outline-variant : #ffffff26;
     }
     // its face
     Rectangle {
-        y: 3px - lift;
-        height: parent.height - 3px;
+        y: 4px - lift;
+        height: parent.height - 4px;
         border-radius: 8px;
-        background: Theme.material ? (down && !still ? Theme.m3-primary-container : Theme.m3-surface-container-highest) : (down && !still ? #ffffff40 : #ffffff1f);
+        background: Theme.material ? (down && !still ? Theme.m3-primary-container : Theme.m3-surface-container-highest) : (down && !still ? Theme.accent.with-alpha(0.6) : #ffffff1f);
         animate background { duration: still ? 0ms : 90ms; }
         border-width: 1px;
         border-color: Theme.material ? Theme.m3-outline-variant : #ffffff2e;

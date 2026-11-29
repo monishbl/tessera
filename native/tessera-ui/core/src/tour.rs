@@ -506,7 +506,7 @@ impl Tour {
         };
         let words = task.words(self.goal);
         let (title, line, keys, hint, action) = match self.stage {
-            Stage::Resume => ("Welcome back", format!("Pick up where you left off: {}.", task.title().to_lowercase()), vec![], "", json!({"label": "Continue", "act": "resume"})),
+            Stage::Resume => ("Welcome back", format!("Pick up where you left off: {}.", task.title()), vec![], "", json!({"label": "Continue", "act": "resume"})),
             Stage::Cheer => (task.title(), task.cheer().to_string(), vec![], "", Value::Null),
             Stage::Task | Stage::Finale => {
                 let bound = if words.bind.is_empty() { None } else { keys(words.bind) };
@@ -654,7 +654,7 @@ mod tests {
         let mut t = Tour::from_settings(&cfg("paused", 3, false, ""), "glass");
         assert_eq!(t.stage, Stage::Resume);
         assert!(t.guiding() && t.scene());
-        assert_eq!(t.view()["line"], "Pick up where you left off: control center.");
+        assert_eq!(t.view()["line"], "Pick up where you left off: Control Center.");
         // (nothing counts on the prompt)
         assert_eq!(t.event(Goal::ControlOpened), Outcome::None);
         t.resume();

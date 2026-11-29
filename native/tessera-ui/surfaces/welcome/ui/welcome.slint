@@ -1173,6 +1173,7 @@ export component Welcome inherits Window {
                             if step == 4: HorizontalLayout {
                                 spacing: 16px;
                                 BigChoice {
+                                    width: (stage.pw - 16px) / 2;
                                     glyph: root.tour-glyph;
                                     title: "Take a tour";
                                     line: "Learn the essentials on the real desktop, one step at a time.";
@@ -1180,6 +1181,7 @@ export component Welcome inherits Window {
                                     chosen => { root.choose(true); }
                                 }
                                 BigChoice {
+                                    width: (stage.pw - 16px) / 2;
                                     glyph: root.start-glyph;
                                     title: "Start using Tessera";
                                     line: "Jump right in. We'll offer the tour again next time.";
