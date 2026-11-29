@@ -3452,8 +3452,10 @@ export component Island inherits Rectangle {
         // (the tour's guide for Control Center and Notification Center steps
         // out of the island to the right, beside where those panels open and
         // clear of them, and back: one move on the island's own shape)
-        x: tour-mode && tour.place == "right" ? round(max(0px, root.width - self.width - 452px) / 1px) * 1px : round((root.width - self.width) / 2 / 1px) * 1px;
-        animate x { duration: Theme.motion(tour-mode || tour.on ? 460ms : 0ms); easing: cubic-bezier(0.32, 0.72, 0, 1); }
+        // (only the step aside animates: the island's own growing stays centred)
+        property <length> tour-shift: tour-mode && tour.place == "right" ? max(-(root.width - self.width) / 2, (root.width - self.width) / 2 - 452px) : 0px;
+        animate tour-shift { duration: Theme.motion(460ms); easing: cubic-bezier(0.32, 0.72, 0, 1); }
+        x: round(((root.width - self.width) / 2 + tour-shift) / 1px) * 1px;
         y: 3px;
         // (IslandView.qml: SpringAnimation spring Theme.motion.spring + 1.2,
         // damping + 0.04: Subtle 5.0/0.36, Expressive 4.2/0.26, Material and

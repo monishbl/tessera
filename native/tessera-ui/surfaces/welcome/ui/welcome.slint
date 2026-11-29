@@ -779,16 +779,10 @@ export component Welcome inherits Window {
         duration: still ? 160ms : shown ? 360ms : 420ms;
         easing: shown ? cubic-bezier(0.3333, 1, 0.6667, 1) : cubic-bezier(0.4, 0, 1, 1);
     }
-    changed t => {
-        if !shown && t <= 0.001 { closed(); }
-    }
     // 0 the card, 1 the island (the card shrunk up into it)
     property <float> dock: 0;
     property <duration> dock-d: 0ms;
     animate dock { duration: dock-d; easing: cubic-bezier(0.32, 0.72, 0, 1); }
-    changed dock => {
-        if dock >= 0.999 { root.docked(); }
-    }
     // The end: the blur shrinks into the card (the one the steps were in)
     property <float> shrink: ending ? 1 : 0;
     animate shrink { duration: still ? 0ms : 720ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
@@ -813,7 +807,8 @@ export component Welcome inherits Window {
     property <length> bh: root.height + (ch - root.height) * shrink;
     property <length> br: Theme.radius-panel * shrink;
     property <length> list-w: 236px;
-    property <length> clip-wide: tour-on ? cw - 2 * 40px : cw - 2 * 40px - list-w - 28px;
+    // (the clip, its title and words fit above the buttons: 16:9 at most ~350 px high)
+    property <length> clip-wide: floor(min(tour-on ? 640px : cw - 2 * 40px - list-w - 28px, max(160px, (ch - 72px - 280px)) / 0.5625) / 1px) * 1px;
 
     // The steps' content slides in from the side it comes from
     property <int> shown-step: 0;
@@ -1173,7 +1168,7 @@ export component Welcome inherits Window {
                         alignment: start;
                         if tour-stage == "intro": Rectangle {
                             width: root.clip-wide;
-                            height: min(round(root.clip-wide * 0.5625 / 1px) * 1px, stage.height - 70px);
+                            height: round(root.clip-wide * 0.5625 / 1px) * 1px;
                             border-radius: Theme.material ? 20px : 14px;
                             background: Theme.material ? Theme.m3-surface-container-highest : #00000040;
                             clip: true;

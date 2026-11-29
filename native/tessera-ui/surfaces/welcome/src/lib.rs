@@ -136,6 +136,18 @@ fn mini_colors(seed: &str, dark: bool, style: &str) -> ui::MiniColors {
     }
 }
 
+/// The card fades out; once it has, `Closed` (a timer: a changed callback on
+/// the animated opacity sees its end value at once, and the window went
+/// before the fade was seen)
+fn hide(w: &Win, st: &State) {
+    w.ui.set_shown(false);
+    let ms = if w.ui.get_still() { 200 } else { 460 };
+    let tx = st.tx.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(ms), move || {
+        let _ = tx.send(tessera_core::Msg::Part(NAME, Box::new(Msg::Closed)));
+    });
+}
+
 impl Welcome {
     /// The card is wanted: the welcome's steps, the tour's card, the end
     fn wanted(&self) -> bool {
@@ -442,10 +454,17 @@ impl Welcome {
                     w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
                     st.set_input_region(&w.surface, Some(&[]));
                     w.surface.wl.commit();
+                    // (the window goes once the morph is over: a timer, as a
+                    // changed callback sees the animation's end value at once)
+                    let ms = if self.scene.still || flow::still(&st.shell.cfg) { 0 } else { 600 };
+                    let tx = st.tx.clone();
+                    slint::Timer::single_shot(std::time::Duration::from_millis(ms), move || {
+                        let _ = tx.send(tessera_core::Msg::Part(NAME, Box::new(Msg::Docked)));
+                    });
                 }
             } else if !self.wanted() {
                 if let Some(w) = &self.win {
-                    w.ui.set_shown(false);
+                    hide(w, st);
                 }
             }
         }
@@ -520,7 +539,7 @@ impl Part for Welcome {
                             self.card = false;
                             if !self.wanted() {
                                 if let Some(w) = &self.win {
-                                    w.ui.set_shown(false);
+                                    hide(w, st);
                                 }
                             }
                         }
@@ -613,7 +632,7 @@ impl Part for Welcome {
             }
             Msg::EndGo => {
                 if let Some(w) = &self.win {
-                    w.ui.set_shown(false);
+                    hide(w, st);
                 }
                 return;
             }
