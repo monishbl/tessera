@@ -254,7 +254,8 @@ impl Light {
         // (the hold's ripple reaching the island: it lights, holds, fades)
         if let Some((at, ms)) = self.island_at {
             let el = at.elapsed().as_secs_f32() * 1000.0;
-            if el >= ms as f32 && !hold::ripple_done(el, ms as f32) {
+            // (a little early: the timer that asks may fire a moment before the landing)
+            if el + 40.0 >= ms as f32 && !hold::ripple_done(el, ms as f32) {
                 o = o.max(hold::ripple_opacity(el, ms as f32));
             }
         }

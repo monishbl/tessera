@@ -3854,8 +3854,9 @@ impl Part for Menubar {
                             // (island only: its outline lights as the ripple reaches it, holds, fades)
                             if assistant::reach(&st.shell.cfg) == tessera_core::edgefx::hold::Reach::Island {
                                 self.asst_glow_timers.clear();
-                                let land = ms + (tessera_core::edgefx::hold::LAND_HOLD_S * 1000.0) as u64;
-                                for at in [ms, land, land + 50] {
+                                // (lit as it lands; off once its hold and fade are over: the island's own 600 ms fade)
+                                let gone = ms + ((tessera_core::edgefx::hold::LAND_HOLD_S + tessera_core::edgefx::hold::LAND_FADE_S) * 1000.0) as u64 + 50;
+                                for at in [ms, gone] {
                                     let to = st.shell.sender(NAME);
                                     let tm = slint::Timer::default();
                                     tm.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(at), move || to(Box::new(M::AsstGlow)));
