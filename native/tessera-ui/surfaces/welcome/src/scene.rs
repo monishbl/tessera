@@ -64,7 +64,7 @@ impl Scene {
             "windows" => "windows",
             "desk" => "control",
             "circle" => "circle",
-            "sidebar" => "notifications",
+            "sidebar" => "sidebar",
             _ => return None,
         })
     }

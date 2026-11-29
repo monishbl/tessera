@@ -94,6 +94,10 @@ record_look() {
     # (Notification Center close up: its notes read at the size the welcome shows them)
     take notifications "960,0 960x540" 6 'for t in "Lunch at 1" "Your download is ready" "Maya shared a photo"; do notify-send -a Demo -- "$t" "Tap to open"; sleep 0.4; done; sleep 7' \
         'sleep 0.4; ipc panels open notificationCenter TESSERA-TEST; sleep 5.6'
+    # (the sidebar, for the tour's sidebar card: its chat side, at the size the card shows it)
+    take sidebar "0,0 960x540" 5.5 'true' \
+        'sleep 0.4; ipc panels open sidebar TESSERA-TEST; sleep 5'
+    A key "-k Escape" wait 1 >/dev/null
     take privacy "400,225 1120x630" 5.5 'ipc panels settings ai; sleep 1.6' \
         'sleep 0.5; P move 1900 900 glide 1900 1300 1500; sleep 3.5'
     A sh "$NOSETTINGS" wait 1 down >/dev/null
