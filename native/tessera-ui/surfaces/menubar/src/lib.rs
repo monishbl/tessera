@@ -1578,6 +1578,14 @@ impl Menubar {
                 b.surface.layer.set_layer(layer);
                 b.layer = layer;
                 b.surface.layer.commit();
+                // (Hyprland doesn't always move a mapped layer surface to its
+                // new layer: after a look switch's restart the bar stayed on
+                // the top layer, under the tour's blur. Mapped again, it's
+                // placed on the layer asked for)
+                if b.surface.mapped.get() {
+                    b.surface.hide();
+                    b.surface.show(0, b.height);
+                }
             }
             if exclusive != b.exclusive {
                 b.surface.layer.set_exclusive_zone(exclusive);

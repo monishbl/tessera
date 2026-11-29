@@ -32,6 +32,7 @@ tessera_core::theme_global!(ui);
 #[allow(unused_imports)]
 use tessera_core::*;
 
+pub mod clip;
 pub mod flow;
 pub mod scene;
 
@@ -89,8 +90,8 @@ enum Msg {
     /// "own", "subject" or a wallpaper's index
     Picture(u64, String, Option<slint::SharedPixelBuffer<slint::Rgb8Pixel>>),
     Seed(u64, String),
-    /// an offer's clip, its frames (generation, the clip's key, frames, fps)
-    Clip(u64, String, Vec<slint::SharedPixelBuffer<slint::Rgb8Pixel>>, u32),
+    /// an offer's clip: its next frame (the clip's generation, the pixels)
+    ClipFrame(u64, clip::Frame),
 }
 
 struct Win {
@@ -123,6 +124,8 @@ pub struct Welcome {
     hold: bool,
     clip_key: String,
     clip_gen: u64,
+    /// the offer's clip playing (clip.rs)
+    player: Option<clip::Player>,
     subject_loaded: bool,
     /// the end card was put away: the shell's state still says the end
     /// until it hears so (not drawn again)
@@ -249,30 +252,35 @@ impl Welcome {
         }
     }
 
-    /// The offer's clip, for the look chosen (scene::clip_path): read once
-    /// it's shown, split into its frames off the UI thread
+    /// The offer's clip, for the look chosen (clip.rs): played while
+    /// What Tessera offers shows, decoded off the UI thread at its shown
+    /// size in pixels; stopped as soon as it doesn't show
     fn load_clip(&mut self, st: &State) {
-        let (Some(f), Some(_)) = (&self.flow, &self.win) else { return };
-        if f.step != flow::OFFERS_STEP {
+        let showing = self.card && self.flow.as_ref().is_some_and(|f| f.step == flow::OFFERS_STEP) && self.win.is_some();
+        if !showing {
+            if self.player.take().is_some() {
+                self.clip_key.clear();
+            }
             return;
         }
+        let (Some(f), Some(w)) = (&self.flow, &self.win) else { return };
         let id = OFFERS[f.offer.min(OFFERS.len() - 1)].id;
-        let key = format!("{}/{}", f.look, id);
+        let scale = w.surface.window().scale_factor().max(1.0);
+        let size = clip::decode_size(w.ui.get_clip_w(), w.ui.get_clip_h(), scale);
+        let still = flow::still(&st.shell.cfg);
+        let key = format!("{}/{}/{size:?}/{still}", f.look, id);
         if key == self.clip_key {
             return;
         }
-        self.clip_key = key.clone();
+        self.clip_key = key;
         self.clip_gen += 1;
-        if let Some(w) = &self.win {
-            w.ui.set_clip_frames(ModelRc::new(VecModel::<slint::Image>::default()));
-        }
+        self.player = None;
+        w.ui.set_clip_ready(false);
+        let Some(path) = clip::path_of(&tessera_core::env::root(), &f.look, id) else { return };
         let (gen, tx) = (self.clip_gen, st.tx.clone());
-        let root = tessera_core::env::root();
-        let look = f.look.clone();
-        std::thread::spawn(move || {
-            let (frames, fps) = scene::read_clip(&root, &look, id).unwrap_or_default();
-            let _ = tx.send(tessera_core::Msg::Part(NAME, Box::new(Msg::Clip(gen, key, frames, fps))));
-        });
+        self.player = Some(clip::play(path, size, still, move |px| {
+            let _ = tx.send(tessera_core::Msg::Part(NAME, Box::new(Msg::ClipFrame(gen, px))));
+        }));
     }
 
     /// The picture to circle (the Circle to Search task), once
@@ -429,6 +437,7 @@ impl Welcome {
         }
         self.clock = None;
         self.clip_key.clear();
+        self.player = None;
         self.subject_loaded = false;
         self.gen += 1;
     }
@@ -436,6 +445,7 @@ impl Welcome {
     /// The card goes (the scene may stay: the tour, the end card)
     fn card_away(&mut self, st: &mut State) {
         self.card = false;
+        self.load_clip(st);
         self.clock = None;
         if !self.wanted() {
             if let Some(w) = &self.win {
@@ -716,18 +726,22 @@ impl Part for Welcome {
                 }
                 return;
             }
-            Msg::Clip(gen, key, frames, fps) => {
-                if gen == self.clip_gen && key == self.clip_key {
+            Msg::ClipFrame(gen, px) => {
+                if gen == self.clip_gen {
                     if let Some(w) = &self.win {
-                        let imgs: Vec<slint::Image> = frames.into_iter().map(slint::Image::from_rgb8).collect();
-                        w.ui.set_clip_fps(fps.max(1) as i32);
-                        w.ui.set_clip_frames(ModelRc::new(VecModel::from(imgs)));
+                        w.ui.set_clip_frame(slint::Image::from_rgba8(px));
+                        w.ui.set_clip_ready(true);
+                    }
+                    if let Some(p) = &self.player {
+                        p.in_flight.store(false, std::sync::atomic::Ordering::Release);
                     }
                 }
                 return;
             }
         }
         self.sync(st);
+        // (the offers' clip plays only while its step shows)
+        self.load_clip(st);
     }
 
     fn data(&mut self, st: &mut State, what: TypeId) {

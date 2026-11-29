@@ -54,9 +54,28 @@ pub fn blur_shown(scene: bool, guiding: bool, guide_up: bool, gave_up: bool) -> 
     scene && !gave_up && (!guiding || guide_up)
 }
 
+/// What Hyprland itself says (`hyprctl layers -j`): the menu bar (the
+/// island) is on a higher layer than the scene's blur on `output`. The menu
+/// bar asking for the overlay layer isn't enough: after a look switch's
+/// restart Hyprland kept it on the top layer, under the blur (29 Nov, the
+/// user trapped); only this is trusted
+pub fn bar_above(layers: &Value, output: &str) -> bool {
+    let levels = &layers[output]["levels"];
+    let level_of = |ns: &str| -> Option<u32> {
+        levels.as_object()?.iter().find(|(_, list)| list.as_array().is_some_and(|l| l.iter().any(|x| x["namespace"] == ns))).and_then(|(lv, _)| lv.parse().ok())
+    };
+    match level_of("tessera:bar") {
+        // (the blur is on the top layer, 2: only the overlay, 3, is above it)
+        Some(bar) => bar >= 3 && level_of("tessera:welcome").map_or(true, |w| bar > w),
+        None => false,
+    }
+}
+
 enum Tick {
     /// the watchdog: the guide should be above the blur by now
     GuideWatch(u64),
+    /// Hyprland's word on where the menu bar is (generation, it's above)
+    Checked(u64, bool),
     Advance(u64),
     Offer,
     /// the finale card's button (notify-send --wait printed its key)
@@ -92,6 +111,9 @@ pub struct Tour {
     gave_up: bool,
     watch_gen: u64,
     watching: bool,
+    /// Hyprland says the menu bar is above the blur (bar_above)
+    verified: bool,
+    check_gen: u64,
     /// the blur as last said (for the log)
     blur_was: bool,
 }
@@ -196,8 +218,9 @@ impl Tour {
         // the island is asked to come up first (`lift`), and once it says
         // it's there the blur follows; if it never does, the watchdog
         // turns the blur off and the tour goes on without it
-        let blur = blur_shown(self.steps.scene(), self.steps.guiding(), self.guide_up, self.gave_up);
-        if self.steps.guiding() && self.steps.scene() && !self.guide_up && !self.gave_up {
+        let up = self.guide_up && self.verified;
+        let blur = blur_shown(self.steps.scene(), self.steps.guiding(), up, self.gave_up);
+        if self.steps.guiding() && self.steps.scene() && !up && !self.gave_up {
             if !self.watching {
                 self.watching = true;
                 self.arm_watch(h);
@@ -241,6 +264,17 @@ impl Tour {
             }
             self.saved = Some(saved);
         }
+    }
+
+    /// Ask Hyprland where the menu bar is (off the UI thread)
+    fn check_bar(&mut self, h: &mut Host, after_ms: u64) {
+        self.check_gen += 1;
+        let (send, gen, output) = (h.sender("Tour"), self.check_gen, self.output.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(after_ms));
+            let ok = tessera_core::services::hypr::request("j/layers").ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).is_some_and(|v| bar_above(&v, &output));
+            send(Box::new(Tick::Checked(gen, ok)));
+        });
     }
 
     /// The watchdog: the guide must be above the blur within GUIDE_WAIT_MS
@@ -450,10 +484,15 @@ impl Service for Tour {
             "tour.guide" => {
                 let up = args.get(0).and_then(Value::as_bool).unwrap_or(false);
                 if up != self.guide_up {
-                    eprintln!("tessera-ui: tour: the guide is {} the blur{}", if up { "above" } else { "no longer above" }, if up { format!(" on {}", a(1)) } else { String::new() });
+                    eprintln!("tessera-ui: tour: the menu bar says the guide is {} the blur{}", if up { "above" } else { "no longer above" }, if up { format!(" on {}", a(1)) } else { String::new() });
                     self.guide_up = up;
+                    self.verified = false;
                     if up && self.output.is_empty() {
                         self.output = a(1);
+                    }
+                    if up {
+                        // (then Hyprland is asked: only its word counts)
+                        self.check_bar(h, 60);
                     }
                     self.publish(h);
                 }
@@ -501,6 +540,21 @@ impl Service for Tour {
     fn message(&mut self, h: &mut Host, msg: Box<dyn Any + Send>) {
         let Ok(t) = msg.downcast::<Tick>() else { return };
         match *t {
+            Tick::Checked(gen, ok) => {
+                if gen != self.check_gen || !self.guide_up {
+                    return;
+                }
+                if ok != self.verified {
+                    eprintln!("tessera-ui: tour: Hyprland says the menu bar is {} the blur", if ok { "above" } else { "not above" });
+                    self.verified = ok;
+                    self.publish(h);
+                }
+                // (not yet: again shortly, until the watchdog gives up; then
+                // now and then, so a bar that drops under it takes the blur away)
+                if !self.gave_up && self.steps.guiding() {
+                    self.check_bar(h, if ok { 2000 } else { 250 });
+                }
+            }
             Tick::GuideWatch(gen) => {
                 self.watching = false;
                 if gen == self.watch_gen && self.steps.guiding() && !self.guide_up && !self.gave_up {
@@ -590,6 +644,17 @@ fn first_start() -> bool {
 mod tests {
     use super::*;
     use tessera_core::services::clients::{Client, Monitor, WsRef};
+
+    #[test]
+    fn only_hyprlands_word_that_the_bar_is_above() {
+        // (the user's trap: the bar asked for the overlay layer, stayed on the top one)
+        let trapped = json!({"DP-1": {"levels": {"2": [{"namespace": "tessera:bar"}, {"namespace": "tessera:dock"}, {"namespace": "tessera:welcome"}], "3": [{"namespace": "tessera:spotlight"}]}}});
+        assert!(!bar_above(&trapped, "DP-1"));
+        let fine = json!({"DP-1": {"levels": {"2": [{"namespace": "tessera:welcome"}], "3": [{"namespace": "tessera:bar"}]}}});
+        assert!(bar_above(&fine, "DP-1"));
+        assert!(!bar_above(&fine, "HDMI-A-1"), "another screen");
+        assert!(!bar_above(&json!({}), "DP-1"));
+    }
 
     #[test]
     fn the_blur_only_once_the_guide_is_above_it() {
