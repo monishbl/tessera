@@ -436,7 +436,7 @@ fn alert_h(a: &ui::AlertRow) -> f32 {
         88.0 + if a.headline.is_empty() { 0.0 } else { 34.0 } + if slint::Model::row_count(&a.card_buttons) > 0 { 34.0 } else { 0.0 }
     } else {
         // (the action row under the title: alert_fit)
-        (if a.has_picture && !a.has_art { 60.0 } else { 52.0 }) + if slint::Model::row_count(&a.acts) > 0 { 40.0 } else { 0.0 }
+        (if a.has_picture && !a.has_art { 60.0 } else { 52.0 }) + if a.sub2 { 8.0 } else { 0.0 } + if slint::Model::row_count(&a.acts) > 0 && !a.act_inline { 40.0 } else { 0.0 }
     }
 }
 
@@ -946,9 +946,9 @@ impl Menubar {
         self.alerts_w = alerts
             .iter()
             .filter(|al| al.event["kind"].as_str() != Some("hud") && al.event["kind"].as_str() != Some("ringing") && !al.event["card"].is_object())
-            .map(|al| alert_fit::island_w(al.event["title"].as_str().unwrap_or(""), trailing(&al.event), &acts_of(&al.event)))
+            .map(|al| alert_fit::plan(al.event["title"].as_str().unwrap_or(""), al.event["subtitle"].as_str().unwrap_or(""), trailing(&al.event), &acts_of(&al.event)).w)
             .fold(alert_fit::MIN_W, f32::max);
-        let row_w = alert_fit::row_w(self.alerts_w);
+        let shared_w = self.alerts_w;
         alerts
             .iter()
             .map(|al| {
@@ -985,9 +985,13 @@ impl Menubar {
                 kids.0.set(rings);
                 kids.1.set(more);
                 kids.2.set(card_buttons);
-                let (fitted, _) = alert_fit::fit(&acts_of(e), row_w);
-                let act_w = alert_fit::btn_w(&fitted, row_w);
-                kids.3.set(fitted.into_iter().map(|x| ui::AlertAct { label: x.label.into(), key: x.key.into(), role: x.role.index() }).collect());
+                // (one row or two: alert_fit::plan alone, placed in the shared width)
+                let alone = alert_fit::plan(&s("title"), &s("subtitle"), trailing(e), &acts_of(e));
+                let plan = alert_fit::place(&s("subtitle"), trailing(e), &alone.shown, alone.inline, shared_w);
+                let act_inline = plan.inline;
+                let act_w = plan.widths.first().copied().unwrap_or(0.0);
+                let sub2 = plan.sub_lines > 1;
+                kids.3.set(plan.shown.iter().zip(&plan.widths).map(|(x, w)| ui::AlertAct { label: x.label.as_str().into(), key: x.key.as_str().into(), role: x.role.index(), w: *w }).collect());
                 ui::AlertRow {
                     uid: al.uid as i32,
                     kind: kind.as_str().into(),
@@ -1009,6 +1013,8 @@ impl Menubar {
                     card_buttons: kids.2.model(),
                     acts: kids.3.model(),
                     act_w,
+                    act_inline,
+                    sub2,
                     has_picture: picture.is_some(),
                     picture: picture.unwrap_or_default(),
                     has_art: art.is_some(),

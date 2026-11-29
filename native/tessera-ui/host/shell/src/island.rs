@@ -100,6 +100,9 @@ pub struct Island {
     held_at: i64,
     /// kind -> the activity as its owner gave it
     live: BTreeMap<String, Value>,
+    /// `island demo live-<kind>`: live activities the host's services would
+    /// make (a call, a transfer, a recording…), held until `island demo live-clear`
+    demo_live: BTreeMap<String, Value>,
     live_sent: String,
     // the temperature watch
     temps: Vec<(f64, i64)>,
@@ -666,6 +669,7 @@ impl Island {
             want.push((kind, a));
         }
         for (kind, a) in want {
+            let a = a.or_else(|| self.demo_live.get(kind).cloned());
             match a {
                 Some(a) => {
                     self.live.insert(kind.to_string(), a);
@@ -674,6 +678,10 @@ impl Island {
                     self.live.remove(kind);
                 }
             }
+        }
+        // (a demo's kinds no service here derives, a call: as they were set)
+        for (k, a) in &self.demo_live {
+            self.live.insert(k.clone(), a.clone());
         }
     }
 
@@ -962,6 +970,8 @@ impl Island {
     /// temperature notification music download connect linked parts lowbuds
     /// connected burst output pictures; with actions: layout update cooldown
     /// screentime quickshare recording conflict automation saver cloud digest
+    /// phone; live activities: live-call live-transfer live-screenShare
+    /// live-sysupdate (live-clear ends them)
     fn demo(&mut self, h: &mut Host, kind: &str) {
         let d = match kind {
             "device" => json!({"kind": "device", "icon": "headphones", "title": "AirPods Pro", "subtitle": "Connected", "color": "#0A84FF", "battery": 0.85}),
@@ -997,6 +1007,37 @@ impl Island {
             "cloud" => json!({"kind": "custom", "icon": "sparkle", "title": "Send to Gemini?", "subtitle": "Your question and the selected text go to Google", "color": "#0A84FF", "action": "Send", "action2": "Not now"}),
             "digest" => json!({"kind": "custom", "icon": "tray", "title": "12 notifications while you were away", "subtitle": "Messages, Calendar and 3 more", "color": "#0A84FF",
                 "action": "Mark all as read", "action2": "Open", "more": [{"text": "Snooze for an hour"}, {"text": "Settings"}]}),
+            "phone" => json!({"kind": "custom", "key": "phone", "icon": "device-mobile", "title": "realme GT NEO 3T", "subtitle": "100% battery", "color": "#30D158", "action": "Show screen"}),
+            // live activities the host's services make, for a look at their cards
+            k if k.starts_with("live-") => {
+                let c = |piece: &str, icon: &str, fill: bool, danger: bool, name: &str| json!({"piece": piece, "icon": icon, "fill": fill, "on": true, "danger": danger, "name": name, "act": null});
+                let k = &k[5..];
+                let a = match k {
+                    "call" => Some(json!({"icon": "phone", "color": "#30D158", "title": "Maya", "time": "4:12", "detail": "Signal · on a call",
+                        "controls": [c("mute", "microphone", false, false, "Mute"), c("leave", "phone-x", true, true, "Leave the call")]})),
+                    "transfer" => Some(json!({"icon": "download-simple", "color": "#0A84FF", "title": "holiday-photos.zip", "time": "42%", "detail": "Receiving from Maya's phone · 84 MB of 200 MB · 6 MB/s",
+                        "progress": 0.42, "controls": [c("open", "folder-open", false, false, "Open Downloads")]})),
+                    "screenShare" => Some(json!({"icon": "screencast", "color": "#FF453A", "title": "Sharing your screen", "time": "12:40", "detail": "With Firefox · meet.example.com",
+                        "controls": [c("stop", "stop", true, true, "Stop sharing")]})),
+                    "sysupdate" => Some(json!({"icon": "arrow-circle-up", "color": "#0A84FF", "title": "Updating · System", "time": "64%", "detail": "Installing 23 of 41 · linux-firmware", "progress": 0.64,
+                        "controls": [c("details", "terminal-window", false, false, "Show the update's details"), c("cancel", "x", false, false, "Cancel the update")]})),
+                    _ => None,
+                };
+                match a {
+                    Some(a) => {
+                        self.demo_live.insert(k.to_string(), a);
+                    }
+                    None => {
+                        for k in self.demo_live.keys() {
+                            self.live.remove(k);
+                        }
+                        self.demo_live.clear();
+                    }
+                }
+                self.derive_live(h);
+                self.push_live(h);
+                return;
+            }
             "burst" => {
                 for k in ["device", "charging", "audio"] {
                     self.demo(h, k);
