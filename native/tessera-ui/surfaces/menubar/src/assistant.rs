@@ -383,7 +383,7 @@ fn draw(run: Arc<Run>, weak: slint::Weak<ui::AsstLight>, style: Style, pal: Opti
         // ends; then the style's opening from the field's centre on the
         // ripple's ease-out (hold::ripple_t), landing, holding, fading
         let go = run.go_ms.load(Ordering::Relaxed);
-        let ripple_el = (phase == Phase::Ripple && go > 0).then(|| tessera_core::util::now_ms() as f32 - go as f32);
+        let ripple_el = (phase == Phase::Ripple && go > 0).then(|| (tessera_core::util::now_ms() - go as i64) as f32);
         let ripple_dur = run.ripple_ms.load(Ordering::Relaxed).max(1) as f32;
         if phase == Phase::Ripple && go == 0 {
             std::thread::sleep(Duration::from_millis(8));

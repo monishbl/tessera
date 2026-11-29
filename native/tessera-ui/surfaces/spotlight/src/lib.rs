@@ -218,6 +218,10 @@ pub struct Spotlight {
 struct HoldG {
     fx: Option<tessera_core::edgefx::Fx>,
     reach: f32,
+    /// the field's width the pictures are drawn at (Search may still be
+    /// opening, its field growing: drawn again at its width when it changes)
+    w: f32,
+    style: tessera_core::edgefx::Style,
     t0: std::time::Instant,
     hold_ms: u64,
     plan: tessera_core::edgefx::hold::Plan,
@@ -395,7 +399,7 @@ impl Spotlight {
             let _ = st.tx.send(tessera_core::Msg::Part("menubar", Box::new(serde_json::json!({"assistantRipple": {"stage": "ready", "screen": w.output, "x": origin.0, "y": origin.1, "still": reduce}}))));
         }
         let output = w.output.clone();
-        self.hold_g = Some(HoldG { fx, reach: reach_t, t0: std::time::Instant::now(), hold_ms: left.max(1), plan, to: reach, origin, output, reduce });
+        self.hold_g = Some(HoldG { fx, reach: reach_t, w: gw, style, t0: std::time::Instant::now(), hold_ms: left.max(1), plan, to: reach, origin, output, reduce });
         self.hold_frame();
         if plan.inner {
             let to = Self::send(st);
@@ -406,7 +410,16 @@ impl Spotlight {
     /// The hold's light inside the field now: the style's opening run by
     /// the hold's progress (edgefx::hold::inner_t)
     fn hold_frame(&mut self) {
-        let (Some(g), Some(w)) = (&self.hold_g, &self.win) else { return };
+        let (Some(g), Some(w)) = (&mut self.hold_g, &self.win) else { return };
+        // (the field's width now: Search opening, it grows to it)
+        let gw = w.ui.get_search_g_w();
+        if (gw - g.w).abs() > 1.0 && gw > 56.0 {
+            if let Some(fx) = &mut g.fx {
+                fx.setup_units(g.style, gw, 56.0, gw / 2.0, 28.0, tessera_core::edgefx::hold::FIELD_UNIT);
+                g.reach = fx.reach_t();
+            }
+            g.w = gw;
+        }
         let Some(fx) = &g.fx else { return };
         let p = g.t0.elapsed().as_millis() as f32 / g.hold_ms as f32;
         let (soft, dots) = fx.frame(tessera_core::edgefx::hold::inner_t(p, g.reach), tessera_core::edgefx::SPREAD);
