@@ -132,6 +132,33 @@ export struct SRow {
     hero-kind: int,
     key: SGlyph,
     key-label: string,
+    cheer: bool, // the tour's Search task: this answer glows once
+}
+
+// The tour's celebration in place: a calculation's answer glows once, the
+// accent's light round it fading out (Reduce motion: a still ring)
+component CheerGlow inherits Rectangle {
+    in property <bool> on;
+    in property <length> r;
+    in property <color> tint;
+    property <float> g: 0;
+    property <duration> g-d: 0ms;
+    animate g { duration: g-d; easing: cubic-bezier(0.2, 0, 0, 1); }
+    function go() {
+        if Theme.reduce-motion { g-d = 0ms; g = 0.8; return; }
+        g-d = 0ms;
+        g = 1;
+        g-d = 1400ms;
+        g = 0;
+    }
+    init => { if on { go(); } }
+    changed on => { if on { go(); } else { g-d = 0ms; g = 0; } }
+    border-radius: r;
+    background: transparent;
+    border-width: 2px;
+    border-color: tint.with-alpha(g);
+    drop-shadow-blur: 26px;
+    drop-shadow-color: tint.with-alpha(0.75 * g);
 }
 
 // One of the engine's results as a card on Search's shelf (src/web.rs Hit):
@@ -322,6 +349,11 @@ component GCard inherits Rectangle {
     in property <bool> selected;
     in property <color> tint; // Theme.accentTint
     callback activate();
+    CheerGlow {
+        on: r.cheer;
+        r: 14px;
+        tint: Theme.accent;
+    }
     border-radius: 14px;
     background: selected ? tint : touch.has-hover ? Theme.fill-hover : Theme.fill;
     animate background { duration: Theme.hover; }
@@ -548,6 +580,11 @@ component MHero inherits Rectangle {
     animate round { duration: Theme.move-spatial; easing: spring(0.4); } // (springFast)
     border-radius: max(0, min(self.height / 2, 28px + (self.height / 2 - 28px) * round));
     background: container;
+    CheerGlow {
+        on: r.cheer;
+        r: parent.border-radius;
+        tint: Theme.m3-primary;
+    }
     accessible-role: list-item;
     accessible-label: r.title + (r.sub != "" ? ", " + r.sub : "");
     accessible-item-selectable: true;

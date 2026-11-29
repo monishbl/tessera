@@ -8,6 +8,7 @@
 import { Theme, Icons } from "@tessera/theme.slint";
 import { Spaces, Chip, Island, Live, Ctl, AlertRow, Ring, IslandStats, BatteryGlyph, ActRow, RecentRow, LevelRow, DictView, DictWord } from "island.slint";
 import { AsstView, AsstStep, AsstRow, AsstMsg } from "assistant.slint";
+import { TourView } from "tour.slint";
 import { Symbols, SymIcon } from "@tessera/symbols.slint";
 
 export { Chip, Live, Ctl, AlertRow, Ring, IslandStats, ActRow, RecentRow, LevelRow, DictView, DictWord, Symbols }
@@ -505,6 +506,9 @@ export component Bar inherits Window {
     // the assistant (menubar assistant.rs): its bar and results panel (rows,
     // the one chosen, the hint after the words), the island-only glow; "Ask"
     in property <AsstView> asst;
+    // the tour's guide (tour.slint), the island's while the tour runs
+    in property <TourView> tour;
+    callback tour-act(string);
     in property <[AsstStep]> asst-steps;
     in property <[AsstRow]> asst-rows;
     in property <int> asst-sel: -1;
@@ -872,6 +876,8 @@ export component Bar inherits Window {
         asst-badge: root.asst-badge;
         asst-badge-on: root.asst-badge-on;
         asst-act(w, x) => { root.asst-act(w, x); }
+        tour: root.tour;
+        tour-act(w) => { root.tour-act(w); }
         ask => { root.ask(); }
         live-index: root.live-index;
         alerts: root.alerts;

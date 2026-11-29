@@ -10,13 +10,19 @@ sine partials: every sound is original.
                      pad (E4, B4, a faint E5) that loops seamlessly every 2 s,
                      24 kHz mono 16-bit (tts.rs plays it raw, looped, until the
                      first words)
+  tour-done.ogg      a tour task done (host shell tour.rs): three notes up a
+                     major triad (C6, E6, G6), soft and quick
+  tour-finale.ogg    the tour's end: the triad, then the octave held a little
+
+  tools/make-voice-sounds.py --tour [OUTDIR] makes only the two tour chimes.
 The chimes' WAV sources are written to a temporary file and removed.
 Pure Python (no numpy); ffmpeg encodes the Ogg Vorbis.
 """
 import math, os, struct, subprocess, sys, wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "shell", "assets", "sounds", "voice")
+ARGS = [a for a in sys.argv[1:] if a != "--tour"]
+OUT = ARGS[0] if ARGS else os.path.join(HERE, "..", "shell", "assets", "sounds", "voice")
 
 
 def hz(midi):
@@ -87,13 +93,20 @@ def thinking(rate=24000, seconds=2.0, peak_db=-30.0):
     write_wav(os.path.join(OUT, "thinking.wav"), normalize(buf, peak_db), rate)
 
 
+def tour():
+    os.makedirs(OUT, exist_ok=True)
+    chime("tour-done", [(0.0, 84, 0.55), (0.06, 88, 0.5), (0.12, 91, 0.5)], -17.0, length=0.6)
+    chime("tour-finale", [(0.0, 72, 0.5), (0.09, 76, 0.5), (0.18, 79, 0.5), (0.3, 84, 0.6), (0.3, 88, 0.25)], -15.0, length=1.2)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     # E5 then B5 rising: "I'm listening"; falling and quieter: "got it"
     chime("listen-start", [(0.0, 76, 0.7), (0.075, 83, 0.6)], -16.0)
     chime("listen-stop", [(0.0, 83, 0.55), (0.075, 76, 0.6)], -18.0)
     thinking()
+    tour()
 
 
 if __name__ == "__main__":
-    main()
+    tour() if "--tour" in sys.argv else main()

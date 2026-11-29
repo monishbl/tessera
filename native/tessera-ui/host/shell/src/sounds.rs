@@ -40,6 +40,8 @@ pub fn setting(name: &str) -> &str {
         // (voice's chimes follow its own switch, voice.chimes: host desktop voice.rs)
         "listenStop" => "listenStart",
         "ringtone" => "notifications",
+        // (the tour's chimes follow the notification sounds' switch: host shell tour.rs)
+        "tourDone" | "tourFinale" => "notifications",
         n => n,
     }
 }
@@ -88,6 +90,9 @@ pub fn file_of(cfg: &Value, name: &str) -> String {
         // voice commands' soft chimes, the same in every set (tools/make-voice-sounds.py)
         "listenStart" => shell_dir().join("assets/sounds/voice/listen-start.ogg").to_string_lossy().into_owned(),
         "listenStop" => shell_dir().join("assets/sounds/voice/listen-stop.ogg").to_string_lossy().into_owned(),
+        // the tour's celebrations, the same in every set (tools/make-voice-sounds.py --tour)
+        "tourDone" => shell_dir().join("assets/sounds/voice/tour-done.ogg").to_string_lossy().into_owned(),
+        "tourFinale" => shell_dir().join("assets/sounds/voice/tour-finale.ogg").to_string_lossy().into_owned(),
         "today" => in_set("today.ogg"),
         "ringtone" => in_set("ringtone.ogg"),
         "screenshot" => format!("{DIR}camera-shutter.oga"),

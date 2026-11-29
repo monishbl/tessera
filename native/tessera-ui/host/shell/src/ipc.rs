@@ -47,7 +47,7 @@ pub fn request_line(args: &[String]) -> String {
 
 /// The IPC targets the shell's own parts answer: what `ipc show` lists only
 /// when the host can't be asked (it lists every service's targets itself)
-pub const TARGETS: &[&str] = &["panels", "shell", "rustui", "island", "cooldown", "conflicts", "lock", "loginIntro", "osd", "polkit", "welcome", "shortcut"];
+pub const TARGETS: &[&str] = &["panels", "shell", "rustui", "island", "cooldown", "conflicts", "lock", "loginIntro", "osd", "polkit", "welcome", "shortcut", "tour"];
 
 /// One connection: read the request, route it, wait for the answer, write it
 fn serve(mut s: UnixStream) {

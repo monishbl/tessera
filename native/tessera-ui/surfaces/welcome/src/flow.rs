@@ -8,7 +8,33 @@
 
 use serde_json::{json, Value};
 
-pub const STEPS: usize = 4;
+pub const STEPS: usize = 5;
+
+/// The steps by name (their index)
+pub const OFFERS_STEP: usize = 3;
+pub const CHOICE_STEP: usize = 4;
+
+/// One of "What Tessera offers": its id (the clip's file name), its name,
+/// its Phosphor glyph and a line about it
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Offer {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub glyph: &'static str,
+    pub text: &'static str,
+}
+
+pub const OFFERS: [Offer; 9] = [
+    Offer { id: "looks", name: "Looks", glyph: "palette", text: "Two complete looks, Glass and Material, in light or dark, with your own colours. Switch any time." },
+    Offer { id: "search", name: "Spotlight & search", glyph: "magnifying-glass", text: "Super and Space finds apps, files, settings and answers, and does maths and conversions as you type." },
+    Offer { id: "assistant", name: "Assistant & voice", glyph: "sparkle", text: "Ask in words or out loud. It opens apps, sets timers and answers questions." },
+    Offer { id: "island", name: "Island", glyph: "pill", text: "Music, timers, calls and transfers live at the top of the screen, and grow when you need them." },
+    Offer { id: "windows", name: "Windows & spaces", glyph: "squares-four", text: "Tile and snap windows, spread them over spaces, and see them all at once in the Overview." },
+    Offer { id: "control", name: "Control Center", glyph: "sliders-horizontal", text: "Wi-Fi, Bluetooth, sound, brightness and Focus, one shortcut away." },
+    Offer { id: "circle", name: "Circle to Search", glyph: "selection", text: "Circle anything on your screen to look it up, copy its text or translate it." },
+    Offer { id: "notifications", name: "Notifications & sidebar", glyph: "bell", text: "Everything new in one place, and a sidebar for AI chats, notes and tools." },
+    Offer { id: "privacy", name: "Privacy (local AI)", glyph: "shield-check", text: "AI runs on your own computer by default. Nothing leaves it unless you say so." },
+];
 
 /// What a step asks of the shell (the part sends it; tests record it)
 pub trait Ask {
@@ -27,20 +53,46 @@ pub struct Flow {
     pub material_available: bool,
     /// it was put away (Set up later, Start using Tessera)
     pub done: bool,
+    /// the offer shown on "What Tessera offers"
+    pub offer: usize,
+    /// the last step's choice: true Take a tour
+    pub tour: bool,
 }
 
 impl Flow {
     pub fn new(current_look: &str, material_available: bool) -> Self {
-        Self { step: 0, look: current_look.to_string(), current_look: current_look.to_string(), material_available, done: false }
+        Self { step: 0, look: current_look.to_string(), current_look: current_look.to_string(), material_available, done: false, offer: 0, tour: false }
     }
 
-    /// Continue (Enter): the next step, or on the last one start
+    /// Continue (Enter): the next step; on the last one, Enter takes the
+    /// tour (its first choice)
     pub fn next(&mut self, a: &mut dyn Ask) {
         if self.step + 1 < STEPS {
             self.step += 1;
         } else {
+            self.choose(a, true);
+        }
+    }
+
+    /// The last step's choice: Take a tour, or Start using (the tour is
+    /// offered at the next login)
+    pub fn choose(&mut self, a: &mut dyn Ask, tour: bool) {
+        if self.step == CHOICE_STEP {
+            self.tour = tour;
             self.finish(a);
         }
+    }
+
+    /// An offer picked ("What Tessera offers")
+    pub fn pick_offer(&mut self, i: usize) {
+        if i < OFFERS.len() {
+            self.offer = i;
+        }
+    }
+
+    /// Straight to "What Tessera offers" (the tour's finale card)
+    pub fn to_offers(&mut self) {
+        self.step = OFFERS_STEP;
     }
 
     /// Back (Esc)
@@ -67,7 +119,7 @@ impl Flow {
     pub fn finish(&mut self, a: &mut dyn Ask) {
         if !self.done {
             self.done = true;
-            a.ask("welcome.finish", json!([self.look]));
+            a.ask("welcome.finish", json!([self.look, if self.tour { "tour" } else { "start" }]));
         }
     }
 
@@ -95,7 +147,7 @@ impl Flow {
     }
 
     pub fn title(&self) -> &'static str {
-        ["Welcome to Tessera", "Light or dark?", "Choose a wallpaper", "You're all set"][self.step.min(STEPS - 1)]
+        ["Welcome to Tessera", "Light or dark?", "Choose a wallpaper", "What Tessera offers", "Ready when you are"][self.step.min(STEPS - 1)]
     }
 
     pub fn help(&self) -> &'static str {
@@ -103,9 +155,10 @@ impl Flow {
             0 => "Pick a look for your desktop. You can change it any time in Settings → Appearance.",
             1 => "Auto is light from sunrise to sunset and dark at night.",
             2 => "Pick one of these, or a picture of your own.",
-            _ if self.look != self.current_look && self.look == "material" => "Tessera switches to Material when you start. Your apps keep running.",
-            _ if self.look != self.current_look => "Tessera switches to Glass when you start. Your apps keep running.",
-            _ => "Everything you picked can be changed in Settings.",
+            3 => "Pick one to see it in action.",
+            _ if self.look != self.current_look && self.look == "material" => "Tessera switches to Material first. Then start using it, or take a short tour of the real desktop.",
+            _ if self.look != self.current_look => "Tessera switches to Glass first. Then start using it, or take a short tour of the real desktop.",
+            _ => "Start using Tessera, or take a short tour of the real desktop. It takes about three minutes.",
         }
     }
 
@@ -193,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn four_steps_then_start() {
+    fn five_steps_then_the_choice() {
         let mut a = Recorder::default();
         let mut f = Flow::new("glass", true);
         assert_eq!((f.step, f.title()), (0, "Welcome to Tessera"));
@@ -204,16 +257,24 @@ mod tests {
         f.next(&mut a);
         f.next(&mut a);
         f.next(&mut a);
-        assert_eq!((f.step, f.title()), (3, "You're all set"));
+        assert_eq!((f.step, f.title()), (3, "What Tessera offers"));
+        f.pick_offer(6);
+        f.pick_offer(99);
+        assert_eq!(OFFERS[f.offer].id, "circle");
+        // (the choice is the last step's only)
+        f.choose(&mut a, false);
+        assert!(!f.done);
+        f.next(&mut a);
+        assert_eq!((f.step, f.title()), (4, "Ready when you are"));
         assert!(a.0.is_empty(), "nothing asked before the end");
-        assert_eq!(f.help(), "Everything you picked can be changed in Settings.");
+        assert_eq!(f.help(), "Start using Tessera, or take a short tour of the real desktop. It takes about three minutes.");
         f.back();
         f.pick_look("material");
         f.next(&mut a);
-        assert_eq!(f.help(), "Tessera switches to Material when you start. Your apps keep running.");
-        f.next(&mut a);
+        assert!(f.help().starts_with("Tessera switches to Material first."));
+        f.choose(&mut a, false);
         assert!(f.done);
-        assert_eq!(a.0, vec![("welcome.finish".to_string(), json!(["material"]))]);
+        assert_eq!(a.0, vec![("welcome.finish".to_string(), json!(["material", "start"]))]);
         // (once only)
         f.next(&mut a);
         f.later(&mut a);
@@ -228,8 +289,17 @@ mod tests {
         f.pick_look("glass");
         f.pick_look("material");
         assert_eq!(f.look, "glass");
-        f.step = 3;
-        assert_eq!(f.help(), "Tessera switches to Glass when you start. Your apps keep running.");
+        f.step = 4;
+        assert!(f.help().starts_with("Tessera switches to Glass first."));
+        // (Enter on the last step: the tour)
+        let mut b = Recorder::default();
+        let mut g = f.clone();
+        g.next(&mut b);
+        assert_eq!(b.0, vec![("welcome.finish".to_string(), json!(["glass", "tour"]))]);
+        let mut h = Flow::new("glass", true);
+        h.to_offers();
+        assert_eq!(h.step, OFFERS_STEP);
+        assert!(OFFERS.iter().all(|o| !o.text.is_empty() && !crate::icons::glyph(o.glyph).is_empty()));
         f.later(&mut a);
         assert_eq!(a.0, vec![("welcome.later".to_string(), json!([]))]);
     }

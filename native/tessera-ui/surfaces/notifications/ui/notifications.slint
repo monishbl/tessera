@@ -63,6 +63,47 @@ export struct Banner {
     // A live entry (core notify/live.rs): every state it had, newest first,
     // "<what it said> · <time>" (more than one: it folds out)
     history: [string],
+    // the tour's own notes (x-tessera-key tour.*: "You did it", the
+    // finale's card): drawn as a celebration
+    cheer: bool,
+}
+
+// The tour's notes: an accent wash over the card, a scatter of confetti in
+// its corner and a light that sweeps across once (Reduce motion: still)
+component CheerWash inherits Rectangle {
+    in property <length> r;
+    property <color> a: Theme.material ? Theme.m3-primary : Theme.accent;
+    property <color> b2: Theme.material ? Theme.m3-tertiary : #ff6482;
+    border-radius: r;
+    clip: true;
+    background: @linear-gradient(120deg, a.with-alpha(0.34) 0%, b2.with-alpha(0.2) 60%, a.with-alpha(0.08) 100%);
+    property <float> sweep: 0;
+    init => { if !Theme.reduce-motion { sweep = 1; } }
+    animate sweep { duration: 1400ms; delay: 250ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+    if sweep > 0 && sweep < 1: Rectangle {
+        x: -120px + sweep * (root.width + 240px);
+        width: 90px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff38 50%, #ffffff00 100%);
+    }
+    // (the confetti under the icon, in the card's left column: never over
+    // the time or the words)
+    for i in 9: Rectangle {
+        x: 12px + mod(i * 13, 30) * 1px;
+        y: 56px + mod(i * 23, max(1, floor((root.height - 66px) / 1px))) * 1px;
+        width: mod(i, 3) == 0 ? 4px : 6px;
+        height: mod(i, 3) == 0 ? 8px : 3px;
+        border-radius: 1px;
+        transform-rotation: (i * 41) * 1deg;
+        opacity: 0.85;
+        background: mod(i, 4) == 0 ? a : mod(i, 4) == 1 ? #ffd60a : mod(i, 4) == 2 ? b2 : #64d2ff;
+    }
+    // the edge, a fine accent line
+    Rectangle {
+        border-radius: r;
+        border-width: 1px;
+        border-color: a.with-alpha(0.55);
+        background: transparent;
+    }
 }
 
 // ── A folded stack (stack.rs): what shows of a card peeking out ─────────────
@@ -242,6 +283,7 @@ export component GlassCard {
     property <length> action-share: max(48px, (root.width - 70px - 6px * max(0, action-count - 1)) / max(1, action-count));
     height: col.preferred-height + 24px;
 
+    if b.cheer: CheerWash { r: 18px; }
     // the click: the app's default action (behind everything else); a
     // folded stack fans out instead
     TouchArea {
@@ -563,6 +605,7 @@ export component MaterialCard {
     property <length> action-share: max(48px, (root.width - 84px - 8px * max(0, action-count - 1)) / max(1, action-count));
     height: col.preferred-height + 32px;
 
+    if b.cheer: CheerWash { r: 20px; }
     TouchArea {
         enabled: !b.replying;
         clicked => {

@@ -554,6 +554,8 @@ impl Bridges {
     }
 
     fn tell_welcome(&self, h: &mut Host) {
+        // (the tour waits while the welcome is up: tour.rs)
+        h.set_state("welcome.open", json!(self.w_shown));
         if self.w_shown {
             let avail = self.material_available(h);
             h.tell("welcome", json!({"open": true, "screen": self.w_where, "look": self.w_look, "materialAvailable": avail, "tahoeDir": self.tahoe_dir, "materialDir": self.material_dir}));
@@ -596,20 +598,33 @@ impl Bridges {
                 }
             }
             "pick" => h.ask("picker.pick", json!([{"title": "Choose a wallpaper", "start": "~/Pictures", "filter": "Images|*.jpg *.jpeg *.png *.webp", "reply": "wallpaper"}])),
+            // Set up later: put away for good; the tour is offered at the
+            // next login, and the scene ends as Start using does
             "later" => {
                 if self.w_shown {
                     set_config("welcome.done", json!(true));
                     self.w_shown = false;
                     self.tell_welcome(h);
+                    h.ask("tour.later", json!([]));
                 }
             }
+            // the last step's choice: [look, "tour" | "start"] (Take a tour,
+            // Start using; tour.rs runs either)
             "finish" => {
                 if self.w_shown {
                     if s(0) == "glass" || (s(0) == "material" && self.material_available(h)) {
                         self.w_look = s(0);
                     }
+                    // (the tour first: its state is saved before a look switch restarts the shell)
+                    h.ask(if s(1) == "tour" { "tour.start" } else { "tour.later" }, json!([]));
                     self.welcome_finish(h);
                 }
+            }
+            // What Tessera offers, again (the tour's finale card, Settings → About)
+            "offers" => {
+                h.ask("panels.set", json!(["settingsOpen", false]));
+                self.welcome_open(h);
+                h.tell("welcome", json!({"step": "offers"}));
             }
             // (Settings -> About's "Show the welcome screen": Panels.welcomeRequested)
             "open" | "request" => {

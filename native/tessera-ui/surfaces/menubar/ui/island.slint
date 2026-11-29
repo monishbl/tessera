@@ -12,6 +12,7 @@ import { Symbols, SymIcon } from "@tessera/symbols.slint";
 import { ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
 import { AsstIslandChat, AsstPanel, AsstView, AsstStep, AsstRow, AsstDots, AsstMsg } from "assistant.slint";
 import { MoreButton, SheetAction, SheetLabel } from "island-media.slint";
+import { TourGuide, TourView } from "tour.slint";
 
 // The drawn battery (BatteryGlyph): a capsule, its fill, the nub; a bolt or
 // plug when on power; the number inside when asked
@@ -3240,6 +3241,12 @@ export component Island inherits Rectangle {
     callback asst-pick(int);
     callback asst-edited(string);
     callback ask();
+    // The tour's guide (tour.slint): while the tour runs the open island is
+    // its navigation panel, over the other activities (an alert still shows
+    // in it first; the assistant, when asked, takes it)
+    in property <TourView> tour;
+    callback tour-act(string);
+    property <bool> tour-mode: tour.on && expanded && !event-inside && !asst-mode;
     // the assistant open: the island is its bar, as wide as its other live
     // activities open (392 px; 620 until 28 Nov: "not active enough, fonts far too big")
     property <bool> asst-mode: card-on && card.kind == "assistant" && expanded && !event-inside;
@@ -3324,7 +3331,7 @@ export component Island inherits Rectangle {
     property <length> side: max(lead-w, trail-w);
     property <length> area: max(dots-w, trail-w + 26px);
     property <length> compact-w: layout == "split" ? 2 * pad + 2 * side + 24px + dots-w : layout == "beside" ? 2 * pad + dots-w + 21px + area : pad + lead-w + 12px + trail-w + pad;
-    property <length> target-w: asst-mode ? asst-w : mode == 3 ? min(420px, pill-row.preferred-width + 28px) : expanded && event-inside ? (has-card ? 440px : 392px) : expanded ? 392px : compact ? compact-w : dots-w + 14px;
+    property <length> target-w: asst-mode ? asst-w : tour-mode ? min(460px, root.width - 32px) : mode == 3 ? min(420px, pill-row.preferred-width + 28px) : expanded && event-inside ? (has-card ? 440px : 392px) : expanded ? 392px : compact ? compact-w : dots-w + 14px;
     // the size it's going to, and the size it is now on its spring (Rust's;
     // below zero: none yet, the target itself)
     out property <length> want-w: target-w;
@@ -3335,7 +3342,7 @@ export component Island inherits Rectangle {
     in property <length> spring-h: -1px;
     // (never past its window: the surface is a fixed height, and the glass
     // was asked for more than shows; what doesn't fit is "+N more", #363)
-    property <length> target-h: asst-mode ? abar.want-h + asst-body-h : expanded ? min(root.height - 8px, max(body.y + body.preferred-height + (event-inside ? 16px : 14px), recent-over && !event-inside ? recent-hold-h : 0, more-grab ? sheet.want-h + 12px : 0)) : mode == 3 ? 30px : 26px;
+    property <length> target-h: asst-mode ? abar.want-h + asst-body-h : tour-mode ? min(root.height - 8px, guide.want-h) : expanded ? min(root.height - 8px, max(body.y + body.preferred-height + (event-inside ? 16px : 14px), recent-over && !event-inside ? recent-hold-h : 0, more-grab ? sheet.want-h + 12px : 0)) : mode == 3 ? 30px : 26px;
     property <length> radius: min(Theme.radius-tile, shape.height / 2);
     property <length> group-left: shape.width / 2 - compact-w / 2 + pad;
     property <length> lead-x: layout == "split" ? shape.width / 2 - dots-w / 2 - 12px - lead-w : layout == "beside" ? group-left + dots-w + 21px : group-left;
@@ -3577,7 +3584,7 @@ export component Island inherits Rectangle {
                     right-hot: root.right-hot;
                     x: !compact || layout != "beside" ? (shape.width - self.width) / 2 : group-left;
                     y: expanded ? 7px : 2px;
-                    opacity: event-inside || asst-mode || mode == 3 || mode == 4 || (compact && layout == "replace") ? 0 : 1;
+                    opacity: event-inside || asst-mode || tour-mode || mode == 3 || mode == 4 || (compact && layout == "replace") ? 0 : 1;
                     animate opacity { duration: Theme.hover; }
                     animate y { duration: Theme.motion(400ms); easing: spring(0.25); }
                     go(id) => { root.go(id); }
@@ -3680,7 +3687,7 @@ export component Island inherits Rectangle {
                     alignment: start;
                     spacing: 10px;
                     opacity: expanded ? content-in : 0;
-                    visible: shape.height > 30px && !asst-mode;
+                    visible: shape.height > 30px && !asst-mode && !tour-mode;
                     if event-inside: VerticalLayout {
                         spacing: 10px;
                         for a[i] in alerts: AlertView {
@@ -4002,6 +4009,21 @@ export component Island inherits Rectangle {
                 // own shape on its springs, nothing of it past the island's edge)
                 // (28 Nov evening: the pinned island is a compact chat, AsstIslandChat:
                 // its header, the conversation, the composer at the bottom)
+                // The tour's guide: the island is its panel (as wide as it is now)
+                guide := TourGuide {
+                    x: 0;
+                    y: 0;
+                    width: shape.width;
+                    height: min(shape.height, self.want-h);
+                    clip: true;
+                    visible: tour-mode;
+                    opacity: content-in;
+                    v: root.tour;
+                    ink: Theme.material ? Theme.m3-on-surface : #F5F5F7;
+                    ink2: Theme.material ? Theme.m3-on-surface-variant : #ffffff99;
+                    act(w) => { root.tour-act(w); }
+                }
+
                 abar := AsstIslandChat {
                     x: 0;
                     y: 0;
@@ -4080,7 +4102,7 @@ export component Island inherits Rectangle {
             y: 3px;
             width: 26px;
             height: 26px;
-            visible: !event-inside && !asst-mode && !pinned-rest && live-count > 0 && recent-n > 0 && expanded && shape.height > 40px && !has-more;
+            visible: !event-inside && !asst-mode && !tour-mode && !pinned-rest && live-count > 0 && recent-n > 0 && expanded && shape.height > 40px && !has-more;
             opacity: content-in;
             icon: "\u{e1a0}"; // clock-counter-clockwise
             fill: recent-open;
@@ -4098,7 +4120,7 @@ export component Island inherits Rectangle {
             height: 26px;
             inked: true;
             round: true;
-            visible: !event-inside && !asst-mode && expanded && shape.height > 40px && !(card-on && card.kind == "assistant") && !has-more;
+            visible: !event-inside && !asst-mode && !tour-mode && expanded && shape.height > 40px && !(card-on && card.kind == "assistant") && !has-more;
             opacity: content-in;
             icon: "\u{e6a2}"; // sparkle
             icon-size: 14px;
@@ -4115,7 +4137,7 @@ export component Island inherits Rectangle {
             y: 3px;
             width: 26px;
             height: 26px;
-            visible: !event-inside && !asst-mode && expanded && shape.height > 40px && !has-more;
+            visible: !event-inside && !asst-mode && !tour-mode && expanded && shape.height > 40px && !has-more;
             opacity: content-in;
             icon: pinned ? "\u{e3e4}" : "\u{e3e2}"; // push-pin-slash | push-pin
             fill: pinned;

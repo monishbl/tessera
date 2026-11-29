@@ -488,6 +488,15 @@ Singleton {
             property JsonObject welcome: JsonObject {
                 property bool done: false
             }
+            // (Rust shell) The first-time tour (host/shell/src/tour.rs): the
+            // island guides it on the real desktop. state: off | running |
+            // paused (offered again at the next login, at `step`)
+            property JsonObject tour: JsonObject {
+                property string state: "off"
+                property int step: 0 // the task it's on: 0 looks, 1 search, 2 windows, 3 control center, 4 circle to search, 5 notifications, 6 the finale
+                property bool done: false // finished once: never offered again (Settings → About can start it)
+                property string look: "" // the look when its Looks task began
+            }
             // Today (services/Today.qml): the morning screen on the first
             // unlock of the day (after 4 AM), and its desktop widget
             property JsonObject today: JsonObject {

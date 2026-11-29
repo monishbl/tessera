@@ -38,6 +38,7 @@ pub mod dictation;
 pub mod island;
 pub mod items;
 pub mod more;
+pub mod tour;
 pub mod menus;
 pub mod settings;
 pub mod spaces;
@@ -156,6 +157,8 @@ enum M {
     /// the island's glow now (the hold's ripple reaching it, island only)
     AsstGlow,
     AsstLogoTick,
+    /// the tour guide's buttons (Stop for now, Continue, Later, Finish, Open Appearance)
+    TourAct(String),
     /// a press in the assistant's panel (assistant::call_for), "Ask"
     AsstAct(String, String),
     /// a key in its bar (assistant::nav), a row clicked, the words typed
@@ -1209,6 +1212,9 @@ impl Menubar {
             self.asst_pill_rows.set(Vec::new());
         }
         let asst_still = spring::still(&st.shell.cfg, tessera_core::saver::on());
+        // the tour (host shell tour.rs): the island is its guide on the scene's screen
+        let tour_state = shell.get("tour").clone();
+        let tour_view = tour::view(&tour_state, asst_still);
         {
             let t = st.shell.sender(NAME);
             // (a voice command lights it too: listening, then working out the words)
@@ -1303,6 +1309,7 @@ impl Menubar {
             });
             ui.set_corners(cfg.screen_corners);
             ui.set_corner_r(cfg.corner_radius as f32);
+            let tour_here = tour::here(&tour_state, &b.output);
             // fullscreen and auto-hide
             let over_fs = snapshot.fullscreen_on(&b.output);
             let panel_here = !shell.str("open").is_empty() && (shell.str("screen") == b.output || shell.str("screen").is_empty());
@@ -1324,7 +1331,9 @@ impl Menubar {
             }
             b.had_event = showing;
             // (dictation's card open by itself counts as the pointer resting on it)
-            let view = island::view(&self.island, b.hover_open || dict_open || asst_open_here, pinned, over_fs, &fs_mode, b.fs_open, b.alerts_below, centred_here);
+            // (the tour's guide holds it open, over a centred panel too: Search is one of its tasks)
+            let view = island::view(&self.island, b.hover_open || dict_open || asst_open_here || tour_here.guide, pinned, over_fs, &fs_mode, b.fs_open, b.alerts_below, centred_here && !tour_here.guide);
+            ui.set_tour(if tour_here.guide { tour_view.clone() } else { ui::TourView::default() });
             ui.set_asst(assistant::view(&asst, asst_here));
             ui.set_asst_folded(self.asst_fold.folded());
             ui.set_asst_sel(self.asst_sel);
@@ -1343,7 +1352,8 @@ impl Menubar {
             ui.set_more_able(card_kind.is_some_and(more::has_more));
             ui.set_stats_line(more::stats_in_view(inside, card_kind, view.pinned_rest));
             let revealed = !cfg.auto_hide || b.hovered || panel_here || menu_here || (cfg.island && event.is_some());
-            let chrome = !over_fs || (cfg.auto_hide && (b.hovered || panel_here || menu_here));
+            // (the scene's blur is up: only the island comes above it, never the bar's items)
+            let chrome = (!over_fs || (cfg.auto_hide && (b.hovered || panel_here || menu_here))) && !tour_here.scene;
             ui.set_revealed(revealed);
             ui.set_chrome(chrome);
             // left
@@ -1446,8 +1456,10 @@ impl Menubar {
             ui.set_right_hot(r.hot);
             ui.set_spaces_shown(cfg.workspaces != "off" && !cfg.island && chrome);
             // the island
-            ui.set_island_on(cfg.island);
+            ui.set_island_on(cfg.island || tour_here.guide);
             ui.set_island_mode(match view.mode {
+                // (the scene's blur up and the island not its guide: hidden under it)
+                _ if tour_here.scene && !tour_here.guide => 4,
                 Mode::Idle => 0,
                 Mode::Compact => 1,
                 Mode::Expanded => 2,
@@ -1567,7 +1579,8 @@ impl Menubar {
             let rows: Vec<ui::Entry> = entries.iter().map(|e| entry_struct(e, &tray_images)).collect();
             b.entries.set_keyed(rows, |r| r.id.clone());
             // the surface: layer, reserved zone, height
-            let lifted = cfg.island && over_fs && matches!(view.mode, Mode::Expanded | Mode::Pill);
+            // (the tour's blur up: the island, its guide, comes above it on the overlay layer)
+            let lifted = (cfg.island && over_fs && matches!(view.mode, Mode::Expanded | Mode::Pill)) || tour_here.scene;
             let layer = if cfg.auto_hide || lifted { Layer::Overlay } else { Layer::Top };
             let exclusive = if cfg.auto_hide { 0 } else { BAR_H as i32 };
             let height = Self::bar_height(st, b, &cfg);
@@ -3131,6 +3144,7 @@ impl Menubar {
                 }
             }
             M::Ask => tessera_core::shell::ask("assistant.open", serde_json::json!(["island"])),
+            M::TourAct(w) => tessera_core::shell::ask("tour.act", serde_json::json!([w])),
             M::ResPopover(o, key, open, x, y) => {
                 let v = if open { serde_json::json!({"open": true, "key": key, "x": x, "y": y, "screen": o}) } else { serde_json::json!({"open": false, "key": key, "screen": o}) };
                 let _ = st.tx.send(crate::Msg::Part("resources", Box::new(v)));
@@ -3600,6 +3614,8 @@ impl Part for Menubar {
             ui.on_asst_edited(move |w| t(Box::new(M::AsstDraft(w.to_string()))));
             let t = to.clone();
             ui.on_ask(move || t(Box::new(M::Ask)));
+            let t = to.clone();
+            ui.on_tour_act(move |w| t(Box::new(M::TourAct(w.to_string()))));
         }
         {
             let (to, o) = (to.clone(), out.clone());

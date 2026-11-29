@@ -1,0 +1,303 @@
+// The tour's guide: the island grown into it while the tour runs (host
+// shell tour.rs, the shell's state `tour`; menubar lib.rs fills TourView).
+// It says the task and what to do, shows the shortcut as key caps that
+// press down in turn, the progress, and "Stop for now" (there is no Skip).
+// A task done: a check pops in and the next task's lead-in shows; the
+// finale: confetti. Reduce motion: no pressing, popping or falling, fades.
+
+import { Theme } from "@tessera/theme.slint";
+import { SymIcon } from "@tessera/symbols.slint";
+import { PillButton } from "@tessera/widgets.slint";
+
+export struct TourView {
+    on: bool,
+    stage: string, // resume | task | cheer | finale
+    title: string,
+    line: string,
+    keys: [string],
+    hint: string, // something to type ("12*7+5")
+    action-label: string,
+    action-act: string,
+    progress: int, // tasks done
+    total: int,
+    cheer-n: int, // celebrations so far (each one pops)
+    goal-n: int, // goals done (a small tick)
+    label: string, // what a screen reader says
+    still: bool,
+    check: string, // the glyphs: a check, sparkles, the Badge
+    sparkle: string,
+    badge: string,
+}
+
+// A key cap, pressing down when `down` (its face sinks onto its edge)
+component TourKey inherits Rectangle {
+    in property <string> text;
+    in property <bool> down;
+    in property <bool> still;
+    in property <color> ink;
+    property <length> lift: still || !down ? 4px : 0px;
+    animate lift { duration: still ? 0ms : 70ms; easing: ease-out; }
+    width: max(34px, label.preferred-width + 20px);
+    height: 34px;
+    accessible-role: none;
+    // the cap's edge
+    Rectangle {
+        y: 4px;
+        height: parent.height - 4px;
+        border-radius: 8px;
+        background: Theme.material ? Theme.m3-outline-variant : #ffffff26;
+    }
+    // its face
+    Rectangle {
+        y: 4px - lift;
+        height: parent.height - 4px;
+        border-radius: 8px;
+        background: Theme.material ? (down && !still ? Theme.m3-primary-container : Theme.m3-surface-container-highest) : (down && !still ? Theme.accent.with-alpha(0.6) : #ffffff1f);
+        animate background { duration: still ? 0ms : 90ms; }
+        border-width: 1px;
+        border-color: Theme.material ? Theme.m3-outline-variant : #ffffff2e;
+        label := Text {
+            text: root.text;
+            color: Theme.material && down && !still ? Theme.m3-on-primary-container : root.ink;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component TourGuide inherits Rectangle {
+    in property <TourView> v;
+    in property <color> ink;
+    in property <color> ink2;
+    callback act(string);
+    out property <length> want-h: col.preferred-height + 32px + (v.stage == "finale" ? 12px : 0);
+    accessible-role: groupbox;
+    accessible-label: v.label;
+    property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
+
+    // the keys' cycle: one after another down, held, all up together
+    property <float> cyc: v.still ? 0 : mod(animation-tick() / 1ms, 1900) / 1900;
+    // a celebration popping in (and a goal's small tick)
+    property <float> pop: 0;
+    property <int> cheers: v.cheer-n;
+    changed cheers => {
+        if v.still { pop = 1; return; }
+        pop-d = 0ms;
+        pop = 0;
+        pop-d = 520ms;
+        pop = 1;
+    }
+    property <duration> pop-d: 520ms;
+    animate pop { duration: pop-d; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    // the words change: a soft cross-fade, the island springing to its new size
+    property <string> words: v.stage + v.title + v.line;
+    property <float> wk: 1;
+    property <duration> wk-d: 0ms;
+    animate wk { duration: wk-d; easing: ease-out; }
+    changed words => {
+        wk-d = 0ms;
+        wk = 0;
+        wk-d = v.still ? 120ms : 260ms;
+        wk = 1;
+    }
+
+    col := VerticalLayout {
+        x: 18px;
+        y: 16px;
+        width: parent.width - 36px;
+        height: self.preferred-height;
+        spacing: 10px;
+
+        // the progress, and Stop for now
+        HorizontalLayout {
+            spacing: 6px;
+            height: 22px;
+            alignment: space-between;
+            HorizontalLayout {
+                spacing: 5px;
+                alignment: start;
+                Rectangle {
+                    width: v.total * 11px + 12px;
+                    accessible-role: progress-indicator;
+                    accessible-label: "Step " + min(v.total, v.progress + 1) + " of " + v.total;
+                    accessible-value: v.progress;
+                    for i in v.total: Rectangle {
+                        x: i * 11px + (i > v.progress && v.stage == "task" ? 12px : 0);
+                        animate x { duration: Theme.motion(260ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+                        y: 8px;
+                        width: i == v.progress && v.stage == "task" ? 18px : 6px;
+                        animate width { duration: Theme.motion(260ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+                        height: 6px;
+                        border-radius: 3px;
+                        background: i < v.progress ? root.accent : i == v.progress && v.stage == "task" ? root.ink.with-alpha(0.85) : root.ink.with-alpha(0.25);
+                        animate background { duration: Theme.motion(260ms); }
+                    }
+                }
+                Text {
+                    text: v.stage == "resume" ? "" : "  " + v.title;
+                    color: root.ink2;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if v.stage != "resume": Rectangle {
+                width: stop-t.preferred-width + 20px;
+                height: 22px;
+                border-radius: 11px;
+                background: stop-ta.has-hover ? root.ink.with-alpha(0.14) : root.ink.with-alpha(0.08);
+                accessible-role: button;
+                accessible-label: "Stop for now";
+                accessible-action-default => { root.act("stop"); }
+                stop-t := Text {
+                    text: "Stop for now";
+                    color: root.ink2;
+                    font-size: 12px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                stop-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.act("stop"); }
+                }
+            }
+        }
+
+        // the task's words (a celebration: a check pops in beside them)
+        Rectangle {
+          opacity: wk;
+          height: words-row.preferred-height;
+          words-row := HorizontalLayout {
+            spacing: 12px;
+            if v.stage == "cheer" || v.stage == "finale": Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
+                background: root.accent;
+                transform-scale: v.still ? 1 : max(0.01, root.pop);
+                SymIcon {
+                    text: v.stage == "finale" ? v.badge : v.check;
+                    fill: true;
+                    font-size: 18px;
+                    color: Theme.material ? Theme.m3-on-primary : #ffffff;
+                }
+            }
+            VerticalLayout {
+                spacing: 3px;
+                alignment: center;
+                if v.stage == "resume" || v.stage == "finale": Text {
+                    text: v.title;
+                    color: root.ink;
+                    font-size: 17px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: v.line;
+                    color: root.ink;
+                    font-size: 15px;
+                    font-weight: v.stage == "cheer" ? 600 : 500;
+                    wrap: word-wrap;
+                }
+            }
+          }
+        }
+
+        // the shortcut, its keys pressing in turn
+        if v.keys.length > 0 && v.stage == "task": Rectangle {
+          height: 36px;
+          opacity: wk;
+          accessible-role: text;
+          accessible-label: "Press " + v.line;
+          HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for k[i] in v.keys: HorizontalLayout {
+                spacing: 6px;
+                if i > 0: Text {
+                    text: "+";
+                    color: root.ink2;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                TourKey {
+                    text: k;
+                    ink: root.ink;
+                    still: v.still;
+                    down: root.cyc > 0.08 + i * 0.09 && root.cyc < 0.62;
+                }
+            }
+          }
+        }
+
+        // something to type, shown as it should look
+        if v.hint != "" && v.stage == "task": HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                width: hint-t.preferred-width + 28px;
+                height: 34px;
+                border-radius: 10px;
+                background: root.ink.with-alpha(0.1);
+                border-width: 1px;
+                border-color: root.accent.with-alpha(0.6);
+                hint-t := Text {
+                    text: v.hint;
+                    color: root.ink;
+                    font-size: 16px;
+                    font-weight: 600;
+                    font-family: "monospace";
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // a button that helps (Open Appearance), Continue, Finish
+        if v.action-label != "" && v.stage != "cheer": HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            PillButton {
+                kind: 1;
+                compact: true;
+                capsule: true;
+                text: v.action-label;
+                clicked => { root.act(v.action-act); }
+            }
+            if v.stage == "resume": PillButton {
+                kind: 0;
+                compact: true;
+                capsule: true;
+                inked: !Theme.material;
+                text: "Later";
+                clicked => { root.act("later"); }
+            }
+        }
+    }
+
+    // The finale's confetti: falling once through the island (not with Reduce motion)
+    property <duration> fin-t0;
+    property <bool> fin: v.stage == "finale" && !v.still;
+    changed fin => { if fin { fin-t0 = animation-tick(); } }
+    property <float> fall: fin ? min(1.4, (animation-tick() - fin-t0) / 2600ms) : 2;
+    if fin && root.fall < 1.4: Rectangle {
+        clip: true;
+        for i in 28: Rectangle {
+            property <float> sx: mod(i * 37 + 11, 100) / 100;
+            property <float> sp: 0.7 + mod(i * 53, 40) / 100;
+            property <float> dl: mod(i * 29, 30) / 100;
+            property <float> f: max(0, root.fall * sp - dl);
+            x: sx * (root.width - 8px) + (mod(i, 2) == 0 ? 1 : -1) * f * 30px;
+            y: -10px + f * (root.height + 20px);
+            width: mod(i, 3) == 0 ? 5px : 7px;
+            height: mod(i, 3) == 0 ? 9px : 4px;
+            border-radius: 1px;
+            transform-rotation: (i * 47 + f * 540) * 1deg;
+            opacity: f > 0 && f < 1 ? 1 : 0;
+            background: mod(i, 4) == 0 ? root.accent : mod(i, 4) == 1 ? #ffd60a : mod(i, 4) == 2 ? #ff6482 : #64d2ff;
+        }
+    }
+}

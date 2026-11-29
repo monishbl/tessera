@@ -773,6 +773,9 @@ impl Circle {
         self.stop_ai();
         self.gen += 1;
         self.hide_gen += 1;
+        if let Some(w) = &self.win {
+            w.ui.set_nice(false);
+        }
         self.later.stop();
         let Some(w) = &self.win else { return };
         // (its translation read aloud goes with it)
@@ -1407,6 +1410,15 @@ impl Circle {
                             w.ui.set_thumb(slint::Image::from_rgba8(SharedPixelBuffer::clone_from_slice(px, *tw, *th)));
                         }
                         self.crop = Some(c);
+                        // the tour's Circle to Search task (host shell tour.rs):
+                        // a circle drawn is that task done; a badge says so
+                        let tour = st.shell.get::<tessera_core::services::bridge::ShellState>().is_some_and(|s| s.str("tour.stage") == "task" && s.str("tour.task") == "circle");
+                        if tour {
+                            tessera_core::shell::ask("tour.event", serde_json::json!(["circled"]));
+                        }
+                        if let Some(w) = &self.win {
+                            w.ui.set_nice(tour);
+                        }
                         if let Some(p) = self.pending.take() {
                             self.message(st, p, b);
                         }

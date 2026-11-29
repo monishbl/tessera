@@ -15,6 +15,7 @@
 //!   glassbuild  Settings' "Glass effect is off": the plugin's build state, and building it
 //!   events      Events, EventWatch, Startup, StartupSounds
 //!   sounds      Sounds
+//!   tour        the first-time tour (tessera_core::tour): its events, celebrations and settings
 //!   intents     Intents
 //!   probes      Backends, Needs, ShellPriority, Conflicts, Health, Keybinds, HyprlandLink, BugReport
 //!   shortcuts   the GlobalShortcut lists, by name
@@ -35,6 +36,7 @@ pub mod panels;
 pub mod probes;
 pub mod shortcuts;
 pub mod sounds;
+pub mod tour;
 
 use tessera_core::host::Service;
 
@@ -51,6 +53,8 @@ pub fn services() -> Vec<Box<dyn Service>> {
         Box::new(appearance::Appearance::default()),
         Box::new(glassbuild::GlassBuild::default()),
         Box::new(bridges::Bridges::default()),
+        // (before Sounds: a paused tour is offered only at a login, Sounds' mark not yet made)
+        Box::new(tour::Tour::default()),
         Box::new(sounds::Sounds::default()),
         Box::new(intents::Intents),
         Box::new(probes::Probes::default()),

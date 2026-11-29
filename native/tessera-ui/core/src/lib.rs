@@ -66,6 +66,7 @@ pub mod sysstat; // (the last minute of CPU, memory, network: desktop, resources
 pub mod surfaces;
 pub mod textflex; // (Material's text face drawn as Qt draws it: textflex.rs)
 pub mod theme;
+pub mod tour; // (the first-time tour: its steps, words and settings, tour.rs)
 pub mod touch; // (wl_touch as the pointer: taps, drags, long presses; every surface)
 pub mod util;
 pub mod wallpaper;

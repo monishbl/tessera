@@ -211,6 +211,9 @@ impl Notif {
         let sound = |h: &mut Host| h.ask("sound.notify", serde_json::to_value(n).unwrap_or(Value::Null));
         match n.route.as_str() {
             "banner" => sound(h),
+            // (the tour's own notes, host shell tour.rs: they're for Notification
+            // Center, where they appear; the island is the tour's guide then)
+            "island" if n.key.starts_with("tour.") && n.app_name == "Tessera" => {}
             "island" => {
                 sound(h);
                 // (the island on and armed: its card; else a banner)

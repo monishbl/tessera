@@ -805,6 +805,12 @@ impl About {
             }
             // About
             "welcome" => h.ask("welcome.request", json!([])),
+            // the tour again, and What Tessera offers (host shell tour.rs, bridges.rs)
+            "tour" => {
+                h.ask("panels.set", json!(["settingsOpen", false]));
+                h.ask("tour.start", json!([]));
+            }
+            "offers" => h.ask("welcome.offers", json!([])),
             "focusReload" => h.ask("focus.reload", json!([])), // (a restore wrote the Focus modes)
             "openFile" => {
                 // (a folder or file of yours, in Files)
