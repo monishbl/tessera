@@ -27,7 +27,7 @@ tessera_core::theme_global!(ui);
 #[allow(unused_imports)]
 use tessera_core::*;
 
-pub mod clip;
+pub use tessera_core::clip;
 pub mod flow;
 pub mod intro;
 pub mod scene;
