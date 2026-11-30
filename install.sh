@@ -958,7 +958,8 @@ install_packages() {
     local avail=() p
     for p in "${want[@]}"; do
         [[ -z "$p" ]] && continue
-        if pacman -Qq "$p" >/dev/null 2>&1; then avail+=("$p")
+        # (pacman -Qq answers for a provider too, printing its name: only the package itself counts)
+        if [[ "$(pacman -Qq "$p" 2>/dev/null)" == "$p" ]]; then avail+=("$p")
         # (another installed package provides it, say adw-gtk-theme-git from end4's
         # dots: asking for it by name would make pacman swap them, which --noconfirm
         # refuses; the versions Tessera needs are checked after, Hyprland's and Quickshell's)
