@@ -143,7 +143,7 @@ pub fn desktop(cx: &mut Ctx, p: &mut Page) {
     let footer = if !on {
         "Off: nothing is asked of wttr.in, and no weather shows.".to_string()
     } else if !wanted {
-        "Nothing shows the weather now (the menu bar's item, a desktop widget or Control Center's), so it isn't fetched.".to_string()
+        "Nothing shows the weather now (the menu bar's item, a desktop widget or Quick Settings), so it isn't fetched.".to_string()
     } else if w["ready"].as_bool().unwrap_or(false) {
         format!("Showing {}: {}°, {}.", w["place"].as_str().unwrap_or(""), w["temp"].as_i64().unwrap_or(0), w["condition"].as_str().unwrap_or("").to_lowercase())
     } else {

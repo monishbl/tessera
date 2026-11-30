@@ -369,9 +369,9 @@ fn photos_index(v: &Value) -> i32 {
 fn photos_row(cx: &mut Ctx) -> Row {
     let cur = photos_index(&cx.get("sharing.quickSharePhotos"));
     let pick = cx.pick("sharing.quickSharePhotos", PHOTOS);
-    let labels: Vec<String> = ["Nothing", "Screenshot editor", "Quick Look", "Copy its text"].iter().map(|s| s.to_string()).collect();
+    let labels: Vec<String> = ["Nothing", "Screenshot editor", "Quick Preview", "Copy its text"].iter().map(|s| s.to_string()).collect();
     Row::new("Open photos from phones in")
-        .detail("A photo sent to this computer opens there straight away; its alert also offers Copy, Edit, Quick Look and Copy text")
+        .detail("A photo sent to this computer opens there straight away; its alert also offers Copy, Edit, Quick Preview and Copy text")
         .choice(&labels, cur, pick)
         .width(220.0)
 }

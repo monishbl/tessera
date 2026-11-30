@@ -155,7 +155,7 @@ impl Task {
             Task::Looks => "Make it yours",
             Task::Apps => "Open an app",
             Task::Spaces => "Windows and spaces",
-            Task::Desk => "Control Center and notifications",
+            Task::Desk => "Quick Settings and notifications",
             Task::Circle => "Circle to Search",
             Task::Sidebar => "The sidebar",
         }
@@ -166,7 +166,7 @@ impl Task {
             Task::Looks => "You picked your look. You can change it any time in Settings.",
             Task::Apps => "Search opens any app by its name. Try it on the real desktop: the island will guide you, and light up the keys as you press them.",
             Task::Spaces => "Spaces keep your windows apart, and come and go as you use them. Open a second app, send one to a space of its own, then see them all in the Overview.",
-            Task::Desk => "Wi-Fi, sound and brightness live in Control Center; everything new lands in Notification Center. Open each once.",
+            Task::Desk => "Wi-Fi, sound and brightness live in Quick Settings; everything new lands in Notification Center. Open each once.",
             Task::Circle => "Circle anything on your screen to look it up, copy its text or translate it.",
             Task::Sidebar => "Chats with the assistant, translation and more, one shortcut away.",
         }
@@ -189,7 +189,7 @@ impl Task {
             Goal::SecondApp => Words { line: "Open a second app the same way: Search, then", bind: "spotlight", hint: Hint::Second, instead: Some(("Open Search", "open:spotlight")) },
             Goal::MovedToSpace => w("Send this window to a space of its own.", "ws-move-2", ("Send it to space 2", "move2")),
             Goal::OverviewOpened => w("Now see both spaces at once.", "overview", ("Open the Overview", "open:overview")),
-            Goal::ControlOpened => w("Open Control Center.", "control-center", ("Open Control Center", "open:controlCenter")),
+            Goal::ControlOpened => w("Open Quick Settings.", "control-center", ("Open Quick Settings", "open:controlCenter")),
             Goal::NotificationsOpened => w("Open Notification Center.", "notifications", ("Open Notification Center", "open:notificationCenter")),
             Goal::Circled => w("Open Circle to Search, then circle anything.", "circle-search", ("Circle to Search", "circle")),
             Goal::SidebarOpened => w("Open the sidebar.", "sidebar", ("Open the sidebar", "open:sidebar")),
@@ -220,7 +220,7 @@ impl Task {
                 rows: &[("Drag a window onto a space", "in the Overview"), ("Type in the Overview", "finds a window"), ("The space keys with another number", "sends it there")],
             }),
             Task::Desk => Some(Tip {
-                title: "Control Center does more",
+                title: "Quick Settings does more",
                 text: "Everything you switch often, in one place.",
                 rows: &[("Drag a slider", "brightness and sound"), ("Click a tile's arrow", "its details: networks, devices"), ("Clear all", "every notification at once")],
             }),

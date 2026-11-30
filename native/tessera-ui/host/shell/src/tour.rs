@@ -406,7 +406,7 @@ impl Tour {
         note(
             "tour.finale",
             "You know your way around",
-            "You picked your look, opened apps from Search, sent a window to a space of its own, and opened Control Center and Notification Center.",
+            "You picked your look, opened apps from Search, sent a window to a space of its own, and opened Quick Settings and Notification Center.",
             &[("tour", "Take the tour again"), ("offers", "What Tessera offers")],
             "",
             Some(Box::new(move |k| send(Box::new(Tick::Finale(k))))),

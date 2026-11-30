@@ -164,7 +164,7 @@ pub fn search_in_apps(q: &str, apps: &[Entry], private: bool, icons: &Icons) -> 
         out.push(row("files", "Search files", &icons.files, "folder"));
     }
     if !command && (store_hint || (short && !question && !installed && !file_hint)) {
-        out.push(row("store", "Search App Store", "system-software-install", "storefront"));
+        out.push(row("store", "Search Software", "system-software-install", "storefront"));
     }
     if settings_hint {
         out.push(row("settings", "Search Settings", "preferences-system", "gear"));

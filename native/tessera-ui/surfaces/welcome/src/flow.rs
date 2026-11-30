@@ -39,11 +39,11 @@ pub struct Offer {
 
 pub const OFFERS: [Offer; 9] = [
     Offer { id: "looks", name: "Looks", glyph: "palette", text: "Two complete looks, Glass and Material, in light or dark, with your own colours. Switch any time." },
-    Offer { id: "search", name: "Spotlight & search", glyph: "magnifying-glass", text: "Super and Space finds apps, files, settings and answers, and does sums and conversions as you type." },
+    Offer { id: "search", name: "Search", glyph: "magnifying-glass", text: "Super and Space finds apps, files, settings and answers, and does sums and conversions as you type." },
     Offer { id: "assistant", name: "Assistant & voice", glyph: "sparkle", text: "Ask in words or out loud. It opens apps, sets timers and answers questions." },
     Offer { id: "island", name: "Island", glyph: "pill", text: "Music, timers, calls and transfers live at the top of the screen, and grow when you need them." },
     Offer { id: "windows", name: "Windows & spaces", glyph: "squares-four", text: "Spaces open and close as you use them: send a window to the next one, and see them all at once in the Overview." },
-    Offer { id: "control", name: "Control Center", glyph: "sliders-horizontal", text: "Wi-Fi, Bluetooth, sound, brightness and Focus, one shortcut away." },
+    Offer { id: "control", name: "Quick Settings", glyph: "sliders-horizontal", text: "Wi-Fi, Bluetooth, sound, brightness and Focus, one shortcut away." },
     Offer { id: "circle", name: "Circle to Search", glyph: "selection", text: "Circle anything on your screen to look it up, copy its text or translate it." },
     Offer { id: "notifications", name: "Notifications & sidebar", glyph: "bell", text: "Everything new in one place, and a sidebar for AI chats, notes and tools." },
     Offer { id: "privacy", name: "Privacy (local AI)", glyph: "shield-check", text: "AI runs on your own computer by default. Nothing leaves it unless you say so." },

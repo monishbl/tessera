@@ -128,7 +128,7 @@ pub fn accessibility(cx: &mut Ctx, p: &mut Page) {
     });
     let show = cx.on(|_, _| crate::shell::ask("panels.toggle", serde_json::json!(["keyboard"])));
     let g = p.group("On-screen keyboard");
-    g.footer("Types into the window you're using, without taking the keyboard from it. Control Center has a Keyboard tile for it too: add it with Edit Controls.");
+    g.footer("Types into the window you're using, without taking the keyboard from it. Quick Settings has a Keyboard tile for it too: add it with Edit Controls.");
     g.row(
         Row::new("On-screen keyboard button")
             .detail("Beside the password on the lock screen, the login screen and the admin password dialog")

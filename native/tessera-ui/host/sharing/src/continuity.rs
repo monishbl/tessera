@@ -241,7 +241,7 @@ pub fn picture_buttons(path: &str) -> Vec<Value> {
     vec![
         json!({"text": "Copy", "act": act("share.copyImage", json!([path]))}),
         json!({"text": "Edit", "act": act("screen.editShot", json!([path]))}),
-        json!({"text": "Quick Look", "act": act("panels.quickLook", json!([path]))}),
+        json!({"text": "Quick Preview", "act": act("panels.quickLook", json!([path]))}),
         json!({"text": "Copy text", "act": act("livetext.copyText", json!([path]))}),
     ]
 }

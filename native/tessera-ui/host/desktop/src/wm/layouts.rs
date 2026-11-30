@@ -488,7 +488,7 @@ impl Layouts {
                     store::store(&list).map(|_| name).map_err(|e| e.to_string())
                 },
                 |_wm, h, _io, r| match r {
-                    Ok(name) => island(h, "Layout saved", &format!("“{name}” · restore it from the Overview or Spotlight")),
+                    Ok(name) => island(h, "Layout saved", &format!("“{name}” · restore it from the Overview or Search")),
                     Err(e) => island(h, "Couldn't save the layout", &e),
                 },
             );

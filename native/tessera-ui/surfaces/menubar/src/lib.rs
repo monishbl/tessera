@@ -1092,7 +1092,7 @@ impl Menubar {
             }
         }
         if self.mix_pick.is_empty() && n > MIX_APPS {
-            v.push(ui::LevelRow { id: "mix:more".into(), kind: "mixmore".into(), title: format!("+{} more in Control Center", n - MIX_APPS).into(), ..Default::default() });
+            v.push(ui::LevelRow { id: "mix:more".into(), kind: "mixmore".into(), title: format!("+{} more in Quick Settings", n - MIX_APPS).into(), ..Default::default() });
         }
         // the output in use; a click lists them all (a tick on this one)
         if let Some(d) = snd.sink() {
