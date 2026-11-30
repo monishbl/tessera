@@ -133,7 +133,8 @@ fi
 
 # The installer asks questions; give it the terminal even when this script
 # itself came through a pipe
-if [[ -t 0 ]]; then
+# (and none at all, say over ssh without one with --yes: as it is)
+if [[ -t 0 ]] || ! { : </dev/tty; } 2>/dev/null; then
     exec "$DIR/install.sh" "$@"
 else
     exec "$DIR/install.sh" "$@" </dev/tty
