@@ -1304,8 +1304,18 @@ def real_run(plan):
     # The root part, even for the AUR alone: its pacman commands go through it
     chan, theirs = socket.socketpair()
     try:
+        t0 = time.monotonic()
         code = stream_root(["pkexec"] + root_command(plan, bool(helper) or bool(plan_features)), env=env, stdin=theirs)
         theirs.close()
+        # (30 Nov: refused at once, with no password asked: no polkit agent
+        # yet, the update started just after login. Once more after a pause,
+        # when the session's agent is up, rather than "Not allowed")
+        if refused_without_asking(code, authed, time.monotonic() - t0) and not cancel_asked:
+            time.sleep(AGENT_WAIT)
+            chan.close()
+            chan, theirs = socket.socketpair()
+            code = stream_root(["pkexec"] + root_command(plan, bool(helper) or bool(plan_features)), env=env, stdin=theirs)
+            theirs.close()
         if code in (126, 127) and not authed:
             # 126: the dialog was dismissed (or Cancel stopped it); 127: not authorised
             return finish("cancelled", "Update cancelled") if (code == 126 or cancel_asked) else \
@@ -1529,6 +1539,15 @@ def cancel():
 
 
 AUTOSNAP = {"snapper": "snap-pac", "timeshift": "timeshift-autosnap"}
+
+
+AGENT_WAIT = 20  # (seconds: the session's polkit agent starting after login)
+
+
+def refused_without_asking(code, authed, took):
+    """pkexec said "not authorised" (127) within a moment and before any
+    password: no polkit agent to ask with yet, not a real refusal"""
+    return code == 127 and not authed and took < 3.0
 
 
 def installed(package):

@@ -253,6 +253,17 @@ def check_requirements(reqs, packages, run=subprocess.run, own_qs=False, skip=()
         low = [(op, v) for op, v in limits if op in MIN_OPS and name + op + v in unmet]
         high = [(op, v) for op, v in limits if op in MAX_OPS and name + op + v in unmet]
         have = installed_version(run, name)
+        # Met by another package that provides it (no version, or another
+        # build: illogical-impulse-quickshell-git provides quickshell). The
+        # real package conflicts with it, so installing it can only fail at
+        # pacman's "Remove …? [y/N]" (30 Nov, server1). A soft one (Quickshell:
+        # Tessera's own shell is the Rust one) is left as it is; a hard one stops
+        # here, saying which package is in its place
+        if (low or high) and not have:
+            if r["soft"]:
+                continue
+            out["blocked"].append({"name": name, "have": "", "need": need, "repo": repo_version(run, name), "why": "provided"})
+            continue
         if low:
             repo = repo_version(run, name)
             entry = {"name": name, "have": have, "need": need, "repo": repo}
@@ -314,6 +325,9 @@ def blocked_words(plan, version=""):
         if b["why"] == "unavailable":
             lines.append(f"It needs {n}, which isn't in your repositories (pacman -Si {n}). "
                          "Turn on the repository that carries it, then update Tessera again.")
+        elif b["why"] == "provided":
+            lines.append(f"It needs {n} {b['need']}, and another package takes its place on this computer "
+                         f"(pacman -Qi {n} names it). Replace it with {n} itself, then update Tessera again.")
         elif b["why"] == "too new":
             lines.append(f"It needs {n} {b['need']}, and your repositories have {repo}, which it isn't tested with. "
                          f"Wait for a Tessera version that supports {n} {repo}.")

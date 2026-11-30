@@ -202,6 +202,20 @@ class Decision(unittest.TestCase):
         p = self.assess(installed={"hyprland": None}, provides={"hyprland": ("hyprland-git", "0.57.9")})
         self.assertEqual((p["install"], p["blocked"]), ([], []))
 
+    def test_a_soft_one_provided_by_another_package_is_left_alone(self):
+        # (30 Nov, server1: illogical-impulse-quickshell-git provides quickshell
+        # with no usable version; installing quickshell over it only fails at
+        # pacman's "Remove …? [y/N]")
+        p = self.assess(installed={"quickshell": None}, provides={"quickshell": ("illogical-impulse-quickshell-git", "0.1.0")})
+        self.assertNotIn("quickshell", p["install"])
+        self.assertEqual(p["blocked"], [])
+
+    def test_a_hard_one_provided_by_another_too_old_package_stops_it_naming_why(self):
+        p = self.assess(installed={"hyprland": None}, provides={"hyprland": ("hyprland-old-fork", "0.50.0")})
+        self.assertNotIn("hyprland", p["install"])
+        self.assertEqual([(b["name"], b["why"]) for b in p["blocked"]], [("hyprland", "provided")])
+        self.assertIn("another package takes its place", D.blocked_words(p))
+
     def test_unavailable_new_requirement_stops_it_but_one_already_listed_stays_left_out(self):
         new = LIST.replace("jq \"inter-font\"", "jq \"inter-font\" brand-new")
         p = self.assess(text=new, installed={"brand-new": None}, status={"missing": [], "unavailable": ["brand-new"]})
