@@ -608,5 +608,16 @@ class SetupAgain(Temp):
         self.assertNotIn("rm -rf", "\n".join(l for l in body.splitlines() if not l.startswith((" ", "\t", "#"))))
 
 
+class Providers(unittest.TestCase):
+    def test_a_package_another_installed_one_provides_is_left_out(self):
+        # (30 Nov, server1 after end4: adw-gtk-theme-git provides adw-gtk-theme;
+        # asking for adw-gtk-theme by name made pacman want to swap them and
+        # --noconfirm stopped the install) installed by name, else provided, else the repo
+        src = (Path(__file__).resolve().parent.parent / "install.sh").read_text()
+        i, t, si = (src.index(w) for w in ('if pacman -Qq "$p"', 'elif pacman -T "$p"', 'elif pacman -Si "$p"'))
+        self.assertLess(i, t)
+        self.assertLess(t, si)
+
+
 if __name__ == "__main__":
     unittest.main()

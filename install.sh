@@ -958,7 +958,12 @@ install_packages() {
     local avail=() p
     for p in "${want[@]}"; do
         [[ -z "$p" ]] && continue
-        if pacman -Si "$p" >/dev/null 2>&1 || pacman -Qq "$p" >/dev/null 2>&1; then avail+=("$p"); else warn "$p isn't in your repositories (left out)"; fi
+        if pacman -Qq "$p" >/dev/null 2>&1; then avail+=("$p")
+        # (another installed package provides it, say adw-gtk-theme-git from end4's
+        # dots: asking for it by name would make pacman swap them, which --noconfirm
+        # refuses; the versions Tessera needs are checked after, Hyprland's and Quickshell's)
+        elif pacman -T "$p" >/dev/null 2>&1; then note "$p: an installed package provides it (kept)"
+        elif pacman -Si "$p" >/dev/null 2>&1; then avail+=("$p"); else warn "$p isn't in your repositories (left out)"; fi
     done
     # Guest tools so the VM resizes and shares the clipboard with its host
     case "$VIRT" in
