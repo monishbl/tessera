@@ -5,6 +5,8 @@ local dir = cfg .. "/hypr"
 TESSERA_HYPR_DIR = dir .. "/tessera"
 TESSERA_USER_DIR = cfg .. "/tessera"
 
+-- (which GPU draws: decided before anything else, as Hyprland starts)
+pcall(dofile, dir .. "/tessera/discrete-gpu.lua") -- Settings → Displays → Draw on the NVIDIA GPU (off by default)
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
 pcall(dofile, TESSERA_USER_DIR .. "/monitors.lua") -- per-display settings from Settings → Displays
 hl.config({

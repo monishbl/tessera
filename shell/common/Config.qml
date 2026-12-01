@@ -777,6 +777,8 @@ Singleton {
                 // off | extend | liquid | warp, and the sound panned toward it
                 property string connectAnimation: "extend"
                 property bool directionalSound: true
+                // (Rust Settings → Displays → Graphics; kept here so the fallback keeps it)
+                property bool discreteGpu: false
             }
             property JsonObject switcher: JsonObject {
                 property bool enabled: true // Alt+Tab window switcher with previews

@@ -18,6 +18,13 @@ old_names_migrate "${TESSERA_ROOT:-}"
 # migrate: never again after, nor when it was turned off in Settings →
 # Appearance). Python only when it hasn't run yet; in the background, as it
 # may download the apps' font.
+# The NVIDIA GPU drawing (hypr/tessera/discrete-gpu.lua): this login got as
+# far as the shell, so the try worked ("ok <instance>"; a try that never got
+# here is skipped at the next login)
+GPU_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/tessera/discrete-gpu"
+if [[ "$(cat "$GPU_STATE" 2>/dev/null)" == "trying ${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    printf 'ok %s\n' "${HYPRLAND_INSTANCE_SIGNATURE:-}" >"$GPU_STATE" 2>/dev/null || true
+fi
 # An older Tessera's GNOME file picker for Nautilus: no app could open a
 # file dialog outside GNOME (GitHub #3). GTK's again, once (file-picker.py
 # migrate; Python only when the line is there)

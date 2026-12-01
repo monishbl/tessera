@@ -413,6 +413,30 @@ pub fn displays(cx: &mut Ctx, p: &mut Page) {
             .row(Row::new("Directional sound").detail("Heard from the side the display is on").switch(ds, dt))
             .row(Row::new("Preview").detail("On this display, as if one were plugged in on that side").buttons(vec![Opt::new("Left").icon("arrow-left"), Opt::new("Above").icon("arrow-up"), Opt::new("Right").icon("arrow-right")], preview));
 
+        // GitHub #3: on a hybrid laptop with NVIDIA, the NVIDIA GPU may draw
+        // the desktop when a monitor is plugged into it (hypr/tessera/
+        // discrete-gpu.lua, at the next login; off by default). Only shown
+        // on such a laptop.
+        if hybrid_nvidia(&tessera_core::env::var("SYSFS").unwrap_or_else(|| "/sys".into())) {
+            let on = cx.b("displays.discreteGpu");
+            let flip = cx.on(|cx, _| {
+                let on = !cx.b("displays.discreteGpu");
+                if on {
+                    // (turned on again: a try that failed is forgotten)
+                    let _ = std::fs::remove_file(discrete_gpu_state());
+                }
+                cx.set("displays.discreteGpu", on);
+            });
+            let failed = std::fs::read_to_string(discrete_gpu_state()).is_ok_and(|t| t.trim() == "failed");
+            p.group("Graphics")
+                .footer(if failed {
+                    "The last login on the NVIDIA GPU didn't reach the desktop, so the built-in GPU draws. Turn this off and on again to try once more."
+                } else {
+                    "From the next login. Only when a monitor is plugged into the NVIDIA GPU; with none, the built-in GPU draws and the laptop's screen works as usual. If a login on NVIDIA doesn't reach the desktop, the next one goes back by itself."
+                })
+                .row(Row::new("Draw on the NVIDIA GPU").detail("When your monitor is plugged into it: smoother, without copying every frame across from the built-in GPU").switch(on, flip));
+        }
+
         let warp = cx.b("workspaces.warpPointer");
         let wt = cx.toggle("workspaces.warpPointer");
         let cue = cx.s("workspaces.switchCue");
@@ -502,5 +526,53 @@ mod tests {
         let s = scales(&m);
         assert_eq!(s.len(), 2);
         assert_eq!(s[1].1, "150%  ·  looks like 1280 × 720");
+    }
+}
+
+
+/// Where hypr/tessera/discrete-gpu.lua keeps its last try ("trying", "ok", "failed")
+fn discrete_gpu_state() -> std::path::PathBuf {
+    tessera_core::util::xdg("XDG_STATE_HOME", ".local/state").join("tessera/discrete-gpu")
+}
+
+/// NVIDIA and another GPU (the display devices' vendors under SYS)
+fn hybrid_nvidia(sys: &str) -> bool {
+    let (mut nvidia, mut other) = (false, false);
+    for e in std::fs::read_dir(std::path::Path::new(sys).join("class/drm")).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
+        }
+        match std::fs::read_to_string(e.path().join("device/vendor")).map(|v| v.trim().to_string()).as_deref() {
+            Ok("0x10de") => nvidia = true,
+            Ok(_) => other = true,
+            Err(_) => {}
+        }
+    }
+    nvidia && other
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::hybrid_nvidia;
+
+    #[test]
+    fn the_graphics_switch_only_on_a_hybrid_nvidia_laptop() {
+        let d = std::env::temp_dir().join(format!("tessera-gpu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let card = |n: &str, v: &str| {
+            let c = d.join("class/drm").join(n).join("device");
+            std::fs::create_dir_all(&c).unwrap();
+            std::fs::write(c.join("vendor"), v).unwrap();
+        };
+        card("card0", "0x10de\n");
+        std::fs::create_dir_all(d.join("class/drm/card0-DP-1")).unwrap();
+        assert!(!hybrid_nvidia(d.to_str().unwrap()), "NVIDIA alone");
+        card("card1", "0x1002\n");
+        assert!(hybrid_nvidia(d.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&d);
+        card("card0", "0x8086\n");
+        assert!(!hybrid_nvidia(d.to_str().unwrap()), "Intel alone");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
