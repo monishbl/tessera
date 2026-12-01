@@ -31,7 +31,7 @@
 set -uo pipefail
 T="$1" REPO="$2" CONFIG="$3" MODE="${4:-}" LOCKED="${5:-}"
 # (the repo: a git checkout, or a copy that runs from a bundle, tools/tessera-bundle.py)
-[[ -n "$T" && -d "$T" && -n "$REPO" && ( -d "$REPO/.git" || -f "$REPO/bundle.json" ) ]] || { echo "usage: update-run.sh <work dir> <repo> <config dir> [finish [locked]]" >&2; exit 2; }
+[[ -n "$T" && -d "$T" && -n "$REPO" && ( -e "$REPO/.git" || -f "$REPO/bundle.json" ) ]] || { echo "usage: update-run.sh <work dir> <repo> <config dir> [finish [locked]]" >&2; exit 2; }
 RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 SIG="${HYPRLAND_INSTANCE_SIGNATURE:-}"
 SHELL_DIR="$REPO/shell"
@@ -120,9 +120,11 @@ screen() {
 # who holds it (tessera-update.py's repo_lock reads it the same way); a
 # stale lock (its holder gone, or kept only by a shell that inherited the
 # descriptor) is taken apart by tessera-update.py lock-holder and taken.
-LOCKF="$REPO/.git/tessera-update.lock"
+# (in the repository's own .git, which its worktrees share: in the staging
+# worktree .git is a file, tessera-update.py's git_common_dir)
+LOCKF="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || echo "$REPO/.git")/tessera-update.lock"
 # (a copy that runs from a bundle: tessera-update.py's lock_path, one for all its versions)
-[[ -d "$REPO/.git" ]] || LOCKF="${XDG_DATA_HOME:-$HOME/.local/share}/tessera/update.lock"
+[[ -e "$REPO/.git" ]] || LOCKF="${XDG_DATA_HOME:-$HOME/.local/share}/tessera/update.lock"
 take_repo_lock() {
     local _ start
     for _ in 1 2 3 4; do

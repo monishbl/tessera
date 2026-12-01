@@ -1447,7 +1447,34 @@ def lock_path():
         d = data_dir()
         os.makedirs(d, exist_ok=True)
         return os.path.join(d, "update.lock")
-    return os.path.join(REPO, ".git", "tessera-update.lock")
+    return os.path.join(git_common_dir(), "tessera-update.lock")
+
+
+def git_common_dir(repo=None):
+    """The repository's own .git folder, which its worktrees share. In the
+    staging checkout (stage-src, a git worktree) .git is a one-line file
+    ("gitdir: …/.git/worktrees/stage-src"), and a lock made under it failed
+    with "Not a directory" (1 Dec): every update stopped before it began.
+    One lock for the checkout and its worktrees, as before for the checkout"""
+    repo = repo or REPO
+    d = os.path.join(repo, ".git")
+    if not os.path.isfile(d):
+        return d
+    try:
+        with open(d) as f:
+            line = f.read().strip()
+        if not line.startswith("gitdir:"):
+            return d
+        g = line.split(":", 1)[1].strip()
+        g = g if os.path.isabs(g) else os.path.normpath(os.path.join(repo, g))
+        cd = os.path.join(g, "commondir")
+        if os.path.isfile(cd):
+            with open(cd) as f:
+                c = f.read().strip()
+            return c if os.path.isabs(c) else os.path.normpath(os.path.join(g, c))
+        return g
+    except OSError:
+        return d
 
 
 def proc_start(pid):

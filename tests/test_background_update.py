@@ -753,6 +753,24 @@ time.sleep(60)
         f.close()
         return shell
 
+    def test_the_staging_worktree_locks_in_the_repository(self):
+        # (stage-src is a git worktree: its .git is a file, and a lock made
+        # under it failed with "Not a directory" — every update stopped, 1 Dec)
+        wt = Path(self.tmp.name) / "stage-src"
+        wt.mkdir()
+        (self.repo / ".git" / "worktrees" / "stage-src").mkdir(parents=True)
+        (self.repo / ".git" / "worktrees" / "stage-src" / "commondir").write_text("../..\n")
+        (wt / ".git").write_text(f"gitdir: {self.repo}/.git/worktrees/stage-src\n")
+        self.assertEqual(self.m.git_common_dir(str(wt)), str(self.repo / ".git"))
+        self.assertEqual(self.m.git_common_dir(str(self.repo)), str(self.repo / ".git"))
+        self.m.REPO = str(wt)
+        self.assertEqual(self.m.lock_path(), str(self.repo / ".git" / "tessera-update.lock"))
+        held = self.m.repo_lock()
+        self.assertIsNotNone(held)
+        self.assertTrue((self.repo / ".git" / "tessera-update.lock").exists())
+        held = None
+        self.m._HELD = None
+
     def test_a_lock_whose_holder_is_gone_is_taken(self):
         shell = self.inherited_by_a_shell(record=True)
         held = self.m.repo_lock()
