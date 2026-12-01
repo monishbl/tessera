@@ -374,7 +374,7 @@ for d in "$FACE_DROPIN" "$S/etc/systemd/system/bluetooth.service.d/tessera-no-ra
         RELOAD=1
     fi
 done
-for p in /etc/modprobe.d/tessera-phonecam.conf /etc/modules-load.d/tessera-phonecam.conf; do
+for p in /etc/modprobe.d/tessera-phonecam.conf /etc/modules-load.d/tessera-phonecam.conf /etc/modules-load.d/tessera-i2c-dev.conf; do
     [[ -e "$S$p" ]] && opt sudo rm -f "$S$p"
 done
 BT_RESTART=0

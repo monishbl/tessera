@@ -65,6 +65,16 @@ class TheList(unittest.TestCase):
             self.assertIn(id, got)
         self.assertFalse(got["battery"]["offer"])  # (the shell turns it on by itself)
 
+    def test_external_monitor_brightness_on_every_computer(self):
+        # (GitHub #3: ddcutil and i2c-dev weren't set up, so a monitor's
+        # brightness did nothing; a monitor can come any time: always listed)
+        got = items()
+        self.assertEqual(got["monitors"]["packages"], ["ddcutil"])
+        self.assertTrue(got["monitors"]["root"])
+        self.assertFalse(got["monitors"]["setUp"])
+        self.assertFalse(items(installed=["ddcutil"])["monitors"]["setUp"])  # (the module too)
+        self.assertTrue(items(installed=["ddcutil"], i2c_dev=True)["monitors"]["setUp"])
+
     def test_a_regular_camera_needs_opencv_for_the_blink(self):
         got = items(cameras=[{"path": "/dev/video0", "name": "Integrated Webcam", "kind": "rgb"}])
         self.assertEqual(got["face"]["packages"], ["python-opencv"])

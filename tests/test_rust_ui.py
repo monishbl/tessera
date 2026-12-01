@@ -57,6 +57,9 @@ FROZEN_QML = {"loginBack", "loginSwitch",
     # (28-30 Nov: the unified assistant, read aloud, the tour, Welcome 2026.12,
     # automations, layouts and the digest are Rust only; QML stays frozen)
     "ai.append",
+    # (1 Dec, GitHub #3: the bar's brightness scroll steps the display you're
+    # on, through the Rust host; the frozen QML keeps its own)
+    "brightness.step",
     "assistant.ask",
     "assistant.close",
     "assistant.confirm",

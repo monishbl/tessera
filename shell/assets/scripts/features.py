@@ -48,7 +48,9 @@ BT_DROPIN = "/etc/systemd/system/bluetooth.service.d/tessera-no-rap.conf"
 QS_TRUST_MARK = "/etc/tessera/quickshare-trusted"
 HOWDY = ("howdy-next", "howdy", "howdy-git", "howdy-beta-git")
 # What root does for a feature (tessera-root.py features knows each by name)
-ROOT_PARTS = {"fingerprint", "face", "bluetooth", "power", "quickshare", "login", "bootsplash"}
+ROOT_PARTS = {"fingerprint", "face", "bluetooth", "power", "quickshare", "login", "bootsplash", "monitors"}
+# The i2c-dev module at every start (tessera-root.py monitors), for ddcutil
+I2C_LOAD = "/etc/modules-load.d/tessera-i2c-dev.conf"
 # What's done as you (apply_user)
 USER_PARTS = {"face", "battery", "look", "captions"}
 # How to try again by hand, said with a failure
@@ -56,6 +58,7 @@ FIX = {
     "fingerprint": "Settings → Privacy & Security → Fingerprint sets it up.",
     "face": "Settings → Privacy & Security → Face sets it up.",
     "bluetooth": "Settings → System health fixes Bluetooth's pairing prompts.",
+    "monitors": "sudo pacman -S ddcutil, then: echo i2c-dev | sudo tee /etc/modules-load.d/tessera-i2c-dev.conf && sudo modprobe i2c-dev",
     "battery": "Settings → Battery & Power turns the battery guard on.",
     "power": "sudo systemctl enable --now power-profiles-daemon",
     "quickshare": "Settings → Privacy & Security → Fast transfers without asking.",
@@ -231,6 +234,9 @@ def collect():
         "bt_pairing": os.path.exists(path(BT_DROPIN)),
         "battery": battery,
         "battery_guard": os.path.exists(os.path.expanduser("~/.config/systemd/user/tessera-battery-guard.service")),
+        # (i2c-dev loaded at start by Tessera, or by the system itself)
+        "i2c_dev": os.path.exists(path(I2C_LOAD)) or any(
+            re.search(r"^\s*i2c[-_]dev\s*$", read(p), re.M) for p in glob.glob(path("/etc/modules-load.d/*.conf")) + glob.glob(path("/usr/lib/modules-load.d/*.conf"))),
         "power_manager": next((p for p in POWER_MANAGERS if p in have), ""),
         "ppd_enabled": systemctl_enabled("power-profiles-daemon.service"),
         "qs_trusted": os.path.exists(path(QS_TRUST_MARK)),
@@ -290,6 +296,10 @@ def plan(f):
     if f.get("battery"):
         out.append(item("battery", G[0], "Battery guard", "Sleeps before the battery runs out, even when the desktop isn't running",
                         f.get("battery_guard"), offer=False))
+    # (every computer: a monitor can be plugged in any time; GitHub #3)
+    out.append(item("monitors", G[0], "External monitor brightness",
+                    "The brightness keys and slider for monitors that take it over their cable (DDC/CI)",
+                    "ddcutil" in have and f.get("i2c_dev"), miss(["ddcutil"])))
     if not f.get("power_manager"):
         out.append(item("power", G[0], "Energy modes", "Balanced, Power Saver and Performance in the menu bar",
                         "power-profiles-daemon" in have and f.get("ppd_enabled"), miss(["power-profiles-daemon"])))

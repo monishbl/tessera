@@ -614,7 +614,7 @@ FEAT_PLAN="" FEAT_LATER=0 FEAT_FAILED=() FEAT_DONE=()
 # essentials, the parts of Tessera itself; never an optional one (biometrics,
 # another login screen, the desktop look, Bluetooth's settings...), and
 # nothing recorded as declined, since nobody was asked (Settings still offers them)
-ESSENTIAL_FEATURES="glass power"
+ESSENTIAL_FEATURES="glass power monitors"
 FEAT_UNASKED=0
 essentials_only() { [[ $YES == 1 && $FEATURES == - ]]; }
 # The essentials not set up yet, from FEAT_PLAN

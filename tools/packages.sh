@@ -9,6 +9,9 @@ PACKAGES=(
     # Sound, network, Bluetooth, power, keyring, polkit
     pipewire pipewire-pulse pipewire-alsa wireplumber networkmanager bluez bluez-utils upower power-profiles-daemon
     gnome-keyring libsecret openssl polkit brightnessctl playerctl libnotify mesa mesa-utils xdg-user-dirs
+    # External monitors' brightness over DDC/CI (the keys, the slider; its udev rule gives you /dev/i2c-*;
+    # the i2c-dev module is loaded by the "monitors" feature: tessera-root.py), on every computer
+    ddcutil
     # Commands the shell runs: pactl/paplay, xdg-open, gio/gsettings/gdbus, gtk-launch, sound effects, drives, file dialogs
     libpulse xdg-utils glib2 gtk3 libcanberra udisks2 zenity inotify-tools
     # Tessera's quick-look browser (tessera-web: links, Search the web, Wi-Fi sign-in pages,

@@ -846,6 +846,31 @@ class PasskeysRetired(unittest.TestCase):
         self.assertFalse((ROOT / "native/tessera-passkeys").exists())
 
 
+class Monitors(unittest.TestCase):
+    """tessera-root.py monitors: i2c-dev now and at every start (GitHub #3)"""
+
+    def test_loads_i2c_dev_now_and_at_start(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = load(SCRIPTS / "tessera-root.py", "tessera_root_mon")
+
+            def write(dest, data, mode):
+                Path(dest).parent.mkdir(parents=True, exist_ok=True)
+                Path(dest).write_bytes(data)
+            r.write_root = write
+            calls = []
+            run = lambda cmd, **kw: (calls.append(cmd), subprocess.CompletedProcess(cmd, 0, "", ""))[1]
+            changed = r.monitors(etc=str(Path(d) / "etc"), run=run)
+            conf = Path(d) / "etc/modules-load.d/tessera-i2c-dev.conf"
+            self.assertEqual(conf.read_text(), "i2c-dev\n")
+            self.assertEqual(changed, [str(conf)])
+            self.assertIn(["modprobe", "i2c-dev"], calls)
+            # (again: nothing written, the module asked for again)
+            self.assertEqual(r.monitors(etc=str(Path(d) / "etc"), run=run), [])
+            fail = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1 if cmd[0] == "modprobe" else 0, "", "")
+            with self.assertRaises(r.Refused):
+                r.monitors(etc=str(Path(d) / "etc"), run=fail)
+
+
 class PhoneCam(unittest.TestCase):
     """tessera-root.py phonecam: the v4l2loopback drop-ins, and loading it."""
 

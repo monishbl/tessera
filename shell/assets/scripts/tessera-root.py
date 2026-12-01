@@ -1430,6 +1430,27 @@ def face_admin_off(uid=None, prefix="/", run=subprocess.run):
     return gone
 
 
+# ── monitors (the "External monitor brightness" feature) ────────────────
+I2C_LOAD = "/etc/modules-load.d/tessera-i2c-dev.conf"
+
+
+def monitors(etc="/etc", run=subprocess.run):
+    """i2c-dev loaded now and at every start, so ddcutil sees the monitors
+    (/dev/i2c-*; ddcutil's own udev rule gives the seat's user access).
+    Returns what changed."""
+    path = os.path.join(etc, I2C_LOAD[len("/etc/"):])
+    changed = []
+    if not os.path.exists(path):
+        write_root(path, b"i2c-dev\n", 0o644)
+        changed.append(path)
+    if run(["modprobe", "i2c-dev"], capture_output=True).returncode != 0:
+        raise Refused("the i2c-dev module didn't load")
+    # (the devices just made get ddcutil's rule)
+    run(["udevadm", "trigger", "--action=add", "--subsystem-match=i2c-dev"], capture_output=True)
+    run(["udevadm", "settle", "--timeout=5"], capture_output=True)
+    return changed
+
+
 # ── phonecam (Settings → Phone → Use as webcam) ─────────────────────────
 PHONECAM_DEV = 42
 PHONECAM_OPTIONS = f'options v4l2loopback devices=1 video_nr={PHONECAM_DEV} card_label="Phone camera" exclusive_caps=1\n'
@@ -4440,7 +4461,7 @@ def _update(args, uid, out=sys.stdout):
 # What root does for each of Tessera's features (features.py lists them):
 # fixed jobs by name, nothing free-form. Each is done on its own: one that
 # fails is said ("@@feature <id> failed <why>") and the rest go on.
-FEATURE_IDS = ("fingerprint", "face", "bluetooth", "power", "quickshare", "login", "bootsplash")
+FEATURE_IDS = ("fingerprint", "face", "bluetooth", "power", "quickshare", "login", "bootsplash", "monitors")
 BT_CONF = "/etc/bluetooth/main.conf"
 
 
@@ -4557,6 +4578,9 @@ def features(p, uid, say, run=subprocess.run):
                 if not p["shell"] or not p["look"]:
                     raise Refused("the login screen needs --shell and --login-look")
                 login_switch_on(p["shell"], p["look"], uid, run=run)
+            elif id == "monitors":
+                for d in monitors(run=run):
+                    say("changed " + d)
             elif id == "bootsplash":
                 for d in bootsplash(BOOTSPLASH_IDS[0], run=run):
                     say(d)
