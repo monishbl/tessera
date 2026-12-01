@@ -122,36 +122,18 @@ component WaveBar inherits Rectangle {
                 background: Theme.m3-primary;
             }
         }
-        // the done part, the wave slid inside it
-        Rectangle {
-            x: 0;
-            width: parent.end;
-            height: parent.height;
-            clip: true;
-            if root.flat || Theme.still: Rectangle {
-                y: 3px;
-                width: parent.width;
-                height: 4px;
-                background: Theme.m3-primary;
-            }
-            if !root.flat && !Theme.still: Path {
-                x: (wb.phase - 1) * 40px;
-                y: 0;
-                width: root.width + 40px;
-                height: 10px;
-                viewbox-width: root.width / 1px + 40;
-                viewbox-height: 10;
-                commands: root.wave;
-                stroke: Theme.m3-primary;
-                stroke-width: 4px;
-            }
-        }
-        // (round ends: the clip cuts the stroke's own)
-        for k in 2: Rectangle {
-            visible: wb.end > 1px;
-            property <length> cx: k == 0 ? 2px : wb.end - 2px;
-            x: self.cx - 2px;
-            y: wb.height / 2 + (root.flat ? 0px : 3px * sin((self.cx / 40px - wb.phase) * 360deg)) - 2px;
+        // the done part: the wave as a row of round 4 px dots, 2 px apart
+        // (Settings' SWavy). A Path slid inside a clipping Rectangle lost
+        // its first 30-40 px on FemtoVG: the start dot stood alone, then a
+        // gap, then the wave (1 Dec)
+        property <float> amp: root.flat ? 0 : 3;
+        animate amp { duration: Theme.motion(300ms); }
+        property <float> ph: Theme.still ? 0 : wb.phase;
+        for i in max(1, ceil(root.width / 2px)): Rectangle {
+            property <length> at: i * 2px;
+            visible: at <= wb.end - 2px || (i == 0 && wb.end > 1px);
+            x: at;
+            y: wb.height / 2 - 2px + wb.amp * sin((at / 40px - wb.ph) * 360deg) * 1px;
             width: 4px;
             height: 4px;
             border-radius: 2px;

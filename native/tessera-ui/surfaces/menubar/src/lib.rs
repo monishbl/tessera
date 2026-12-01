@@ -288,6 +288,10 @@ pub struct Menubar {
     tray_images: HashMap<String, (tray::Icon, slint::Image)>,
     app_icons: HashMap<String, Option<slint::Image>>,
     pictures: HashMap<String, Option<slint::Image>>,
+    /// how many pictures have come in from the decoder: part of the rows'
+    /// keys, so a row drawn while its picture was on its way is drawn again
+    /// once it's here (an earbuds alert first shown kept its plain glyph)
+    pictures_in: u64,
     /// the shown player's art: (its address, the picture once loaded)
     art: (String, Option<slint::Image>),
     /// music paused: it stays in the island until then (Island.musicLingers)
@@ -415,6 +419,12 @@ fn ms_now() -> f64 {
 #[allow(dead_code)]
 fn send(st: &State, m: M) {
     let _ = st.tx.send(crate::Msg::Part(NAME, Box::new(m)));
+}
+
+/// What the alert rows are made from: a change makes them again (the
+/// pictures that came in count: a picture decoded after its alert showed)
+fn alerts_key(material: bool, alerts: &impl std::fmt::Debug, pictures_in: u64) -> String {
+    format!("{material}{alerts:?}{pictures_in}")
 }
 
 fn load(path: &std::path::Path) -> Option<slint::Image> {
@@ -1535,7 +1545,7 @@ impl Menubar {
             // (only when they changed: a new model redraws and lays out again)
             // (ModelRc compares by identity: keys of what they show instead)
             let all_mode = cfg.activity_mode == "all";
-            let live_key = format!("{material}{all_mode}{:?}{:?}{:?}{}{}", self.island.primary(), self.island.activities, players.chosen(), self.art.0, self.art.1.is_some());
+            let live_key = format!("{material}{all_mode}{:?}{:?}{:?}{}{}{}", self.island.primary(), self.island.activities, players.chosen(), self.art.0, self.art.1.is_some(), self.pictures_in);
             if live_key != b.live_key {
                 let primary = self.island.primary().cloned();
                 // the open card: dictation's while it's on (every mode: it takes the
@@ -1571,7 +1581,7 @@ impl Menubar {
             }
             // (shared by the bars: kept by uid, so a row doesn't play its
             // entrance again, nor lose a press, when it changes)
-            let alerts_key = format!("{material}{:?}", self.island.alerts);
+            let alerts_key = alerts_key(material, &self.island.alerts, self.pictures_in);
             if alerts_key != b.alerts_key {
                 let mut alerts = self.alert_rows(material, &theme);
                 // (what fits the open island; "+N more" for the rest, #363)
@@ -3203,6 +3213,7 @@ impl Menubar {
                 let img = px.map(slint::Image::from_rgba8).or_else(|| path.filter(|p| p.is_file()).and_then(|p| load(&p)));
                 if img.is_some() {
                     self.pictures.insert(url, img);
+                    self.pictures_in += 1;
                     self.refresh(st);
                 }
             }
@@ -4196,5 +4207,20 @@ mod item_panel_tests {
         assert_eq!(item_panel("wifi"), Some("wifiMenu"));
         assert_eq!(item_panel("nowPlaying"), Some("nowPlaying"));
         assert_eq!(item_panel("clock"), None);
+    }
+}
+
+#[cfg(test)]
+mod alerts_key_tests {
+    use super::alerts_key;
+
+    #[test]
+    fn a_picture_that_comes_in_makes_the_alerts_again() {
+        // (the earbuds' connect alert showed its glyph for good: its picture
+        // was decoded after the row was made, and the key hadn't changed)
+        let alerts = vec!["bt:demo"];
+        assert_eq!(alerts_key(true, &alerts, 0), alerts_key(true, &alerts, 0));
+        assert_ne!(alerts_key(true, &alerts, 0), alerts_key(true, &alerts, 1));
+        assert_ne!(alerts_key(true, &alerts, 0), alerts_key(false, &alerts, 0));
     }
 }

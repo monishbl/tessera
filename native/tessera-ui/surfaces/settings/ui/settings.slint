@@ -330,7 +330,8 @@ component RowView {
     property <bool> stacked;
     // One rule for every page (#253 #282 #889): the control goes under the
     // text when, beside it, the label or the description would wrap past
-    // two lines (or the text would get less than 200 px). Hidden copies
+    // two lines, the description past four (or the text would get less
+    // than 200 px). Hidden copies
     // measure the text at the width it would have beside the control
     // (they depend on the row's width and the control's, never on where
     // the control sits: no loop)
@@ -340,9 +341,12 @@ component RowView {
     property <length> label-line: label-one.preferred-height;
     property <length> detail-line: detail-one.preferred-height;
     function restack() {
+        // (a description of three or four lines beside its control is a
+        // normal row, as before c41db832: at two it stacked the Look picker,
+        // Shake to find the pointer, Health's buttons… at every width)
         root.stacked = has-ctl && root.width > 0 && (root.beside-w < 200px
             || root.label-h > root.label-line * 2.5
-            || root.detail-h > root.detail-line * 2.5);
+            || root.detail-h > root.detail-line * 4.5);
     }
     changed width => { root.restack(); }
     changed has-ctl => { root.restack(); }

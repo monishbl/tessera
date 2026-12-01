@@ -1360,19 +1360,30 @@ export component ShotEditor inherits Window {
                 HorizontalLayout {
                     alignment: start;
                     spacing: 8px;
-                    EditorButton {
-                        icon: ic-close;
-                        tooltip: "Close editor";
-                        shortcut: Theme.key-esc;
-                        clicked => { root.close-clicked(); }
+                    // (centred on the bar, as the tools' pill: a layout puts a
+                    // shorter child at its top, so Close and the rule sat 4 px
+                    // above the tools in Material, the rule 8 px in Glass)
+                    VerticalLayout {
+                        alignment: center;
+                        EditorButton {
+                            icon: ic-close;
+                            tooltip: "Close editor";
+                            shortcut: Theme.key-esc;
+                            clicked => { root.close-clicked(); }
+                        }
                     }
-                    Rectangle {
-                        width: 1px;
-                        height: 20px;
-                        background: Theme.separator;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 1px;
+                            height: 20px;
+                            background: Theme.separator;
+                        }
                     }
                     // Material: a vibrant toolbar, a primaryContainer pill, the
                     // chosen tool filled in primary
+                    VerticalLayout {
+                    alignment: center;
                     Rectangle {
                         width: tool-row.preferred-width + (Theme.material ? 8px : 0);
                         height: tool-row.preferred-height + (Theme.material ? 8px : 0);
@@ -1398,9 +1409,12 @@ export component ShotEditor inherits Window {
                             }
                         }
                     }
+                    }
                 }
                 HorizontalLayout {
                     x: parent.width - self.preferred-width;
+                    y: (parent.height - self.preferred-height) / 2;
+                    height: self.preferred-height;
                     alignment: end;
                     spacing: 4px;
                     EditorButton {

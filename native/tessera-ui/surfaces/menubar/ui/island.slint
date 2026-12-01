@@ -3052,10 +3052,16 @@ component LiveInfo inherits HorizontalLayout {
                     }
                 }
             }
+            // (the circle's own box: centred at its preferred, fractional
+            // width it fell between pixels and drew soft, a call's phone most)
             if !waving && !live.has-art && live.kind != "recording" && !(live.kind == "call" && live.has-app-icon): SymIcon {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
                 text: live.icon;
                 fill: true;
-                font-size: Theme.material ? 12px : 14px;
+                font-size: Theme.material ? 13px : 14px;
                 color: Theme.material ? (live.tint == Theme.m3-error ? Theme.m3-on-error : Theme.m3-on-primary) : live.tint;
             }
         }

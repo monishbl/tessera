@@ -204,19 +204,21 @@ fn today() -> Day {
 
 /// Glass's material is solid (Theme.glass.tier): then Notification Center
 /// keeps its panel; otherwise, unless Settings asks for the panel
-/// (notificationCenter.background), each piece is glass of its own
-pub fn bare(cfg: &Value, material: bool, transparency: f32) -> bool {
+/// (notificationCenter.background), each piece is glass of its own.
+/// Material always keeps its panel (NotificationCenter.qml's bare is Glass's
+/// alone): see-through, it's the panel that lets the wallpaper through
+/// (Theme.panel-alpha), never the clock, the empty state and Manage drawn
+/// straight on the wallpaper (1 Dec: "transparent bg")
+pub fn bare(cfg: &Value, material: bool, _transparency: f32) -> bool {
+    if material {
+        return false;
+    }
     let a = &cfg["appearance"];
     let solid = a["reduceTransparency"].as_bool().unwrap_or(false)
-        || if material {
-            // (Material's veil: as solid as its panels)
-            1.0 - 0.55 * transparency >= 0.97
-        } else {
-            match a["glass"].as_str().unwrap_or("auto") {
-                "solid" => true,
-                "custom" => a["glassSolid"].as_f64().unwrap_or(0.0) >= 0.97,
-                _ => false,
-            }
+        || match a["glass"].as_str().unwrap_or("auto") {
+            "solid" => true,
+            "custom" => a["glassSolid"].as_f64().unwrap_or(0.0) >= 0.97,
+            _ => false,
         };
     !solid && !cfg["notificationCenter"]["background"].as_bool().unwrap_or(false)
 }
@@ -1256,9 +1258,10 @@ mod tests {
         assert!(!bare(&json!({"appearance": {"glass": "solid"}}), false, 0.0));
         assert!(!bare(&json!({"appearance": {"reduceTransparency": true}}), false, 0.0));
         assert!(!bare(&json!({"appearance": {"glass": "custom", "glassSolid": 1.0}}), false, 0.0));
-        // Material: bare once its panels see through
+        // Material: always its panel, however see-through
         assert!(!bare(&json!({}), true, 0.0));
-        assert!(bare(&json!({}), true, 0.5));
+        assert!(!bare(&json!({}), true, 0.5));
+        assert!(!bare(&json!({}), true, 1.0));
     }
 
     /// The island sends an icon's name; the card draws its glyph (the name

@@ -28,8 +28,21 @@ pub struct Egl {
     /// eglSwapBuffersWithDamageKHR (or EXT), when the driver has it: the
     /// compositor hears which part of a frame changed (src/damage.rs)
     swap_with_damage: Option<SwapWithDamage>,
+    /// eglSwapBuffers itself: khronos-egl's wrapper unwraps eglGetError, so a
+    /// swap the driver refused without naming an error panicked the part
+    /// (screentools and the bar, a loaded sandbox on 30 Nov); this one says
+    /// FALSE and the frame is drawn again
+    swap_raw: Option<SwapRaw>,
     /// EGL_EXT_buffer_age (with the damage above): frames redraw only what changed
     buffer_age: bool,
+}
+
+type SwapRaw = unsafe extern "system" fn(egl::EGLDisplay, egl::EGLSurface) -> egl::Boolean;
+
+/// A swap through khronos-egl's own call, its panic caught: false when it
+/// failed or panicked (no eglSwapBuffers of our own to call)
+fn swap_guarded<E>(f: impl FnOnce() -> Result<(), E>) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_ok_and(|r| r.is_ok())
 }
 
 type SwapWithDamage = unsafe extern "system" fn(egl::EGLDisplay, egl::EGLSurface, *const egl::Int, egl::Int) -> egl::Boolean;
@@ -111,6 +124,7 @@ impl Egl {
             .filter(|(ext, _)| has(ext) && !crate::env::is_set("FULL_DAMAGE"))
             .find_map(|(_, f)| api.get_proc_address(f))
             .map(|f| unsafe { std::mem::transmute::<extern "system" fn(), SwapWithDamage>(f) });
+        let swap_raw = api.get_proc_address("eglSwapBuffers").map(|f| unsafe { std::mem::transmute::<extern "system" fn(), SwapRaw>(f) });
         let buffer_age = has("EGL_EXT_buffer_age") && swap_with_damage.is_some() && !crate::env::is_set("UI_FULL_REDRAW");
         // (the renderer's name now, before the theme is worked out: a
         // context current with no surface, where the driver allows it)
@@ -127,7 +141,7 @@ impl Egl {
         if crate::env::is_set("DEBUG") {
             eprintln!("debug: egl: damage {} buffer age {}", swap_with_damage.is_some(), buffer_age);
         }
-        Ok(Rc::new(Self { api, display, config, context, swap_with_damage, buffer_age }))
+        Ok(Rc::new(Self { api, display, config, context, swap_with_damage, swap_raw, buffer_age }))
     }
 
     /// Frames can say which part of them changed
@@ -307,17 +321,19 @@ unsafe impl slint::platform::femtovg_renderer::OpenGLInterface for GlSurface {
                 return Ok(());
             }
         }
-        match self.egl.api.swap_buffers(self.egl.display, self.surface) {
-            Ok(()) => {
-                self.presented();
-                Ok(())
-            }
-            Err(e) => {
-                // (what the buffers hold is no longer known: the next frames whole)
-                self.pending.set(None);
-                self.history.borrow_mut().clear();
-                Err(e.into())
-            }
+        let ok = match self.egl.swap_raw {
+            Some(f) => unsafe { f(self.egl.display.as_ptr(), self.surface.as_ptr()) == egl::TRUE },
+            None => swap_guarded(|| self.egl.api.swap_buffers(self.egl.display, self.surface)),
+        };
+        if ok {
+            self.presented();
+            Ok(())
+        } else {
+            // (what the buffers hold is no longer known: the next frames whole)
+            self.pending.set(None);
+            self.history.borrow_mut().clear();
+            let why = self.egl.api.get_error().map_or_else(|| "no error given".to_string(), |e| e.to_string());
+            Err(format!("eglSwapBuffers failed ({why})").into())
         }
     }
     fn resize(&self, width: NonZeroU32, height: NonZeroU32) -> Res<()> {
@@ -343,6 +359,17 @@ impl Drop for GlSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_swap_is_an_error_not_a_panic() {
+        // (khronos-egl unwraps eglGetError's None after a FALSE swap)
+        assert!(swap_guarded(|| Ok::<(), ()>(())));
+        assert!(!swap_guarded(|| Err::<(), ()>(())));
+        assert!(!swap_guarded(|| -> Result<(), ()> {
+            None::<()>.unwrap();
+            Ok(())
+        }));
+    }
 
     #[test]
     fn a_frame_redraws_what_changed_since_its_buffer() {
