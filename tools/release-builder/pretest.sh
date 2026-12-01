@@ -40,7 +40,7 @@ drawn=0
 for _ in $(seq 40); do [ "$(q call shell ready)" = yes ] && { drawn=1; break; }; sleep 0.5; done
 [ $drawn = 1 ] && ok draws || { ok "fail: it answered but never drew (no wallpaper and bar)"; exit 0; }
 # (lock state: locked | locking | unlocking | unlocked; "" from a build
-# that can't say, which fails: a lock nobody can see working isn't tested)
+# that cannot say, which fails: a lock nobody can see working is not tested)
 waitlock() { s=; for _ in $(seq 20); do s=$(q call lock state); [ "$s" = "$1" ] && return 0; sleep 0.5; done; return 1; }
 q call lock lock >/dev/null
 waitlock locked || { ok "fail: it did not lock within 10 s (lock state: ${s:-no answer})"; exit 0; }

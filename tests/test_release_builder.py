@@ -466,6 +466,17 @@ class Trigger(unittest.TestCase):
         for check in ("within 30 s", "lock lock", "lock unlock", "shell ready", "radios", "waitlock locked", "waitlock unlocked", "q call lock state"):
             self.assertIn(check, pt)
 
+    def test_the_checks_are_one_quoted_block(self):
+        # (a comment's "can't" inside CHECKS='…' ended the quote early: bash ran
+        # the rest of the comment as a command, CHECKS was never set and every
+        # set failed its test with "no answer", 27 Nov to 1 Dec)
+        pt = (ROOT / "tools/release-builder/pretest.sh").read_text()
+        checks = "CHECKS='" + pt.split("CHECKS='", 1)[1].split("\nWALL=", 1)[0]
+        r = subprocess.run(["bash", "-c", 'set -u; OUT=/x\n' + checks + '\nprintf %s "$CHECKS"'], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+        self.assertIn("ok locks", r.stdout)
+
 
 class TestsFirst(unittest.TestCase):
     """Nothing is made ready, or published, unless the commit's own tests
