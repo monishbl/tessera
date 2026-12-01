@@ -434,7 +434,7 @@ impl Notifications {
             }
         }
         let w = self.nc.win.as_ref().unwrap();
-        w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
         w.surface.show(0, 0);
         self.nc_refresh(st);
         let ui = &self.nc.win.as_ref().unwrap().ui;

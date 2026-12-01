@@ -317,7 +317,7 @@ impl Today {
         self.push_frame();
         self.refresh(st);
         let w = self.win.as_ref().unwrap();
-        w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
         w.surface.show(0, 0);
         w.ui.invoke_focus_day();
         self.backdrop(st, &output);

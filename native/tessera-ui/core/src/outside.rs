@@ -51,6 +51,16 @@ pub const PANELS: &[&str] = &[
     "textActions",
 ];
 
+/// How a light popover takes the keyboard while it's open (Control Center,
+/// Notification Center, the status menus, Wi-Fi, the sidebar, Today, the
+/// bar's app menus, Share, Widget Options): on demand, never exclusively.
+/// Held exclusively, Hyprland kept the keyboard and the pointer with it, so
+/// a click or a key in a window didn't close it, and the close shortcut
+/// (keybinds.lua TESSERA_CLOSE, which dismisses an overlay that holds the
+/// keyboard) closed shell screens instead of the window (1 Dec). Search,
+/// the clipboard, emoji, the power menu stay exclusive: they're typed into
+pub const POPOVER_KEYS: smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity = smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity::OnDemand;
+
 /// The owner name of Panels' open panel among the popovers
 pub const PANELS_OWNER: &str = "panels";
 

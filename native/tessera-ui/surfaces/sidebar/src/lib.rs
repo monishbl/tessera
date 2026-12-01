@@ -871,7 +871,7 @@ impl Sidebar {
         if tour["stage"].as_str() == Some("task") && tour["task"].as_str() == Some("sidebar") {
             shell::ask("tour.event", json!(["sidebarOpened"]));
         }
-        w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
         w.surface.show(0, 0);
         w.ui.set_shown(true);
         self.sync();

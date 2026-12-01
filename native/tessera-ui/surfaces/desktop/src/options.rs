@@ -285,7 +285,7 @@ impl WidgetOptions {
                 anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
                 size: (0, 0),
                 exclusive: -1,
-                keyboard: KeyboardInteractivity::Exclusive,
+                keyboard: tessera_core::outside::POPOVER_KEYS,
                 margin_left: 0,
             });
             let ui = ui::WidgetOptions::new().expect("WidgetOptions");
@@ -319,7 +319,7 @@ impl WidgetOptions {
         }
         self.fill(st);
         let Some(w) = self.win.as_mut() else { return };
-        w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
         w.surface.show(0, 0);
         st.set_input_region(&w.surface, None);
         if !w.shown {

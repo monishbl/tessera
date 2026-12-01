@@ -790,7 +790,7 @@ impl Share {
         w.ui.set_people_x(0.0);
         w.ui.set_focus_at(-1);
         w.ui.invoke_open();
-        w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
         w.surface.show(0, 0);
         self.push_sheet(st);
         self.sheet.as_ref().unwrap().ui.set_shown(true);

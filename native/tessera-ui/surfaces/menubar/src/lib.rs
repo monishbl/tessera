@@ -2001,7 +2001,7 @@ impl Menubar {
         if first {
             m.hovered = false;
             // (the keyboard while it's open: arrows, Return, Escape; MenuPopover's Exclusive)
-            m.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            m.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
             m.surface.show(0, 0);
         }
         m.ui.set_shown(true);
