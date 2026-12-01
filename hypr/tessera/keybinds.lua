@@ -186,24 +186,41 @@ local function space(a)
     return function() TESSERA_SPACE(op, n, step) end
 end
 
--- Close: while one of the shell's overlays holds the keyboard (Quick Look,
+-- Close: while one of the shell's layers can take the keyboard (Quick Look,
 -- Search, the app drawer, Mission Control, emoji, clipboard, the power
--- menu …: a mapped "tessera…" layer with exclusive keyboard interactivity),
--- the close shortcuts close that overlay (the shell's "dismiss" shortcut),
--- not the window under it; otherwise the focused window, as before.
+-- menu …, exclusively; Control Center, Notification Center, the menus, the
+-- markup editor …, on demand), the shell decides (its "dismiss" shortcut,
+-- host panels closeFront): the front panel closes, else what has the
+-- keyboard hears Escape, else the focused window closes as before. Only
+-- exclusive layers asked before, so with an on-demand panel or the editor
+-- in front, Super+Q closed the app under it (1 Dec).
 -- Shell-agnostic: any Tessera shell that answers tessera:dismiss.
 function TESSERA_OVERLAY_HAS_KEYS()
     local ok, layers = pcall(hl.get_layers)
     if not ok or type(layers) ~= "table" then return false end
     for _, l in ipairs(layers) do
-        if l.mapped and l.interactivity == 1 and type(l.namespace) == "string"
+        -- (Hyprland's field is keyboard_interactivity: 0 none, 1 exclusive,
+        -- 2 on demand. This read l.interactivity, always nil, so no overlay
+        -- was ever found and Super+Q always closed the app under it)
+        local k = l.keyboard_interactivity or l.interactivity
+        if l.mapped and (k == 1 or k == 2) and type(l.namespace) == "string"
             and l.namespace:find("^tessera") then
             return true
         end
     end
     return false
 end
+-- Once per press: Hyprland 0.57 runs a Lua function bind twice for one
+-- press (down and up). The second call came after the panel had closed, so
+-- it found no overlay and closed the app under it (1 Dec). A second call
+-- within 400 ms is the same press. (No timer: no guard, never a dead key.)
+local closeGuard, closeTimer = false, nil
 function TESSERA_CLOSE()
+    if closeGuard then return end
+    local ok, t = pcall(hl.timer, function() closeGuard = false end, { timeout = 400, type = "oneshot" })
+    if ok and t ~= nil then
+        closeGuard, closeTimer = true, t
+    end
     if TESSERA_OVERLAY_HAS_KEYS() then
         hl.dispatch(hl.dsp.global("tessera:dismiss"))
     else

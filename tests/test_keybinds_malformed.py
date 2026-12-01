@@ -61,6 +61,43 @@ assert(#GESTURES >= 5, 'default gestures missing: ' .. #GESTURES)
         ):
             self.run_lua(user, tail)
 
+    def test_the_close_shortcut_finds_our_layers_by_hyprlands_field(self):
+        # (Hyprland 0.57's hl.get_layers gives keyboard_interactivity; the
+        # check read l.interactivity, always nil, so Super+Q closed the app
+        # under Control Center, the editor, Search… every time; 1 Dec)
+        tail = r'''
+dofile(root .. '/hypr/tessera/keybinds.lua')
+local function with(layers) hl.get_layers = function() return layers end; return TESSERA_OVERLAY_HAS_KEYS() end
+assert(with({}) == false, 'nothing mapped')
+assert(with({ { mapped = true, keyboard_interactivity = 1, namespace = 'tessera-spotlight' } }) == true, 'exclusive')
+assert(with({ { mapped = true, keyboard_interactivity = 2, namespace = 'tessera-controlcenter' } }) == true, 'on demand')
+assert(with({ { mapped = true, keyboard_interactivity = 0, namespace = 'tessera-bar' } }) == false, 'no keyboard')
+assert(with({ { mapped = false, keyboard_interactivity = 1, namespace = 'tessera-spotlight' } }) == false, 'unmapped')
+assert(with({ { mapped = true, keyboard_interactivity = 1, namespace = 'rofi' } }) == false, 'not ours')
+'''
+        self.run_lua({}, tail)
+
+    def test_one_press_closes_once(self):
+        # (Hyprland ran the close bind twice per press: with a panel in
+        # front, the second call closed the app under it; 1 Dec)
+        tail = r'''
+local timers, sent = {}, {}
+dofile(root .. '/hypr/tessera/keybinds.lua')
+hl.timer = function(cb, opts) timers[#timers + 1] = cb; return {} end
+hl.dispatch = function(d) sent[#sent + 1] = d end
+local open = true
+hl.get_layers = function() return open and { { mapped = true, keyboard_interactivity = 2, namespace = 'tessera:controlcenter' } } or {} end
+TESSERA_CLOSE()
+open = false -- (the panel closed meanwhile)
+TESSERA_CLOSE() -- (the same press, again)
+assert(#sent == 1, 'acted ' .. #sent .. ' times')
+assert(sent[1].kind == 'global', 'dismissed the panel')
+timers[1]()
+TESSERA_CLOSE() -- (a new press, nothing in front: the window)
+assert(#sent == 2 and sent[2].kind ~= 'global', 'next press closes the window')
+'''
+        self.run_lua({}, tail)
+
     def test_refused_binds_are_written_for_settings(self):
         # (audit #904: a key Hyprland can't bind is named in the runtime
         # file Settings reads; the file is written again, empty, once fixed)

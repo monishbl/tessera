@@ -398,8 +398,12 @@ impl Panels {
             // else has the keyboard (a dialog, the switcher…) as Escape would;
             // with none (it closed meanwhile) the window, as the key would have
             "closeFront" => {
+                // (keybinds.lua asks whenever one of our layers can take the
+                // keyboard, on demand too: a shell window with the keyboard
+                // (Settings, a window of ours) closes as an app's would,
+                // never takes Escape for it)
                 if !self.m.close_front(now) {
-                    if let Some(s) = h.st.keyboard_surface() {
+                    if let Some(s) = h.st.keyboard_surface().filter(|s| s.layer.window().is_none()) {
                         let esc = slint::SharedString::from(slint::platform::Key::Escape);
                         s.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: esc.clone() });
                         s.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: esc });

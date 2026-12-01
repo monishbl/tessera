@@ -144,12 +144,17 @@ export component EditorButton inherits Rectangle {
         border-color: Theme.material ? Theme.m3-secondary : Theme.accent;
     }
 
+    // (centred in the button: a layout left to fill it put the 16 px icon
+    // at the top of its 36-40 px row, about 12 px high on every editor and
+    // toolbar button, in both looks; 1 Dec)
     row := HorizontalLayout {
+        y: (root.height - self.preferred-height) / 2;
+        height: self.preferred-height;
         alignment: center;
         spacing: 6px;
         if has-icon && glyph == 0: Rectangle {
-            width: 16px;
-            height: 16px;
+            width: Theme.material ? 18px : 16px;
+            height: self.width;
             if !busy: StIcon {
                 width: Theme.material ? 18px : 16px;
                 height: self.width;
