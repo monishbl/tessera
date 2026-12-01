@@ -91,7 +91,9 @@ impl Bus {
 
     /// It's gone (dismissed, expired, taken back): the app hears why
     pub fn closed(&self, id: u32, reason: u32) {
+        let mut aliases = Vec::new();
         if let Ok(mut ids) = self.ids.lock() {
+            aliases = ids.forget(id);
             ids.live.remove(&id);
             ids.threads.retain(|_, t| t.0 != id);
             if let Some(p) = ids.pictures.remove(&id) {
@@ -99,6 +101,9 @@ impl Bus {
             }
         }
         let _ = self.out.send(Out::Closed(id, reason));
+        for a in aliases {
+            let _ = self.out.send(Out::Closed(a, reason));
+        }
     }
     pub fn action(&self, id: u32, key: &str) {
         let _ = self.out.send(Out::Action(id, key.to_string()));
@@ -125,6 +130,50 @@ struct Ids {
     /// live entries (live.rs): a thread (an event id, or an app's title) ->
     /// its notification and when it last came
     threads: HashMap<String, (u32, i64)>,
+    /// ids handed to apps for notifications that joined an entry (a second
+    /// message from the same chat): alias -> the entry's id. Notify with no
+    /// replaces_id must answer a new id (the spec); Chromium and Electron
+    /// apps (WhatsApp) track their notifications by it, and the entry's own
+    /// id answered again crashed them (1 Dec)
+    aliases: HashMap<u32, u32>,
+}
+
+impl Ids {
+    /// The entry an id an app holds stands for (itself, or what it joined)
+    fn entry(&self, id: u32) -> u32 {
+        self.aliases.get(&id).copied().unwrap_or(id)
+    }
+
+    /// A new id for an app, never one in use
+    fn fresh(&mut self) -> u32 {
+        loop {
+            let id = self.next;
+            self.next = self.next.wrapping_add(1).max(1);
+            if !self.live.contains(&id) && !self.aliases.contains_key(&id) {
+                return id;
+            }
+        }
+    }
+
+    /// What the app holds for this entry: a fresh alias when it joined one
+    /// without asking to replace it, else the entry's own id
+    fn answer(&mut self, entry: u32, joined: bool) -> u32 {
+        if !joined {
+            return entry;
+        }
+        let alias = self.fresh();
+        self.aliases.insert(alias, entry);
+        alias
+    }
+
+    /// The entry went: its aliases with it (each one is told it closed)
+    fn forget(&mut self, entry: u32) -> Vec<u32> {
+        let gone: Vec<u32> = self.aliases.iter().filter(|(_, e)| **e == entry).map(|(a, _)| *a).collect();
+        for a in &gone {
+            self.aliases.remove(a);
+        }
+        gone
+    }
 }
 
 /// Tessera's state folder ($XDG_STATE_HOME/tessera: Paths.qml's `state`)
@@ -272,6 +321,8 @@ impl Server {
         // after: a big one doesn't hold up every other Notify and Close)
         let pixels = image_data(&hints);
         let Ok(mut ids) = self.ids.lock() else { return 0 };
+        // (an alias it was given stands for the entry it joined)
+        let replaces_id = ids.entry(replaces_id);
         let live = ids.live.clone();
         let now = now_ms();
         // One entry per thing (live.rs): the same event id, or the same app
@@ -289,6 +340,9 @@ impl Server {
         let mut next = ids.next;
         let (id, _) = model::assign_id(|i| live.contains(&i), &mut next, replaces);
         ids.next = next;
+        // (joined without asking: the app gets an id of its own)
+        let joined = replaces_id == 0 && merged != model::Merged::No;
+        let answer = ids.answer(id, joined);
         // over, and to go: the entry closes (an unknown one: nothing to do)
         if live::Resolve::from_str(&h.resolved) == live::Resolve::Remove {
             ids.threads.remove(&thread);
@@ -296,7 +350,7 @@ impl Server {
             if merged != model::Merged::No {
                 let _ = self.tx.send(Msg::Data(Box::new(Event::CloseRequest(id))));
             }
-            return id;
+            return answer;
         }
         ids.live.insert(id);
         ids.threads.retain(|_, t| t.0 != id);
@@ -346,12 +400,14 @@ impl Server {
         let mut n = model::note_from(id, app_name, app_icon, cap(summary, MAX_SUMMARY), cap(body, MAX_BODY), &actions, &h, expire_timeout, &picture, now);
         n.merged = merged;
         let _ = self.tx.send(Msg::Data(Box::new(Event::Notify(n))));
-        id
+        answer
     }
 
     fn close_notification(&self, id: u32) {
-        if self.ids.lock().is_ok_and(|ids| ids.live.contains(&id)) {
-            let _ = self.tx.send(Msg::Data(Box::new(Event::CloseRequest(id))));
+        let entry = self.ids.lock().ok().map(|ids| ids.entry(id)).filter(|e| *e != 0);
+        let live = entry.is_some_and(|e| self.ids.lock().is_ok_and(|ids| ids.live.contains(&e)));
+        if let (true, Some(e)) = (live, entry) {
+            let _ = self.tx.send(Msg::Data(Box::new(Event::CloseRequest(e))));
         }
     }
 
@@ -481,6 +537,42 @@ pub fn spawn(tx: Sender<Msg>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_joined_notification_gets_an_id_of_its_own() {
+        // (1 Dec: a second WhatsApp message from the same chat joined the
+        // first one's entry and the app got that entry's id again; Chromium
+        // tracks its notifications by id, and WhatsApp crashed)
+        let (tx, rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
+        let ids = Arc::new(Mutex::new(Ids { next: 1, ..Default::default() }));
+        let s = Server { tx, ids: ids.clone() };
+        let first = s.notify("WhatsApp", 0, "", "Ann", "Hi", vec![], HashMap::new(), -1);
+        let second = s.notify("WhatsApp", 0, "", "Ann", "Lunch?", vec![], HashMap::new(), -1);
+        assert_ne!(first, second, "a new notification, a new id");
+        // (one entry on screen: the second one updates the first)
+        assert_eq!(ids.lock().unwrap().entry(second), first);
+        assert_eq!(ids.lock().unwrap().live.len(), 1);
+        // the app replacing or closing by the id it was given reaches the entry
+        let third = s.notify("WhatsApp", second, "", "Ann", "See you", vec![], HashMap::new(), -1);
+        assert_eq!(third, first, "replaces_id: that entry's own id, as asked");
+        s.close_notification(second);
+        let mut closes = 0;
+        while let Ok(m) = rx.try_recv() {
+            if let Msg::Data(d) = m {
+                if let Some(Event::CloseRequest(e)) = d.downcast_ref::<Event>() {
+                    assert_eq!(*e, first);
+                    closes += 1;
+                }
+            }
+        }
+        assert_eq!(closes, 1);
+        // the entry closed: every id the app holds for it is told so
+        assert_eq!(ids.lock().unwrap().forget(first), vec![second]);
+        assert!(ids.lock().unwrap().aliases.is_empty());
+        // another chat: its own entry, its own id
+        let other = s.notify("WhatsApp", 0, "", "Bob", "Yo", vec![], HashMap::new(), -1);
+        assert!(other != first && other != second);
+    }
     use zbus::zvariant::{Structure, StructureBuilder};
 
     #[test]
