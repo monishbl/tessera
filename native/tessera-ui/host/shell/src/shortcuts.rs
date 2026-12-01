@@ -126,11 +126,11 @@ pub struct Shortcuts {
     super_down: i64,
     /// the shortcut held for the tour's pop (TOUR_POP_MS)
     held: Option<String>,
-    /// the volume and brightness the keys last set, and when: a key held
-    /// down repeats faster than the sound server answers, so the next step
-    /// goes on from here, not from a reading a step behind
+    /// the volume the keys last set, and when: a key held down repeats
+    /// faster than the sound server answers, so the next step goes on from
+    /// here, not from a reading a step behind (brightness: the host's
+    /// brightness.step keeps its own level, set at once)
     volume_set: Option<(f64, i64)>,
-    brightness_set: Option<(f64, i64)>,
 }
 
 /// How long a level the keys set counts over the readings
@@ -348,22 +348,16 @@ impl Shortcuts {
             "volumeMute" => Self::toggle_mute(h, false),
             "micMute" => Self::toggle_mute(h, true),
             // (no backlight: nothing to set; the OSD still says so, below)
-            "brightnessUp" | "brightnessDown" => {
-                if let Some(b) = h.st.shell.get::<tessera_core::services::brightness::Backlight>().filter(|b| b.present) {
-                    let now = now_ms();
-                    let from = self.brightness_set.filter(|(_, t)| now - t < KEY_HOLD_MS).map_or(b.value, |(v, _)| v);
-                    // (Brightness.set: never fully dark)
-                    let v = step(from, if name == "brightnessUp" { 0.05 } else { -0.05 }).max(0.01);
-                    self.brightness_set = Some((v, now));
-                    tessera_core::services::brightness::set(v);
-                }
-            }
+            // (the display you're working on: an external monitor through
+            // DDC, else the built-in backlight; host brightness.step, GitHub #3)
+            "brightnessUp" | "brightnessDown" => h.ask("brightness.step", json!([if name == "brightnessUp" { 0.05 } else { -0.05 }])),
             other => eprintln!("tessera-ui: host: no shortcut {other}"),
         }
         // the OSD shows on every sound and brightness key, whatever the level did
         let snd = h.st.shell.get::<tessera_core::services::audio::Sound>();
         let (up, sink, source) = snd.map_or((false, false, false), |s| (s.up, s.sink().is_some(), s.source().is_some()));
-        let backlight = h.st.shell.get::<tessera_core::services::brightness::Backlight>().is_some_and(|b| b.present);
+        let backlight = h.st.shell.get::<tessera_core::services::brightness::Backlight>().is_some_and(|b| b.present)
+            || h.state("brightnessNow")["external"].as_bool().unwrap_or(false);
         if let Some(cue) = osd_cue(name, up, sink, source, backlight) {
             h.tell("osd", cue);
         }

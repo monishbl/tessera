@@ -2229,11 +2229,10 @@ impl Menubar {
         }
         let step = if dy > 0.0 { 0.05 } else { -0.05 };
         if left {
-            // (the backlight the brightness service chose, as the keys and the
-            // slider; logind's SetBrightness, brightnessctl only as its fallback)
-            if let Some(b) = st.shell.get::<tessera_core::services::brightness::Backlight>().filter(|b| b.present) {
-                tessera_core::services::brightness::set((b.value + step).clamp(0.01, 1.0));
-            }
+            // (as the brightness keys: the display you're working on, an
+            // external monitor through DDC, else the backlight; it moved
+            // only the backlight, the panel that was off; GitHub #3)
+            tessera_core::shell::ask("brightness.step", serde_json::json!([step]));
         } else {
             let now = st.shell.get::<tessera_core::services::audio::Sound>().and_then(|s| s.sink().map(|d| d.volume)).unwrap_or(0.0);
             // (up never lowers: a sink past 100 % set elsewhere stays there)

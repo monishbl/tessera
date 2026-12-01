@@ -18,6 +18,12 @@ old_names_migrate "${TESSERA_ROOT:-}"
 # migrate: never again after, nor when it was turned off in Settings →
 # Appearance). Python only when it hasn't run yet; in the background, as it
 # may download the apps' font.
+# An older Tessera's GNOME file picker for Nautilus: no app could open a
+# file dialog outside GNOME (GitHub #3). GTK's again, once (file-picker.py
+# migrate; Python only when the line is there)
+if grep -qs 'FileChooser=gnome' "${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal/hyprland-portals.conf"; then
+    setsid -f python3 -I "$(dirname -- "${BASH_SOURCE[0]}")/file-picker.py" migrate </dev/null >/dev/null 2>&1 || true
+fi
 if ! grep -qs '"migrated": true' "${XDG_STATE_HOME:-$HOME/.local/state}/tessera/desktop-look.json"; then
     setsid -f python3 -I "$(dirname -- "${BASH_SOURCE[0]}")/desktop-look.py" migrate </dev/null >/dev/null 2>&1 || true
 fi

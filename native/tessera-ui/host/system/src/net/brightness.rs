@@ -129,6 +129,11 @@ pub struct Brightness {
     changes: u64,
 }
 
+/// A level stepped by D, kept in LOW..1 on a 0.1 % grid (the keys' step)
+pub fn step_level(now: f64, d: f64, low: f64) -> f64 {
+    (((now + d) * 1000.0).round() / 1000.0).clamp(low, 1.0)
+}
+
 impl Brightness {
     fn target(&self) -> Option<&Ddc> {
         self.ddc.iter().find(|d| d.output == self.focused)
@@ -310,6 +315,23 @@ impl Service for Brightness {
                     self.set_backlight(f(0));
                 }
             }
+            // a brightness key, the bar's scroll: a step on the display the
+            // keys move (an external one through DDC when it has focus, else
+            // the built-in backlight). The keys and the scroll wrote the
+            // backlight only: with the laptop's panel off they dimmed the
+            // dark panel, never the monitor (GitHub #3)
+            "step" => {
+                if q(1) {
+                    Self::hush(h);
+                }
+                if let Some(o) = self.target().map(|d| d.output.clone()) {
+                    let now = self.values.get(&o).copied().unwrap_or(0.5);
+                    self.changes += 1;
+                    self.set_ddc(h, &o, step_level(now, f(0), 0.0));
+                } else if let (true, now) = Self::backlight(h) {
+                    self.set_backlight(step_level(now, f(0), 0.01));
+                }
+            }
             "setFor" => {
                 let id = str_arg(&a, 0);
                 if q(2) {
@@ -394,6 +416,17 @@ impl Service for Brightness {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_key_steps_the_level_and_never_goes_past_its_ends() {
+        assert_eq!(step_level(0.5, 0.05, 0.01), 0.55);
+        assert_eq!(step_level(0.98, 0.05, 0.01), 1.0);
+        // (the backlight never fully dark; a monitor through DDC may go to 0)
+        assert_eq!(step_level(0.03, -0.05, 0.01), 0.01);
+        assert_eq!(step_level(0.03, -0.05, 0.0), 0.0);
+        assert_eq!(step_level(0.1 + 0.2, 0.05, 0.0), 0.35);
+    }
+
     use super::*;
 
     #[test]

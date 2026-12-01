@@ -64,6 +64,23 @@ class Picker(Base):
     def conf(self):
         return self.text("xdg-desktop-portal/hyprland-portals.conf")
 
+    def test_an_older_gnome_picker_is_put_back_to_gtk(self):
+        for p in ("kde", "gnome", "gtk"):
+            (self.portals / (p + ".portal")).write_text("")
+        self.fake("nautilus")
+        conf = self.cfg / "xdg-desktop-portal/hyprland-portals.conf"
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        header = "# Tessera: the file picker follows your Files app (nautilus).\n"
+        conf.write_text(header + "[preferred]\ndefault=hyprland;gtk\norg.freedesktop.impl.portal.FileChooser=gnome\n")
+        out = json.loads(self.run_py(PICKER, "migrate", "--json"))
+        self.assertTrue(out.get("changed"))
+        self.assertIn("FileChooser=gtk", self.conf())
+        # (again: nothing to do; a file of the user's own: never touched)
+        self.assertEqual(json.loads(self.run_py(PICKER, "migrate", "--json")), {})
+        conf.write_text("[preferred]\norg.freedesktop.impl.portal.FileChooser=gnome\n")
+        self.assertEqual(json.loads(self.run_py(PICKER, "migrate", "--json")), {})
+        self.assertIn("FileChooser=gnome", conf.read_text())
+
     def test_follows_the_files_app(self):
         for p in ("kde", "gnome", "gtk"):
             (self.portals / (p + ".portal")).write_text("")
@@ -71,8 +88,9 @@ class Picker(Base):
         self.fake("dolphin")
         # (Automatic: the first installed, Nautilus, as the shell picks it)
         out = json.loads(self.run_py(PICKER, "apply", "--json"))
-        self.assertEqual((out["app"], out["picker"], out["changed"]), ("nautilus", "gnome", True))
-        self.assertIn("org.freedesktop.impl.portal.FileChooser=gnome", self.conf())
+        # (GTK's for Nautilus: GNOME's has no file picker outside GNOME; GitHub #3)
+        self.assertEqual((out["app"], out["picker"], out["changed"]), ("nautilus", "gtk", True))
+        self.assertIn("org.freedesktop.impl.portal.FileChooser=gtk", self.conf())
         self.assertIn("default=hyprland;gtk", self.conf())
         # Dolphin chosen in Settings: KDE's
         (self.cfg / "tessera").mkdir()
@@ -80,7 +98,7 @@ class Picker(Base):
         self.assertEqual(json.loads(self.run_py(PICKER, "apply", "--json"))["picker"], "kde")
         self.assertIn("FileChooser=kde", self.conf())
         # told the choice (Settings, before the config is written): it wins
-        self.assertEqual(json.loads(self.run_py(PICKER, "apply", "--app", "nautilus", "--json"))["picker"], "gnome")
+        self.assertEqual(json.loads(self.run_py(PICKER, "apply", "--app", "nautilus", "--json"))["picker"], "gtk")
         # nothing changed: nothing written
         self.assertFalse(json.loads(self.run_py(PICKER, "apply", "--app", "nautilus", "--json"))["changed"])
 

@@ -7,8 +7,11 @@ whatever your Files app (21 Nov: Dolphin chosen, Nautilus' picker shown).
 This writes Hyprland's portal preferences so the picker is your Files app's:
 
     Dolphin (or another Qt one) → KDE's picker   (xdg-desktop-portal-kde)
-    Nautilus                    → GNOME's picker (xdg-desktop-portal-gnome)
-    anything else               → GTK's picker   (xdg-desktop-portal-gtk)
+    anything else, Nautilus too → GTK's picker   (xdg-desktop-portal-gtk)
+(Not GNOME's for Nautilus: outside a GNOME session xdg-desktop-portal-gnome
+serves only Settings, its .portal says UseIn=gnome, so with it no app could
+open a file dialog at all; GitHub #3. `migrate` puts GTK's back where an
+older Tessera wrote GNOME's.)
 
 when that portal is installed (else GTK's). The rest stays Hyprland's and
 GTK's, as Hyprland's own file says. A hyprland-portals.conf of yours (no
@@ -18,6 +21,7 @@ Tessera header) is left alone.
                                      --app: the Files app just chosen ("" Automatic)
     file-picker.py show  [--json]    what it would write, nothing changed
     file-picker.py remove            Tessera's file gone (tessera uninstall)
+    file-picker.py migrate           GNOME's picker an older Tessera wrote: GTK's (launch-shell.sh)
 
 The Files app is Settings → Desktop & Widgets → Files app
 (desktop.fileManager), else the first installed, as the shell picks it
@@ -32,7 +36,7 @@ import sys
 HEADER = "# Tessera: the file picker follows your Files app"
 # (the shell's order for Automatic: util.rs file_manager)
 MANAGERS = ("nautilus", "dolphin", "thunar", "nemo", "caja", "pcmanfm-qt", "pcmanfm")
-PICKER = {"dolphin": "kde", "pcmanfm-qt": "kde", "nautilus": "gnome"}
+PICKER = {"dolphin": "kde", "pcmanfm-qt": "kde"}
 PORTALS = os.environ.get("TESSERA_PORTALS_DIR", "/usr/share/xdg-desktop-portal/portals")
 
 
@@ -134,6 +138,20 @@ def remove():
     return {}
 
 
+def migrate():
+    """An older Tessera's GNOME picker (no file dialog outside GNOME) back
+    to what apply writes now; nothing else is touched"""
+    path = target()
+    try:
+        with open(path) as f:
+            text = f.read()
+    except OSError:
+        return {}
+    if not text.startswith(HEADER) or "FileChooser=gnome" not in text:
+        return {}
+    return apply()
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "show"
     chosen = argv[argv.index("--app") + 1] if "--app" in argv and argv.index("--app") + 1 < len(argv) else None
@@ -143,6 +161,8 @@ def main(argv):
         out = apply(dry=True)
     elif cmd == "remove":
         out = remove()
+    elif cmd == "migrate":
+        out = migrate()
     else:
         print(__doc__.strip(), file=sys.stderr)
         return 2
