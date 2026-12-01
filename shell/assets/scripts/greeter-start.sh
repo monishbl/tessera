@@ -15,6 +15,11 @@
 set -u
 SHARE="${TESSERA_SHARE:-/usr/share/tessera}"
 QS="${TESSERA_QS:-qs}"
+# (NVIDIA drawing: Qt Quick on Vulkan, or the login screen is black; qt-gpu.sh)
+# shellcheck source=qt-gpu.sh
+if source "$SHARE/shell/assets/scripts/qt-gpu.sh" 2>/dev/null || source "$(dirname -- "${BASH_SOURCE[0]}")/qt-gpu.sh" 2>/dev/null; then
+    qt_gpu_env
+fi
 T="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/tessera-greeter.XXXXXX")" || T=""
 [[ -n $T ]] && trap 'rm -rf "$T"' EXIT
 

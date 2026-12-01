@@ -397,6 +397,11 @@ shell_name() {
     done
     echo tessera-shell
 }
+# (NVIDIA drawing: Qt Quick on Vulkan, or every QML surface is black; qt-gpu.sh)
+# shellcheck source=qt-gpu.sh
+if source "$(dirname -- "${BASH_SOURCE[0]}")/qt-gpu.sh" 2>/dev/null; then
+    qt_gpu_env
+fi
 QSPATH="$(command -v "$QS" 2>/dev/null || true)"
 LINKS="${RUNDIR:+$RUNDIR/tessera-bin}"
 name="$(shell_name)"
