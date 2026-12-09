@@ -293,7 +293,10 @@ pub fn lock(cx: &mut Ctx, p: &mut Page) {
 /// down, hide), then the hidden ones (show: added at the end)
 fn widgets(cx: &mut Ctx, p: &mut Page, material: bool) {
     use tessera_core::lock_widgets as lw;
-    let list = lw::parse(&cx.get("lock.widgets"));
+    // (Material shows the battery in its corner whatever the list says: it
+    // isn't offered there)
+    let skip = if material { "battery" } else { "" };
+    let list: Vec<&'static str> = lw::parse(&cx.get("lock.widgets")).into_iter().filter(|w| *w != skip).collect();
     let n = list.len();
     let mut rows = Vec::new();
     for (i, id) in list.iter().copied().enumerate() {
@@ -301,15 +304,15 @@ fn widgets(cx: &mut Ctx, p: &mut Page, material: bool) {
         let act = cx.on(move |cx, a| {
             let cur = lw::parse(&cx.get("lock.widgets"));
             let next = match a.i {
-                0 => lw::move_by(&cur, id, -1),
-                1 => lw::move_by(&cur, id, 1),
+                0 => lw::move_shown(&cur, id, -1, skip),
+                1 => lw::move_shown(&cur, id, 1, skip),
                 _ => lw::toggle(&cur, id),
             };
             cx.set("lock.widgets", lw::to_value(&next));
         });
         rows.push(Row::new(format!("{}. {name}", i + 1)).buttons(vec![Opt::new("").icon("arrow-up").detail("Move up").off(i == 0), Opt::new("").icon("arrow-down").detail("Move down").off(i + 1 >= n), Opt::new("Hide")], act));
     }
-    for (id, name) in lw::ALL.iter().copied().filter(|w| !list.contains(&w.0)) {
+    for (id, name) in lw::ALL.iter().copied().filter(|w| !list.contains(&w.0) && w.0 != skip) {
         let act = cx.on(move |cx, _| {
             let cur = lw::parse(&cx.get("lock.widgets"));
             cx.set("lock.widgets", lw::to_value(&lw::toggle(&cur, id)));

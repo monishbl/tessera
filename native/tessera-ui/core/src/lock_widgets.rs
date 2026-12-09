@@ -62,6 +62,18 @@ pub fn move_by(list: &[&'static str], id: &str, by: i32) -> Vec<&'static str> {
 }
 
 /// For writing back to config.json
+/// move_by among the widgets a look shows (Material shows the battery in its
+/// corner, never in the list): `hidden` keeps its place in the list
+pub fn move_shown(list: &[&'static str], id: &str, by: i32, hidden: &str) -> Vec<&'static str> {
+    let at = list.iter().position(|w| *w == hidden);
+    let shown: Vec<&'static str> = list.iter().copied().filter(|w| *w != hidden).collect();
+    let mut out = move_by(&shown, id, by);
+    if let Some(i) = at {
+        out.insert(i.min(out.len()), list[i]);
+    }
+    out
+}
+
 pub fn to_value(list: &[&'static str]) -> Value {
     Value::Array(list.iter().map(|s| Value::from(*s)).collect())
 }
@@ -102,5 +114,16 @@ mod tests {
         assert_eq!(move_by(&l, "weather", -1), ["weather", "event"]);
         assert_eq!(move_by(&l, "todos", 1), ["weather", "event"]);
         assert_eq!(to_value(&l), json!(["weather", "event"]));
+    }
+
+    #[test]
+    fn material_moves_skip_the_battery_in_its_corner() {
+        let l = vec!["battery", "weather", "event", "todos"];
+        assert_eq!(move_shown(&l, "event", -1, "battery"), vec!["battery", "event", "weather", "todos"]);
+        assert_eq!(move_shown(&l, "weather", -1, "battery"), l);
+        let l = vec!["weather", "battery", "event"];
+        // (event moves above weather; the battery stays where it was)
+        assert_eq!(move_shown(&l, "event", -1, "battery"), vec!["event", "battery", "weather"]);
+        assert_eq!(move_shown(&["weather", "event"], "event", -1, "battery"), vec!["event", "weather"]);
     }
 }
