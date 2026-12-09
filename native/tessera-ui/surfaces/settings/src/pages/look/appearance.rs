@@ -442,8 +442,43 @@ pub fn appearance(cx: &mut Ctx, p: &mut Page) {
 // A .tessera-look file (settings-backup.py export --look-only, import):
 // only the look's settings (its LOOK_KEYS: accent, glass, icons, the lock
 // clock, the dock's size) and the wallpaper's pictures; applying one keeps
-// a copy of what it replaced (Undo: restore --no-undo). No catalogue of
-// looks and no signatures yet: a look can only set those values.
+// a copy of what it replaced (Undo: restore --no-undo). A look may come
+// with its minisign signature beside it ("<file>.minisig"); the helper
+// says whose (docs/look-packs.md): an author in the keyring
+// (trusted-authors.json, Tessera's own key always), an unknown one (trust
+// their key here, after their .pub file checks the signature, or apply it
+// anyway), or none (apply anyway). A signature that doesn't match is
+// refused by the helper whatever is asked. No catalogue of looks yet.
+
+/// A look's signature (the helper's `signature`) in words: (title, detail)
+pub fn signature_words(sig: &Value, author: &str) -> (String, String) {
+    use super::super::about::s;
+    let id = s(&sig["key_id"]);
+    let who = if author.is_empty() { "this author".to_string() } else { author.to_string() };
+    match s(&sig["state"]).as_str() {
+        "trusted" => (format!("Signed by {}", s(&sig["name"])), format!("You trust this author's key ({id}).")),
+        "unknown" if sig["verified"] == true => (
+            format!("Trust {who}?"),
+            format!("The signature checks with this key ({id}). Looks signed with it will apply without asking. Check the key with whoever made the look first."),
+        ),
+        "unknown" => (
+            format!("Signed by an unknown author (key {id})"),
+            format!("Trust… asks for {who}'s public key (a .pub file) and checks the signature with it."),
+        ),
+        _ => ("Not signed".into(), "Anyone could have made or changed it. A look can only change how Tessera looks.".into()),
+    }
+}
+
+/// The buttons under "Apply …?" for a signature (the first is Cancel, the
+/// last the main one)
+pub fn apply_choices(sig: &Value) -> Vec<&'static str> {
+    match sig["state"].as_str().unwrap_or("") {
+        "trusted" => vec!["Cancel", "Apply"],
+        "unknown" if sig["verified"] == true => vec!["Cancel", "Apply anyway", "Trust and apply"],
+        "unknown" => vec!["Cancel", "Apply anyway", "Trust…"],
+        _ => vec!["Cancel", "Apply anyway"],
+    }
+}
 
 /// What a look file holds, in a sentence
 pub fn describe_look(i: &Value) -> String {
@@ -486,7 +521,35 @@ fn look_answers(cx: &mut Ctx) {
         let file = cx.local_s("look.pack.choosing");
         cx.local_set("look.pack.pending", if ok { json!({"file": file, "info": out}) } else { Value::Null });
     }
+    // (the author's key, checked against the signature: the look stays
+    // pending either way)
+    if let Some(out) = cx.local.remove("look.pack.checkKey") {
+        if out["ok"] == true && out["signature"]["verified"] == true {
+            cx.local_set("look.pack.status", String::new());
+            let key = cx.local_s("look.pack.keyChoosing");
+            if let Some(p) = cx.local.get_mut("look.pack.pending").filter(|p| p.is_object()) {
+                p["info"] = out;
+                p["key"] = Value::from(key);
+            }
+        } else {
+            cx.local_set("look.pack.status", s(&out["error"]));
+            if out["signature"]["state"] == "bad" {
+                cx.local_set("look.pack.pending", Value::Null);
+            }
+        }
+    }
+    if let Some(out) = cx.local.remove("look.authors.remove") {
+        if out["ok"] == true {
+            cx.toast("Removed from trusted authors", None);
+        } else {
+            cx.local_set("look.pack.status", s(&out["error"]));
+        }
+        cx.local.remove("look.authors"); // (read again)
+    }
     if let Some(out) = cx.local.remove("look.pack.import") {
+        if out["signature"]["state"] == "trusted" {
+            cx.local.remove("look.authors"); // (one may have been added)
+        }
         if out["ok"] != true {
             cx.local_set("look.pack.status", s(&out["error"]));
             return;
@@ -551,7 +614,7 @@ fn share(cx: &mut Ctx, p: &mut Page) {
             cx.local_set("look.pack.pending", Value::Null);
             cx.local_set("look.pack.choosing", f.clone());
             cx.local_set("look.pack.status", "Reading…");
-            cx.spawn("look.pack.inspect", move || helper(vec!["inspect".into(), f]));
+            cx.spawn("look.pack.inspect", move || helper(vec!["inspect".into(), f, "--config".into(), config_dir()]));
         } else {
             cx.choose_file(&a.id, false, "Choose a look", "~/Downloads", "Tessera looks|*.tessera-look");
         }
@@ -569,19 +632,80 @@ fn share(cx: &mut Ctx, p: &mut Page) {
     let pending = cx.local.get("look.pack.pending").cloned().unwrap_or(Value::Null);
     if !pending.is_null() {
         let f = s(&pending["file"]);
-        let decide = cx.on(move |cx, a| {
-            cx.local_set("look.pack.pending", Value::Null);
-            if a.i == 1 {
-                let f = f.clone();
-                cx.local_set("look.pack.status", "Applying…");
-                cx.spawn("look.pack.import", move || helper(vec!["import".into(), f, "--config".into(), config_dir()]));
+        let sig = pending["info"]["signature"].clone();
+        let author = s(&pending["info"]["author"]);
+        let choices = apply_choices(&sig);
+        let checking = cx.local_b("look.pack.checkKey.busy");
+        let (key, f2, a2) = (s(&pending["key"]), f.clone(), author.clone());
+        // (the author's public key, chosen: the signature is checked with it
+        // before anything is trusted; its own action, so a chosen file is
+        // never taken for one of the buttons)
+        let pick_key = cx.on(move |cx, a| {
+            if a.i == 1 && !a.s.is_empty() {
+                let (f, k) = (f.clone(), a.s.clone());
+                cx.local_set("look.pack.keyChoosing", k.clone());
+                cx.spawn("look.pack.checkKey", move || helper(vec!["inspect".into(), f, "--config".into(), config_dir(), "--key".into(), k]));
             }
         });
+        let decide = cx.on(move |cx, a| {
+            let choice = choices.get(a.i.max(0) as usize).copied().unwrap_or("Cancel");
+            if choice == "Trust…" {
+                cx.choose_file(&pick_key, false, "Choose the author's public key", "~/Downloads", "minisign public keys|*.pub");
+                return;
+            }
+            cx.local_set("look.pack.pending", Value::Null);
+            let mut args = vec!["import".to_string(), f2.clone(), "--config".into(), config_dir()];
+            match choice {
+                "Apply" => {}
+                "Apply anyway" => args.push("--anyway".into()),
+                "Trust and apply" => args.extend(["--trust-key".to_string(), key.clone(), "--trust-name".into(), a2.clone()]),
+                _ => return,
+            }
+            cx.local_set("look.pack.status", "Applying…");
+            cx.spawn("look.pack.import", move || helper(args));
+        });
         let title = s(&pending["info"]["name"]);
+        let (sig_title, sig_detail) = signature_words(&sig, &author);
+        let n = apply_choices(&sig).len();
+        let buttons = apply_choices(&sig)
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let b = btn(if c == "Trust…" && checking { "Checking…" } else { c });
+                if i + 1 == n { b.primary().off(applying || checking) } else { b }
+            })
+            .collect();
+        let trusted = sig["state"] == "trusted";
         p.group("")
             .row(Row::new(if title.is_empty() { "Apply this look?".to_string() } else { format!("Apply “{title}”?") })
                 .detail(describe_look(&pending["info"]))
-                .buttons(vec![btn("Cancel"), btn("Apply").primary().off(applying)], decide));
+                .buttons(buttons, decide))
+            .row(Row::new(sig_title).icon(if trusted { "shield-check" } else { "warning" }).detail(sig_detail));
+    }
+    authors(cx, p);
+}
+
+/// Trusted authors: whose signed looks apply without asking (the keyring;
+/// Tessera's own key first, never removable)
+fn authors(cx: &mut Ctx, p: &mut Page) {
+    use super::super::about::about::{config_dir, helper};
+    use super::super::about::s;
+    let list = cx.once("look.authors", || helper(vec!["authors".into(), "list".into(), "--config".into(), config_dir()]));
+    let Some(all) = list["authors"].as_array().cloned() else { return };
+    let removing = cx.local_b("look.authors.remove.busy");
+    let g = p.group("Trusted authors");
+    g.footer("Looks signed by these authors apply without asking. Tessera's own key can't be removed.");
+    for a in all {
+        let id = s(&a["key_id"]);
+        let mut r = Row::new(s(&a["name"])).detail(if a["builtin"] == true { format!("Tessera's own key · {id}") } else { format!("Key {id}") });
+        if a["builtin"] != true {
+            let act = cx.on(move |cx, _| {
+                let id = id.clone();
+                cx.spawn("look.authors.remove", move || helper(vec!["authors".into(), "untrust".into(), id, "--config".into(), config_dir()]));
+            });
+            r = r.buttons(vec![btn("Remove").danger().off(removing)], act);
+        }
+        g.row(r);
     }
 }
 
@@ -824,6 +948,25 @@ mod tests {
         let i = json!({"name": "Pink glass", "author": "Sam", "look": "glass", "accent": "pink", "settings": 12, "pictures": 1, "created": "2026-12-09T10:05:00"});
         assert_eq!(describe_look(&i), "By Sam · Glass look · pink accent · 12 settings · a wallpaper. Made 9 Dec 2026, 10:05 AM.");
         assert_eq!(describe_look(&json!({"settings": 1})), "1 setting.");
+    }
+
+    #[test]
+    fn a_looks_signature_in_words_and_its_buttons() {
+        let trusted = json!({"state": "trusted", "name": "Sam", "key_id": "0011223344556677"});
+        assert_eq!(signature_words(&trusted, "Sam").0, "Signed by Sam");
+        assert_eq!(apply_choices(&trusted), ["Cancel", "Apply"]);
+        let unknown = json!({"state": "unknown", "key_id": "0011223344556677", "verified": false});
+        assert_eq!(signature_words(&unknown, "Sam").0, "Signed by an unknown author (key 0011223344556677)");
+        assert_eq!(apply_choices(&unknown), ["Cancel", "Apply anyway", "Trust…"]);
+        let checked = json!({"state": "unknown", "key_id": "0011223344556677", "verified": true});
+        assert_eq!(signature_words(&checked, "").0, "Trust this author?");
+        assert!(signature_words(&checked, "Sam").1.contains("0011223344556677"));
+        assert_eq!(apply_choices(&checked), ["Cancel", "Apply anyway", "Trust and apply"]);
+        let unsigned = json!({"state": "unsigned"});
+        assert_eq!(signature_words(&unsigned, "").0, "Not signed");
+        assert_eq!(apply_choices(&unsigned), ["Cancel", "Apply anyway"]);
+        // (nothing at all, as from an older helper: no plain Apply)
+        assert_eq!(apply_choices(&Value::Null), ["Cancel", "Apply anyway"]);
     }
 
     #[test]

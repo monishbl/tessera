@@ -36,7 +36,9 @@ def pack(path, members):
     return path
 
 
-class Looks(unittest.TestCase):
+class Home(unittest.TestCase):
+    """A home, a config folder and an install with one bundled picture"""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
@@ -89,6 +91,8 @@ class Looks(unittest.TestCase):
     def export(self, **kw):
         return self.sb.export_look(str(self.out), str(self.config), **kw)
 
+
+class Looks(Home):
     def test_export_has_only_the_look(self):
         self.mine()
         f = self.export(name="Pink glass", author="Sam")
@@ -124,7 +128,7 @@ class Looks(unittest.TestCase):
                   "ai": {"openaiKey": "sk-here"}}
         self.write(before)
         pic.unlink()
-        out = self.sb.import_look(f, str(self.config), str(self.shell), str(self.pics))
+        out = self.sb.import_look(f, str(self.config), str(self.shell), str(self.pics), anyway=True)
         c = self.read()
         self.assertEqual(c["appearance"]["accent"], "pink")
         self.assertEqual(c["appearance"]["contrast"], "standard")  # (accessibility stays yours)
@@ -146,8 +150,8 @@ class Looks(unittest.TestCase):
     def test_same_picture_not_copied_twice(self):
         self.mine()
         f = self.export()
-        self.sb.import_look(f, str(self.config), str(self.shell), str(self.pics), undo=False)
-        self.sb.import_look(f, str(self.config), str(self.shell), str(self.pics), undo=False)
+        self.sb.import_look(f, str(self.config), str(self.shell), str(self.pics), undo=False, anyway=True)
+        self.sb.import_look(f, str(self.config), str(self.shell), str(self.pics), undo=False, anyway=True)
         self.assertEqual(len(os.listdir(self.pics)), 1)
 
     def test_bundled_picture_goes_by_name(self):
@@ -156,7 +160,7 @@ class Looks(unittest.TestCase):
         m = self.members(f)
         self.assertEqual(json.loads(m["look.json"])["wallpapers"], {"lightPath": {"bundled": "tahoe-day.jpg"}, "darkPath": {"bundled": ""}})
         self.write({})
-        self.sb.import_look(f, str(self.config), str(self.shell), str(self.pics), undo=False)
+        self.sb.import_look(f, str(self.config), str(self.shell), str(self.pics), undo=False, anyway=True)
         wp = self.read()["wallpaper"]
         self.assertEqual(wp["lightPath"], str(self.shell / "assets/wallpapers/tahoe-day.jpg"))
         self.assertEqual((wp["darkPath"], wp["dynamic"]), ("", "appearance"))
@@ -254,6 +258,209 @@ class Looks(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             rc = self.sb.main(["import", str(self.out / "nothing.tessera-look"), "--config", str(self.config)])
         self.assertEqual((rc, json.loads(buf.getvalue())["ok"]), (1, False))
+
+
+def keypair():
+    """A fresh Ed25519 key in minisign's format: (public text, secret text)"""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    sk = Ed25519PrivateKey.generate()
+    seed = sk.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
+    pub = sk.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    keyid = os.urandom(8)
+    return MS.public_text(keyid, pub), MS.secret_text(keyid, seed, pub)
+
+
+def load_ms():
+    spec = importlib.util.spec_from_file_location("minisig_test", SCRIPTS / "minisig.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+MS = load_ms()
+
+
+class SignedLooks(Home):
+    """A look's .minisig against the keyring (trusted-authors.json)"""
+
+    def setUp(self):
+        super().setUp()
+        self.write({"appearance": {"accent": "pink"}})
+        self.look = self.export(name="Pink", author="Sam")
+        self.pub, self.sec = keypair()
+        self.keyfile = self.root / "sam.pub"
+        self.keyfile.write_text(self.pub)
+        self.secfile = self.root / "sam.key"
+        self.secfile.write_text(self.sec)
+        self.write({"appearance": {"accent": "blue"}})
+
+    def sign(self, secret=None, prehash=True):
+        Path(self.look + ".minisig").write_text(MS.sign(secret or self.sec, Path(self.look).read_bytes(), "t", prehash))
+
+    def state(self, **kw):
+        return self.sb.inspect_look(self.look, str(self.config), **kw)["signature"]
+
+    def apply(self, **kw):
+        return self.sb.import_look(self.look, str(self.config), str(self.shell), str(self.pics), undo=False, **kw)
+
+    def refuses(self, state=None, **kw):
+        with self.assertRaises(self.sb.Refused) as e:
+            self.apply(**kw)
+        if state:
+            self.assertEqual(e.exception.extra["signature"]["state"], state)
+        self.assertEqual(self.read()["appearance"]["accent"], "blue")
+        return e.exception
+
+    def test_tessera_key_is_the_release_key_and_shown_as_minisign_does(self):
+        repo = (SCRIPTS.parent.parent.parent / "tools/tessera-ui.pub").read_text()
+        self.assertEqual(MS.read_pubkey(repo)[2], MS.TESSERA_KEY)
+        self.assertEqual(self.sb.TESSERA_ID, "13D1783A15B8915C")
+        a = self.sb.authors(str(self.config))
+        self.assertEqual((a[0]["name"], a[0]["key_id"], a[0]["builtin"]), ("Tessera", "13D1783A15B8915C", True))
+        with self.assertRaises(self.sb.Refused):
+            self.sb.untrust_author(str(self.config), "13d1783a15b8915c")
+
+    def test_unsigned_only_with_apply_anyway(self):
+        self.assertEqual(self.state()["state"], "unsigned")
+        self.refuses("unsigned")
+        self.apply(anyway=True)
+        self.assertEqual(self.read()["appearance"]["accent"], "pink")
+
+    def test_unknown_author(self):
+        self.sign()
+        st = self.state()
+        self.assertEqual((st["state"], st["key_id"], st["verified"]), ("unknown", MS.key_id(MS.read_pubkey(self.pub)[0]), False))
+        self.assertEqual(st["text"], "Signed by an unknown author (key %s)" % st["key_id"])
+        self.refuses("unknown")
+        # (with the author's key the signature is checked before anything is trusted)
+        self.assertTrue(self.state(key=str(self.keyfile))["verified"])
+        self.assertFalse((self.config / "trusted-authors.json").exists())
+
+    def test_trust_during_import_then_accepted(self):
+        self.sign()
+        out = self.apply(trust_key=str(self.keyfile))
+        self.assertEqual(out["signature"]["state"], "trusted")
+        self.assertEqual(self.read()["appearance"]["accent"], "pink")
+        f = self.config / "trusted-authors.json"
+        self.assertEqual(f.stat().st_mode & 0o777, 0o600)
+        entry = json.loads(f.read_text())[0]
+        self.assertEqual((entry["name"], entry["key_id"]), ("Sam", out["signature"]["key_id"]))
+        # (next time: no question)
+        self.write({"appearance": {"accent": "blue"}})
+        st = self.state()
+        self.assertEqual((st["state"], st["text"]), ("trusted", "Signed by Sam"))
+        self.apply()
+        self.assertEqual(self.read()["appearance"]["accent"], "pink")
+
+    def test_trust_with_the_wrong_key_trusts_nothing(self):
+        self.sign()
+        other, _ = keypair()
+        self.refuses(trust_key=other)
+        self.assertFalse((self.config / "trusted-authors.json").exists())
+
+    def test_trusted_then_untrusted(self):
+        self.sign()
+        e = self.sb.trust_author(str(self.config), self.pub, "Sam")
+        self.assertEqual(self.state()["state"], "trusted")
+        self.sb.untrust_author(str(self.config), e["key_id"])
+        self.assertEqual(self.state()["state"], "unknown")
+        self.refuses("unknown")
+
+    def test_bad_signature_refused_whatever_the_flags(self):
+        _, other = keypair()
+        # (another key's signature claiming Sam's key id)
+        kid = MS.read_pubkey(self.pub)[0]
+        forged = MS.secret_text(kid, MS.read_secret(other)[1], MS.read_pubkey(self.pub)[1])
+        Path(self.look + ".minisig").write_text(MS.sign(forged, Path(self.look).read_bytes()))
+        self.sb.trust_author(str(self.config), self.pub, "Sam")
+        with self.assertRaises(self.sb.Refused):
+            self.state()
+        self.refuses("bad", anyway=True)
+
+    def test_tampered_member(self):
+        self.sb.trust_author(str(self.config), self.pub, "Sam")
+        self.sign()
+        # (the same look, its settings changed after signing)
+        with tarfile.open(self.look, "r:gz") as t:
+            m = {i.name: t.extractfile(i).read() for i in t}
+        m["settings.json"] = json.dumps({"appearance": {"accent": "red"}}).encode()
+        os.unlink(self.look)
+        pack(Path(self.look), m)
+        self.refuses("bad", anyway=True)
+        # (unknown author too, once their key is given)
+        self.sb.untrust_author(str(self.config), MS.key_id(MS.read_pubkey(self.pub)[0]))
+        self.refuses("bad", trust_key=str(self.keyfile))
+
+    def test_a_damaged_signature_never_reads_as_unsigned(self):
+        Path(self.look + ".minisig").write_text("not a signature")
+        self.refuses("bad", anyway=True)
+        os.unlink(self.look + ".minisig")
+        os.symlink(str(self.keyfile), self.look + ".minisig")
+        self.refuses("bad", anyway=True)
+
+    def test_minisigns_unhashed_signatures_too(self):
+        self.sign(prehash=False)
+        self.sb.trust_author(str(self.config), self.pub, "Sam")
+        self.apply()
+        self.assertEqual(self.read()["appearance"]["accent"], "pink")
+
+    def test_keyring_refuses_a_key_id_already_held(self):
+        e = self.sb.trust_author(str(self.config), self.pub, "Sam")
+        kid = MS.read_pubkey(self.pub)[0]
+        clash = MS.public_text(kid, MS.read_pubkey(keypair()[0])[1])
+        with self.assertRaises(self.sb.Refused):
+            self.sb.trust_author(str(self.config), clash, "Eve")
+        tess = MS.public_text(MS.read_pubkey(MS.TESSERA_KEY)[0], MS.read_pubkey(self.pub)[1])
+        with self.assertRaises(self.sb.Refused):
+            self.sb.trust_author(str(self.config), tess, "Eve")
+        # (the same key again: renamed, not doubled)
+        self.sb.trust_author(str(self.config), self.pub, "Sam B")
+        a = self.sb.authors(str(self.config))
+        self.assertEqual([(x["name"], x["key_id"]) for x in a[1:]], [("Sam B", e["key_id"])])
+        with self.assertRaises(self.sb.Refused):
+            self.sb.trust_author(str(self.config), "not a key", "x")
+
+    def test_a_keyring_entry_that_lies_about_its_key_is_left_out(self):
+        (self.config / "trusted-authors.json").write_text(json.dumps([
+            {"name": "x", "key_id": "13D1783A15B8915C", "public_key": self.pub.splitlines()[1]}, {"name": "y", "public_key": "junk"}, "z"]))
+        a = self.sb.authors(str(self.config))
+        self.assertEqual([x["name"] for x in a], ["Tessera", "x"])
+        self.assertEqual(a[1]["key_id"], MS.key_id(MS.read_pubkey(self.pub)[0]))
+
+    def test_secret_keys(self):
+        with self.assertRaises(MS.BadKey):
+            MS.read_secret(self.sec.replace(self.sec.splitlines()[1], "RVNjQjI=" ))
+        raw = __import__("base64").b64decode(self.sec.splitlines()[1])
+        locked = "untrusted comment: x\n" + __import__("base64").b64encode(raw[:2] + b"Sc" + raw[4:]).decode()
+        with self.assertRaises(MS.BadKey):
+            MS.read_secret(locked)
+
+    def test_cli(self):
+        import contextlib
+
+        def run(*args):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = self.sb.main(list(args))
+            return rc, json.loads(buf.getvalue())
+
+        rc, out = run("sign-look", self.look, "--key", str(self.secfile))
+        self.assertEqual((rc, out["file"]), (0, self.look + ".minisig"))
+        rc, out = run("inspect", self.look, "--config", str(self.config))
+        self.assertEqual(out["signature"]["state"], "unknown")
+        rc, out = run("import", self.look, "--config", str(self.config), "--no-undo")
+        self.assertEqual((rc, out["ok"], out["signature"]["state"]), (1, False, "unknown"))
+        rc, out = run("authors", "trust", str(self.keyfile), "--name", "Sam", "--config", str(self.config))
+        self.assertEqual(rc, 0)
+        rc, out = run("authors", "list", "--config", str(self.config))
+        self.assertEqual([a["name"] for a in out["authors"]], ["Tessera", "Sam"])
+        rc, out = run("import", self.look, "--config", str(self.config), "--no-undo", "--pictures", str(self.pics))
+        self.assertEqual((rc, out["signature"]["text"]), (0, "Signed by Sam"))
+        rc, out = run("authors", "untrust", out["signature"]["key_id"], "--config", str(self.config))
+        self.assertEqual(rc, 0)
+        rc, out = run("authors", "untrust", "13D1783A15B8915C", "--config", str(self.config))
+        self.assertEqual(rc, 1)
 
 
 if __name__ == "__main__":

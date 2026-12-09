@@ -35,8 +35,26 @@ but the pictures it carries. Import checks every key and value against
 LOOK_KEYS (a file with anything else is refused whole), each picture by its
 first bytes (its name on disk comes from them), and saves the setup it
 replaces first (<config>/backups/before-look-<stamp>.tessera: Undo restores
-that with --no-undo). Not yet: a catalogue of looks, or signed ones (a look
-is trusted as far as the file is: it can only set these values).
+that with --no-undo). Not yet: a catalogue of looks.
+
+Signed looks (docs/look-packs.md): a look may come with "<file>.minisig"
+beside it, minisign's own detached signature of the whole file (minisign
+-Sm, or sign-look with an unencrypted key). Import checks it against the
+keyring, <config>/trusted-authors.json (0600: [{name, key_id, public_key,
+added}]), where Tessera's release key is always (and can't be removed):
+  trusted   signed by a key there: applies
+  unknown   signed by another key: applies after --anyway, or --trust-key
+            (that author's public key; the signature must check with it)
+            which adds the key, then applies
+  unsigned  no .minisig: applies only after --anyway
+  bad       a .minisig that isn't minisign's or doesn't match (a known
+            key, or the --trust-key given): refused, whatever the flags
+The values a look can set are checked the same whether it's signed or not.
+
+  settings-backup.py inspect <file> [--config DIR] [--key PUBKEY]
+  settings-backup.py import <file> --config DIR [--anyway] [--trust-key PUBKEY --trust-name N]
+  settings-backup.py sign-look <file> --key <unencrypted minisign secret key>
+  settings-backup.py authors list|trust <pubkey-file-or-base64> --name N|untrust <key id> [--config DIR]
 
 Prints one JSON object: {"ok": true, …} or {"ok": false, "error": "…"}
 (what went wrong and how to fix it), exit 0 or 1.
@@ -92,7 +110,24 @@ OLD = _old_names()
 
 
 class Refused(Exception):
-    """A file or a request this won't act on; the message says how to fix it."""
+    """A file or a request this won't act on; the message says how to fix it
+    (extra: more for the JSON answer, as the signature's state)."""
+
+    def __init__(self, message, **extra):
+        super().__init__(message)
+        self.extra = extra
+
+
+def _minisig():
+    """minisig.py beside this: minisign signatures"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("minisig", os.path.join(os.path.dirname(os.path.realpath(__file__)), "minisig.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+MS = _minisig()
 
 
 # ── Settings in and out ─────────────────────────────────────────────────
@@ -725,14 +760,28 @@ def _strict_json(data):
     return json.loads(data, parse_constant=no_constant)
 
 
-def unpack_look(path):
-    """A look file, checked whole: only look.json, settings.json and up to
-    three pictures (each what its first bytes say), every setting in
-    LOOK_KEYS with a value it allows; else Refused"""
+def read_look(path):
+    """A look file's bytes, read once: what's checked is what's applied"""
     try:
         if os.path.getsize(path) > LOOK_MAX_FILE:
             raise Refused("That file is too large to be a Tessera look.")
-        tar = tarfile.open(path, mode="r:gz")
+        with open(path, "rb") as f:
+            data = f.read(LOOK_MAX_FILE + 1)
+    except OSError:
+        raise Refused(NOT_LOOK)
+    if len(data) > LOOK_MAX_FILE:
+        raise Refused("That file is too large to be a Tessera look.")
+    return data
+
+
+def unpack_look(path, data=None):
+    """A look file (or its bytes), checked whole: only look.json,
+    settings.json and up to three pictures (each what its first bytes say),
+    every setting in LOOK_KEYS with a value it allows; else Refused"""
+    if data is None:
+        data = read_look(path)
+    try:
+        tar = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
     except (OSError, tarfile.TarError, EOFError):
         raise Refused(NOT_LOOK)
     members, total = {}, 0
@@ -803,8 +852,208 @@ def look_summary(parsed):
             "settings": sum(len(d) for d in st.values()), "pictures": len(parsed["pictures"])}
 
 
-def import_look(path, config_dir, shell=None, pictures_dir=None, undo=True):
-    parsed = unpack_look(path)
+# ── Signed looks: the keyring ───────────────────────────────────────────
+AUTHORS = "trusted-authors.json"
+MAX_AUTHORS = 200
+TESSERA_ID = MS.key_id(MS.read_pubkey(MS.TESSERA_KEY)[0])
+BAD_SIGNATURE = "This look's signature doesn't match: it was changed after it was signed, or signed by someone else. Ask whoever made it for a new copy."
+
+
+def _stored_authors(config_dir):
+    """The keyring's own entries (never Tessera's), each checked: a key that
+    isn't one, or whose id isn't its key's, is left out"""
+    out = []
+    raw = read_json(os.path.join(config_dir, AUTHORS), [])
+    for e in raw if isinstance(raw, list) else []:
+        if not isinstance(e, dict) or not isinstance(e.get("public_key"), str):
+            continue
+        try:
+            kid, _, line = MS.read_pubkey(e["public_key"])
+        except MS.BadKey:
+            continue
+        name = e.get("name") if isinstance(e.get("name"), str) and TEXT_FIELD.fullmatch(e.get("name")) else ""
+        if MS.key_id(kid) == TESSERA_ID or any(x["key_id"] == MS.key_id(kid) for x in out):
+            continue
+        out.append({"name": name or "Key " + MS.key_id(kid), "key_id": MS.key_id(kid), "public_key": line,
+                    "added": e.get("added") if isinstance(e.get("added"), str) else ""})
+    return out[:MAX_AUTHORS]
+
+
+def authors(config_dir):
+    """Who's trusted: Tessera's release key first (builtin: it can't be
+    removed), then the keyring's"""
+    own = {"name": "Tessera", "key_id": TESSERA_ID, "public_key": MS.TESSERA_KEY, "added": "", "builtin": True}
+    return [own] + [dict(e, builtin=False) for e in _stored_authors(config_dir)]
+
+
+def _save_authors(config_dir, entries):
+    os.makedirs(config_dir, exist_ok=True)
+    write_whole(os.path.join(config_dir, AUTHORS), json.dumps(entries, indent=2).encode(), 0o600)
+
+
+def _key_text(key):
+    """A public key given as a file or as its base64 line"""
+    if key and os.path.isfile(key):
+        try:
+            with open(key, "rb") as f:
+                data = f.read(MS.MAX_KEY_FILE + 1)
+        except OSError:
+            raise Refused("Couldn't read that key file. Choose the author's minisign public key (a .pub file).")
+        if len(data) > MS.MAX_KEY_FILE:
+            raise Refused("That isn't a minisign public key. Choose the author's .pub file.")
+        return data.decode("utf-8", "replace")
+    return key or ""
+
+
+def trust_author(config_dir, key, name=""):
+    """KEY (a file or base64) trusted as NAME; the entry"""
+    try:
+        kid, _, line = MS.read_pubkey(_key_text(key))
+    except MS.BadKey:
+        raise Refused("That isn't a minisign public key. Ask the author for their .pub file.")
+    kid = MS.key_id(kid)
+    name = (name or "").strip() or "Key " + kid
+    if not TEXT_FIELD.fullmatch(name):
+        raise Refused("The author's name is too long or has odd characters. Keep it under 80 letters.")
+    entries = _stored_authors(config_dir)
+    for e in authors(config_dir):
+        if e["key_id"] == kid:
+            if e["public_key"] != line:
+                # (the same id, another key: never let it stand in for the one trusted)
+                raise Refused("A key with the same id (%s) is already trusted as %s. Remove that one first." % (kid, e["name"]))
+            if e.get("builtin"):
+                return e
+            e["name"] = name
+            entries = [dict(name=name, **{k: v for k, v in x.items() if k != "name"}) if x["key_id"] == kid else x for x in entries]
+            _save_authors(config_dir, entries)
+            return dict(e, builtin=False)
+    if len(entries) >= MAX_AUTHORS:
+        raise Refused("That's as many trusted authors as Tessera keeps. Remove one first.")
+    entry = {"name": name, "key_id": kid, "public_key": line, "added": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    _save_authors(config_dir, entries + [entry])
+    return dict(entry, builtin=False)
+
+
+def untrust_author(config_dir, kid):
+    kid = (kid or "").strip().upper()
+    if kid == TESSERA_ID:
+        raise Refused("Tessera's own key is always trusted: its updates are signed with it.")
+    entries = _stored_authors(config_dir)
+    left = [e for e in entries if e["key_id"] != kid]
+    if len(left) == len(entries):
+        raise Refused("No trusted author has that key.")
+    _save_authors(config_dir, left)
+    return {"removed": kid}
+
+
+def read_signature(path):
+    """The .minisig beside a look, its text, or None when there's none"""
+    sig = path + ".minisig"
+    try:
+        if not os.path.lexists(sig):
+            return None
+        if not os.path.isfile(sig) or os.path.islink(sig) or os.path.getsize(sig) > MS.MAX_SIG_FILE:
+            raise Refused(BAD_SIGNATURE, signature={"state": "bad", "key_id": "", "name": ""})
+        with open(sig, "rb") as f:
+            return f.read(MS.MAX_SIG_FILE + 1).decode("utf-8", "replace")
+    except OSError:
+        raise Refused(BAD_SIGNATURE, signature={"state": "bad", "key_id": "", "name": ""})
+
+
+def look_signature(path, data, config_dir=None, key=None):
+    """Who signed the look's bytes: {state trusted|unknown|unsigned, key_id,
+    name, verified (an unknown author's, by KEY)}; Refused (state "bad") for
+    a signature that isn't minisign's or doesn't match. A key id only says
+    which key to check with: one in the keyring is checked with that key
+    alone, never any other."""
+    text = read_signature(path)
+    if text is None:
+        return {"state": "unsigned", "key_id": "", "name": "", "verified": False}
+    try:
+        sig = MS.read_sig(text)
+    except MS.BadSignature:
+        raise Refused(BAD_SIGNATURE, signature={"state": "bad", "key_id": "", "name": ""})
+    kid = MS.key_id(sig["keyid"])
+    known = [e for e in authors(config_dir or os.path.expanduser("~/.config/tessera")) if e["key_id"] == kid]
+    if known:
+        try:
+            MS.verify(known[0]["public_key"], data, sig)
+        except (MS.BadSignature, MS.BadKey) as e:
+            raise Refused(BAD_SIGNATURE if "match" in str(e) or "another key" in str(e) else "Couldn't check the look's signature: %s." % e,
+                          signature={"state": "bad", "key_id": kid, "name": known[0]["name"]})
+        return {"state": "trusted", "key_id": kid, "name": known[0]["name"], "verified": True}
+    out = {"state": "unknown", "key_id": kid, "name": "", "verified": False}
+    if key:
+        try:
+            given, _, line = MS.read_pubkey(_key_text(key))
+        except MS.BadKey:
+            raise Refused("That isn't a minisign public key. Choose the author's .pub file.", signature=out)
+        if MS.key_id(given) != kid:
+            raise Refused("That's not the key this look was signed with (key %s)." % kid, signature=out)
+        try:
+            MS.verify(line, data, sig)
+        except MS.BadSignature as e:
+            raise Refused(BAD_SIGNATURE if "match" in str(e) else "Couldn't check the look's signature: %s." % e,
+                          signature={"state": "bad", "key_id": kid, "name": ""})
+        out["verified"] = True
+    return out
+
+
+def signature_text(sig):
+    """The signature's state in words"""
+    if sig["state"] == "trusted":
+        return "Signed by %s" % sig["name"]
+    if sig["state"] == "unknown":
+        return "Signed by an unknown author (key %s)" % sig["key_id"]
+    return "Not signed"
+
+
+def inspect_look(path, config_dir=None, key=None):
+    data = read_look(path)
+    parsed = unpack_look(path, data)
+    sig = look_signature(path, data, config_dir, key)
+    sig["text"] = signature_text(sig)
+    return dict(look_summary(parsed), signature=sig)
+
+
+def sign_look(path, secret):
+    """<path>.minisig, by an unencrypted minisign secret key (minisign -G -W);
+    a password-protected one signs with `minisign -Sm <path>` instead"""
+    data = read_look(path)
+    unpack_look(path, data)  # (only a look that would import is signed)
+    try:
+        with open(secret, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read(MS.MAX_KEY_FILE)
+        sig = MS.sign(text, data, "tessera look: %s" % os.path.basename(path))
+    except OSError:
+        raise Refused("Couldn't read that secret key.")
+    except MS.BadKey as e:
+        raise Refused("Couldn't sign with that key: %s." % e)
+    write_whole(path + ".minisig", sig.encode(), 0o644)
+    return path + ".minisig"
+
+
+def import_look(path, config_dir, shell=None, pictures_dir=None, undo=True, anyway=False, trust_key=None, trust_name=""):
+    """Applies a look whose signature allows it (look_signature: trusted;
+    unknown or unsigned with ANYWAY; unknown with TRUST_KEY, its author's
+    key, which the signature must check with and which is then trusted)"""
+    data = read_look(path)
+    parsed = unpack_look(path, data)
+    sig = look_signature(path, data, config_dir, trust_key)
+    sig["text"] = signature_text(sig)
+    if sig["state"] == "unknown" and trust_key and sig["verified"]:
+        author = trust_author(config_dir, trust_key, trust_name or parsed["manifest"].get("author", ""))
+        sig = {"state": "trusted", "key_id": author["key_id"], "name": author["name"], "verified": True, "text": "Signed by %s" % author["name"]}
+    elif sig["state"] == "unknown" and not anyway:
+        raise Refused("This look is signed by an author you haven't trusted (key %s). Trust their key, or apply it anyway." % sig["key_id"], signature=sig)
+    elif sig["state"] == "unsigned" and not anyway:
+        raise Refused("This look isn't signed: anyone could have made or changed it. Apply it anyway only if you know where it came from.", signature=sig)
+    out = _apply_look(parsed, config_dir, shell, pictures_dir, undo)
+    out["signature"] = sig
+    return out
+
+
+def _apply_look(parsed, config_dir, shell, pictures_dir, undo):
     shell = shell or default_shell()
     m = parsed["manifest"]
     pictures_dir = pictures_dir or os.path.join(os.path.expanduser("~"), "Pictures", "Wallpapers", "Looks", look_name(m.get("name", "")))
@@ -866,6 +1115,8 @@ def main(argv):
     e.add_argument("--version", default="1")
     i = sub.add_parser("inspect")
     i.add_argument("file")
+    i.add_argument("--config")
+    i.add_argument("--key")
     for cmd in ("restore", "import"):
         r = sub.add_parser(cmd)
         r.add_argument("file")
@@ -873,6 +1124,18 @@ def main(argv):
         r.add_argument("--shell")
         r.add_argument("--pictures")
         r.add_argument("--no-undo", action="store_true")
+        if cmd == "import":
+            r.add_argument("--anyway", action="store_true")
+            r.add_argument("--trust-key")
+            r.add_argument("--trust-name", default="")
+    s = sub.add_parser("sign-look")
+    s.add_argument("file")
+    s.add_argument("--key", required=True)
+    au = sub.add_parser("authors")
+    au.add_argument("what", choices=("list", "trust", "untrust"))
+    au.add_argument("key", nargs="?", default="")
+    au.add_argument("--name", default="")
+    au.add_argument("--config", default=os.path.expanduser("~/.config/tessera"))
     a = ap.parse_args(argv)
     try:
         if a.cmd == "export" and a.look_only:
@@ -880,18 +1143,30 @@ def main(argv):
         elif a.cmd == "export":
             out = {"file": export(a.folder, a.config)}
         elif a.cmd == "inspect":
-            out = look_summary(unpack_look(a.file)) if a.file.endswith(LOOK_EXT) else summary(unpack(a.file))
+            out = inspect_look(a.file, a.config, a.key) if a.file.endswith(LOOK_EXT) else summary(unpack(a.file))
         elif a.cmd == "import":
-            out = import_look(a.file, a.config, a.shell, a.pictures, undo=not a.no_undo)
+            out = import_look(a.file, a.config, a.shell, a.pictures, undo=not a.no_undo, anyway=a.anyway,
+                              trust_key=a.trust_key, trust_name=a.trust_name)
+        elif a.cmd == "sign-look":
+            out = {"file": sign_look(a.file, a.key)}
+        elif a.cmd == "authors" and a.what == "list":
+            out = {"authors": authors(a.config)}
+        elif a.cmd == "authors" and a.what == "trust":
+            if not a.key:
+                raise Refused("Give the author's public key: a .pub file, or its base64 line.")
+            out = {"author": trust_author(a.config, a.key, a.name)}
+        elif a.cmd == "authors":
+            out = untrust_author(a.config, a.key)
         else:
             out = restore(a.file, a.config, a.shell, a.pictures, undo=not a.no_undo)
         print(json.dumps(dict(ok=True, **out)))
         return 0
     except Refused as err:
-        print(json.dumps({"ok": False, "error": str(err)}))
+        print(json.dumps(dict({"ok": False, "error": str(err)}, **err.extra)))
     except OSError as err:
         print(json.dumps({"ok": False, "error": "Couldn't %s: %s. Check there's free space and the folder is yours, then try again." % (
-            {"export": "save the file", "inspect": "read the file", "restore": "restore the settings", "import": "apply the look"}[a.cmd], err.strerror or err)}))
+            {"export": "save the file", "inspect": "read the file", "restore": "restore the settings", "import": "apply the look",
+             "sign-look": "sign the look", "authors": "change the trusted authors"}[a.cmd], err.strerror or err)}))
     return 1
 
 
