@@ -119,6 +119,7 @@
  "notificationCenter.background": false,
  "overlays.gaming": false,
  "overview.wallpapers": false,
+ "phone.mirrorNotifications": true,
  "privacy.screenShareIndicator": "island",
  "recorder.countdown": 0,
  "recorder.folder": "",
