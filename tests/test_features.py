@@ -220,6 +220,29 @@ class Bluetooth(unittest.TestCase):
             self.assertTrue(F.bt_experimental(R.bt_with_experimental(text)))
         self.assertFalse(F.bt_experimental("[Policy]\nExperimental = true\n"))
 
+    def test_the_earbud_watch_scans_a_tenth_of_the_time(self):
+        # (GitHub #3: the kernel's default advert-monitor scan, half the
+        # time, made an idle LE keyboard drop; Android's low-power scan)
+        stock = "[General]\n[LE]\n#ScanIntervalAdvMonitor=\n#ScanWindowAdvMonitor=\n\n# LE scanning for connections\n#ScanIntervalConnect=\n"
+        out = R.bt_with_low_scan(stock)
+        self.assertEqual(out, "[General]\n[LE]\n#ScanIntervalAdvMonitor=\n#ScanWindowAdvMonitor=\nScanIntervalAdvMonitor=8192\n"
+                              "ScanWindowAdvMonitor=819\n\n# LE scanning for connections\n#ScanIntervalConnect=\n")
+        self.assertTrue(F.bt_low_scan(out))
+        self.assertFalse(F.bt_low_scan(stock))
+        self.assertEqual(R.bt_with_low_scan(out), out)  # (once)
+        # (no [LE]: one is added; a value of yours is kept)
+        self.assertEqual(R.bt_with_low_scan("[General]\nName = x\n"), "[General]\nName = x\n\n[LE]\nScanIntervalAdvMonitor=8192\nScanWindowAdvMonitor=819\n")
+        mine = "[LE]\nScanIntervalAdvMonitor=4000\n[Policy]\n"
+        self.assertEqual(R.bt_with_low_scan(mine), "[LE]\nScanIntervalAdvMonitor=4000\nScanWindowAdvMonitor=819\n[Policy]\n")
+        self.assertEqual(R.bt_with_low_scan(""), "[LE]\nScanIntervalAdvMonitor=8192\nScanWindowAdvMonitor=819\n")
+        # (a window never longer than its interval: a tenth)
+        iv, win = (int(v) for _, v in R.BT_ADV_MONITOR_SCAN)
+        self.assertAlmostEqual(win / iv, 0.1, places=2)
+        self.assertLessEqual(iv, 0x4000)
+        # (Experimental and the scan together, as bluetooth_extras writes them)
+        both = R.bt_with_low_scan(R.bt_with_experimental(stock))
+        self.assertTrue(F.bt_experimental(both) and F.bt_low_scan(both))
+
     def test_main_conf_is_kept_once(self):
         with tempfile.TemporaryDirectory() as d:
             conf = Path(d, "etc/bluetooth/main.conf")

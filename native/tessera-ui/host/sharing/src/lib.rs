@@ -1050,6 +1050,8 @@ impl Service for Sharing {
             eprintln!("tessera-ui: sharing: {}", if locked { "screen locked: not broadcasting" } else { "screen unlocked: visible as set" });
             self.settle(h);
         }
+        // (the earbud watch follows the lock and, set to, the Bluetooth menu)
+        self.fast_sync(h);
         if self.sheet_seen && !self.sheet_open(h) {
             self.sheet_seen = false;
             self.sched.cancel("sheet_poll");

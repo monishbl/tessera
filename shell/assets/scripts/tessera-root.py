@@ -4781,20 +4781,66 @@ def bt_with_experimental(text):
     return "\n".join(out) + "\n"
 
 
+# Fast Pair's earbud watch (an advertisement monitor) scans for adverts in
+# the background; the kernel's own default for that is about half the time
+# (30 ms in every 60), which on a Wi-Fi and Bluetooth combo card starves an
+# idle LE keyboard's connection until it drops (GitHub #3). Android's
+# low-power background scan instead: 512 ms in every 5.12 s, a tenth of the
+# time; earbuds in pairing mode are still found within a few seconds.
+# (units of 0.625 ms; values you set yourself are kept)
+BT_ADV_MONITOR_SCAN = (("ScanIntervalAdvMonitor", "8192"), ("ScanWindowAdvMonitor", "819"))
+
+
+def bt_with_low_scan(text):
+    """main.conf with [LE]'s advertisement-monitor scan at a tenth of the
+    time (BT_ADV_MONITOR_SCAN), unless set already; everything else kept"""
+    lines, section, have, le_end, le_seen = text.splitlines(), "", set(), None, False
+    for i, line in enumerate(lines):
+        m = re.match(r"^\s*\[(.+)\]\s*$", line)
+        if m:
+            section = m.group(1).strip()
+            le_seen = le_seen or section == "LE"
+            continue
+        if section == "LE":
+            le_end = i
+            k = re.match(r"^\s*([A-Za-z]+)\s*=", line)
+            if k:
+                have.add(k.group(1))
+    missing = [f"{k}={v}" for k, v in BT_ADV_MONITOR_SCAN if k not in have]
+    if not missing:
+        return text if text.endswith("\n") or not text else text + "\n"
+    if not le_seen:
+        out = lines + ([""] if lines else []) + ["[LE]"] + missing
+    else:
+        if le_end is None:  # (an empty [LE] section: right after its heading)
+            le_end = next(i for i, l in enumerate(lines) if re.match(r"^\s*\[LE\]\s*$", l))
+        # (after the commented defaults that name them, when there are any)
+        at = le_end + 1
+        for i in range(le_end, -1, -1):
+            if re.match(r"^\s*\[", lines[i]):
+                break
+            if re.match(r"^\s*#\s*ScanWindowAdvMonitor\s*=", lines[i]):
+                at = i + 1
+                break
+        out = lines[:at] + missing + lines[at:]
+    return "\n".join(out) + "\n"
+
+
 def bluetooth_extras(prefix=None, run=subprocess.run):
-    """Experimental on (main.conf kept once as .pre-tessera), and the
-    pairing fix (it restarts Bluetooth, which reads both)."""
+    """Experimental on and the low-power advert scan (main.conf kept once as
+    .pre-tessera), and the pairing fix (it restarts Bluetooth, which reads
+    both)."""
     prefix = PREFIX if prefix is None else prefix
     conf = _at(prefix, BT_CONF)
     text = read_text(conf)
     if text is not None:
-        new = bt_with_experimental(text)
+        new = bt_with_low_scan(bt_with_experimental(text))
         if new != text:
             if not os.path.lexists(conf + ".pre-tessera"):
                 copy_file(conf, conf + ".pre-tessera")
             write_root(conf, new.encode(), 0o644)
     elif os.path.isdir(os.path.dirname(conf)):
-        write_root(conf, bt_with_experimental("").encode(), 0o644)
+        write_root(conf, bt_with_low_scan(bt_with_experimental("")).encode(), 0o644)
     if prefix == "/":
         r = run(FIXES["btpairing"], capture_output=True, text=True)
         if r.returncode != 0:

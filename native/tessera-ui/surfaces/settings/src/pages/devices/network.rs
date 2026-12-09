@@ -972,9 +972,16 @@ pub fn bluetooth(cx: &mut Ctx, p: &mut Page) {
 
     let fp = cx.b("fastPair.enabled");
     let t = cx.toggle("fastPair.enabled");
-    p.group("")
-        .footer("Earbuds and headphones with Google Fast Pair (Pixel Buds, many Sony, JBL, Bose, OnePlus and others): open the case near the computer to connect them in one click, and to see their batteries. Looks only while Bluetooth is on.")
+    let whens = ["always", "menu"];
+    let when = cx.s("fastPair.when");
+    let wp = cx.pick("fastPair.when", &whens);
+    let g = p.group("")
+        .footer("Earbuds and headphones with Google Fast Pair (Pixel Buds, many Sony, JBL, Bose, OnePlus and others): open the case near the computer to connect them in one click, and to see their batteries. It listens at low power, only while Bluetooth is on and the screen is unlocked. If a Bluetooth keyboard or mouse drops while idle, choose \"While Bluetooth is open\" or turn this off.")
         .row(Row::new("Show earbuds nearby").switch(fp, t));
+    if fp {
+        let at = if when == "menu" { 1 } else { 0 };
+        g.row(Row::new("Look for earbuds").segmented(&["Always", "While Bluetooth is open"], at, wp).width(300.0));
+    }
 }
 
 #[cfg(test)]

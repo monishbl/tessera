@@ -76,6 +76,22 @@ fn is_address(s: &str) -> bool {
     b.len() == 17 && b.chunks(3).enumerate().all(|(_, c)| c.len() >= 2 && c[0].is_ascii_hexdigit() && c[1].is_ascii_hexdigit() && (c.len() == 2 || c[2] == b':' || c[2] == b'-'))
 }
 
+/// Whether to watch for earbuds (GitHub #3: the background advert scan made
+/// an idle Bluetooth LE keyboard drop). As Android does: never while the
+/// screen is locked (it's off, or nobody's there to connect them), and with
+/// fastPair.when = "menu" only while the Bluetooth menu or Settings'
+/// Bluetooth page is open. (The scan itself runs at a tenth of the time:
+/// tessera-root.py's BT_ADV_MONITOR_SCAN.)
+pub fn fast_wanted(enabled: bool, bluetooth_on: bool, locked: bool, when: &str, open: &str, settings_open: bool, settings_page: &str) -> bool {
+    if !enabled || !bluetooth_on || locked {
+        return false;
+    }
+    match when {
+        "menu" => open == "bluetoothMenu" || (settings_open && (settings_page == "bluetooth" || settings_page.starts_with("bluetooth/"))),
+        _ => true,
+    }
+}
+
 impl Sharing {
     pub fn fast_levels_for(&self, address: &str) -> Value {
         match self.fast.levels.get(address) {
@@ -84,13 +100,27 @@ impl Sharing {
         }
     }
 
+    /// Whether the earbud watch runs now (fast_wanted, from the shell's state)
+    fn fast_wanted_now(&self, h: &Host) -> bool {
+        let panels = h.state("panels");
+        fast_wanted(
+            self.cfg_bool("fastPair.enabled", true),
+            self.bluetooth_on(h),
+            self.screen_locked,
+            &self.cfg_str("fastPair.when", "always"),
+            h.state("open").as_str().unwrap_or(""),
+            panels["settingsOpen"].as_bool().unwrap_or(false),
+            panels["settingsPage"].as_str().unwrap_or(""),
+        )
+    }
+
     pub fn fast_sync(&mut self, h: &mut Host) {
-        let wanted = self.cfg_bool("fastPair.enabled", true) && self.bluetooth_on(h);
+        let wanted = self.fast_wanted_now(h);
         let cmd = vec!["python3".to_string(), "-I".into(), self.script("fastpair.py"), "watch".into()];
         self.fast.watch.sync(&mut self.sched, h.sender("Sharing"), wanted, &cmd, 10_000, true);
     }
     pub fn fast_exit(&mut self, h: &mut Host, gen: u64) {
-        let wanted = self.cfg_bool("fastPair.enabled", true) && self.bluetooth_on(h);
+        let wanted = self.fast_wanted_now(h);
         self.fast.watch.ended(&mut self.sched, gen, wanted, 10_000);
     }
     pub fn fast_line(&mut self, h: &mut Host, gen: u64, line: &str) {
@@ -293,5 +323,26 @@ mod tests {
         assert!(is_address("AA:BB:CC:00:11:22"));
         assert!(is_address("aa-bb-cc-00-11-22"));
         assert!(!is_address("Pixel Buds"));
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::fast_wanted;
+
+    #[test]
+    fn earbuds_are_watched_only_when_they_could_be_connected() {
+        // (always: while unlocked, Bluetooth on)
+        assert!(fast_wanted(true, true, false, "always", "", false, ""));
+        assert!(!fast_wanted(true, true, true, "always", "", false, ""));
+        assert!(!fast_wanted(true, false, false, "always", "", false, ""));
+        assert!(!fast_wanted(false, true, false, "always", "bluetoothMenu", false, ""));
+        // (only while Bluetooth is open: its menu or its Settings page)
+        assert!(!fast_wanted(true, true, false, "menu", "", false, ""));
+        assert!(fast_wanted(true, true, false, "menu", "bluetoothMenu", false, ""));
+        assert!(fast_wanted(true, true, false, "menu", "", true, "bluetooth"));
+        assert!(!fast_wanted(true, true, false, "menu", "", false, "bluetooth"));
+        assert!(!fast_wanted(true, true, false, "menu", "", true, "displays"));
+        assert!(!fast_wanted(true, true, true, "menu", "bluetoothMenu", false, ""));
     }
 }

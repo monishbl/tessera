@@ -131,6 +131,7 @@ Singleton {
             // Earbuds nearby: Google Fast Pair (services/FastPair)
             property JsonObject fastPair: JsonObject {
                 property bool enabled: true
+                property string when: "always" // always | menu: only while Bluetooth's menu or page is open (Rust shell)
             }
             // An Android phone (services/Phone, Settings -> Phone)
             property JsonObject phone: JsonObject {

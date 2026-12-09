@@ -154,6 +154,22 @@ def systemctl_enabled(unit, run=subprocess.run):
         return False
 
 
+def bt_low_scan(text):
+    """bluetoothd's [LE] advertisement-monitor scan set (tessera-root.py
+    BT_ADV_MONITOR_SCAN: Fast Pair's watch at a tenth of the time, GitHub #3)"""
+    section, have = "", set()
+    for line in text.splitlines():
+        s = line.strip()
+        m = re.match(r"^\[(.+)\]$", s)
+        if m:
+            section = m[1].strip()
+        elif section == "LE":
+            k = re.match(r"^(ScanIntervalAdvMonitor|ScanWindowAdvMonitor)\s*=\s*\S", s)
+            if k:
+                have.add(k[1])
+    return have == {"ScanIntervalAdvMonitor", "ScanWindowAdvMonitor"}
+
+
 def bt_experimental(text):
     """bluetoothd's [General] Experimental = true"""
     section = ""
@@ -231,6 +247,7 @@ def collect():
         "howdy_models": bool(glob.glob(path("/usr/share/howdy/models/*.onnx"))),
         "bluetooth": bool(glob.glob(path("/sys/class/bluetooth/hci*"))),
         "bt_experimental": bt_experimental(read(path(BT_CONF))),
+        "bt_low_scan": bt_low_scan(read(path(BT_CONF))),
         "bt_pairing": os.path.exists(path(BT_DROPIN)),
         "battery": battery,
         "battery_guard": os.path.exists(os.path.expanduser("~/.config/systemd/user/tessera-battery-guard.service")),
@@ -291,8 +308,9 @@ def plan(f):
                         camera=cam["path"], kind=cam.get("kind", "ir")))
     if f.get("bluetooth"):
         out.append(item("bluetooth", G[0], "Bluetooth extras",
-                        "Battery levels of headphones and phones, and no pairing prompts when a phone shares",
-                        f.get("bt_experimental") and f.get("bt_pairing")))
+                        "Battery levels of headphones and phones, no pairing prompts when a phone shares, and a "
+                        "low-power watch for earbuds that leaves Bluetooth keyboards connected",
+                        f.get("bt_experimental") and f.get("bt_pairing") and f.get("bt_low_scan")))
     if f.get("battery"):
         out.append(item("battery", G[0], "Battery guard", "Sleeps before the battery runs out, even when the desktop isn't running",
                         f.get("battery_guard"), offer=False))
