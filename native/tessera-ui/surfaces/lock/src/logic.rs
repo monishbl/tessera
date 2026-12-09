@@ -397,6 +397,83 @@ pub fn came_back(idle: bool, now_ms: i64, last_touch_ms: i64) -> bool {
     idle || now_ms - last_touch_ms > 30_000
 }
 
+// ── Unlock with your phone (Mira; Settings → Phone) ──────────────────────
+//
+// Mira's /v1/trust says a phone you paired has a live, encrypted, mutually
+// authenticated link to this computer right now (tessera_core::mira). It
+// doesn't say the phone is in the room (Wi-Fi reaches through walls), or
+// that its owner holds it. So the lock takes it only when all of these hold:
+//
+//   - On, by you (phone.unlockWithPhone, off by default), and only here: the
+//     lock screen of a session you're already in. Never the login screen
+//     (a program of its own, surfaces/greeter), never sudo or polkit (they
+//     ask PAM; this isn't PAM), never at boot:
+//   - your password unlocked this lock screen once since the shell started
+//     (as a phone's or a watch's unlock wants the passcode after a restart).
+//     A shell started again while locked, or a lock part made again after a
+//     panic, waits for the password again;
+//   - the phone came back after the lock began: two answers in a row (about
+//     4 s) proven mirad's said it wasn't there (with "cable only": not over
+//     a cable), and only then one says it is. A phone left plugged in, or
+//     linked over Wi-Fi, when you lock and walk away never unlocks it; you
+//     unplug and plug it in again, or come back into range. An answer that
+//     wasn't proven (no mirad, a timeout, something else on the port) is
+//     neither: it never unlocks, and never counts as the phone having gone;
+//   - the lock has been up PHONE_GRACE_MS (a cable that drops and comes
+//     straight back as you lock doesn't undo it);
+//   - with "cable only" (phone.unlockWiredOnly, on by default): the link is
+//     a cable (USB or USB tethering), not Wi-Fi or Tailscale;
+//   - the lid isn't shut on the keyboard (a laptop in a bag).
+//
+// Every answer is asked for at that moment (never cached), every
+// PHONE_POLL_MS on a worker thread, one at a time, and answers from an
+// earlier lock are ignored. The password field never waits for any of it.
+
+pub const PHONE_GRACE_MS: i64 = 10_000;
+pub const PHONE_POLL_MS: i64 = 2_000;
+/// Proven "not here" answers in a row that count as the phone having gone
+pub const PHONE_AWAY_POLLS: u32 = 2;
+
+/// What this lock has seen of the phone
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PhoneGate {
+    pub away_polls: u32,
+    /// the phone was proven gone since the lock began
+    pub away: bool,
+}
+
+impl PhoneGate {
+    /// One answer: true when it, on its own, says the phone is here (and on
+    /// a cable, when only a cable counts)
+    pub fn see(&mut self, seen: &tessera_core::mira::Seen, wired_only: bool) -> bool {
+        use tessera_core::mira::Seen;
+        match seen {
+            Seen::Unknown => {
+                self.away_polls = 0;
+                false
+            }
+            Seen::Present { wired, .. } if *wired || !wired_only => {
+                self.away_polls = 0;
+                true
+            }
+            // (proven: not linked, not heard lately, or not on a cable)
+            _ => {
+                self.away_polls += 1;
+                if self.away_polls >= PHONE_AWAY_POLLS {
+                    self.away = true;
+                }
+                false
+            }
+        }
+    }
+}
+
+/// The phone may unlock now (the rules above): `here` is this answer's
+/// `PhoneGate::see`, `locked_ms` how long this lock has been up
+pub fn phone_unlocks(on: bool, password_once: bool, locked_ms: i64, typing_counts: bool, gate: &PhoneGate, here: bool) -> bool {
+    on && password_once && locked_ms >= PHONE_GRACE_MS && typing_counts && gate.away && here
+}
+
 /// Where the sign-in block sits (#307): your name, the field, the island,
 /// the error and the hints, the bottom middle of the screen; its ink is
 /// measured there, not under the clock (a light sky over dark land wrote
@@ -692,5 +769,83 @@ mod lid_tests {
         assert!(super::typing_counts(true, true, &["eDP-1", "DP-2"]));
         assert!(super::typing_counts(true, true, &["HDMI-A-1"]));
         assert!(super::built_in("eDP-1") && super::built_in("LVDS-1") && !super::built_in("DP-1"));
+    }
+}
+
+#[cfg(test)]
+mod phone_tests {
+    use super::*;
+    use tessera_core::mira::Seen;
+
+    fn here(wired: bool) -> Seen {
+        Seen::Present { wired, name: "Test phone".into() }
+    }
+
+    #[test]
+    fn the_phone_must_come_back_after_the_lock() {
+        // plugged in when locked, and still: never
+        let mut g = PhoneGate::default();
+        for _ in 0..20 {
+            let h = g.see(&here(true), true);
+            assert!(h);
+            assert!(!phone_unlocks(true, true, 60_000, true, &g, h));
+        }
+        // unplugged (two proven no's), then plugged in again: yes
+        assert!(!g.see(&Seen::Absent, true));
+        assert!(!g.away);
+        assert!(!g.see(&Seen::Absent, true));
+        assert!(g.away);
+        let h = g.see(&here(true), true);
+        assert!(phone_unlocks(true, true, 60_000, true, &g, h));
+        // one no between two unknowns isn't "gone"
+        let mut g = PhoneGate::default();
+        g.see(&Seen::Absent, true);
+        g.see(&Seen::Unknown, true);
+        g.see(&Seen::Absent, true);
+        assert!(!g.away);
+    }
+
+    #[test]
+    fn unproven_answers_never_unlock_nor_count_as_gone() {
+        let mut g = PhoneGate::default();
+        for _ in 0..10 {
+            assert!(!g.see(&Seen::Unknown, false));
+        }
+        assert!(!g.away);
+        g.away = true;
+        let h = g.see(&Seen::Unknown, false);
+        assert!(!phone_unlocks(true, true, 60_000, true, &g, h));
+    }
+
+    #[test]
+    fn cable_only_means_a_cable() {
+        let mut g = PhoneGate::default();
+        // over Wi-Fi with cable only: counts as away, never as here
+        assert!(!g.see(&here(false), true));
+        assert!(!g.see(&here(false), true));
+        assert!(g.away);
+        let h = g.see(&here(false), true);
+        assert!(!phone_unlocks(true, true, 60_000, true, &g, h));
+        let h = g.see(&here(true), true);
+        assert!(phone_unlocks(true, true, 60_000, true, &g, h));
+        // Wi-Fi allowed
+        let mut g = PhoneGate { away: true, away_polls: 0 };
+        let h = g.see(&here(false), false);
+        assert!(phone_unlocks(true, true, 60_000, true, &g, h));
+    }
+
+    #[test]
+    fn only_when_on_after_the_password_and_the_grace() {
+        let g = PhoneGate { away: true, away_polls: 0 };
+        assert!(phone_unlocks(true, true, PHONE_GRACE_MS, true, &g, true));
+        assert!(!phone_unlocks(false, true, 60_000, true, &g, true));
+        // no password since the shell started (boot, a restart while locked)
+        assert!(!phone_unlocks(true, false, 60_000, true, &g, true));
+        // within the first 10 s
+        assert!(!phone_unlocks(true, true, PHONE_GRACE_MS - 1, true, &g, true));
+        assert!(!phone_unlocks(true, true, 0, true, &g, true));
+        // the lid shut on the keyboard
+        assert!(!phone_unlocks(true, true, 60_000, false, &g, true));
+        assert!(!phone_unlocks(true, true, 60_000, true, &g, false));
     }
 }

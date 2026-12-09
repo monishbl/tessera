@@ -103,6 +103,9 @@ pub fn phone(cx: &mut Ctx, p: &mut Page) {
             .visible(!has_phone && !waiting)
             .detail(if enabled { "Connect it with a USB cable, or pair it without one below." } else { "Looking for phones is off." }));
 
+    // Mira (phone Continuity: host-sharing's mira.rs), when it's set up here
+    mira(cx, p, &ph["mira"]);
+
     // Without a cable
     let needs = &f["needs"];
     let fixing = needs["installing"].as_bool().unwrap_or(false) || s(&f["healthFixing"]) == "avahi";
@@ -195,6 +198,59 @@ pub fn phone(cx: &mut Ctx, p: &mut Page) {
     if let Some(h) = p.blocks.get_mut(part_at).filter(|b| b.kind == BKind::Heading) {
         h.above = Some(24.0);
     }
+}
+
+/// How Mira's phone is linked, in words ("" between paths)
+pub fn mira_link(link: &str) -> &'static str {
+    match link {
+        "usb" => "USB cable",
+        "tether" => "USB tethering",
+        "lan" => "Wi-Fi or local network",
+        "remote" => "Tailscale",
+        _ => "",
+    }
+}
+
+/// Mira's status row: (label, detail)
+pub fn mira_status(m: &Value) -> (String, String) {
+    let b = |k: &str| m[k].as_bool().unwrap_or(false);
+    if !b("running") {
+        ("Mira isn't running".into(), "Start Mira on this computer to use your phone here".into())
+    } else if !b("linked") {
+        ("No phone linked".into(), "Open Mira on your phone to link it".into())
+    } else {
+        let name = s(&m["name"]);
+        let how = mira_link(&s(&m["link"]));
+        (if name.is_empty() { "Your phone".into() } else { name }, if how.is_empty() { "Linked, reconnecting…".into() } else { format!("Linked over {how}") })
+    }
+}
+
+/// The Mira group (Rust only): the link, the phone's notifications here,
+/// the clipboard's setting (Mira's own, shown), unlocking with the phone
+fn mira(cx: &mut Ctx, p: &mut Page, m: &Value) {
+    if m["installed"].as_bool() != Some(true) {
+        return;
+    }
+    let (label, detail) = mira_status(m);
+    let (notes, unlock, wired) = (cx.b("phone.mirrorNotifications"), cx.b("phone.unlockWithPhone"), cx.b("phone.unlockWiredOnly"));
+    let (tn, tu, tw) = (cx.toggle("phone.mirrorNotifications"), cx.toggle("phone.unlockWithPhone"), cx.toggle("phone.unlockWiredOnly"));
+    let to_phone = m["clipboardToPhone"].as_bool().unwrap_or(false);
+    p.group("Mira")
+        .above(24.0)
+        .footer("Unlocks only while your phone's encrypted Mira link is active; your password always works.")
+        .row(Row::new(label).detail(detail))
+        .row(Row::new("Show phone notifications here")
+            .detail("Your phone's notifications and calls appear on this computer. Dismissing one here dismisses it on the phone too, if the phone allows it.")
+            .switch(notes, tn))
+        .row(Row::new("Send copied text to your phone")
+            .detail(format!("{}. Change it in Mira on this computer: Admin → Files → Clipboard to phone.", if to_phone { "On" } else { "Off" })))
+        .row(Row::new("Unlock with your phone")
+            .detail("The lock screen unlocks when your phone links again after this computer locked, such as plugging it in. Not at startup: type your password once first.")
+            .switch(unlock, tu))
+        .row(Row::new("Only over a cable")
+            .detail("Wi-Fi reaches through walls: with this on, only a phone plugged in with a cable unlocks")
+            .switch(wired, tw)
+            .enabled(unlock));
 }
 
 /// Sharing (sharing.qml)
@@ -394,6 +450,15 @@ mod tests {
         assert_eq!(visibility_of(&json!({"quickShare": "off", "receiving": "everyone"})), "off");
         assert_eq!(visibility_of(&json!({"receiving": "10min"})), "10min");
         assert_eq!(visibility_of(&Value::Null), "off");
+    }
+
+    #[test]
+    fn miras_link_in_words() {
+        assert_eq!(mira_status(&json!({"installed": true, "running": true, "linked": true, "name": "Test phone", "link": "usb"})), ("Test phone".to_string(), "Linked over USB cable".to_string()));
+        assert_eq!(mira_status(&json!({"installed": true, "running": true, "linked": true, "name": "", "link": ""})), ("Your phone".to_string(), "Linked, reconnecting…".to_string()));
+        assert_eq!(mira_status(&json!({"installed": true, "running": true, "linked": false})).0, "No phone linked");
+        assert_eq!(mira_status(&json!({"installed": true})).0, "Mira isn't running");
+        assert_eq!(mira_link("remote"), "Tailscale");
     }
 
     #[test]

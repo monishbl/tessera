@@ -35,6 +35,7 @@ pub mod locale; // (the system's language for dates and times: names, 12/24-hour
 pub mod keynames; // (media, symbol and keypad keys by plain name: shortcuts sheet, Settings, probes)
 pub mod keystate; // (Caps Lock and the keyboard layout now: the password fields' hint, #761)
 pub mod outside; // (popovers close on a press on any screen: outside.rs)
+pub mod mira; // (Mira's local desktop API: the paired phone's link, notifications and trust for the lock)
 pub mod memory; // (malloc's arenas and threshold, freed memory given back when quiet: memory.rs)
 pub mod env;
 pub mod old_names; // (Tessera's old name, until it has moved on every machine: old_names.rs)

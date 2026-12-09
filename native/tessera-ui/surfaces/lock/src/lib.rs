@@ -203,6 +203,8 @@ enum M {
     IdleOver,
     /// a reader's match has been seen (the island's green tick): unlock now
     MatchShown,
+    /// Mira's answer about the phone (the lock's phone generation, what it said)
+    PhoneSeen(u64, tessera_core::mira::Seen),
     /// a password check that never answered (its conversation id)
     PassTimeout(u64),
     /// the reader's wait is over (a pause, a back-off, a stuck reader's 30 s):
@@ -481,6 +483,15 @@ pub struct Lock {
     osk_mods: tessera_osk::keys::Mods,
     osk_caps: bool,
     osk_rows: Vec<Rows<ui::OskKey>>,
+    /// Unlock with your phone (logic.rs's rules): the password unlocked
+    /// this lock screen once since the shell started; what this lock has
+    /// seen of the phone; its generation (an earlier lock's answer is
+    /// ignored); when it was last asked; an answer is awaited
+    password_once: bool,
+    phone_gate: logic::PhoneGate,
+    phone_gen: u64,
+    phone_asked: i64,
+    phone_busy: bool,
 }
 
 impl Default for Lock {
@@ -557,6 +568,11 @@ impl Default for Lock {
             osk_mods: Default::default(),
             osk_caps: false,
             osk_rows: tessera_osk::keys::ROWS.iter().map(|_| Rows::new()).collect(),
+            password_once: false,
+            phone_gate: Default::default(),
+            phone_gen: 0,
+            phone_asked: 0,
+            phone_busy: false,
         }
     }
 }
@@ -810,6 +826,11 @@ impl Lock {
         self.t_match.stop();
         self.t_pass.stop();
         self.pass_id = 0;
+        // (the phone: seen afresh for each lock)
+        self.phone_gate = Default::default();
+        self.phone_gen += 1;
+        self.phone_busy = false;
+        self.phone_asked = 0;
         // (the keyboard starts put away, Shift and Caps off)
         self.osk_on = None;
         self.osk_mods = Default::default();
@@ -1885,6 +1906,48 @@ impl Lock {
         crate::shell::tell(NAME, serde_json::json!({"unlocked": true}));
     }
 
+    /// Unlock with your phone is on and may be asked about now (logic.rs's
+    /// rules: real only, this lock, after the password once)
+    fn phone_on(&self, st: &State) -> bool {
+        self.real && self.held && !self.leaving && self.password_once && b(&st.shell.cfg["phone"], "unlockWithPhone", false)
+    }
+
+    /// Ask Mira about the phone every PHONE_POLL_MS, on a worker thread, one
+    /// answer at a time (never on the UI thread: the field never waits)
+    fn phone_poll(&mut self, st: &State, now: i64) {
+        // (an answer lost for 5 s, a worker that died: asked again)
+        let waiting = self.phone_busy && now - self.phone_asked < 5_000;
+        if !self.phone_on(st) || waiting || now - self.phone_asked < logic::PHONE_POLL_MS {
+            return;
+        }
+        self.phone_asked = now;
+        self.phone_busy = true;
+        let (to, gen) = (Self::send(st), self.phone_gen);
+        crate::work::spawn(move || {
+            let seen = if tessera_core::mira::installed() { tessera_core::mira::trust(tessera_core::mira::TRUST_WITHIN_S) } else { tessera_core::mira::Seen::Unknown };
+            to(Box::new(M::PhoneSeen(gen, seen)));
+        });
+    }
+
+    fn phone_seen(&mut self, st: &mut State, gen: u64, seen: tessera_core::mira::Seen) {
+        if gen != self.phone_gen {
+            return;
+        }
+        self.phone_busy = false;
+        if !self.phone_on(st) {
+            return;
+        }
+        let wired_only = b(&st.shell.cfg["phone"], "unlockWiredOnly", true);
+        let here = self.phone_gate.see(&seen, wired_only);
+        let locked_ms = crate::util::now_ms() - self.held_at;
+        if logic::phone_unlocks(true, self.password_once, locked_ms, self.typing_counts(), &self.phone_gate, here) {
+            let wired = matches!(seen, tessera_core::mira::Seen::Present { wired: true, .. });
+            eprintln!("tessera-ui: lock: unlocked with your phone (Mira, {}; the lock was up {} s)", if wired { "cable" } else { "wireless" }, locked_ms / 1000);
+            tessera_core::health::event("lock", serde_json::json!({"phoneUnlock": true, "wired": wired}));
+            self.unlocked();
+        }
+    }
+
     fn typing_counts(&self) -> bool {
         let outs: Vec<&str> = self.wins.iter().map(|w| w.output.as_str()).collect();
         logic::typing_counts(self.lid_closed, self.held, &outs)
@@ -1947,7 +2010,10 @@ impl Lock {
                 self.busy = false;
                 match out {
                     // (only while this lock is up: never a later one's)
-                    Outcome::Success if self.held && !self.leaving => self.unlocked(),
+                    Outcome::Success if self.held && !self.leaving => {
+                        self.password_once = true;
+                        self.unlocked();
+                    }
                     Outcome::Success => {}
                     Outcome::Failure(_) => {
                         self.fails += 1;
@@ -2499,6 +2565,7 @@ impl Part for Lock {
                     self.fresh(st, reader::Why::Wake);
                 }
                 self.tick_ms = now;
+                self.phone_poll(st, now);
                 if self.finger_on && self.real && self.held {
                     // a screen came on (DPMS): a fresh scan at once (read on
                     // the pool: a stat of every connector each second held
@@ -2539,6 +2606,7 @@ impl Part for Lock {
                     self.unlocked();
                 }
             }
+            M::PhoneSeen(gen, seen) => self.phone_seen(st, gen, seen),
             M::PassTimeout(id) => {
                 if is_pass(id, self.pass_id) && self.busy {
                     eprintln!("tessera-ui: lock: password check: no answer in 20 s, stopped");

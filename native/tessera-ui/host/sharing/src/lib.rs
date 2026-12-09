@@ -30,6 +30,7 @@ pub mod download_tracker;
 pub mod fastpair;
 pub mod linkshare;
 pub mod localsend;
+pub mod mira;
 pub mod mirroring;
 pub mod phone;
 pub mod ports;
@@ -229,7 +230,8 @@ impl Default for Sharing {
 
 /// The service the binary collects (src/main.rs)
 pub fn services() -> Vec<Box<dyn Service>> {
-    vec![Box::new(Sharing::default())]
+    // (Mira's phone Continuity: a service of its own, mira.rs)
+    vec![Box::new(Sharing::default()), Box::new(mira::Mira::default())]
 }
 
 impl Sharing {
@@ -688,7 +690,10 @@ impl Sharing {
         h.set_state("localsend", json!({"available": self.local_available(), "error": self.local.error}));
         h.set_state("cast", self.cast_state(h));
         h.set_state("mirroring", self.mirror_state_json());
-        h.set_state("phone", self.phone_state());
+        // (phone.mira is the Mira service's: kept, mira.rs)
+        let mut phone = self.phone_state();
+        phone["mira"] = h.state("phone.mira").clone();
+        h.set_state("phone", phone);
         h.set_state("airplay", self.air_state());
         let mut levels = serde_json::Map::new();
         for a in self.fast.levels.keys() {

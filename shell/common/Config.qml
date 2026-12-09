@@ -138,6 +138,12 @@ Singleton {
                 property bool dock: true // in the Dock while connected
                 property bool screenOff: true // its screen stays off while it's shown here
                 property string camera: "back" // as a webcam: back | front
+                // Mira's phone Continuity (the Rust shell only: host-sharing's mira.rs,
+                // surfaces/lock): the phone's notifications here; the lock screen
+                // unlocked by the linked phone (off), only over a cable
+                property bool mirrorNotifications: true
+                property bool unlockWithPhone: false
+                property bool unlockWiredOnly: true
             }
             // iCloud and Microsoft 365 (services/CloudAccounts)
             property JsonObject cloud: JsonObject {

@@ -151,6 +151,14 @@ fn parse_bluez_objects(v: &Value) -> (String, BTreeSet<String>) {
 }
 
 /// Mirroring.protocolName
+/// Mira's link for Settings → Phone (host-sharing's `phone.mira`): every
+/// field there, a missing one off or empty
+fn mira_feed(m: &Value) -> Value {
+    let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
+    json!({"installed": m["installed"] == true, "running": m["running"] == true, "linked": m["linked"] == true,
+        "name": s("name"), "link": s("link"), "clipboardToPhone": m["clipboardToPhone"] == true})
+}
+
 fn protocol_name(p: &str) -> &'static str {
     match p {
         "chromecast" => "Chromecast",
@@ -493,7 +501,9 @@ impl DevicesBridge {
                     "installing": ph["installing"] == true, "installError": s(&ph["installError"]), "waiting": !ph["waiting"].is_null() && ph["waiting"] != false,
                     "pairStage": s(&ph["pairStage"]), "pairQr": s(&ph["pairQr"]), "pairError": s(&ph["pairError"]),
                     "camReady": ph["camReady"] == true, "camModule": ph["camModule"] == true, "kernelPackage": s(&ph["kernelPackage"]),
-                    "camSetting": ph["camSetting"], "camError": s(&ph["camError"]), "webcam": ph["webcam"] == true
+                    "camSetting": ph["camSetting"], "camError": s(&ph["camError"]), "webcam": ph["webcam"] == true,
+                    // (Mira's phone Continuity: host-sharing's mira.rs)
+                    "mira": mira_feed(&ph["mira"])
                 });
                 let (ls, qs) = (h.state("localsend"), h.state("quickshare"));
                 let mut sh = json!({
@@ -832,6 +842,17 @@ impl Service for DevicesBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn miras_link_reaches_settings_whole() {
+        let m = mira_feed(&json!({"installed": true, "running": true, "linked": true, "name": "Test phone", "link": "usb", "clipboardToPhone": false}));
+        assert_eq!(m["name"], "Test phone");
+        assert_eq!(m["link"], "usb");
+        assert_eq!(m["linked"], true);
+        let none = mira_feed(&Value::Null);
+        assert_eq!(none["installed"], false);
+        assert_eq!(none["name"], "");
+    }
 
     #[test]
     fn arguments_read_like_js() {
