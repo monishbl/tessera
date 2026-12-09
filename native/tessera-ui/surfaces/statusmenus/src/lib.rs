@@ -148,6 +148,10 @@ pub struct StatusMenus {
     bt_busy: HashSet<String>,
     /// why each device's last action failed (its row says)
     bt_failed: tessera_core::services::bluez::Failures,
+    /// the privacy row whose Quit was pressed once (resource, app): it reads
+    /// "Quit?" and a second press ends the app (a browser ends whole, with
+    /// whatever isn't saved in it); closing the menu forgets it
+    quit_armed: Option<(String, String)>,
     /// what the shell's feed said last (health, power, privacy, resources, profiles, btPictures)
     feed: Value,
     shown_bt: Page,
@@ -278,6 +282,18 @@ fn hex(c: u32) -> slint::Color {
 
 fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(v))
+}
+
+/// Quit asks twice: the first press arms that row, a second press on the
+/// same row confirms (and disarms); a press on another row arms that one
+fn quit_confirmed(armed: &mut Option<(String, String)>, res: &str, app: &str) -> bool {
+    if armed.as_ref().is_some_and(|(r, a)| r == res && a == app) {
+        *armed = None;
+        true
+    } else {
+        *armed = Some((res.to_string(), app.to_string()));
+        false
+    }
 }
 
 impl StatusMenus {
@@ -436,6 +452,7 @@ impl StatusMenus {
             return;
         }
         self.open = false;
+        self.quit_armed = None;
         self.menu = None;
         self.timer.stop();
         self.tick.stop();
@@ -564,7 +581,7 @@ impl StatusMenus {
     fn push_privacy(&self, st: &State) {
         let Some(w) = &self.win else { return };
         let p = &self.feed["privacy"];
-        let rows: Vec<ui::SmUse> = model::in_use(p).into_iter().map(|u| ui::SmUse { app: u.app.into(), what: u.what.into(), icon: tessera_core::icons::glyph(u.icon).into(), tint: hex(u.color), res: u.res.into(), stop: u.stop, quit: u.quit }).collect();
+        let rows: Vec<ui::SmUse> = model::in_use(p).into_iter().map(|u| ui::SmUse { app: u.app.into(), what: u.what.into(), icon: tessera_core::icons::glyph(u.icon).into(), tint: hex(u.color), res: u.res.into(), stop: u.stop, quit: u.quit, armed: self.quit_armed.as_ref().is_some_and(|(r, a)| r == u.res && *a == u.app) }).collect();
         let small = self.small();
         w.ui.set_in_use(model(rows));
         w.ui.set_nothing_h(bridge::text_height("Nothing is using your microphone, camera, location or screen.", small, model::W));
@@ -1053,7 +1070,12 @@ impl Part for StatusMenus {
             M::StopSharing => shell::ask("statusmenus", json!(["stopSharing"])),
             M::UseStop(app) => shell::ask("statusmenus", json!(["stopMic", app])),
             // (its row goes by itself once the app has ended)
-            M::UseQuit(res, app) => shell::ask("statusmenus", json!(["quitApp", res, app])),
+            M::UseQuit(res, app) => {
+                if quit_confirmed(&mut self.quit_armed, &res, &app) {
+                    shell::ask("statusmenus", json!(["quitApp", res, app]));
+                }
+                self.push_privacy(st);
+            }
             M::PowerSettings => {
                 shell::ask("panels.openSettings", json!(["power", ""]));
                 self.close(st, true);
@@ -1183,5 +1205,21 @@ impl Part for StatusMenus {
         if let Some(w) = &self.win {
             Glass::clear_now(&w.output, NS);
         }
+    }
+}
+
+#[cfg(test)]
+mod quit_tests {
+    use super::quit_confirmed;
+
+    #[test]
+    fn quit_asks_twice_on_the_same_row() {
+        let mut armed = None;
+        assert!(!quit_confirmed(&mut armed, "mic", "Recorder"));
+        // (another row: that one is armed instead, nothing ends)
+        assert!(!quit_confirmed(&mut armed, "camera", "Video call"));
+        assert!(quit_confirmed(&mut armed, "camera", "Video call"));
+        assert!(armed.is_none());
+        assert!(!quit_confirmed(&mut armed, "camera", "Video call"));
     }
 }

@@ -20,6 +20,7 @@ export struct SmUse {
     res: string, // camera | mic | location | screen
     stop: bool, // Stop: its microphone streams cut
     quit: bool, // Quit: the app asked to end
+    armed: bool, // Quit pressed once: a second press ends it
 }
 
 // A label and its value (battery health)
@@ -508,8 +509,8 @@ export component StatusMenus inherits Window {
                             }
                             if u.quit: PillButton {
                                 y: (parent.height - self.height) / 2;
-                                text: "Quit";
-                                label: "Quit " + u.app;
+                                text: u.armed ? "Quit?" : "Quit";
+                                label: u.armed ? "Press again to quit " + u.app + "; unsaved work in it is lost" : "Quit " + u.app;
                                 kind: 6;
                                 compact: true;
                                 capsule: true;
