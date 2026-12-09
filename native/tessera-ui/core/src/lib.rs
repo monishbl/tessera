@@ -55,6 +55,7 @@ pub mod perf; // (debug: loop stalls and list/window reloads, TESSERA_DEBUG: per
 pub mod rows; // (lists changed in place, not handed a new model: rows.rs)
 pub mod selection; // (the text selected anywhere: Super+Shift+G's search, text actions)
 pub mod search_route; // (the shell's answers for Search reach the part that asked: Search or the Overview)
+pub mod search_ext; // (Search extensions: your programs in ~/.config/tessera/spotlight.d, docs/search-extensions.md)
 pub mod screentime; // (Settings → Screen time: the private record of app use, off by default: screentime.rs)
 pub mod saver; // (battery saver: 60 Hz, reduced motion, slower background refreshes)
 pub mod runloop;

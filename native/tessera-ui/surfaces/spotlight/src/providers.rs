@@ -164,6 +164,48 @@ pub fn icon_file_name(url: &str) -> String {
     format!("{:016x}.{ext}", h.finish())
 }
 
+// ── Search extensions (tessera_core::search_ext) ────────────────────────
+
+/// Their section's heading
+pub const EXT_SECTION: &str = "Extensions";
+
+/// Their results as rows: a web address opens there, a path in Files (and
+/// Quick Look), text is copied; the program's name when it gave no subtitle
+pub fn extension_rows(hits: &[tessera_core::search_ext::Hit]) -> Vec<super::rank::Row> {
+    use super::rank::{Row, Run};
+    use tessera_core::search_ext::Act;
+    hits.iter()
+        .map(|h| {
+            let (run, path) = match &h.act {
+                Act::Open(t) if t.starts_with('/') => (Run::File(t.clone()), t.clone()),
+                Act::Open(t) => (Run::Url(t.clone()), String::new()),
+                Act::Copy(t) => (Run::Copy(t.clone()), String::new()),
+            };
+            Row {
+                section: EXT_SECTION.into(),
+                title: h.title.clone(),
+                subtitle: if h.subtitle.is_empty() { h.from.clone() } else { h.subtitle.clone() },
+                glyph: if h.icon.is_empty() { "puzzle-piece".into() } else { String::new() },
+                icon: h.icon.clone(),
+                icon_fallback: "application-x-executable",
+                path,
+                run,
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+/// The ranking's rows with the extensions': before asking AI and the web
+/// (their own section; never a top hit)
+pub fn merge_extensions(ext: &[super::rank::Row], rows: &mut Vec<super::rank::Row>) {
+    if ext.is_empty() {
+        return;
+    }
+    let at = rows.iter().position(|r| r.section == "Ask AI" || r.section == "Web").unwrap_or(rows.len());
+    rows.splice(at..at, ext.iter().cloned());
+}
+
 // ── Lists read once ─────────────────────────────────────────────────────
 
 // (emoji.js's list is read in tessera-core, beside the ranking)
@@ -180,6 +222,38 @@ pub fn glyph(name: &str, material: bool, fill: bool, bold: bool) -> (String, Str
         return (sym.into(), if fill { "Tessera Symbols Fill" } else { "Tessera Symbols" }.into(), 1.2);
     }
     (g.into(), if fill { "Phosphor-Fill" } else if bold { "Phosphor-Bold" } else { "Phosphor" }.into(), 1.0)
+}
+
+#[cfg(test)]
+mod ext_tests {
+    use super::*;
+    use tessera_core::rank::{Row, Run};
+    use tessera_core::search_ext::parse_output;
+
+    #[test]
+    fn extension_results_as_rows() {
+        let hits = parse_output(
+            "{\"title\":\"Ticket\",\"action\":{\"open\":\"https://example.org/1\"}}\n{\"title\":\"Notes\",\"subtitle\":\"~/notes\",\"icon\":\"folder\",\"action\":{\"open\":\"/home/u/notes\"}}\n{\"title\":\"Hash\",\"action\":{\"copy\":\"abc\"}}",
+            "work",
+        );
+        let rows = extension_rows(&hits);
+        assert_eq!(rows.len(), 3);
+        assert_eq!((rows[0].run.clone(), rows[0].subtitle.as_str(), rows[0].glyph.as_str()), (Run::Url("https://example.org/1".into()), "work", "puzzle-piece"));
+        assert_eq!((rows[1].run.clone(), rows[1].path.as_str(), rows[1].icon.as_str(), rows[1].glyph.as_str()), (Run::File("/home/u/notes".into()), "/home/u/notes", "folder", ""));
+        assert_eq!(rows[2].run, Run::Copy("abc".into()));
+        assert!(rows.iter().all(|r| r.section == EXT_SECTION));
+    }
+
+    #[test]
+    fn extensions_go_before_ai_and_the_web() {
+        let r = |section: &str| Row { section: section.into(), title: section.into(), ..Default::default() };
+        let mut rows = vec![r("Top Hit"), r("Applications"), r("Ask AI"), r("Web")];
+        merge_extensions(&[r(EXT_SECTION)], &mut rows);
+        assert_eq!(rows.iter().map(|x| x.section.as_str()).collect::<Vec<_>>(), vec!["Top Hit", "Applications", EXT_SECTION, "Ask AI", "Web"]);
+        let mut none = vec![r("Files")];
+        merge_extensions(&[], &mut none);
+        assert_eq!(none.len(), 1);
+    }
 }
 
 #[cfg(test)]

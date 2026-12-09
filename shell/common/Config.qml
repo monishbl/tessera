@@ -583,6 +583,7 @@ Singleton {
             property JsonObject search: JsonObject {
                 property string engine: "google" // (Rust shell) where every web search of Tessera's goes: google | duckduckgo | bing | brave | startpage
                 property bool webResults: true // (Rust shell) Search shows the engine's results page under yours, a moment after you stop typing
+                property bool extensions: true // (Rust shell) Search runs your programs in ~/.config/tessera/spotlight.d (docs/search-extensions.md); none there: nothing runs
             }
             // (Rust shell) Text actions on a selection (Super+Alt+G)
             property JsonObject textActions: JsonObject {

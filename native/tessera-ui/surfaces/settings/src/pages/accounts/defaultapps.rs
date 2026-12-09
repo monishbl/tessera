@@ -89,6 +89,20 @@ fn search(cx: &mut Ctx, p: &mut Page) {
     g.footer(format!("Web results in Search send what you type to {} after a short pause in typing. Paths, commands and sums never leave this computer.", name(engine)));
     g.row(Row::new("Search engine").detail("Search, the quick-look browser, selected text and AI links").choice(&labels, cur, pick).width(220.0));
     g.row(Row::new("Web results in Search").detail("The top of the results page, under your apps and files").switch(live, flip));
+    // Search extensions (tessera_core::search_ext): your programs, when there are any
+    let ext = cx.get("search.extensions").as_bool().unwrap_or(true);
+    let flip_ext = cx.on(move |cx, _| cx.set("search.extensions", !ext));
+    let n = cx.once("search.extPrograms", || Value::from(tessera_core::search_ext::programs().len())).as_u64().unwrap_or(0);
+    g.row(Row::new("Search extensions").detail(extensions_detail(n)).switch(ext, flip_ext));
+}
+
+/// What the Search extensions row says: how many of your programs run
+pub fn extensions_detail(n: u64) -> String {
+    match n {
+        0 => "Results from your own programs in ~/.config/tessera/spotlight.d; there are none yet".into(),
+        1 => "Results from 1 program in ~/.config/tessera/spotlight.d".into(),
+        n => format!("Results from {n} programs in ~/.config/tessera/spotlight.d"),
+    }
 }
 
 /// "Open links from Tessera in" (`apps.webLinks`): Tessera's quick-look
@@ -139,6 +153,13 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_extensions_counted() {
+        assert!(extensions_detail(0).ends_with("there are none yet"));
+        assert_eq!(extensions_detail(1), "Results from 1 program in ~/.config/tessera/spotlight.d");
+        assert_eq!(extensions_detail(3), "Results from 3 programs in ~/.config/tessera/spotlight.d");
+    }
 
     #[test]
     fn only_installed_ones_are_offered() {

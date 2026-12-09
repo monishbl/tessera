@@ -632,6 +632,9 @@ pub enum Msg {
     Defined(String, Definition),
     FindFiles,
     Files(String, Vec<(bool, String)>),
+    /// Search extensions: run them now; their results for a query
+    FindExtensions,
+    Extended(String, Vec<tessera_core::search_ext::Hit>),
     Contents(String, Vec<String>),
     Hold,
     IntroEnd,
@@ -746,6 +749,8 @@ pub(crate) struct Inputs {
     pub(crate) engine: &'static str,
     /// the reading list (reading.rs)
     pub(crate) reading: Vec<tessera_core::readlist::Item>,
+    /// Search extensions' rows for this very text
+    pub(crate) extensions: Vec<Row>,
 }
 
 /// The rows for one ranking, laid out
@@ -779,6 +784,7 @@ impl Inputs {
         };
         let (mut rows, wants) = rank::query(&self.text, &k);
         reading::merge(&self.text, &self.reading, &mut rows, tessera_core::util::now_ms());
+        providers::merge_extensions(&self.extensions, &mut rows);
         let (entries, content_h) = if self.material { layout::material(&rows) } else { layout::glass(&rows) };
         Ranked { rows, wants, have_extras: self.extras.is_some(), entries, content_h, material: self.material }
     }
@@ -981,6 +987,8 @@ const T_INTRO: usize = 5;
 const T_IDLE: usize = 6;
 const T_WEB: usize = 7;
 const T_HAND: usize = 8;
+/// Search extensions (tessera_core::search_ext): after a pause in typing
+const T_EXT: usize = 9;
 
 pub struct Search {
     /// the host's part (its messages go there)
@@ -1028,13 +1036,18 @@ pub struct Search {
     file_query: String,
     files: Vec<(bool, String)>,
     contents: Vec<String>,
+    /// Search extensions: the programs that may run (read as it opens; none
+    /// when it's off), the query their rows are for, and those rows
+    ext_programs: Vec<PathBuf>,
+    ext_query: String,
+    ext: Vec<Row>,
     qalc: bool,
     plocate: bool,
     rg: bool,
     home: String,
     /// the reading list's unread links, read as it opens (reading.rs)
     reading: Vec<tessera_core::readlist::Item>,
-    timers: [slint::Timer; 9],
+    timers: [slint::Timer; 10],
     // pictures
     icons: HashMap<IconKey, slint::Image>,
     /// each row's icon render
@@ -1088,6 +1101,9 @@ impl Search {
             file_query: String::new(),
             files: Vec::new(),
             contents: Vec::new(),
+            ext_programs: Vec::new(),
+            ext_query: String::new(),
+            ext: Vec::new(),
             qalc: false,
             plocate: false,
             rg: false,
@@ -1229,6 +1245,10 @@ impl Search {
         self.file_query.clear();
         self.files.clear();
         self.contents.clear();
+        self.ext_query.clear();
+        self.ext.clear();
+        // (your programs in spotlight.d, when it's on: none, nothing runs)
+        self.ext_programs = if tessera_core::search_ext::enabled(&st.shell.cfg) { tessera_core::search_ext::programs() } else { Vec::new() };
         st.shell.want("apps");
         st.shell.want("icons");
         self.active = true;
@@ -1316,12 +1336,13 @@ impl Search {
         }
         // (a lookup stopped before it was asked is forgotten too: else the
         // same text typed again never asks it, as the query looks seen)
-        for t in [T_ANSWER, T_CONV, T_DEF, T_FILES] {
+        for t in [T_ANSWER, T_CONV, T_DEF, T_FILES, T_EXT] {
             if self.timers[t].running() {
                 match t {
                     T_ANSWER => self.ans_query.clear(),
                     T_CONV => self.conv_query.clear(),
                     T_DEF => self.def_word.clear(),
+                    T_EXT => self.ext_query.clear(),
                     _ => self.file_query.clear(),
                 }
             }
@@ -1367,6 +1388,7 @@ impl Search {
             material: Self::material(st),
             engine: tessera_core::weblink::search::engine(&st.shell.cfg),
             reading: self.reading.clone(),
+            extensions: if tessera_core::search_ext::query_for(&self.text).is_some_and(|q| q == self.ext_query) { self.ext.clone() } else { Vec::new() },
         }
     }
 
@@ -2210,6 +2232,38 @@ impl Search {
         self.web.chip = None;
         self.refresh(st, true);
         self.web_typed(st);
+        self.ext_typed(st);
+    }
+
+    /// Search extensions for what's typed: asked after a pause in typing
+    /// (3+ characters, not Search's own modes); the last query's rows never
+    /// show under this one
+    fn ext_typed(&mut self, st: &State) {
+        let q = if self.ext_programs.is_empty() { None } else { tessera_core::search_ext::query_for(&self.text) };
+        match q {
+            None => {
+                self.timers[T_EXT].stop();
+                self.ext_query.clear();
+                self.ext.clear();
+            }
+            Some(q) if q != self.ext_query => {
+                self.ext_query = q;
+                self.ext.clear();
+                self.after(st, T_EXT, 350, || Msg::FindExtensions);
+            }
+            _ => {}
+        }
+    }
+
+    fn find_extensions(&mut self, st: &State) {
+        let (q, programs, to) = (self.ext_query.clone(), self.ext_programs.clone(), self.send(st));
+        if q.is_empty() || programs.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            let hits = tessera_core::search_ext::run_all(&programs, &q);
+            to(Box::new(Msg::Extended(q, hits)));
+        });
     }
 
     fn find_files(&mut self, st: &State) {
@@ -2370,6 +2424,15 @@ impl Search {
                 }
             }
             Msg::FindFiles => self.find_files(st),
+            Msg::FindExtensions => self.find_extensions(st),
+            Msg::Extended(q, hits) => {
+                if q == self.ext_query {
+                    self.ext = providers::extension_rows(&hits);
+                    if self.active && !self.answering {
+                        self.refresh(st, false);
+                    }
+                }
+            }
             Msg::Files(q, f) => {
                 if q == self.file_query {
                     self.files = f;
@@ -2587,6 +2650,7 @@ mod tests {
             material: false,
             engine: "",
             reading: Vec::new(),
+            extensions: Vec::new(),
         };
         let r = std::thread::spawn(move || inputs.rank()).join().unwrap();
         let k = Known { apps: &apps, actions: &actions, ai: Some(&AiMeta::default()), home: "/home/x", ..Default::default() };

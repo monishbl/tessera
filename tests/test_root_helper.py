@@ -917,14 +917,15 @@ class Monitors(unittest.TestCase):
 
 
 class PhoneCam(unittest.TestCase):
-    """tessera-root.py phonecam: the v4l2loopback drop-ins, and loading it."""
+    """tessera-root.py phonecam: the v4l2loopback drop-ins, and loading it;
+    its camera known by its name, beside another app's (never changed)."""
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         d = Path(self.dir.name)
-        self.etc, self.dev = d / "etc", d / "dev"
-        self.etc.mkdir()
-        self.dev.mkdir()
+        self.etc, self.dev, self.sys, self.lib = d / "etc", d / "dev", d / "sys", d / "lib"
+        for x in (self.etc, self.dev, self.sys, self.lib):
+            x.mkdir()
         self.r = load(SCRIPTS / "tessera-root.py", "tessera_root_cam")
 
         def write(dest, data, mode):
@@ -936,46 +937,110 @@ class PhoneCam(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
+    def device(self, n, name):
+        (self.dev / f"video{n}").write_text("")
+        (self.sys / f"video{n}").mkdir(exist_ok=True)
+        (self.sys / f"video{n}/name").write_text(name + "\n")
+
+    def other_app(self, text, name="mira-v4l2loopback.conf"):
+        p = self.etc / "modprobe.d" / name
+        p.parent.mkdir(exist_ok=True)
+        p.write_text(text)
+        return p
+
     def fake(self, modinfo=0, load=0, appears=True):
         def run(cmd, **kw):
             self.calls.append(cmd)
             rc = modinfo if cmd[0] == "modinfo" else load if cmd == ["modprobe", "v4l2loopback"] else 0
             if cmd == ["modprobe", "v4l2loopback"] and rc == 0 and appears:
-                (self.dev / "video42").write_text("")  # (the module made it)
+                # (the module made the devices our file names)
+                opts = self.r.v4l2_options((self.etc / "modprobe.d/tessera-phonecam.conf").read_text())
+                for n, name in zip(opts["video_nr"].split(","), opts["card_label"].split(",")):
+                    self.device(n, name)
             return subprocess.CompletedProcess(cmd, rc, "", "")
         return run
 
+    def cam(self, on, **kw):
+        return self.r.phonecam(on, etc=str(self.etc), run=self.fake(**kw), dev_dir=str(self.dev), sys_dir=str(self.sys), lib_dirs=(str(self.lib),))
+
+    def conf(self):
+        return (self.etc / "modprobe.d/tessera-phonecam.conf").read_text()
+
     def test_on(self):
-        changed = self.r.phonecam(True, etc=str(self.etc), run=self.fake(), dev_dir=str(self.dev))
+        changed = self.cam(True)
         self.assertEqual(len(changed), 2)
-        self.assertIn('video_nr=42 card_label="Phone camera" exclusive_caps=1', (self.etc / "modprobe.d/tessera-phonecam.conf").read_text())
+        self.assertEqual(self.conf(), 'options v4l2loopback devices=1 video_nr=42 card_label="Phone camera" exclusive_caps=1\n')
         self.assertEqual((self.etc / "modules-load.d/tessera-phonecam.conf").read_text(), "v4l2loopback\n")
         self.assertIn(["modprobe", "v4l2loopback"], self.calls)
+        self.assertEqual(self.r.phonecam_device(str(self.sys)), 42)
 
     def test_already_there(self):
-        (self.dev / "video42").write_text("")
-        self.r.phonecam(True, etc=str(self.etc), run=self.fake(), dev_dir=str(self.dev))
+        self.device(42, "Phone camera")
+        self.cam(True)
         self.assertNotIn(["modprobe", "-r", "v4l2loopback"], self.calls)  # (a camera in use isn't pulled away)
+
+    def test_another_apps_camera_at_42(self):
+        # (another app's file and its camera, loaded: ours goes beside it, at 43)
+        theirs = 'options v4l2loopback exclusive_caps=1 video_nr=42 card_label="Mira Phone Camera"\n'
+        p = self.other_app(theirs)
+        self.device(42, "Mira Phone Camera")
+        self.cam(True)
+        self.assertEqual(p.read_text(), theirs)  # (never changed)
+        self.assertEqual(self.conf(), 'options v4l2loopback devices=2 video_nr=42,43 card_label="Mira Phone Camera,Phone camera" exclusive_caps=1,1\n')
+        self.assertEqual(self.r.phonecam_device(str(self.sys)), 43)
+        self.assertEqual(self.r.v4l_name(42, str(self.sys)), "Mira Phone Camera")
+
+    def test_a_name_like_ours_isnt_ours(self):
+        self.device(42, "Mira Phone Camera")
+        self.assertIsNone(self.r.phonecam_device(str(self.sys)))
+        self.assertEqual(self.r.phonecam_number(set(), str(self.dev), str(self.sys)), 43)
+        self.device(43, "OBS Virtual Camera")
+        self.assertEqual(self.r.phonecam_number({44}, str(self.dev), str(self.sys)), 45)
+
+    def test_their_file_read_after_ours_is_refused(self):
+        p = self.other_app("options v4l2loopback video_nr=42\n", "zz-cams.conf")
+        with self.assertRaises(self.r.Refused):
+            self.cam(True)
+        self.assertFalse((self.etc / "modprobe.d/tessera-phonecam.conf").exists())
+        self.assertEqual(p.read_text(), "options v4l2loopback video_nr=42\n")
+
+    def test_their_devices_kept_as_their_file_makes_them(self):
+        (self.lib / "cams.conf").write_text("# two\noptions v4l2loopback devices=2 video_nr=10,11 max_buffers=4\noptions snd-foo x=1\n")
+        self.cam(True)
+        self.assertEqual(self.conf(), 'options v4l2loopback devices=3 video_nr=10,11,42 card_label="Dummy video device (0x0000),Dummy video device (0x0001),Phone camera" exclusive_caps=0,0,1 max_buffers=4\n')
+
+    def test_options_read(self):
+        self.assertEqual(self.r.v4l2_options('options v4l2loopback video_nr=3,4 card_label="a b","c" # x\noptions other y=1'), {"video_nr": "3,4", "card_label": "a b,c"})
 
     def test_no_module(self):
         with self.assertRaises(self.r.Refused):
-            self.r.phonecam(True, etc=str(self.etc), run=self.fake(modinfo=1), dev_dir=str(self.dev))
+            self.cam(True, modinfo=1)
         self.assertFalse((self.etc / "modprobe.d").exists())
 
     def test_busy(self):
         with self.assertRaises(self.r.Refused):
-            self.r.phonecam(True, etc=str(self.etc), run=self.fake(load=1), dev_dir=str(self.dev))
+            self.cam(True, load=1)
 
     def test_loaded_by_another_app(self):
-        # (modprobe -r refused, modprobe a no-op: no video42)
+        # (modprobe -r refused, modprobe a no-op: no camera named ours)
         with self.assertRaises(self.r.Refused):
-            self.r.phonecam(True, etc=str(self.etc), run=self.fake(appears=False), dev_dir=str(self.dev))
+            self.cam(True, appears=False)
 
     def test_off(self):
-        self.r.phonecam(True, etc=str(self.etc), run=self.fake(), dev_dir=str(self.dev))
-        changed = self.r.phonecam(False, etc=str(self.etc), run=self.fake(), dev_dir=str(self.dev))
+        self.cam(True)
+        changed = self.cam(False)
         self.assertEqual(len(changed), 2)
         self.assertFalse((self.etc / "modprobe.d/tessera-phonecam.conf").exists())
+        self.assertIn(["modprobe", "-r", "v4l2loopback"], self.calls)
+
+    def test_off_keeps_another_apps_camera(self):
+        self.other_app('options v4l2loopback video_nr=42 card_label="Mira Phone Camera"\n')
+        self.device(42, "Mira Phone Camera")
+        self.cam(True)
+        self.calls.clear()
+        self.cam(False)
+        self.assertNotIn(["modprobe", "-r", "v4l2loopback"], self.calls)
+        self.assertTrue((self.etc / "modprobe.d/mira-v4l2loopback.conf").exists())
 
 
 class FaceUnlock(unittest.TestCase):

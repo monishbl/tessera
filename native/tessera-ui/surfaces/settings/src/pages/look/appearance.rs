@@ -2,7 +2,7 @@
 //! (pages/appearance-glass.qml; "Match apps" in Material), with the look
 //! previews (shell/common/LookPreview.qml, drawn in settings-look.slint).
 
-use super::super::super::model::{color, Ctx, Opt, Page, Row};
+use super::super::super::model::{btn, color, Action, Ctx, Opt, Page, Row};
 use super::super::keys;
 use super::{amounts, feed, idx, palette, time_short, wallpaper_path};
 use serde_json::{json, Value};
@@ -106,6 +106,7 @@ pub const GLOWS: [(&str, &str, &str); 6] = [
 ];
 
 pub fn appearance(cx: &mut Ctx, p: &mut Page) {
+    look_answers(cx);
     // "Glass effect is off", first, while the plugin isn't working
     super::glassplugin::top(cx, p);
     let h24 = cx.clock24();
@@ -324,6 +325,8 @@ pub fn appearance(cx: &mut Ctx, p: &mut Page) {
             .segmented(&["Standard", "Higher", "Maximum"], level as i32, cp)
             .width(280.0));
 
+    share(cx, p);
+
     // ── More options ──
     p.more(cx);
     {
@@ -433,6 +436,153 @@ pub fn appearance(cx: &mut Ctx, p: &mut Page) {
             .row(Row::new("Shortcut symbols").detail(format!("e.g. {example}")).segmented(&["Auto", "⌘ macOS", "Windows", "Linux"], idx(&kvals, &ks), kp).width(300.0));
     }
     p.end_more();
+}
+
+// ── Share a look ────────────────────────────────────────────────────────
+// A .tessera-look file (settings-backup.py export --look-only, import):
+// only the look's settings (its LOOK_KEYS: accent, glass, icons, the lock
+// clock, the dock's size) and the wallpaper's pictures; applying one keeps
+// a copy of what it replaced (Undo: restore --no-undo). No catalogue of
+// looks and no signatures yet: a look can only set those values.
+
+/// What a look file holds, in a sentence
+pub fn describe_look(i: &Value) -> String {
+    use super::super::about::s;
+    let mut parts = Vec::new();
+    let author = s(&i["author"]);
+    if !author.is_empty() {
+        parts.push(format!("By {author}"));
+    }
+    let look = s(&i["look"]);
+    if !look.is_empty() {
+        parts.push(format!("{} look", if look == "material" { "Material" } else { "Glass" }));
+    }
+    let accent = s(&i["accent"]);
+    if !accent.is_empty() {
+        parts.push(format!("{} accent", if accent == "wallpaper" { "Wallpaper" } else { accent.as_str() }));
+    }
+    let n = i["settings"].as_i64().unwrap_or(0);
+    parts.push(format!("{n} {}", if n == 1 { "setting" } else { "settings" }));
+    let pics = i["pictures"].as_i64().unwrap_or(0);
+    if pics > 0 {
+        parts.push(if pics == 1 { "a wallpaper".to_string() } else { format!("{pics} wallpapers") });
+    }
+    let c = super::super::about::about::created(&s(&i["created"]));
+    format!("{}{}", parts.join(" · "), if c.is_empty() { ".".to_string() } else { format!(". Made {c}.") })
+}
+
+/// The helper's answers that came in since the page was last built
+fn look_answers(cx: &mut Ctx) {
+    use super::super::about::about::{config_dir, follow, helper};
+    use super::super::about::{action, s};
+    if let Some(out) = cx.local.remove("look.pack.export") {
+        let ok = out["ok"] == true;
+        cx.local_set("look.pack.status", if ok { String::new() } else { s(&out["error"]) });
+        cx.local_set("look.pack.savedTo", if ok { s(&out["file"]) } else { String::new() });
+    }
+    if let Some(out) = cx.local.remove("look.pack.inspect") {
+        let ok = out["ok"] == true;
+        cx.local_set("look.pack.status", if ok { String::new() } else { s(&out["error"]) });
+        let file = cx.local_s("look.pack.choosing");
+        cx.local_set("look.pack.pending", if ok { json!({"file": file, "info": out}) } else { Value::Null });
+    }
+    if let Some(out) = cx.local.remove("look.pack.import") {
+        if out["ok"] != true {
+            cx.local_set("look.pack.status", s(&out["error"]));
+            return;
+        }
+        cx.local_set("look.pack.status", String::new());
+        let undo_file = s(&out["undo"]);
+        let undo: Action = action(move |cx, _| {
+            let f = undo_file.clone();
+            cx.spawn("look.pack.undo", move || helper(vec!["restore".into(), f, "--config".into(), config_dir(), "--no-undo".into()]));
+        });
+        cx.toast(format!("“{}” applied", s(&out["name"])), Some(undo));
+        let look = s(&out["look"]);
+        let now = if cx.material { "material" } else { "glass" };
+        if look != now {
+            follow(cx, &look); // (the other look: the shell restarts in it)
+        } else if out["iconTheme"] == true {
+            cx.ask("look", "repairShell", Value::Null);
+        }
+    }
+    if let Some(back) = cx.local.remove("look.pack.undo") {
+        if back["ok"] == true {
+            cx.toast("Your look from before is back", None);
+            follow(cx, &s(&back["look"]));
+        } else {
+            cx.local_set("look.pack.status", s(&back["error"]));
+        }
+    }
+}
+
+fn share(cx: &mut Ctx, p: &mut Page) {
+    use super::super::about::about::{config_dir, helper};
+    use super::super::about::{s, tilde};
+    let status = cx.local_s("look.pack.status");
+    let saved = cx.local_s("look.pack.savedTo");
+    let saving = cx.local_b("look.pack.export.busy");
+    let reading = cx.local_b("look.pack.inspect.busy");
+    let applying = cx.local_b("look.pack.import.busy") || cx.local_b("look.pack.undo.busy");
+    let name = cx.local_s("look.pack.name");
+    let set_name = cx.on(|cx, a| {
+        if a.i == 1 {
+            cx.local_set("look.pack.name", a.s.trim().to_string());
+        }
+    });
+    let n2 = name.clone();
+    let go = cx.on(move |cx, a| {
+        if a.i == 1 {
+            let (dir, name) = (a.s.clone(), n2.clone());
+            cx.local_set("look.pack.status", "Saving…");
+            cx.local_set("look.pack.savedTo", "");
+            cx.spawn("look.pack.export", move || helper(vec!["export".into(), dir, "--config".into(), config_dir(), "--look-only".into(), "--name".into(), name]));
+        } else {
+            cx.choose_file(&a.id, true, "Choose where to save the look", "~/Documents", "");
+        }
+    });
+    let show = {
+        let folder = saved.rsplit_once('/').map_or("/".to_string(), |x| if x.0.is_empty() { "/".to_string() } else { x.0.to_string() });
+        cx.on(move |cx, _| cx.ask("about", "openFile", json!([folder])))
+    };
+    let open = cx.on(|cx, a| {
+        if a.i == 1 {
+            let f = a.s.clone();
+            cx.local_set("look.pack.pending", Value::Null);
+            cx.local_set("look.pack.choosing", f.clone());
+            cx.local_set("look.pack.status", "Reading…");
+            cx.spawn("look.pack.inspect", move || helper(vec!["inspect".into(), f]));
+        } else {
+            cx.choose_file(&a.id, false, "Choose a look", "~/Downloads", "Tessera looks|*.tessera-look");
+        }
+    });
+    let g = p.group("Share a look");
+    g.footer(if status.is_empty() {
+        "A look file has your look, accent, glass, icons, lock screen clock, dock size and wallpaper; nothing else. Applying one keeps your look for Undo.".to_string()
+    } else {
+        status
+    });
+    g.row(Row::new("Name").detail("What the look is called when you share it").field(name, format!("Tessera look {}", crate::util::now("%Y-%m-%d")), set_name).width(220.0));
+    g.row(Row::new("Share this look").detail("Saves a .tessera-look file in a folder you choose").buttons(vec![btn(if saving { "Saving…" } else { "Share…" }).on(saving).off(saving)], go));
+    g.row(Row::new("Saved").visible(!saved.is_empty()).detail(tilde(&saved)).button("Show in Files", show));
+    g.row(Row::new("Apply a look").detail("A .tessera-look file someone shared").buttons(vec![btn(if reading { "Reading…" } else { "Choose…" }).on(reading).off(reading || applying)], open));
+    let pending = cx.local.get("look.pack.pending").cloned().unwrap_or(Value::Null);
+    if !pending.is_null() {
+        let f = s(&pending["file"]);
+        let decide = cx.on(move |cx, a| {
+            cx.local_set("look.pack.pending", Value::Null);
+            if a.i == 1 {
+                let f = f.clone();
+                cx.local_set("look.pack.status", "Applying…");
+                cx.spawn("look.pack.import", move || helper(vec!["import".into(), f, "--config".into(), config_dir()]));
+            }
+        });
+        let title = s(&pending["info"]["name"]);
+        p.group("")
+            .row(Row::new(if title.is_empty() { "Apply this look?".to_string() } else { format!("Apply “{title}”?") })
+                .detail(describe_look(&pending["info"]))
+                .buttons(vec![btn("Cancel"), btn("Apply").primary().off(applying)], decide));
+    }
 }
 
 /// The custom material's and the optics' sliders: (key, label, hint, from, to)
@@ -667,6 +817,22 @@ mod tests {
         assert_eq!(effective_icon_style("look", false), "clear");
         assert_eq!(effective_icon_style("look", true), "themed");
         assert_eq!(effective_icon_style("tinted", false), "tinted");
+    }
+
+    #[test]
+    fn a_look_file_described() {
+        let i = json!({"name": "Pink glass", "author": "Sam", "look": "glass", "accent": "pink", "settings": 12, "pictures": 1, "created": "2026-12-09T10:05:00"});
+        assert_eq!(describe_look(&i), "By Sam · Glass look · pink accent · 12 settings · a wallpaper. Made 9 Dec 2026, 10:05 AM.");
+        assert_eq!(describe_look(&json!({"settings": 1})), "1 setting.");
+    }
+
+    #[test]
+    fn the_menu_icons_are_the_look_packs() {
+        // (settings-backup.py's MENU_ICONS: a shared look's menu icon is one of these)
+        let py = include_str!("../../../../../../../shell/assets/scripts/settings-backup.py");
+        for (v, _, _) in MENU_ICONS {
+            assert!(py.contains(&format!("\"{v}\"")), "{v}");
+        }
     }
 
     #[test]

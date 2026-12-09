@@ -68,10 +68,12 @@ With the password:
       with a lock holds them again.
   phonecam on|off
       a virtual camera for an Android phone's camera (Settings → Phone): the
-      v4l2loopback module with one device, /dev/video42 "Phone camera",
-      loaded now and at every start (modprobe.d and modules-load.d drop-ins
-      named tessera-phonecam.conf); off removes them and unloads it when no app
-      is using it.
+      v4l2loopback module with a device named "Phone camera" (/dev/video42,
+      else the next number no other app's camera has; another app's
+      v4l2loopback devices are kept, read from its modprobe.d file, which
+      is never changed), loaded now and at every start (modprobe.d and
+      modules-load.d drop-ins named tessera-phonecam.conf); off removes them
+      and unloads it when no app is using it and no other app has a camera.
   login-switch on <shell folder> <look json> | login-switch off [<before>]
       Tessera's login screen instead of the one this computer has (SDDM,
       GDM, LightDM, ly or none), from the next start: greetd, the greeter
@@ -1488,24 +1490,165 @@ def monitors(etc="/etc", run=subprocess.run):
 
 
 # ── phonecam (Settings → Phone → Use as webcam) ─────────────────────────
+# Tessera's camera is the v4l2loopback device named PHONECAM_LABEL (its
+# /sys/devices/virtual/video4linux/videoN/name), at /dev/video42 unless
+# another program's is there: then the next free number. v4l2loopback is one
+# module, so every `options v4l2loopback` line from every modprobe.d file is
+# added together and the later file's video_nr and card_label replace the
+# earlier's: another app's line (e.g. a phone-camera app with its own device
+# at 42) is read, never written, and carried in ours with its devices first,
+# so both cameras are made (9 Dec: one camera app's file made our line take
+# its device away).
 PHONECAM_DEV = 42
-PHONECAM_OPTIONS = f'options v4l2loopback devices=1 video_nr={PHONECAM_DEV} card_label="Phone camera" exclusive_caps=1\n'
+PHONECAM_LABEL = "Phone camera"
 PHONECAM_FILES = ("/etc/modprobe.d/tessera-phonecam.conf", "/etc/modules-load.d/tessera-phonecam.conf")
+# Where modprobe reads its configuration (besides <etc>/modprobe.d)
+PHONECAM_LIB_DIRS = ("/run/modprobe.d", "/usr/local/lib/modprobe.d", "/usr/lib/modprobe.d", "/lib/modprobe.d")
+SYS_V4L = "/sys/devices/virtual/video4linux"
 
 
-def phonecam(on, etc="/etc", run=subprocess.run, dev_dir="/dev"):
+def v4l2_options(text):
+    """The v4l2loopback options in a modprobe.d file's text: {name: value},
+    quotes gone ('card_label="A,B"' → 'A,B'); later lines win, as in the kernel."""
+    import shlex
+    found = {}
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        try:
+            words = shlex.split(line)
+        except ValueError:
+            continue
+        if len(words) < 3 or words[0] != "options" or words[1] not in ("v4l2loopback", "v4l2_loopback"):
+            continue
+        for w in words[2:]:
+            if "=" in w:
+                k, v = w.split("=", 1)
+                found[k.strip()] = v.strip()
+    return found
+
+
+def phonecam_others(etc="/etc", lib_dirs=PHONECAM_LIB_DIRS):
+    """Other programs' modprobe.d files with v4l2loopback options, in the
+    order modprobe reads them: [(file name, path, options)] (ours and its
+    old name left out; a file in /etc hides a same-named one elsewhere)."""
+    ours = {os.path.basename(PHONECAM_FILES[0]), "irice-phonecam.conf"}
+    seen = {}
+    for d in (os.path.join(etc, "modprobe.d"),) + tuple(lib_dirs):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            if n.endswith(".conf") and n not in ours and n not in seen:
+                seen[n] = os.path.join(d, n)
+    out = []
+    for n in sorted(seen):
+        try:
+            with open(seen[n], encoding="utf-8", errors="replace") as f:
+                opts = v4l2_options(f.read(65536))
+        except OSError:
+            continue
+        if opts:
+            out.append((n, seen[n], opts))
+    return out
+
+
+def v4l_name(n, sys_dir=SYS_V4L):
+    """The name of /dev/videoN's device ("" none)"""
+    try:
+        with open(os.path.join(sys_dir, f"video{n}", "name"), encoding="utf-8", errors="replace") as f:
+            return f.read(256).strip()
+    except OSError:
+        return ""
+
+
+def phonecam_device(sys_dir=SYS_V4L):
+    """The number of Tessera's camera now (its name exactly: another app's
+    "… Phone Camera" isn't it), or None"""
+    try:
+        names = os.listdir(sys_dir)
+    except OSError:
+        return None
+    for d in sorted(names):
+        m = re.fullmatch(r"video(\d+)", d)
+        if m and v4l_name(m.group(1), sys_dir) == PHONECAM_LABEL:
+            return int(m.group(1))
+    return None
+
+
+def phonecam_number(taken, dev_dir="/dev", sys_dir=SYS_V4L):
+    """42, or the first number after it that no other program's camera has
+    (a /dev/videoN that's there and isn't ours, or another's video_nr)"""
+    n = PHONECAM_DEV
+    while n < 256:
+        there = os.path.exists(os.path.join(dev_dir, f"video{n}"))
+        if n not in taken and (not there or v4l_name(n, sys_dir) == PHONECAM_LABEL):
+            return n
+        n += 1
+    raise Refused("no free virtual camera number between 42 and 255")
+
+
+def phonecam_options(others, number):
+    """Our options line: the other programs' devices first, as their files
+    make them (the last file's options, as the kernel takes them), then ours"""
+    theirs = others[-1][2] if others else {}
+    nrs = [x.strip() for x in theirs.get("video_nr", "").split(",") if x.strip()]
+    if not all(re.fullmatch(r"-?\d+", x) for x in nrs):
+        raise Refused(f"another app's virtual camera settings ({others[-1][1]}) can't be read; remove them or ask that app's makers")
+    try:
+        count = int(theirs.get("devices", "")) if theirs.get("devices") else len(nrs)
+    except ValueError:
+        count = len(nrs)
+    count = max(count, len(nrs))
+    nrs += ["-1"] * (count - len(nrs))
+    labels = [x for x in theirs.get("card_label", "").split(",")][:count] if theirs.get("card_label") else []
+    labels += ["Dummy video device (0x%04X)" % i for i in range(len(labels), count)]
+    caps = [x.strip() for x in theirs.get("exclusive_caps", "").split(",") if x.strip()][:count]
+    caps += ["0"] * (count - len(caps))
+    for lab in labels:
+        if '"' in lab or "\n" in lab:
+            raise Refused(f"another app's virtual camera settings ({others[-1][1]}) can't be read; remove them or ask that app's makers")
+    line = "options v4l2loopback devices=%d video_nr=%s card_label=\"%s\" exclusive_caps=%s" % (
+        count + 1, ",".join(nrs + [str(number)]), ",".join(labels + [PHONECAM_LABEL]), ",".join(caps + ["1"]))
+    # (their other options, e.g. max_buffers, as they set them)
+    for k, v in theirs.items():
+        if k not in ("devices", "video_nr", "card_label", "exclusive_caps") and re.fullmatch(r"[a-z_]{1,32}", k) and re.fullmatch(r"[A-Za-z0-9,._-]{1,64}", v):
+            line += f" {k}={v}"
+    return line + "\n"
+
+
+def phonecam(on, etc="/etc", run=subprocess.run, dev_dir="/dev", sys_dir=SYS_V4L, lib_dirs=PHONECAM_LIB_DIRS):
     """Returns what changed. The module itself comes with the kernel or
-    v4l2loopback-dkms (Software Update installs it)."""
+    v4l2loopback-dkms (Software Update installs it). Another program's
+    modprobe file is never changed, nor its camera unloaded for ours."""
     probe, load = (os.path.join(etc, f[len("/etc/"):]) for f in PHONECAM_FILES)
+    others = phonecam_others(etc, lib_dirs)
+    # (a loopback camera that isn't ours: another app's, perhaps in use)
+    foreign = bool(others) or any(
+        re.fullmatch(r"video\d+", d) and v4l_name(d[5:], sys_dir) not in ("", PHONECAM_LABEL)
+        for d in (os.listdir(sys_dir) if os.path.isdir(sys_dir) else []))
     changed = []
     if on:
         if run(["modinfo", "v4l2loopback"], capture_output=True).returncode != 0:
             raise Refused("v4l2loopback isn't installed (v4l2loopback-dkms)")
-        for path, text in ((probe, PHONECAM_OPTIONS), (load, "v4l2loopback\n")):
+        # (a file read after ours would take our line's place: theirs wins)
+        later = [o for o in others if o[0] > os.path.basename(probe)]
+        if later:
+            raise Refused(f"another app's virtual camera settings ({later[-1][1]}) would replace Tessera's; remove them, then try again")
+        taken = set()
+        for o in others:
+            taken |= {int(x) for x in o[2].get("video_nr", "").split(",") if re.fullmatch(r"\d+", x.strip())}
+        here = phonecam_device(sys_dir)
+        number = here if here is not None and here not in taken else phonecam_number(taken, dev_dir, sys_dir)
+        for path, text in ((probe, phonecam_options(others, number)), (load, "v4l2loopback\n")):
             write_root(path, text.encode(), 0o644)
             changed.append(path)
-        if not os.path.exists(os.path.join(dev_dir, f"video{PHONECAM_DEV}")):
-            # loaded before with other options: again, with ours (only when no app has it open)
+        if phonecam_device(sys_dir) is None:
+            # loaded before with other options: again, with ours (only when no
+            # app has it open; another app's camera comes back as its file
+            # makes it, from our line)
             run(["modprobe", "-r", "v4l2loopback"], capture_output=True)
             r = run(["modprobe", "v4l2loopback"], capture_output=True, text=True)
             if r.returncode != 0:
@@ -1513,14 +1656,16 @@ def phonecam(on, etc="/etc", run=subprocess.run, dev_dir="/dev"):
             # (modprobe says yes when it was loaded already, with other
             # options, by an app still using it: the camera is checked for)
             run(["udevadm", "settle", "--timeout=5"], capture_output=True)
-            if not os.path.exists(os.path.join(dev_dir, f"video{PHONECAM_DEV}")):
+            if phonecam_device(sys_dir) is None:
                 raise Refused("another app's virtual camera is in the way (OBS?): close it, or restart, then try again")
     else:
         for path in (probe, load):
             if os.path.exists(path):
                 os.unlink(path)
                 changed.append(path)
-        run(["modprobe", "-r", "v4l2loopback"], capture_output=True)
+        # (another app's camera stays: ours goes at the next start)
+        if not foreign:
+            run(["modprobe", "-r", "v4l2loopback"], capture_output=True)
     return changed
 
 

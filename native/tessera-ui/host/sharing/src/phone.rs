@@ -20,6 +20,9 @@ pub struct Phone {
     pub mirrors: Vec<(String, Kept)>,
     /// the virtual camera exists
     pub cam_ready: bool,
+    /// its device ("/dev/video42", or the next number when another app's
+    /// camera is there: tessera-root phonecam), found by its name
+    pub cam_dev: String,
     pub cam_module: bool,
     /// linux, linux-lts, linux-zen, linux-cachyos...
     pub kernel_package: String,
@@ -41,6 +44,7 @@ impl Default for Phone {
             watch: Keep::new("phone-watch", "phone_rest"),
             mirrors: vec![],
             cam_ready: false,
+            cam_dev: String::new(),
             cam_module: false,
             kernel_package: String::new(),
             cam: Kept::default(),
@@ -53,6 +57,20 @@ impl Default for Phone {
             install_error: String::new(),
         }
     }
+}
+
+/// Tessera's virtual camera's name (tessera-root.py's PHONECAM_LABEL): how
+/// it's told from another app's loopback camera, whatever its number
+pub const CAM_LABEL: &str = "Phone camera";
+const SYS_V4L: &str = "/sys/devices/virtual/video4linux";
+
+/// The check's "ready:/dev/videoN" line: the device (only a /dev/video
+/// number, nothing else from the output)
+pub fn cam_device(text: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let n = l.trim().strip_prefix("ready:/dev/video")?;
+        (!n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit())).then(|| format!("/dev/video{n}"))
+    })
 }
 
 fn last_line(s: &str, fallback: &str) -> String {
@@ -164,18 +182,24 @@ impl Sharing {
         }
     }
 
-    // ── Its camera as a webcam (scrcpy into /dev/video42) ───────────────
+    // ── Its camera as a webcam (scrcpy into Tessera's loopback camera) ──
     pub fn phone_webcam(&self) -> bool {
         self.phone.cam.running
     }
     pub fn phone_check_cam(&mut self, h: &mut Host) {
-        // (the running kernel's package: its headers build v4l2loopback-dkms)
-        let cmd = crate::proc::s(&["sh", "-c", "test -e /dev/video42 && echo ready; modinfo v4l2loopback >/dev/null 2>&1 && echo module; k=$(cat \"/usr/lib/modules/$(uname -r)/pkgbase\" 2>/dev/null || pacman -Qqo \"/usr/lib/modules/$(uname -r)/vmlinux\" 2>/dev/null) && echo \"kernel:$k\"; :"]);
+        // (Tessera's camera by its name, as tessera-root phonecam names it:
+        // another app's loopback camera can have /dev/video42; the running
+        // kernel's package: its headers build v4l2loopback-dkms)
+        let script = format!(
+            "for d in {SYS_V4L}/video*; do [ \"$(cat \"$d/name\" 2>/dev/null)\" = '{CAM_LABEL}' ] && echo \"ready:/dev/${{d##*/}}\" && break; done; modinfo v4l2loopback >/dev/null 2>&1 && echo module; k=$(cat \"/usr/lib/modules/$(uname -r)/pkgbase\" 2>/dev/null || pacman -Qqo \"/usr/lib/modules/$(uname -r)/vmlinux\" 2>/dev/null) && echo \"kernel:$k\"; :"
+        );
+        let cmd = crate::proc::s(&["sh", "-c", &script]);
         self.run(h, Job::CamCheck, &cmd, None);
     }
     pub fn phone_cam_checked(&mut self, text: &str) {
-        self.phone.cam_ready = text.contains("ready");
-        self.phone.cam_module = text.contains("module");
+        self.phone.cam_dev = cam_device(text).unwrap_or_default();
+        self.phone.cam_ready = !self.phone.cam_dev.is_empty();
+        self.phone.cam_module = text.lines().any(|l| l.trim() == "module");
         self.phone.kernel_package = text.lines().find_map(|l| l.strip_prefix("kernel:")).map(|k| k.trim().to_string()).filter(|k| !k.contains(' ')).unwrap_or_default();
     }
     pub fn phone_set_webcam(&mut self, h: &mut Host, on: bool) {
@@ -184,12 +208,12 @@ impl Sharing {
             return;
         }
         let Some(p) = self.phone_dev() else { return };
-        if !self.phone.cam_ready || self.phone.cam.running {
+        if !self.phone.cam_ready || self.phone.cam_dev.is_empty() || self.phone.cam.running {
             return;
         }
         let facing = self.cfg_str("phone.camera", "back");
         // (the phone's camera has no window: if the shell died it stayed on, unseen)
-        let cmd = crate::proc::s(&["scrcpy", "-s", &js(&p["serial"]), "--video-source=camera", &format!("--camera-facing={}", if facing.is_empty() { "back" } else { &facing }), "--v4l2-sink=/dev/video42", "--no-playback", "--no-audio", "--no-window"]);
+        let cmd = crate::proc::s(&["scrcpy", "-s", &js(&p["serial"]), "--video-source=camera", &format!("--camera-facing={}", if facing.is_empty() { "back" } else { &facing }), &format!("--v4l2-sink={}", self.phone.cam_dev), "--no-playback", "--no-audio", "--no-window"]);
         let gen = crate::proc::next_gen();
         if let Some(k) = spawn(h.sender("Sharing"), "phone-cam", gen, &cmd, &[], false, true) {
             self.phone.cam = k;
@@ -314,5 +338,25 @@ impl Sharing {
             "mirrors": self.phone.mirrors.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(), "camReady": self.phone.cam_ready, "camModule": self.phone.cam_module,
             "kernelPackage": self.phone.kernel_package, "webcam": self.phone_webcam(), "camError": self.phone.cam_error, "camSetting": self.phone.cam_setting,
             "pairStage": self.phone.pair_stage, "pairQr": self.phone.pair_qr, "pairError": self.phone.pair_error, "installing": self.upd.installing("phone"), "installError": self.phone.install_error})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_camera_by_its_name() {
+        assert_eq!(cam_device("ready:/dev/video43\nmodule\nkernel:linux\n").as_deref(), Some("/dev/video43"));
+        assert_eq!(cam_device("module\n"), None);
+        // (only a number: nothing else from the output reaches scrcpy)
+        assert_eq!(cam_device("ready:/dev/video4 --x"), None);
+        assert_eq!(cam_device("ready:/dev/sda"), None);
+    }
+
+    #[test]
+    fn the_label_is_the_root_helpers() {
+        let root = include_str!("../../../../../shell/assets/scripts/tessera-root.py");
+        assert!(root.contains(&format!("PHONECAM_LABEL = \"{CAM_LABEL}\"")));
     }
 }
