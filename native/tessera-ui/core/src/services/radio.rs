@@ -81,6 +81,30 @@ pub fn block(radio: Radio) -> Block {
     block_in(&read_rfkill(), radio.rfkill_type())
 }
 
+/// Before turning it on: any switch of its kind soft-blocked is lifted
+/// first, even when another reads hard-blocked. (9 Dec: on Dell laptops a
+/// soft block on the platform switch, dell-wifi, from the wireless key or
+/// flight mode, makes the firmware cut the radio, so the Wi-Fi card's own
+/// switch, phy0, reads hard-blocked until it's lifted: taken for the
+/// computer's switch, Wi-Fi could never be turned back on from the shell.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeforeOn {
+    Go,
+    Unblock,
+    Hard,
+}
+
+pub fn before_on(entries: &[(String, bool, bool)], kind: &str) -> BeforeOn {
+    let mine: Vec<_> = entries.iter().filter(|(t, _, _)| t == kind).collect();
+    if mine.iter().any(|(_, s, _)| *s) {
+        BeforeOn::Unblock
+    } else if mine.iter().any(|(_, _, h)| *h) {
+        BeforeOn::Hard
+    } else {
+        BeforeOn::Go
+    }
+}
+
 /// What the person reads when it's hard-blocked
 pub fn hard_text(radio: Radio) -> String {
     format!("{} was turned off by the switch on the computer. Turn it on with the computer's wireless key or switch (or in its firmware settings), then try again.", radio.label())
@@ -169,15 +193,24 @@ fn state(radio: Radio) -> Option<bool> {
 /// Turn it on or off and read the answer (blocking: call on a thread)
 pub fn set(radio: Radio, on: bool) -> Result<(), String> {
     if on {
-        match block(radio) {
-            Block::Hard => return Err(hard_text(radio)),
+        match before_on(&read_rfkill(), radio.rfkill_type()) {
+            BeforeOn::Hard => return Err(hard_text(radio)),
             // (lifted as Bluetooth's notice does: rfkill unblock; the
-            // adapter comes back a moment later)
-            Block::Soft => {
+            // firmware lets go of the radio's own switch, and the adapter
+            // comes back, a moment later)
+            BeforeOn::Unblock => {
                 run(&["rfkill", "unblock", radio.rfkill_word()], 5);
-                std::thread::sleep(Duration::from_millis(800));
+                let end = std::time::Instant::now() + Duration::from_secs(3);
+                std::thread::sleep(Duration::from_millis(300));
+                while block(radio) != Block::None && std::time::Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                std::thread::sleep(Duration::from_millis(500));
+                if block(radio) == Block::Hard {
+                    return Err(hard_text(radio));
+                }
             }
-            Block::None => {}
+            BeforeOn::Go => {}
         }
     }
     let word = if on { "on" } else { "off" };
@@ -229,6 +262,18 @@ mod tests {
         let list = vec![e("wlan", true, true), e("wlan", true, false)];
         assert_eq!(block_in(&list, "wlan"), Block::Hard);
         assert_eq!(block_in(&[], "wlan"), Block::None);
+    }
+
+    #[test]
+    fn a_soft_block_is_lifted_even_beside_a_hard_one() {
+        // (Dell: dell-wifi soft-blocked by the wireless key, phy0 hard-blocked by the firmware for it)
+        let dell = vec![e("wlan", true, false), e("wlan", false, true), e("bluetooth", false, false)];
+        assert_eq!(before_on(&dell, "wlan"), BeforeOn::Unblock);
+        assert_eq!(before_on(&dell, "bluetooth"), BeforeOn::Go);
+        // (only a hard block: the switch really is off)
+        assert_eq!(before_on(&[e("wlan", false, true)], "wlan"), BeforeOn::Hard);
+        assert_eq!(before_on(&[e("bluetooth", true, false)], "bluetooth"), BeforeOn::Unblock);
+        assert_eq!(before_on(&[], "wlan"), BeforeOn::Go);
     }
 
     #[test]
