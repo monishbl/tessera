@@ -264,6 +264,7 @@ impl Wm {
             "spaces.tidy" => self.spaces.tick_tidy(io),
             "stage.start" => self.stage.tick_start(h, io),
             "layouts.check" => layouts::Layouts::tick_check(io),
+            "layouts.auto" => layouts::Layouts::tick_auto(io),
             "stage.refresh" => self.stage.tick_refresh(h),
             "apps.recent" => self.apps.note_active(h),
             "rules.sync" => self.rules.tick_sync(h, io),

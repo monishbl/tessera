@@ -758,6 +758,12 @@ Singleton {
                 // Smart layouts (tessera-ui): suggest arranging apps often used together on a space;
                 // off also stops learning which apps those are (state folder layout-learning.json)
                 property bool layoutSuggestions: true
+                // Docking or undocking restores the layouts saved with exactly those displays
+                // connected (tessera-ui; open windows only, no app is started)
+                property bool autoRestoreLayouts: false
+                // A display plugged back in gets its spaces back, beyond what Hyprland's rules
+                // return (tessera-ui; only on the look it arrived)
+                property bool spacesReturn: false
             }
             property JsonObject mouse: JsonObject {
                 // Mice (Settings → Mouse); trackpads keep their own settings

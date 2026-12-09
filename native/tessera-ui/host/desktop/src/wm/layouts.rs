@@ -20,8 +20,17 @@
 //!   suggestion per space per hour; workspaces.layoutSuggestions turns the
 //!   learning and the suggestions off.
 //!
-//! The planning is pure (capture, plan_restore, Learner, Limiter, arrange)
-//! and tested below; `Layouts` runs it with Hyprland's lists.
+//! - **Layouts for these displays (9 Dec):** a layout keeps the set of
+//!   displays connected when it was saved (their identities, spacemap's
+//!   set_of) and its own display's identity. With
+//!   workspaces.autoRestoreLayouts on (off by default), docking or undocking
+//!   (spaces.rs sees the set change; AUTO_SETTLE_MS later) restores the
+//!   newest layout saved for exactly that set on each display: only the
+//!   windows already open are arranged, no app is started (the Overview's
+//!   or Search's Restore still starts the missing ones).
+//!
+//! The planning is pure (capture, plan_restore, plan_many, Learner, Limiter,
+//! arrange) and tested below; `Layouts` runs it with Hyprland's lists.
 
 use super::hx::{self, Fresh};
 use super::spacemap;
@@ -45,6 +54,9 @@ pub const SESSION_MS: i64 = 30 * 60_000;
 pub const HOUR_MS: i64 = 3_600_000;
 /// A started app's window is waited for this long
 const PENDING_MS: i64 = 45_000;
+/// Docked or undocked: the displays' layouts are restored this long after
+/// the last change (a dock's displays come one by one; a cable wiggles)
+pub const AUTO_SETTLE_MS: u64 = 2000;
 /// The snap layouts a saved window may have filled (not "center": it keeps a size)
 const TILES: &[&str] = &["left", "right", "top", "bottom", "topLeft", "topRight", "bottomLeft", "bottomRight", "leftThird", "centerThird", "rightThird", "leftTwoThirds", "rightTwoThirds", "fill"];
 
@@ -92,7 +104,7 @@ pub fn capture(name: &str, display: &str, now: i64, wins: &[CapIn], a: Area) -> 
             SavedWin { app: w.app.clone(), class: w.class.clone(), title: w.title.clone(), floating: w.floating, rect, tile: tile_of(rect) }
         })
         .collect();
-    Layout { name: name.to_string(), display: display.to_string(), saved: now, windows }
+    Layout { name: name.to_string(), display: display.to_string(), saved: now, windows, ..Default::default() }
 }
 
 /// "Code", "Code and Firefox", "Code, Firefox and Terminal" (a layout's
@@ -164,6 +176,23 @@ pub fn plan_restore(l: &Layout, open: &[Open], here: i32) -> RestorePlan {
         }
     }
     p
+}
+
+/// Several layouts at once (docking: one per display): each planned as
+/// plan_restore, the windows a layout before it took left out, so no window
+/// is claimed twice. `here`: the space each one's display shows.
+pub fn plan_many(layouts: &[Layout], open: &[Open], here: &[i32]) -> Vec<RestorePlan> {
+    let mut taken: Vec<String> = Vec::new();
+    layouts
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let left: Vec<Open> = open.iter().filter(|o| !taken.contains(&o.address)).cloned().collect();
+            let p = plan_restore(l, &left, here.get(i).copied().unwrap_or(0));
+            taken.extend(p.matched.iter().map(|(_, a)| a.clone()));
+            p
+        })
+        .collect()
 }
 
 /// The space a layout goes to: the one you're on when nothing else is on it
@@ -373,6 +402,8 @@ pub struct Layouts {
     loaded: bool,
     limiter: Limiter,
     pending: Vec<Pending>,
+    /// the set of displays layouts were last restored for (automatically)
+    auto_last: Vec<String>,
 }
 
 fn learning_path() -> std::path::PathBuf {
@@ -381,6 +412,35 @@ fn learning_path() -> std::path::PathBuf {
 
 pub fn enabled(cfg: &Value) -> bool {
     cfg["workspaces"]["layoutSuggestions"].as_bool().unwrap_or(true)
+}
+
+/// Settings → Windows: Restore layouts when displays change
+pub fn auto_enabled(cfg: &Value) -> bool {
+    cfg["workspaces"]["autoRestoreLayouts"].as_bool().unwrap_or(false)
+}
+
+/// The monitor (raw j/monitors) a layout goes to: its display by identity
+/// (another connector after docking), else by connector, else the one in front
+fn monitor_for<'a>(f: &'a Fresh, l: &Layout) -> Option<&'a Value> {
+    let by_key = if l.display_key.is_empty() {
+        None
+    } else {
+        let mons = super::spaces::mons_of(f);
+        mons.iter().find(|m| spacemap::key_in(m, &mons) == l.display_key).map(|m| m.name.clone())
+    };
+    by_key
+        .and_then(|n| f.monitors.iter().find(|m| m["name"].as_str() == Some(n.as_str())))
+        .or_else(|| f.monitors.iter().find(|m| m["name"].as_str() == Some(l.display.as_str())))
+        .or_else(|| f.focused_monitor())
+}
+
+/// The windows a layout may take: not pinned, not the shell's, on a space
+fn open_windows(h: &Host, f: &Fresh) -> Vec<Open> {
+    f.clients
+        .iter()
+        .filter(|c| !c.pinned && !c.class.is_empty() && c.workspace.id != 0 && !c.workspace.name.starts_with("special:tessera"))
+        .map(|c| Open { address: hx::addr(&c.address), app: app_of(h, &c.class), class: c.class.clone(), title: c.title.clone(), ws: c.workspace.id })
+        .collect()
 }
 
 /// The entry id a window's class belongs to, else the class
@@ -408,6 +468,11 @@ fn space_windows<'a>(h: &Host, f: &'a Fresh, ws: i32) -> Vec<&'a Client> {
     let mut l: Vec<&Client> = f.clients.iter().filter(|c| c.workspace.id == ws && !c.hidden && !c.pinned && !c.class.is_empty() && !tessera_core::wm::own_window(&app_of(h, &c.class))).collect();
     l.sort_by_key(|c| c.focus_history_id);
     l
+}
+
+/// Every regular space's id
+fn space_ids(f: &Fresh) -> Vec<i32> {
+    f.workspaces.iter().filter_map(|w| w["id"].as_i64()).map(|i| i as i32).filter(|i| *i > 0).collect()
 }
 
 /// The monitor (raw j/monitors) a space is on
@@ -474,7 +539,13 @@ impl Layouts {
             } else {
                 name.trim().chars().take(60).collect()
             };
-            let layout = capture(&want, mon["name"].as_str().unwrap_or(""), tessera_core::util::now_ms(), &input, a);
+            let mut layout = capture(&want, mon["name"].as_str().unwrap_or(""), tessera_core::util::now_ms(), &input, a);
+            // (the displays connected now: the set it's restored for when docking)
+            let mons = super::spaces::mons_of(&f);
+            let sandbox = tessera_core::env::sandboxed();
+            layout.monitors = spacemap::set_of(&mons);
+            layout.screens = layout.monitors.iter().filter_map(|k| mons.iter().find(|m| spacemap::key_in(m, &mons) == *k)).map(|m| spacemap::label_of(m, sandbox)).collect();
+            layout.display_key = mons.iter().find(|m| Some(m.name.as_str()) == mon["name"].as_str()).map(|m| spacemap::key_in(m, &mons)).unwrap_or_default();
             io.thread_then(
                 move || {
                     let mut list = store::load();
@@ -514,30 +585,86 @@ impl Layouts {
             let Some(l) = store::find(&list, &name).cloned() else {
                 return island(h, "No such layout", &format!("“{name}” isn't saved"));
             };
-            wm.layouts.apply(&mut wm.spaces, &mut wm.tiling, h, io, &l, &f);
+            if f.monitors.is_empty() {
+                return;
+            }
+            let here = monitor_for(&f, &l).and_then(|m| m["activeWorkspace"]["id"].as_i64()).unwrap_or(0) as i32;
+            let plan = plan_restore(&l, &open_windows(h, &f), here);
+            let used: Vec<String> = plan.matched.iter().map(|(_, a)| hx::key(a)).collect();
+            let mut ids = space_ids(&f);
+            let started = wm.layouts.apply(&wm.spaces, &mut wm.tiling, h, io, &l, &f, &plan, &used, true, &mut ids);
+            let missing = plan.launch.len() - started;
+            let sub = match (started, missing) {
+                (0, 0) => "Windows moved into place".to_string(),
+                (n, 0) => format!("Opening {n} app{}", if n == 1 { "" } else { "s" }),
+                (_, m) => format!("{m} app{} not installed", if m == 1 { " is" } else { "s are" }),
+            };
+            island(h, &format!("Restored “{}”", l.name), &sub);
         });
     }
 
-    fn apply(&mut self, spaces: &mut super::spaces::Spaces, tile: &mut tiling::Tiling, h: &mut Host, _io: &mut Io, l: &Layout, f: &Fresh) {
-        if f.monitors.is_empty() {
-            return;
-        }
-        // (its display when connected, else the one in front)
-        let mon = f.monitors.iter().find(|m| m["name"].as_str() == Some(l.display.as_str())).or_else(|| f.focused_monitor()).cloned().unwrap_or(Value::Null);
+    /// The displays changed (spaces.rs, AUTO_SETTLE_MS after): with
+    /// workspaces.autoRestoreLayouts on, the layouts saved for exactly these
+    /// displays, one per display, arranging the windows already open (no app
+    /// is started). Once per set: the same set again (a display that
+    /// flickered off and on) restores nothing.
+    pub fn tick_auto(io: &mut Io) {
+        io.thread_then(move || (store::load(), hx::fetch()), move |wm, h, io, (list, f)| {
+            let mons = super::spaces::mons_of(&f);
+            if mons.is_empty() {
+                return;
+            }
+            let set = spacemap::set_of(&mons);
+            if wm.layouts.auto_last.is_empty() {
+                wm.layouts.auto_last = wm.spaces.first_set.clone();
+            }
+            if set == wm.layouts.auto_last {
+                return;
+            }
+            wm.layouts.auto_last = set.clone();
+            if !auto_enabled(h.cfg()) {
+                return;
+            }
+            let layouts = store::for_set(&list, &set);
+            if layouts.is_empty() {
+                return;
+            }
+            let here: Vec<i32> = layouts.iter().map(|l| monitor_for(&f, l).and_then(|m| m["activeWorkspace"]["id"].as_i64()).unwrap_or(0) as i32).collect();
+            let plans = plan_many(&layouts, &open_windows(h, &f), &here);
+            // (a window any of them takes doesn't count as in the way)
+            let used: Vec<String> = plans.iter().flat_map(|p| p.matched.iter().map(|(_, a)| hx::key(a))).collect();
+            let mut ids = space_ids(&f);
+            let mut done: Vec<String> = Vec::new();
+            for (l, p) in layouts.iter().zip(&plans) {
+                // (none of its windows open: nothing to arrange, no empty space made)
+                if p.matched.is_empty() {
+                    continue;
+                }
+                wm.layouts.apply(&wm.spaces, &mut wm.tiling, h, io, l, &f, p, &used, false, &mut ids);
+                done.push(format!("“{}”", l.name));
+            }
+            if !done.is_empty() {
+                island(h, if done.len() == 1 { "Layout restored" } else { "Layouts restored" }, &format!("{} · for these displays", joined(&done)));
+            }
+        });
+    }
+
+    /// A planned layout onto its display: the matched windows moved to its
+    /// space (the one shown when nothing else is on it, else a new one after
+    /// the display's last; `ids`: the spaces in use, a new one added) and put
+    /// in place; with `launch`, the missing apps started and waited for.
+    /// `used`: the windows the restore takes (not in the way). The apps started.
+    #[allow(clippy::too_many_arguments)]
+    fn apply(&mut self, spaces: &super::spaces::Spaces, tile: &mut tiling::Tiling, h: &mut Host, _io: &mut Io, l: &Layout, f: &Fresh, plan: &RestorePlan, used: &[String], launch: bool, ids: &mut Vec<i32>) -> usize {
+        let mon = monitor_for(f, l).cloned().unwrap_or(Value::Null);
         let display = mon["name"].as_str().unwrap_or("").to_string();
         let here = mon["activeWorkspace"]["id"].as_i64().unwrap_or(0) as i32;
-        let open: Vec<Open> = f
-            .clients
-            .iter()
-            .filter(|c| !c.pinned && !c.class.is_empty() && c.workspace.id != 0 && !c.workspace.name.starts_with("special:tessera"))
-            .map(|c| Open { address: hx::addr(&c.address), app: app_of(h, &c.class), class: c.class.clone(), title: c.title.clone(), ws: c.workspace.id })
-            .collect();
-        let plan = plan_restore(l, &open, here);
-        let used: Vec<String> = plan.matched.iter().map(|(_, a)| hx::key(a)).collect();
         let others = space_windows(h, f, here).into_iter().filter(|c| !used.contains(&hx::key(&c.address))).count();
-        let ids: Vec<i32> = f.workspaces.iter().filter_map(|w| w["id"].as_i64()).map(|i| i as i32).filter(|i| *i > 0).collect();
         let base = if spaces.bases.contains_key(&display) { spaces.base_of(&display) } else { spacemap::base_of_id(here.max(1)) };
-        let (ws, _new) = target_space(here, others, spacemap::after_last(base, &ids));
+        let (ws, new) = target_space(here, others, spacemap::after_last(base, ids));
+        if new {
+            ids.push(ws);
+        }
         let focused = f.focused_monitor().and_then(|m| m["name"].as_str()).unwrap_or("") == display;
         if ws != here || !focused {
             hx::eval(format!("hl.dispatch(hl.dsp.focus({{ monitor = {} }}))\nhl.dispatch(hl.dsp.focus({{ workspace = {ws} }}))\n", hx::q(&display)));
@@ -551,6 +678,9 @@ impl Layouts {
             }
             Self::put_in_place(tile, &c, &l.windows[*i], a, gap_in);
         }
+        if !launch {
+            return 0;
+        }
         let now = tessera_core::util::now_ms();
         self.pending.retain(|p| p.until > now);
         let mut started = 0;
@@ -563,13 +693,7 @@ impl Layouts {
                 self.pending.push(Pending { win: s.clone(), ws, display: display.clone(), until: now + PENDING_MS });
             }
         }
-        let missing = plan.launch.len() - started;
-        let sub = match (started, missing) {
-            (0, 0) => "Windows moved into place".to_string(),
-            (n, 0) => format!("Opening {n} app{}", if n == 1 { "" } else { "s" }),
-            (_, m) => format!("{m} app{} not installed", if m == 1 { " is" } else { "s are" }),
-        };
-        island(h, &format!("Restored “{}”", l.name), &sub);
+        started
     }
 
     /// One window where its saved one sat: floating into its rect (the snap
@@ -793,6 +917,25 @@ mod tests {
         let o2 = vec![Open { address: "0xd".into(), app: "org.codeberg.foot".into(), class: "FOOT".into(), title: String::new(), ws: 9 }];
         assert_eq!(plan_restore(&l, &o2, 1).matched, vec![(2, "0xd".to_string())]);
         assert_eq!(plan_restore(&l, &o2, 1).launch, vec![0, 1]);
+    }
+
+    #[test]
+    fn several_layouts_never_take_the_same_window() {
+        let a = capture("Desk", "DP-1", 0, &[cap("code", true, (0, 30), (500, 600)), cap("foot", true, (500, 30), (500, 600))], A);
+        let b = capture("Side", "eDP-1", 0, &[cap("foot", true, (0, 30), (500, 600)), cap("firefox", true, (500, 30), (500, 600))], A);
+        // one foot window: the first layout's; the second's foot has none
+        let o = vec![open("0x1", "foot", "", 1), open("0x2", "code", "", 101), open("0x3", "firefox", "", 1)];
+        let p = plan_many(&[a.clone(), b.clone()], &o, &[101, 1]);
+        assert_eq!(p[0].matched, vec![(0, "0x2".to_string()), (1, "0x1".to_string())]);
+        assert_eq!(p[1].matched, vec![(1, "0x3".to_string())]);
+        assert_eq!(p[1].launch, vec![0]);
+        // two foot windows: one each, the one on a layout's own space first
+        let o2 = vec![open("0x1", "foot", "", 101), open("0x4", "foot", "", 1)];
+        let p2 = plan_many(&[b, a], &o2, &[1, 101]);
+        assert_eq!(p2[0].matched, vec![(0, "0x4".to_string())]);
+        assert_eq!(p2[1].matched, vec![(1, "0x1".to_string())]);
+        // nothing open: nothing matched (docking makes no empty space for it)
+        assert!(plan_many(&[capture("X", "DP-1", 0, &[cap("gimp", true, (0, 30), (10, 10))], A)], &[], &[1])[0].matched.is_empty());
     }
 
     #[test]

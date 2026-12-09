@@ -563,9 +563,13 @@ pub fn windows(cx: &mut Ctx, p: &mut Page) {
     // Saved layouts and suggestions (Rust only: host wm/layouts.rs)
     let suggest = sw(cx, "workspaces.layoutSuggestions", "Suggest layouts", "When apps you often use together open on one space, offer to arrange them side by side. At most once an hour per space.");
     let clear = cx.on(|cx, _| cx.ask("notify", "clearLayoutLearning", Value::Null));
+    let auto = sw(cx, "workspaces.autoRestoreLayouts", "Restore layouts when displays change", "When you dock or undock, arrange your open windows as the layout saved with those same displays. No apps are opened.");
+    let back = sw(cx, "workspaces.spacesReturn", "Spaces return to their display", "When a display is plugged back in, its spaces move back to it, windows and all.");
     p.group("Layouts")
-        .footer("Save a space's windows as a layout from the Overview's space menu, the Window menu or Search (type \"save layout\" and a name). Restore it from the Overview or Search. Which apps you use together is learned on this computer only.")
+        .footer("Save a space's windows as a layout from the Overview's space menu, the Window menu or Search (type \"save layout\" and a name). A layout remembers the displays connected when you save it. Restore it from the Overview or Search. Which apps you use together is learned on this computer only.")
         .row(suggest)
+        .row(auto)
+        .row(back)
         .row(Row::new("Learned apps").detail("What suggestions are based on").button("Clear", clear));
 
     let styles = ["grid", "macos"];

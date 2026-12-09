@@ -45,6 +45,36 @@ pub fn key_in(m: &Mon, monitors: &[Mon]) -> String {
     key_of(m)
 }
 
+/// The connected displays as a set: their identities (key_in), sorted. What
+/// a layout is saved for, and what docking or undocking changes.
+pub fn set_of(monitors: &[Mon]) -> Vec<String> {
+    let mut keys: Vec<String> = monitors.iter().map(|m| key_in(m, monitors)).collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// Whether this look sends spaces home (Plan's `returns`): the setting on,
+/// not the first look after the shell started (a space someone put on
+/// another display before a restart stays there), and a display among `now`
+/// that wasn't connected at the last look. Only then: every other look
+/// (a space created or moved) would pull a space moved by hand straight back.
+pub fn returns_now(on: bool, started: bool, before: &[String], now: &[String]) -> bool {
+    on && started && now.iter().any(|k| !before.contains(k))
+}
+
+/// The connectors of the displays that arrived since the last look
+/// (`before`: the identities connected then; `keys`: connector -> identity now)
+pub fn arrived(before: &[String], keys: &BTreeMap<String, String>) -> Vec<String> {
+    keys.iter().filter(|(_, k)| !before.contains(k)).map(|(n, _)| n.clone()).collect()
+}
+
+/// Spaces sent home only to a display that just arrived: a guest of a
+/// display that was already there (put there by hand) stays
+pub fn only_to(ops: Vec<Op>, arrived: &[String]) -> Vec<Op> {
+    ops.into_iter().filter(|o| !matches!(o, Op::Move { monitor, .. } if !arrived.contains(monitor))).collect()
+}
+
 /// A short name for marks and rows: "Built-in", else the model, else the
 /// first words of the description, else the connector
 pub fn label_of(m: &Mon, sandbox: bool) -> String {
@@ -272,5 +302,74 @@ mod tests {
         assert_eq!(insert_moves(&[1, 2, 3], 1, 4, &wins, "x"), vec![w("b", 3), w("c", 4), w("d", 4), w("x", 2)]);
         // in front of its own space: the rest of that space moves along, x stays
         assert_eq!(insert_moves(&[1, 2, 3], 0, 4, &wins, "x"), vec![w("a", 2), w("b", 3), w("c", 4), w("d", 4), w("x", 1)]);
+    }
+
+    fn ws(id: i32, monitor: &str, windows: i64) -> Ws {
+        Ws { id, monitor: monitor.into(), windows }
+    }
+
+    #[test]
+    fn spaces_go_home_when_their_display_comes_back_and_asked() {
+        // (as space_map.test.cjs: the QML planner's own cases)
+        let bases: BTreeMap<String, i32> = [("eDP-1".to_string(), 0), ("DP-1".to_string(), 100)].into();
+        let list = [ws(1, "eDP-1", 1), ws(101, "eDP-1", 2), ws(102, "eDP-1", 1), ws(3, "DP-1", 0)];
+        let active: BTreeMap<String, i32> = [("eDP-1".to_string(), 1), ("DP-1".to_string(), 3)].into();
+        let known = [1, 101, 102];
+        let p = |returns| plan(&Plan { bases: &bases, workspaces: &list, active: &active, known: &known, migrated: true, returns });
+        // off: only the empty space Hyprland gave the display is renumbered
+        assert_eq!(p(false), vec![Op::Renumber { from: 3, to: 103 }]);
+        // on: its own spaces go back to it too
+        assert_eq!(p(true), vec![Op::Move { id: 101, monitor: "DP-1".into() }, Op::Move { id: 102, monitor: "DP-1".into() }, Op::Renumber { from: 3, to: 103 }]);
+    }
+
+    #[test]
+    fn spaces_of_a_display_that_is_away_stay_as_guests() {
+        let bases: BTreeMap<String, i32> = [("eDP-1".to_string(), 0)].into();
+        let list = [ws(1, "eDP-1", 1), ws(101, "eDP-1", 2), ws(201, "eDP-1", 1)];
+        let active: BTreeMap<String, i32> = [("eDP-1".to_string(), 1)].into();
+        assert!(plan(&Plan { bases: &bases, workspaces: &list, active: &active, known: &[1, 101, 201], migrated: true, returns: true }).is_empty());
+        // (one display back, the other still away: only the first's go)
+        let bases: BTreeMap<String, i32> = [("eDP-1".to_string(), 0), ("DP-1".to_string(), 100)].into();
+        let ops = plan(&Plan { bases: &bases, workspaces: &list, active: &active, known: &[1, 101, 201], migrated: true, returns: true });
+        assert_eq!(ops, vec![Op::Move { id: 101, monitor: "DP-1".into() }]);
+        // (a space already home never moves)
+        let home = [ws(101, "DP-1", 2)];
+        assert!(plan(&Plan { bases: &bases, workspaces: &home, active: &active, known: &[101], migrated: true, returns: true }).is_empty());
+    }
+
+    #[test]
+    fn spaces_return_only_on_the_look_a_display_arrived() {
+        let lap = vec!["desc:Panel".to_string()];
+        let dock = vec!["desc:Dell A".to_string(), "desc:Panel".to_string()];
+        assert!(returns_now(true, true, &lap, &dock));
+        // the setting off, the first look after a start, or nothing new: no
+        assert!(!returns_now(false, true, &lap, &dock));
+        assert!(!returns_now(true, false, &[], &dock));
+        assert!(!returns_now(true, true, &dock, &dock));
+        // (undocking brings nothing home)
+        assert!(!returns_now(true, true, &dock, &lap));
+    }
+
+    #[test]
+    fn only_the_display_that_arrived_gets_its_spaces_back() {
+        // DP-1 was there; DP-2 just came: 101 (DP-1's, moved by hand to the
+        // laptop) stays, 201 goes home to DP-2
+        let keys: BTreeMap<String, String> = [("eDP-1", "desc:Panel"), ("DP-1", "desc:A"), ("DP-2", "desc:B")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let before = vec!["desc:A".to_string(), "desc:Panel".to_string()];
+        let came = arrived(&before, &keys);
+        assert_eq!(came, vec!["DP-2".to_string()]);
+        let ops = vec![Op::Move { id: 101, monitor: "DP-1".into() }, Op::Move { id: 201, monitor: "DP-2".into() }, Op::Renumber { from: 3, to: 202 }];
+        assert_eq!(only_to(ops, &came), vec![Op::Move { id: 201, monitor: "DP-2".into() }, Op::Renumber { from: 3, to: 202 }]);
+    }
+
+    #[test]
+    fn the_set_of_displays_is_sorted_and_tells_twins_apart() {
+        let a = vec![mon("DP-2", "Dell A", 2560), mon("eDP-1", "Panel", 0)];
+        let b = vec![mon("eDP-1", "Panel", 0), mon("DP-1", "Dell A", 1920)];
+        // (the same displays on other connectors, in another order: the same set)
+        assert_eq!(set_of(&a), vec!["desc:Dell A".to_string(), "desc:Panel".to_string()]);
+        assert_eq!(set_of(&a), set_of(&b));
+        let twins = vec![mon("DP-1", "Dell A", 0), mon("DP-2", "Dell A", 2560)];
+        assert_eq!(set_of(&twins), vec!["desc:Dell A".to_string(), "name:DP-2".to_string()]);
     }
 }

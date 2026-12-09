@@ -5,9 +5,16 @@
 //! its stage forward. The waiting stages go to the stagemanager surface
 //! (RustWindows.qml's sendStages), its clicks come back as wm stage.show /
 //! stage.merge.
+//!
+//! (9 Dec) The groups outlast a restart of the shell: kept in state.json's
+//! `stageGroups` with Hyprland's instance (window addresses mean nothing
+//! to another one) and taken up again when the shell starts, the windows
+//! that are gone left out and the ones it doesn't know grouped by app as
+//! before. Turning Stages on afresh groups by app; turning it off forgets them.
 
 use super::hx;
 use super::Io;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -15,8 +22,10 @@ use tessera_core::host::Host;
 use tessera_core::services::clients::{Client, Windows};
 
 const PARK: &str = "special:stage";
+/// state.json's key for the groups
+const SAVED: &str = "stageGroups";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct St {
     id: i32,
     /// addresses without "0x", as Hyprland's events send them
@@ -26,6 +35,78 @@ struct St {
 pub enum To {
     Space(i32),
     Park,
+}
+
+/// What's kept for the next start
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    /// HYPRLAND_INSTANCE_SIGNATURE: another Hyprland, other windows
+    hypr: String,
+    stages: BTreeMap<i32, Vec<St>>,
+    active: BTreeMap<i32, i32>,
+    next_id: i32,
+}
+
+/// A window as group() needs it
+#[derive(Clone, Debug, Default, PartialEq)]
+struct W {
+    /// address without "0x"
+    key: String,
+    ws: i32,
+    parked: bool,
+    class: String,
+}
+
+/// Each space's stages and the one shown, from the windows there are now:
+/// the saved groups first (what's gone left out, and a window moved to
+/// another space since: it's grouped again), then the rest by app (a parked
+/// one onto the focused space, as before). Shown: the stage of the window
+/// in front, else the one saved as shown, else the first with a window on
+/// the space, else the first. Stage ids continue from `next_id`.
+fn group(saved: Option<&Saved>, wins: &[W], active: &str, focused_ws: i32, next_id: &mut i32) -> (BTreeMap<i32, Vec<St>>, BTreeMap<i32, i32>) {
+    let mut next: BTreeMap<i32, Vec<St>> = BTreeMap::new();
+    let mut claimed: Vec<String> = Vec::new();
+    let win = |k: &str| wins.iter().find(|w| w.key == k);
+    if let Some(sv) = saved {
+        *next_id = (*next_id).max(sv.next_id);
+        for (ws, list) in &sv.stages {
+            for st in list {
+                let keep: Vec<String> = st.wins.iter().filter(|k| !claimed.contains(k) && win(k).is_some_and(|w| w.parked || w.ws == *ws)).cloned().collect();
+                if keep.is_empty() {
+                    continue;
+                }
+                claimed.extend(keep.iter().cloned());
+                next.entry(*ws).or_default().push(St { id: st.id, wins: keep });
+                *next_id = (*next_id).max(st.id + 1);
+            }
+        }
+    }
+    for t in wins.iter().filter(|w| !claimed.contains(&w.key)) {
+        let wid = if t.parked { focused_ws } else { t.ws };
+        if wid < 0 {
+            continue;
+        }
+        let list = next.entry(wid).or_default();
+        let idx = list.iter().position(|s| s.wins.first().is_some_and(|a| win(a).is_some_and(|w| w.class == t.class)));
+        let idx = idx.unwrap_or_else(|| {
+            list.push(St { id: *next_id, wins: vec![] });
+            *next_id += 1;
+            list.len() - 1
+        });
+        list[idx].wins.push(t.key.clone());
+    }
+    let mut act: BTreeMap<i32, i32> = BTreeMap::new();
+    for (ws, list) in next.iter_mut() {
+        let shows = |s: &St| s.wins.iter().any(|k| win(k).is_some_and(|w| !w.parked && w.ws == *ws));
+        let front = list.iter().find(|s| s.wins.iter().any(|k| k == active) && win(active).is_some_and(|w| !w.parked)).map(|s| s.id);
+        let kept = saved.and_then(|sv| sv.active.get(ws)).copied().filter(|id| list.iter().any(|s| s.id == *id));
+        let a = front.or(kept).or_else(|| list.iter().find(|s| shows(s)).map(|s| s.id)).unwrap_or(list[0].id);
+        // the shown stage first (a stable sort, as the QML's)
+        list.sort_by_key(|s| if s.id == a { 0 } else { 1 });
+        act.insert(*ws, a);
+    }
+    (next, act)
 }
 
 #[derive(Default)]
@@ -41,6 +122,13 @@ pub struct Stage {
     /// looks at the windows' classes before starting (a window whose class
     /// stays empty must not keep Stage Manager from starting for ever)
     start_tries: u32,
+    /// grouped (start ran): only then are events followed and the groups kept
+    started: bool,
+    /// the next start takes up the saved groups (the shell started, not
+    /// Stages turned on)
+    take_saved: bool,
+    /// what was last kept in state.json
+    saved_sent: String,
 }
 
 fn class_of<'a>(w: &'a Windows, addr: &str) -> &'a str {
@@ -87,6 +175,31 @@ impl Stage {
         if s != self.sent {
             self.sent = s;
             h.tell("stagemanager", json!({"stage": {"waiting": w}}));
+        }
+        self.keep();
+    }
+
+    /// The groups into state.json, when they changed (once grouped: before
+    /// that, what's there is the last run's, still to be taken up)
+    fn keep(&mut self) {
+        if !self.started {
+            return;
+        }
+        let v = if self.stages.is_empty() {
+            Value::Null
+        } else {
+            let sv = Saved {
+                hypr: std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default(),
+                stages: self.stages.clone(),
+                active: self.active.iter().filter_map(|(k, v)| v.map(|v| (*k, v))).collect(),
+                next_id: self.next_id,
+            };
+            serde_json::to_value(&sv).unwrap_or(Value::Null)
+        };
+        let s = v.to_string();
+        if s != self.saved_sent {
+            self.saved_sent = s;
+            hx::state_set(SAVED, v);
         }
     }
     pub fn resend(&mut self, h: &mut Host) {
@@ -144,7 +257,8 @@ impl Stage {
 
     /// Bring stages in line with the windows that exist now
     pub fn reconcile(&mut self, h: &mut Host, opened: &str) {
-        if !self.enabled {
+        // (before start has grouped, start does it all)
+        if !self.enabled || !self.started {
             return;
         }
         let Some(win) = h.st.shell.get::<Windows>().cloned() else { return };
@@ -232,58 +346,44 @@ impl Stage {
         self.publish(h);
     }
 
-    /// Turning it on groups each space's windows by app and keeps the focused one
+    /// Turning it on groups each space's windows by app and keeps the focused
+    /// one; when the shell starts, the groups saved by the last run first
     pub fn start(&mut self, h: &mut Host) {
         self.stages.clear();
         self.active.clear();
         let Some(win) = h.st.shell.get::<Windows>().cloned() else { return };
-        let mut next: BTreeMap<i32, Vec<St>> = BTreeMap::new();
-        let mut act: BTreeMap<i32, i32> = BTreeMap::new();
+        let saved: Option<Saved> = if std::mem::take(&mut self.take_saved) {
+            let hypr = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
+            serde_json::from_value::<Saved>(hx::state_get(SAVED)).ok().filter(|s| !s.hypr.is_empty() && s.hypr == hypr)
+        } else {
+            None
+        };
         let focused_ws = win.focused_monitor().map(|m| m.active.id).filter(|i| *i != 0).unwrap_or(1);
-        for t in &win.clients {
-            let parked = t.workspace.name == PARK;
-            let wid = if parked { focused_ws } else { t.workspace.id };
-            if wid < 0 {
-                continue;
-            }
-            let list = next.entry(wid).or_default();
-            let class = t.class.clone();
-            let idx = list.iter().position(|s| s.wins.first().is_some_and(|a| class_of(&win, a) == class));
-            let idx = idx.unwrap_or_else(|| {
-                let id = self.next_id;
-                self.next_id += 1;
-                list.push(St { id, wins: vec![] });
-                list.len() - 1
-            });
-            list[idx].wins.push(hx::key(&t.address));
-            if win.active == t.address && !parked {
-                act.insert(wid, list[idx].id);
-            }
-        }
-        let wss: Vec<i32> = next.keys().copied().collect();
-        for ws in wss {
-            let a = *act.entry(ws).or_insert_with(|| next[&ws][0].id);
-            // the shown stage first (a stable sort, as the QML's)
-            next.get_mut(&ws).unwrap().sort_by_key(|s| if s.id == a { 0 } else { 1 });
-            let stages = next[&ws].clone();
+        let wins: Vec<W> = win.clients.iter().map(|t| W { key: hx::key(&t.address), ws: t.workspace.id, parked: t.workspace.name == PARK, class: t.class.clone() }).collect();
+        let (next, act) = group(saved.as_ref(), &wins, &hx::key(&win.active), focused_ws, &mut self.next_id);
+        for (ws, stages) in &next {
+            let a = act[ws];
             for s in stages {
-                for addr in s.wins {
-                    let parked = win.clients.iter().find(|c| hx::key(&c.address) == addr).is_some_and(|c| c.workspace.name == PARK);
+                for addr in &s.wins {
+                    let parked = wins.iter().find(|w| w.key == *addr).is_some_and(|w| w.parked);
                     if s.id != a && !parked {
-                        self.move_win(&addr, To::Park);
+                        self.move_win(addr, To::Park);
                     } else if s.id == a && parked {
-                        self.move_win(&addr, To::Space(ws));
+                        self.move_win(addr, To::Space(*ws));
                     }
                 }
             }
         }
         self.stages = next;
         self.active = act.into_iter().map(|(k, v)| (k, Some(v))).collect();
+        self.started = true;
         self.publish(h);
     }
 
     /// Turning it off brings every parked window back to its space
     pub fn stop(&mut self, h: &mut Host) {
+        // (forgotten: turned on again, it groups by app afresh)
+        self.started = true;
         let stages = std::mem::take(&mut self.stages);
         let active = std::mem::take(&mut self.active);
         for (ws, list) in &stages {
@@ -305,11 +405,13 @@ impl Stage {
             }
         }
         self.publish(h);
+        self.started = false;
     }
 
     // ── wiring ───────────────────────────────────────────────────────────────
     pub fn begin(&mut self, h: &mut Host, io: &mut Io) {
         self.enabled = h.cfg()["stageManager"]["enabled"].as_bool().unwrap_or(false);
+        self.take_saved = true;
         if self.enabled {
             io.arm("stage.start", 600);
         }
@@ -321,6 +423,8 @@ impl Stage {
         }
         self.enabled = on;
         if on {
+            // (take_saved stays: the config may have come after begin; once
+            // Stages was turned off, stop() has forgotten the groups anyway)
             io.arm("stage.start", 600);
         } else {
             self.stop(h);
@@ -331,7 +435,9 @@ impl Stage {
         if !self.enabled {
             return;
         }
-        let ready = h.st.shell.get::<Windows>().is_some_and(|w| w.clients.iter().all(|c| !c.class.is_empty()));
+        // (no windows yet may be the list not read yet: grouping nothing
+        // would forget the saved groups, so that waits the ~2 s too)
+        let ready = h.st.shell.get::<Windows>().is_some_and(|w| !w.clients.is_empty() && w.clients.iter().all(|c| !c.class.is_empty()));
         self.start_tries += 1;
         // (after ~2 s with what is known: an empty class is an app of its own)
         if ready || (self.start_tries >= 4 && h.st.shell.get::<Windows>().is_some()) {
@@ -370,5 +476,90 @@ impl Stage {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(key: &str, ws: i32, parked: bool, class: &str) -> W {
+        W { key: key.into(), ws: if parked { -99 } else { ws }, parked, class: class.into() }
+    }
+    fn st(id: i32, wins: &[&str]) -> St {
+        St { id, wins: wins.iter().map(|x| x.to_string()).collect() }
+    }
+
+    #[test]
+    fn first_start_groups_each_space_by_app_with_the_front_one_shown() {
+        let wins = vec![w("a", 1, false, "foot"), w("b", 1, false, "code"), w("c", 1, false, "foot"), w("d", 2, false, "gimp")];
+        let mut id = 1;
+        let (g, act) = group(None, &wins, "b", 1, &mut id);
+        // code's stage (the window in front) first and shown; foot's windows together
+        assert_eq!(g[&1], vec![st(2, &["b"]), st(1, &["a", "c"])]);
+        assert_eq!(act[&1], 2);
+        assert_eq!((g[&2].clone(), act[&2]), (vec![st(3, &["d"])], 3));
+        assert_eq!(id, 4);
+        // a parked window (from before) joins the focused space's
+        let wins = vec![w("a", 1, false, "foot"), w("p", 0, true, "gimp")];
+        let (g, act) = group(None, &wins, "a", 1, &mut 1);
+        assert_eq!(g[&1], vec![st(1, &["a"]), st(2, &["p"])]);
+        assert_eq!(act[&1], 1);
+    }
+
+    #[test]
+    fn saved_groups_come_back_without_the_windows_that_are_gone() {
+        // before the restart: on space 1, stage 5 (a, b: two apps, merged)
+        // shown, stage 7 (c) parked; on space 2 stage 9 (x, gone since)
+        let saved = Saved {
+            hypr: "h".into(),
+            stages: [(1, vec![st(5, &["a", "b"]), st(7, &["c"])]), (2, vec![st(9, &["x"])])].into(),
+            active: [(1, 5), (2, 9)].into(),
+            next_id: 10,
+        };
+        let wins = vec![w("a", 1, false, "foot"), w("b", 1, false, "code"), w("c", 0, true, "gimp"), w("n", 1, false, "zed")];
+        let mut id = 1;
+        let (g, act) = group(Some(&saved), &wins, "zz", 1, &mut id);
+        // the merged stage stays one; the parked one waits; the new window gets its own
+        assert_eq!(g[&1], vec![st(5, &["a", "b"]), st(7, &["c"]), st(10, &["n"])]);
+        assert_eq!(act[&1], 5);
+        // space 2's only window is gone: no stage for it
+        assert!(!g.contains_key(&2));
+        // ids go on from the saved ones
+        assert_eq!(id, 11);
+    }
+
+    #[test]
+    fn a_window_moved_away_meanwhile_is_grouped_where_it_is() {
+        let saved = Saved { hypr: "h".into(), stages: [(1, vec![st(5, &["a"]), st(6, &["b"])])].into(), active: [(1, 6)].into(), next_id: 7 };
+        // b was shown; it's on space 3 now, and a is on space 1 (not parked)
+        let wins = vec![w("a", 1, false, "foot"), w("b", 3, false, "code")];
+        let (g, act) = group(Some(&saved), &wins, "", 1, &mut 1);
+        assert_eq!(g[&1], vec![st(5, &["a"])]);
+        // (the saved shown stage is gone: the one with a window on the space)
+        assert_eq!(act[&1], 5);
+        assert_eq!(g[&3], vec![st(7, &["b"])]);
+        assert_eq!(act[&3], 7);
+    }
+
+    #[test]
+    fn the_front_window_decides_what_shows_over_what_was_saved() {
+        let saved = Saved { hypr: "h".into(), stages: [(1, vec![st(5, &["a"]), st(6, &["b"])])].into(), active: [(1, 5)].into(), next_id: 7 };
+        let wins = vec![w("a", 0, true, "foot"), w("b", 1, false, "code")];
+        let (g, act) = group(Some(&saved), &wins, "b", 1, &mut 1);
+        assert_eq!(act[&1], 6);
+        assert_eq!(g[&1][0].id, 6);
+        // nothing in front: the saved one (its window parked) still shows
+        let (_, act) = group(Some(&saved), &wins, "", 1, &mut 1);
+        assert_eq!(act[&1], 5);
+    }
+
+    #[test]
+    fn the_saved_groups_read_back_as_written() {
+        let saved = Saved { hypr: "h".into(), stages: [(101, vec![st(5, &["a", "b"])])].into(), active: [(101, 5)].into(), next_id: 6 };
+        let v = serde_json::to_value(&saved).unwrap();
+        assert_eq!(serde_json::from_value::<Saved>(v).unwrap(), saved);
+        // (what isn't one reads as nothing saved)
+        assert!(serde_json::from_value::<Saved>(Value::Null).is_err());
     }
 }

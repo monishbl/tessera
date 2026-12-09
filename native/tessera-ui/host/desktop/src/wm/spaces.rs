@@ -46,6 +46,9 @@ pub struct Spaces {
     busy: Option<Instant>,
     /// Hyprland's keybinds.lua looked at (once a run: KEYS_CURRENT)
     keys_checked: bool,
+    /// the displays connected at the first look (layouts.rs: a set restored
+    /// for only once it changes from this)
+    pub first_set: Vec<String>,
 }
 
 /// keybinds.lua as Hyprland last read it knows dynamic spaces: it defines
@@ -87,6 +90,31 @@ fn world_of(f: &Fresh, bases: &BTreeMap<String, i32>, sequential: bool) -> dynam
 
 fn q(s: &str) -> String {
     hx::q(s)
+}
+
+/// The displays spaces are kept for (not disabled, not headless, not the
+/// sandbox's own outside it), as the planner takes them
+pub fn mons_of(f: &Fresh) -> Vec<Mon> {
+    let sandbox = tessera_core::env::sandboxed();
+    let ignored = |n: &str| n.is_empty() || n.starts_with("HEADLESS") || (n.starts_with("TESSERA-") && !sandbox);
+    f.monitors
+        .iter()
+        .filter(|m| m["disabled"] != true && !ignored(m["name"].as_str().unwrap_or("")))
+        .map(|m| Mon {
+            name: m["name"].as_str().unwrap_or("").into(),
+            description: m["description"].as_str().unwrap_or("").into(),
+            model: m["model"].as_str().unwrap_or("").into(),
+            x: m["x"].as_i64().unwrap_or(0) as i32,
+            y: m["y"].as_i64().unwrap_or(0) as i32,
+            active: m["activeWorkspace"]["id"].as_i64().unwrap_or(0) as i32,
+        })
+        .collect()
+}
+
+/// Settings → Windows: Spaces return to their display (off: Hyprland's
+/// rules alone, as since 2 Nov)
+pub fn spaces_return(cfg: &Value) -> bool {
+    cfg["workspaces"]["spacesReturn"].as_bool().unwrap_or(false)
 }
 
 impl Spaces {
@@ -461,23 +489,15 @@ impl Spaces {
             return;
         }
         let sandbox = tessera_core::env::sandboxed();
-        let ignored = |n: &str| n.is_empty() || n.starts_with("HEADLESS") || (n.starts_with("TESSERA-") && !sandbox);
-        let mons: Vec<Mon> = f
-            .monitors
-            .iter()
-            .filter(|m| m["disabled"] != true && !ignored(m["name"].as_str().unwrap_or("")))
-            .map(|m| Mon {
-                name: m["name"].as_str().unwrap_or("").into(),
-                description: m["description"].as_str().unwrap_or("").into(),
-                model: m["model"].as_str().unwrap_or("").into(),
-                x: m["x"].as_i64().unwrap_or(0) as i32,
-                y: m["y"].as_i64().unwrap_or(0) as i32,
-                active: m["activeWorkspace"]["id"].as_i64().unwrap_or(0) as i32,
-            })
-            .collect();
+        let mons = mons_of(&f);
         if mons.is_empty() {
             return;
         }
+        // (the displays connected at the last look, for what arrived since)
+        let mut set_before: Vec<String> = self.keys.values().cloned().collect();
+        set_before.sort();
+        set_before.dedup();
+        let set_now = map::set_of(&mons);
         let store = hx::state_get("spaces");
         let before: BTreeMap<String, Disp> = serde_json::from_value(store["displays"].clone()).unwrap_or_default();
         let displays = map::assign(&before, &mons, sandbox);
@@ -506,7 +526,12 @@ impl Spaces {
         let active: BTreeMap<String, i32> = mons.iter().map(|m| (m.name.clone(), m.active)).collect();
         let known: Vec<i32> = if self.started { self.known.clone() } else { ws.iter().map(|w| w.id).collect() };
         let migrated = store["migrated"] == true;
-        let ops = map::plan(&Plan { bases: &next_bases, workspaces: &ws, active: &active, known: &known, migrated, returns: false });
+        // (Hyprland's rules bring a display's spaces back as a rule; Spaces
+        // return (workspaces.spacesReturn) also sends home the ones the rules
+        // miss, on the look a display arrived only: map::returns_now)
+        let returns = map::returns_now(spaces_return(h.cfg()), self.started, &set_before, &set_now);
+        let ops = map::plan(&Plan { bases: &next_bases, workspaces: &ws, active: &active, known: &known, migrated, returns });
+        let ops = if returns { map::only_to(ops, &map::arrived(&set_before, &next_keys)) } else { ops };
         let shown_before = store["shown"].clone();
         let show: Vec<String> = self.show_on.iter().filter(|n| next_bases.contains_key(*n)).cloned().collect();
         self.show_on.clear();
@@ -529,6 +554,14 @@ impl Spaces {
             if id > 0 && map::base_of_id(id) == next_bases[n] && ids.contains(&id) {
                 lua += &format!("hl.dispatch(hl.dsp.focus({{ monitor = {} }}))\nhl.dispatch(hl.dsp.focus({{ workspace = {id} }}))\n", q(n));
             }
+        }
+        // Docked or undocked: the layouts saved for these displays, once
+        // things settle (layouts.rs: workspaces.autoRestoreLayouts)
+        if !self.started {
+            self.first_set = set_now.clone();
+        }
+        if self.started && set_now != set_before {
+            io.arm("layouts.auto", super::layouts::AUTO_SETTLE_MS);
         }
         self.known = ids;
         self.started = true;
