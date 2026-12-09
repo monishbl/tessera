@@ -1215,7 +1215,8 @@ impl Lock {
         });
     }
 
-    /// Battery, weather, the next event and the open to-dos
+    /// Battery, weather, the next event and the open to-dos (those chosen
+    /// in lock.widgets, in its order: tessera_core::lock_widgets)
     fn widgets(&self, st: &State) {
         let bat = st.shell.get::<Battery>().cloned().unwrap_or_default();
         let wx = st.shell.get::<Weather>().cloned().unwrap_or_default();
@@ -1237,7 +1238,31 @@ impl Lock {
         let glyph = weather_glyph(wx.icon, false);
         let sym = weather_glyph(wx.icon, true);
         let _ = material;
+        // Which small widgets, in what order: the chosen ones with something to show
+        let order = tessera_core::lock_widgets::parse(&st.shell.cfg["lock"]["widgets"]);
+        let comps: Vec<slint::SharedString> = tessera_core::lock_widgets::shown(&order, |id| match id {
+            "battery" => bat.present,
+            "weather" => wx.ready,
+            "event" => next.is_some(),
+            "todos" => todos > 0,
+            _ => false,
+        })
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        let chosen = |id: &str| order.contains(&id);
+        let todos_first = order.iter().position(|x| *x == "todos") < order.iter().position(|x| *x == "event");
         self.each(|d| {
+            // (a new model only when the list changed: the row's plates are made again with it)
+            use slint::Model;
+            let cur = d.get_comps();
+            if cur.row_count() != comps.len() || cur.iter().zip(&comps).any(|(a, b)| a != *b) {
+                d.set_comps(ModelRc::new(VecModel::from(comps.clone())));
+            }
+            d.set_show_weather(chosen("weather"));
+            d.set_show_event(chosen("event"));
+            d.set_show_todos(chosen("todos"));
+            d.set_todos_first(todos_first);
             d.set_weather_sym(sym.into());
             d.set_has_battery(bat.present);
             d.set_level((bat.percent / 100.0).clamp(0.0, 1.0) as f32);

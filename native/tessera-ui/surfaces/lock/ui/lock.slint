@@ -120,6 +120,15 @@ export global LockData {
     in property <string> event-time;
     in property <string> event-line;
     in property <int> todos;
+    // The small widgets under the clock (Glass, Layout: Widgets): the ones
+    // chosen in lock.widgets with something to show, in its order ("battery",
+    // "weather", "event", "todos"); Material's: which are chosen, and
+    // whether the to-dos come before the event
+    in property <[string]> comps: ["battery", "weather", "event", "todos"];
+    in property <bool> show-weather: true;
+    in property <bool> show-event: true;
+    in property <bool> show-todos: true;
+    in property <bool> todos-first;
     // Notifications (newest first) and the shelf's apps
     in property <[LNote]> notes;
     // the cards this screen shows (Rust picks them by the style and the
@@ -1157,7 +1166,7 @@ component GlassLock inherits Rectangle {
     }
 
     // ── iOS: small widgets under the clock
-    property <int> n-comp: (LockData.has-battery ? 1 : 0) + (LockData.weather-ready ? 1 : 0) + (LockData.has-event ? 1 : 0) + (LockData.todos > 0 ? 1 : 0);
+    property <int> n-comp: LockData.comps.length;
     property <length> comp-y: header-y + header.height + 4px;
     // (#757: dropped when the sign-in reaches up to it: the keyboard up on a small screen)
     property <bool> comp-fits: comp-y + 64px + 16px <= login-y;
@@ -1168,13 +1177,13 @@ component GlassLock inherits Rectangle {
         height: 64px;
         spacing: 16px;
         opacity: reveal;
-        if LockData.has-battery: Plate {
+        for kind in LockData.comps: Plate {
             width: 64px;
             height: 64px;
             radius: 32px;
             win-w: W;
             win-h: H;
-            VerticalLayout {
+            if kind == "battery": VerticalLayout {
                 alignment: center;
                 spacing: 1px;
                 HorizontalLayout {
@@ -1183,40 +1192,19 @@ component GlassLock inherits Rectangle {
                 }
                 Text { horizontal-alignment: center; text: round(LockData.level * 100) + "%"; color: ink; font-size: 13px; font-weight: 600; }
             }
-        }
-        if LockData.weather-ready: Plate {
-            width: 64px;
-            height: 64px;
-            radius: 32px;
-            win-w: W;
-            win-h: H;
-            VerticalLayout {
+            if kind == "weather": VerticalLayout {
                 alignment: center;
                 spacing: 1px;
                 Icon { text: LockData.weather-glyph; fill: true; font-size: 18px; color: ink; }
                 Text { horizontal-alignment: center; text: LockData.temp; color: ink; font-size: 13px; font-weight: 600; }
             }
-        }
-        if LockData.has-event: Plate {
-            width: 64px;
-            height: 64px;
-            radius: 32px;
-            win-w: W;
-            win-h: H;
-            VerticalLayout {
+            if kind == "event": VerticalLayout {
                 alignment: center;
                 spacing: 1px;
                 Icon { text: "\u{e10a}"; fill: true; font-size: 18px; color: ink; }
                 Text { horizontal-alignment: center; text: LockData.event-time; color: ink; font-size: 13px; font-weight: 600; }
             }
-        }
-        if LockData.todos > 0: Plate {
-            width: 64px;
-            height: 64px;
-            radius: 32px;
-            win-w: W;
-            win-h: H;
-            VerticalLayout {
+            if kind == "todos": VerticalLayout {
                 alignment: center;
                 spacing: 1px;
                 Icon { text: "\u{eadc}"; fill: true; font-size: 18px; color: ink; }
@@ -2021,22 +2009,28 @@ component MaterialLock inherits Rectangle {
                         font-size: 18px;
                         font-weight: 500;
                     }
-                    if ios && LockData.weather-ready: HorizontalLayout {
+                    if ios && LockData.weather-ready && LockData.show-weather: HorizontalLayout {
                         spacing: 4px;
                         WxIcon { size: 20px; ink: root.ink; }
                         Text { vertical-alignment: center; text: LockData.temp; color: ink; font-size: 18px; font-weight: 500; }
                     }
                 }
                 // Smartspace: the next event and the open to-dos
-                if ios && (LockData.has-event || LockData.todos > 0): HorizontalLayout {
+                // (those chosen in lock.widgets, the to-dos first when it says)
+                if ios && ((LockData.has-event && LockData.show-event) || (LockData.todos > 0 && LockData.show-todos)): HorizontalLayout {
                     alignment: left-aligned ? LayoutAlignment.start : LayoutAlignment.center;
                     spacing: 16px;
-                    if LockData.has-event: HorizontalLayout {
+                    if LockData.todos-first && LockData.todos > 0 && LockData.show-todos: HorizontalLayout {
+                        spacing: 6px;
+                        SymIcon { text: "\u{eadc}"; font-size: 18px; color: ink2; }
+                        Text { vertical-alignment: center; text: LockData.todos + (LockData.todos == 1 ? " to-do" : " to-dos"); color: ink2; font-size: 16px; font-weight: 500; }
+                    }
+                    if LockData.has-event && LockData.show-event: HorizontalLayout {
                         spacing: 6px;
                         SymIcon { text: "\u{e10a}"; fill: true; font-size: 18px; color: ink2; }
                         Text { vertical-alignment: center; max-width: 320px; overflow: elide; text: LockData.event-line; color: ink2; font-size: 16px; font-weight: 500; }
                     }
-                    if LockData.todos > 0: HorizontalLayout {
+                    if !LockData.todos-first && LockData.todos > 0 && LockData.show-todos: HorizontalLayout {
                         spacing: 6px;
                         SymIcon { text: "\u{eadc}"; font-size: 18px; color: ink2; }
                         Text { vertical-alignment: center; text: LockData.todos + (LockData.todos == 1 ? " to-do" : " to-dos"); color: ink2; font-size: 16px; font-weight: 500; }

@@ -122,6 +122,11 @@ pub fn lock(cx: &mut Ctx, p: &mut Page) {
     let pt = cx.toggle("lock.previews");
     p.group("").footer(footer).row(lr).row(nr).row(Row::new("Show notification previews").detail("Off shows only which app sent each notification").switch(previews, pt));
 
+    // Layout: Widgets: which small widgets, in what order (lock.widgets)
+    if layout != "macos" {
+        widgets(cx, p, material);
+    }
+
     let standby = cx.b("lock.standby");
     let sb = cx.toggle("lock.standby");
     // (no heading: the row says Bedside Mode)
@@ -282,6 +287,44 @@ pub fn lock(cx: &mut Ctx, p: &mut Page) {
         }
     }
     p.end_more();
+}
+
+/// The Widgets layout's small widgets: the ones shown in their order (up,
+/// down, hide), then the hidden ones (show: added at the end)
+fn widgets(cx: &mut Ctx, p: &mut Page, material: bool) {
+    use tessera_core::lock_widgets as lw;
+    let list = lw::parse(&cx.get("lock.widgets"));
+    let n = list.len();
+    let mut rows = Vec::new();
+    for (i, id) in list.iter().copied().enumerate() {
+        let name = lw::ALL.iter().find(|w| w.0 == id).map_or(id, |w| w.1);
+        let act = cx.on(move |cx, a| {
+            let cur = lw::parse(&cx.get("lock.widgets"));
+            let next = match a.i {
+                0 => lw::move_by(&cur, id, -1),
+                1 => lw::move_by(&cur, id, 1),
+                _ => lw::toggle(&cur, id),
+            };
+            cx.set("lock.widgets", lw::to_value(&next));
+        });
+        rows.push(Row::new(format!("{}. {name}", i + 1)).buttons(vec![Opt::new("").icon("arrow-up").detail("Move up").off(i == 0), Opt::new("").icon("arrow-down").detail("Move down").off(i + 1 >= n), Opt::new("Hide")], act));
+    }
+    for (id, name) in lw::ALL.iter().copied().filter(|w| !list.contains(&w.0)) {
+        let act = cx.on(move |cx, _| {
+            let cur = lw::parse(&cx.get("lock.widgets"));
+            cx.set("lock.widgets", lw::to_value(&lw::toggle(&cur, id)));
+        });
+        rows.push(Row::new(name).detail("Hidden").buttons(vec![Opt::new("Show")], act));
+    }
+    let g = p.group("Widgets");
+    g.footer(if material {
+        "The weather sits beside the date, your next event and to-dos under it in this order. The battery always shows in the corner."
+    } else {
+        "Under the clock, in this order. Each shows only when it has something to say: a battery, the weather, an event coming up, open to-dos."
+    });
+    for r in rows {
+        g.row(r);
+    }
 }
 
 /// Where the login screen stands (LoginScreen's `login` feed: the copy, the

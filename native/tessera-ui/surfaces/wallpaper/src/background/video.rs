@@ -6,7 +6,9 @@
 //! ffmpeg decodes (`-stream_loop -1`, scaled and cropped to the screen's
 //! pixels, at most 1920 wide: the window scales it up, as VideoOutput does
 //! the video's own size) into raw RGBA on a pipe; a thread reads one frame
-//! at a time at the video's own rate (at most 60 fps) and hands it over only
+//! at a time at the video's own rate (at most wallpaper.liveMaxFps: 15, 30
+//! or 60; a faster video has frames dropped by ffmpeg's fps filter, so it
+//! never plays slowed down) and hands it over only
 //! when the window took the one before (a slow frame is dropped, never
 //! queued). Paused, the thread stops reading: ffmpeg blocks on the full pipe
 //! and costs nothing, and the last frame stays up (as a paused VideoOutput).
@@ -40,6 +42,23 @@ pub fn fps_of(rate: &str) -> f64 {
     if v.is_finite() && v >= 1.0 { v.min(60.0) } else { 30.0 }
 }
 
+/// The pace to play at: the video's own rate, at most `max`; and whether
+/// ffmpeg must drop frames to keep to it (its fps filter: reading slower
+/// than the video's rate alone would play it in slow motion)
+pub fn pace(src: f64, max: u32) -> (f64, bool) {
+    let max = (max as f64).clamp(1.0, 60.0);
+    if src > max + 0.01 { (max, true) } else { (src, false) }
+}
+
+/// The decode filter: frames dropped to `fps` when asked, scaled and cropped to `w`×`h`
+pub fn filter(w: u32, h: u32, fps: Option<f64>) -> String {
+    let scale = format!("scale={w}:{h}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={w}:{h}");
+    match fps {
+        Some(f) => format!("fps={},{scale}", f.round().max(1.0) as u32),
+        None => scale,
+    }
+}
+
 /// Background.qml's `paused`, from what it reads
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Why {
@@ -53,11 +72,13 @@ pub struct Why {
     pub battery: bool,
     /// CoolDown.pauseLive
     pub cooling: bool,
+    /// battery saver on (tessera_core::saver) && wallpaper.livePauseOnSaver
+    pub saver: bool,
 }
 
 impl Why {
     pub fn paused(&self) -> bool {
-        self.covered || self.locked || self.away || self.battery || self.cooling
+        self.covered || self.locked || self.away || self.battery || self.cooling || self.saver
     }
 }
 
@@ -84,6 +105,8 @@ struct Ctl {
 pub struct Player {
     pub video: String,
     pub size: (u32, u32),
+    /// wallpaper.liveMaxFps it was started with (a change starts it again)
+    pub max_fps: u32,
     child: Arc<Mutex<Option<Child>>>,
     ctl: Arc<(Mutex<Ctl>, Condvar)>,
     /// a frame is on its way to the window (the next one waits or is dropped)
@@ -98,7 +121,7 @@ impl Player {
     /// Start decoding `video` at `size`; frames go to `deliver` (any thread)
     /// `ended`: ffmpeg stopped on its own (crashed, killed, the file
     /// replaced), not because the player was stopped
-    pub fn start(video: &str, size: (u32, u32), paused: bool, deliver: impl Fn(Frame) + Send + 'static, ended: impl FnOnce() + Send + 'static) -> Self {
+    pub fn start(video: &str, size: (u32, u32), max_fps: u32, paused: bool, deliver: impl Fn(Frame) + Send + 'static, ended: impl FnOnce() + Send + 'static) -> Self {
         let ctl = Arc::new((Mutex::new(Ctl { paused, stop: false }), Condvar::new()));
         let in_flight = Arc::new(AtomicBool::new(false));
         let child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
@@ -108,13 +131,13 @@ impl Player {
             .name("tessera-live".into())
             .spawn(move || {
                 let stopped = c.clone();
-                run(&v, size, c, f, ch, spares, deliver);
+                run(&v, size, max_fps, c, f, ch, spares, deliver);
                 if !stopped.0.lock().map_or(true, |g| g.stop) {
                     ended();
                 }
             })
             .ok();
-        Self { video: video.to_string(), size, child, ctl, in_flight, spare, shown: None }
+        Self { video: video.to_string(), size, max_fps, child, ctl, in_flight, spare, shown: None }
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -160,9 +183,11 @@ fn probe_fps(video: &str) -> f64 {
     out.map(|o| fps_of(String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or(""))).unwrap_or(30.0)
 }
 
-fn run(video: &str, (w, h): (u32, u32), ctl: Arc<(Mutex<Ctl>, Condvar)>, in_flight: Arc<AtomicBool>, child: Arc<Mutex<Option<Child>>>, spares: Receiver<Frame>, deliver: impl Fn(Frame)) {
-    let step = Duration::from_secs_f64(1.0 / probe_fps(video));
-    let filter = format!("scale={w}:{h}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={w}:{h}");
+#[allow(clippy::too_many_arguments)]
+fn run(video: &str, (w, h): (u32, u32), max_fps: u32, ctl: Arc<(Mutex<Ctl>, Condvar)>, in_flight: Arc<AtomicBool>, child: Arc<Mutex<Option<Child>>>, spares: Receiver<Frame>, deliver: impl Fn(Frame)) {
+    let (fps, drop) = pace(probe_fps(video), max_fps);
+    let step = Duration::from_secs_f64(1.0 / fps);
+    let filter = filter(w, h, drop.then_some(fps));
     let spawned = Command::new("ffmpeg")
         .args(["-nostdin", "-loglevel", "error", "-threads", "2", "-stream_loop", "-1", "-i", video, "-an", "-sn", "-vf", &filter, "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
         .stdin(Stdio::null())
@@ -249,6 +274,22 @@ mod tests {
     }
 
     #[test]
+    fn held_to_the_frame_rate_without_slowing_down() {
+        // slower than the cap: its own pace, every frame
+        assert_eq!(pace(24.0, 30), (24.0, false));
+        assert_eq!(pace(30.0, 30), (30.0, false));
+        assert!(!pace(29.97, 30).1);
+        // faster: the cap, ffmpeg dropping frames to it
+        assert_eq!(pace(60.0, 30), (30.0, true));
+        assert_eq!(pace(59.94, 15), (15.0, true));
+        assert_eq!(pace(60.0, 60), (60.0, false));
+        // (never 0: no divide by zero for the step)
+        assert_eq!(pace(30.0, 0), (1.0, true));
+        assert_eq!(filter(1920, 1080, None), "scale=1920:1080:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=1920:1080");
+        assert_eq!(filter(1280, 720, Some(30.0)), "fps=30,scale=1280:720:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=1280:720");
+    }
+
+    #[test]
     fn paused_as_the_qml() {
         assert!(!Why::default().paused());
         for w in [
@@ -257,6 +298,7 @@ mod tests {
             Why { away: true, ..Default::default() },
             Why { battery: true, ..Default::default() },
             Why { cooling: true, ..Default::default() },
+            Why { saver: true, ..Default::default() },
         ] {
             assert!(w.paused());
         }

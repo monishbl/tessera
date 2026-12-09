@@ -17,7 +17,8 @@
 //! (video.rs: ffmpeg's frames, at the video's pace): the poster first, the
 //! video crossfading in over it with its first frame, then frame by frame;
 //! paused as Background.qml pauses it (mostly covered, locked, two minutes
-//! away, on battery if set, Cool-down), its last frame staying up.
+//! away, on battery if set, Cool-down, battery saver unless turned off),
+//! its last frame staying up; at most wallpaper.liveMaxFps frames a second.
 //!
 //! What the shell tells it (RustUi.tell, `{"to": "background", …}` lines):
 //! the day's sunrise and sunset (`sunrise`, `sunset`: minutes; the weather
@@ -520,11 +521,14 @@ impl Background {
         let cooling = state.is_some_and(|s| s.bool("cooldown.pauseLive"));
         let away = st.shell.get::<tessera_core::idle::Idle>().is_some_and(|i| i.is(AWAY));
         let battery = st.shell.cfg["wallpaper"]["livePauseOnBattery"].as_bool().unwrap_or(false) && st.shell.get::<Battery>().is_some_and(|b| b.present && b.state == 2);
+        // (battery saver: the power service flips it and has the settings read again, so this runs)
+        let saver = wallpaper::live_pause_on_saver(&st.shell.cfg) && tessera_core::saver::on();
+        let max_fps = wallpaper::live_max_fps(&st.shell.cfg);
         let windows = st.shell.get::<Windows>().cloned();
         for sc in &mut self.screens {
-            let why = video::Why { covered: windows.as_ref().is_some_and(|w| video::mostly_covered(w, &sc.output)), locked, away, battery, cooling };
+            let why = video::Why { covered: windows.as_ref().is_some_and(|w| video::mostly_covered(w, &sc.output)), locked, away, battery, cooling, saver };
             let size = video::decode_size(sc.px);
-            if sc.player.as_ref().is_some_and(|p| p.video != live || p.size != size) {
+            if sc.player.as_ref().is_some_and(|p| p.video != live || p.size != size || p.max_fps != max_fps) {
                 sc.player = None;
             }
             if sc.live_failed != live {
@@ -540,7 +544,7 @@ impl Background {
                     sc.live_started = Some(std::time::Instant::now());
                     sc.live_gen += 1;
                     let gen = sc.live_gen;
-                    sc.player = Some(video::Player::start(&live, size, why.paused(), move |f| to(Box::new(M::Frame(out.clone(), f))), move || end_to(Box::new(M::LiveEnded(end_out, gen)))));
+                    sc.player = Some(video::Player::start(&live, size, max_fps, why.paused(), move |f| to(Box::new(M::Frame(out.clone(), f))), move || end_to(Box::new(M::LiveEnded(end_out, gen)))));
                 }
             }
         }

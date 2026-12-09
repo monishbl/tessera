@@ -7,6 +7,13 @@ use super::{feed, idx, place, wallpaper_path};
 use serde_json::{json, Value};
 
 const IMAGES: &str = "Images|*.jpg *.jpeg *.png *.webp";
+const VIDEOS: &str = "Videos|*.mp4 *.webm *.mov *.mkv";
+
+/// A file a live wallpaper can play (the chooser's filter, by extension)
+pub fn is_video(path: &str) -> bool {
+    let ext = path.rsplit_once('.').map(|x| x.1.to_ascii_lowercase()).unwrap_or_default();
+    !path.contains("://") && ["mp4", "webm", "mov", "mkv"].contains(&ext.as_str())
+}
 
 /// A path row's action for a string setting (PathField.qml), its chooser
 /// starting at `start` while the setting is empty
@@ -149,12 +156,28 @@ pub fn wallpaper(cx: &mut Ctx, p: &mut Page) {
         }
         None => String::new(),
     };
-    let lp = path_action(cx, "wallpaper.live", false, "Videos|*.mp4 *.webm *.mkv *.mov", "~/Videos");
+    // Choose video… (the file chooser's answer comes back here with the
+    // path in `s`), Clear (a button press: no path)
+    let lp = cx.on(|cx, a| {
+        if !a.s.is_empty() {
+            let p = crate::model::expand_home(a.s.trim(), &std::env::var("HOME").unwrap_or_default());
+            if is_video(&p) && p != cx.s("wallpaper.live") {
+                cx.set("wallpaper.live", p);
+            }
+        } else if a.i == 1 {
+            cx.set("wallpaper.live", "");
+        } else {
+            let cur = cx.s("wallpaper.live");
+            let from = cur.rsplit_once('/').map(|x| x.0.to_string()).filter(|d| !d.is_empty()).unwrap_or_else(|| "~/Videos".into());
+            cx.choose_file(&a.id, false, "Choose a video", &from, VIDEOS);
+        }
+    });
+    let name = std::path::Path::new(&live).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     p.group("Live wallpaper")
         .footer("Plays muted and loops. It pauses while windows cover most of the screen, so it only costs power while you can see it.")
         .row(Row::new("Video")
-            .detail(if !live.is_empty() && poster.is_empty() { "Couldn't read this video. Check the path, or install ffmpeg." } else { "An .mp4, .webm or .mkv file" })
-            .path(live, "~/Videos/wallpaper.mp4", lp).busy(busy));
+            .detail(if live.is_empty() { "None. An .mp4, .webm, .mov or .mkv file".to_string() } else if poster.is_empty() { format!("{name}: couldn't read this video. Check the file, or install ffmpeg.") } else { name })
+            .buttons(vec![Opt::new(if busy { "Choosing…" } else { "Choose video…" }).on(busy).off(busy), Opt::new("Clear").off(live.is_empty())], lp));
 
     // The login screen keeps its own copy (./install.sh --greeter); the
     // shell copies it (its root helper, else the password)
@@ -214,7 +237,16 @@ pub fn wallpaper(cx: &mut Ctx, p: &mut Page) {
         p.group("").row(Row::new("Folder").detail("Images in this folder appear below and in the wallpaper picker.").path(cx.s("wallpaper.directory"), "~/Pictures/Wallpapers", fa).busy(busy));
         let pause = cx.b("wallpaper.livePauseOnBattery");
         let pt = cx.toggle("wallpaper.livePauseOnBattery");
-        p.group("Live wallpaper").row(Row::new("Pause on battery").switch(pause, pt));
+        let saver = cx.b("wallpaper.livePauseOnSaver");
+        let sv = cx.toggle("wallpaper.livePauseOnSaver");
+        let fps = tessera_core::wallpaper::live_max_fps(&serde_json::json!({"wallpaper": {"liveMaxFps": cx.get("wallpaper.liveMaxFps")}}));
+        let fv: Vec<Value> = tessera_core::wallpaper::LIVE_FPS.iter().map(|n| Value::from(*n)).collect();
+        let fp = cx.pick_values("wallpaper.liveMaxFps", fv);
+        let fi = tessera_core::wallpaper::LIVE_FPS.iter().position(|n| *n == fps).map_or(1, |i| i as i32);
+        p.group("Live wallpaper")
+            .row(Row::new("Frame rate").detail("At most this many frames a second. Fewer uses less power.").segmented(&["15", "30", "60"], fi, fp).width(200.0))
+            .row(Row::new("Pause on battery").switch(pause, pt))
+            .row(Row::new("Pause in Battery Saver").switch(saver, sv));
     }
     p.end_more();
 }
@@ -230,6 +262,16 @@ mod tests {
         assert!(!is_current_set(&pair, "time", "/a", "/b", ""));
         let time = json!({"kind": "time", "folder": "/f"});
         assert!(is_current_set(&time, "time", "", "", "/f"));
+    }
+
+    #[test]
+    fn videos_by_extension() {
+        assert!(is_video("/home/u/Videos/waves.mp4"));
+        assert!(is_video("/v/a.MKV"));
+        assert!(is_video("/v/a.webm") && is_video("/v/a.mov"));
+        assert!(!is_video("/v/a.jpg"));
+        assert!(!is_video("/v/mp4"));
+        assert!(!is_video("https://example.org/a.mp4"));
     }
 
     #[test]

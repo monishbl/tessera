@@ -224,6 +224,7 @@ Singleton {
 
             property JsonObject lock: JsonObject {
                 property string layout: "ios" // ios (clock, widgets, notifications, Now Playing) | macos (clock; avatar and field)
+                property list<string> widgets: ["battery", "weather", "event", "todos"] // Widgets layout: which small widgets, in order (Rust shell)
                 property string material: "system" // cards and field: glass | frost | solid | system (follows Appearance)
                 property string text: "auto" // light | dark | auto (from the wallpaper)
                 property bool previews: false // notification text on the lock screen (else app names only)
@@ -367,6 +368,8 @@ Singleton {
                 // Live wallpaper: a video file, muted and looping; pauses when windows cover the desktop
                 property string live: ""
                 property bool livePauseOnBattery: false
+                property bool livePauseOnSaver: true // battery saver pauses it too (Rust shell)
+                property int liveMaxFps: 30 // 15 | 30 | 60: the most frames a second it plays (Rust shell)
                 property string directory: "" // empty = ~/Pictures/Wallpapers
             }
 

@@ -86,6 +86,20 @@ pub fn live(cfg: &Value) -> &str {
     s(cfg, "live")
 }
 
+/// The frame rates a live wallpaper may be held to (Settings' choices)
+pub const LIVE_FPS: [u32; 3] = [15, 30, 60];
+
+/// The most frames a second a live wallpaper plays (wallpaper.liveMaxFps:
+/// 15, 30 or 60; anything else is the default, 30)
+pub fn live_max_fps(cfg: &Value) -> u32 {
+    cfg["wallpaper"]["liveMaxFps"].as_u64().map(|n| n as u32).filter(|n| LIVE_FPS.contains(n)).unwrap_or(30)
+}
+
+/// Whether battery saver pauses a live wallpaper (wallpaper.livePauseOnSaver, on by default)
+pub fn live_pause_on_saver(cfg: &Value) -> bool {
+    cfg["wallpaper"]["livePauseOnSaver"].as_bool().unwrap_or(true)
+}
+
 /// The time-of-day folder, when that mode is on ("" for the bundled set or
 /// another mode)
 pub fn time_folder(cfg: &Value) -> &str {
@@ -347,6 +361,21 @@ pub fn md5_hex(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_frame_rate_and_saver_settings() {
+        use super::*;
+        use serde_json::json;
+        assert_eq!(live_max_fps(&json!({})), 30);
+        assert_eq!(live_max_fps(&json!({"wallpaper": {"liveMaxFps": 15}})), 15);
+        assert_eq!(live_max_fps(&json!({"wallpaper": {"liveMaxFps": 60}})), 60);
+        // (a hand-edited 0 or 144: the default, never a divide by zero)
+        assert_eq!(live_max_fps(&json!({"wallpaper": {"liveMaxFps": 0}})), 30);
+        assert_eq!(live_max_fps(&json!({"wallpaper": {"liveMaxFps": 144}})), 30);
+        assert_eq!(live_max_fps(&json!({"wallpaper": {"liveMaxFps": "60"}})), 30);
+        assert!(live_pause_on_saver(&json!({})));
+        assert!(!live_pause_on_saver(&json!({"wallpaper": {"livePauseOnSaver": false}})));
+    }
+
     use super::*;
     use serde_json::json;
 
