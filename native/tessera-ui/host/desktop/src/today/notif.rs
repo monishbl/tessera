@@ -48,6 +48,15 @@ pub enum Act {
     OpenCenter,
 }
 
+/// The notifications a Focus mode held (routed quiet) since `since` (ms),
+/// still in the list
+pub fn held_since(list: &[Note], since: i64) -> usize {
+    if since <= 0 {
+        return 0;
+    }
+    list.iter().filter(|n| n.route == "quiet" && n.at >= since).count()
+}
+
 #[derive(Default)]
 pub struct Notif {
     pub list: Vec<Note>,
@@ -324,6 +333,18 @@ impl Notif {
                 }
             }
             "clearLayoutLearning" => h.ask("tiling.clearLearning", json!([])),
+            // Focus ended (wm/focusmodes.rs): how many it held, said once
+            "focusHeld" => {
+                let since = rest[1].as_f64().unwrap_or(0.0) as i64;
+                if let Some(text) = crate::wm::focusmodes::held_text(held_since(&self.list, since), &arg_str(&rest, 0)) {
+                    // (a moment later: the surface reads focus.json for each
+                    // new one, and the mode's end is still being written)
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                        tessera_core::util::notify("Focus", "moon", "normal", &text, "They're in Notification Center.");
+                    });
+                }
+            }
             other => eprintln!("tessera-ui: host: no notify call {other}"),
         }
     }
@@ -545,6 +566,17 @@ pub fn dismissed_ids(v: &Value) -> HashSet<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn held_counts_the_quiet_ones_since_focus_came_on() {
+        use tessera_core::services::notify::model::Note;
+        let n = |route: &str, at: i64| Note { route: route.into(), at, ..Default::default() };
+        let list = vec![n("quiet", 50), n("quiet", 100), n("banner", 120), n("quiet", 150), n("island", 200)];
+        assert_eq!(super::held_since(&list, 100), 2);
+        assert_eq!(super::held_since(&list, 10), 3);
+        assert_eq!(super::held_since(&list, 0), 0); // (no start known: nothing said)
+        assert_eq!(super::held_since(&list, 500), 0);
+    }
+
     #[test]
     fn island_lines_as_cards() {
         use serde_json::json;

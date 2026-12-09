@@ -2,11 +2,15 @@
 //! changes and when it turns on by itself. The modes are the shell's
 //! (services/Focus.qml, focus.json): they come in the feed
 //! (`feed.notify.focus`), and every change goes back to it (`setMode`,
-//! `addMode`, `removeMode`, `restoreMode`).
+//! `addMode`, `removeMode`, `restoreMode`). Allowed apps are picked from
+//! the installed ones (as AI → Privacy's list: each app kept as its
+//! desktop id and its name, the two a notification can say); a mode's
+//! `triggers` (full screen, Game Mode, a Wi-Fi network) turn it on by itself.
 
-use super::super::super::model::{Ctx, Opt, Page, Row};
+use super::super::super::model::{btn, Ctx, Opt, Page, Row};
 use super::{feed, fmt_time, place};
 use serde_json::{json, Value};
+use tessera_core::services::ai::private;
 
 const ICONS: [&str; 12] = ["moon", "briefcase", "user", "bed", "book-open", "barbell", "car", "game-controller", "heart", "music-notes", "code", "coffee"];
 const DAYS: [&str; 7] = ["S", "M", "T", "W", "T", "F", "S"];
@@ -34,9 +38,16 @@ pub fn toggle_day(days: &[i64], d: i64) -> Vec<i64> {
     out
 }
 
-/// "Calendar, Slack" -> ["Calendar", "Slack"]
-pub fn app_list(t: &str) -> Vec<String> {
-    t.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+/// A mode's allowed apps (allowApps: names or desktop ids, any case)
+pub fn allowed(mode: &Value) -> Vec<String> {
+    mode["allowApps"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default()
+}
+
+/// A mode's triggers with one changed (the rest kept)
+pub fn with_trigger(mode: &Value, key: &str, v: Value) -> Value {
+    let mut t = if mode["triggers"].is_object() { mode["triggers"].clone() } else { json!({}) };
+    t[key] = v;
+    t
 }
 
 /// Change a mode (Focus.setMode)
@@ -154,14 +165,6 @@ pub fn focus(cx: &mut Ctx, p: &mut Page) {
             }
         })
     };
-    let apps = {
-        let id = mid.clone();
-        cx.on(move |cx, a| {
-            if a.i == 1 {
-                patch(cx, &id, json!({ "allowApps": app_list(&a.s) }));
-            }
-        })
-    };
     let wall = {
         let id = mid.clone();
         cx.on(move |cx, a| {
@@ -225,7 +228,6 @@ pub fn focus(cx: &mut Ctx, p: &mut Page) {
         })
     };
     let appearance = mode["appearance"].as_str().unwrap_or("").to_string();
-    let allow = mode["allowApps"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
 
     let mut icon_row = Row::new("Icon").ctl("notify", "icons", icon);
     icon_row.opts = icons;
@@ -234,7 +236,6 @@ pub fn focus(cx: &mut Ctx, p: &mut Page) {
     p.group(mode["name"].as_str().unwrap_or(""))
         .row(Row::new("Name").field(mode["name"].as_str().unwrap_or(""), "", name).width(200.0))
         .row(icon_row)
-        .row(Row::new("Allowed apps").detail("Their banners still show. Separate names with commas, e.g. Calendar, Slack.").field(allow, "None", apps).width(220.0))
         .row(Row::new("Wallpaper").detail("Shown while the mode is on; yours comes back afterwards.").field(mode["wallpaper"].as_str().unwrap_or(""), "No change", wall).width(220.0))
         .row(Row::new("Appearance").segmented(&["No change", "Light", "Dark"], super::idx(&looks, &appearance), look).width(240.0))
         .row(Row::new("Schedule").detail("Turns on and off by itself at these times.").switch(scheduled, st))
@@ -242,6 +243,104 @@ pub fn focus(cx: &mut Ctx, p: &mut Page) {
         .row(Row::new("To").visible(scheduled).field(sch["to"].as_str().unwrap_or(""), "", to).width(90.0))
         .row(days_row)
         .row(Row::new("Delete this mode").visible(mid != "dnd").button("Delete", delete).danger_link());
+
+    allowed_apps(cx, p, &mode);
+    triggers(cx, p, &mode);
+}
+
+/// Allowed apps: the mode's, each with Remove, then Find an app
+fn allowed_apps(cx: &mut Ctx, p: &mut Page, mode: &Value) {
+    cx.want("apps");
+    let mid = mode["id"].as_str().unwrap_or("").to_string();
+    let list = allowed(mode);
+    let shell = cx.shell;
+    let apps = shell.get::<crate::services::apps::Apps>();
+    let name_of = |e: &str| apps.and_then(|a| a.by_id(e).or_else(|| a.entry_for(e))).map(|x| x.name.clone());
+    let mut rows = Vec::new();
+    for l in super::super::ai::privacy::grouped(&list, name_of) {
+        let (id, gone) = (mid.clone(), l.entries.clone());
+        let remove = cx.on(move |cx, _| {
+            let now = private::removed(&allowed(&mode_now(cx, &id)), &gone);
+            patch(cx, &id, json!({ "allowApps": now }));
+        });
+        rows.push(Row::new(l.name.clone()).buttons(vec![btn("Remove")], remove));
+    }
+    // Find one among the installed apps (by its name or id)
+    let q = cx.local_s("focus.appq");
+    let known: Vec<(String, String)> = apps.map(|a| a.entries.iter().filter(|e| !e.no_display && !e.id.is_empty()).map(|e| (e.id.clone(), e.name.clone())).collect()).unwrap_or_default();
+    let found = super::super::ai::privacy::matches(&known, &q, &list, 6);
+    let add = |cx: &mut Ctx, id: &str, entries: Vec<String>| {
+        let now = private::added(&allowed(&mode_now(cx, id)), &entries);
+        patch(cx, id, json!({ "allowApps": now }));
+        cx.local_set("focus.appq", "");
+    };
+    let first = found.first().cloned();
+    let enter = {
+        let id = mid.clone();
+        super::super::accounts::action(move |cx, a| {
+            let entries = match &first {
+                Some((app, name)) => private::entries_for(app, name),
+                None => private::entries_for(a.s.trim(), ""),
+            };
+            if !entries.is_empty() {
+                add(cx, &id, entries);
+            }
+        })
+    };
+    rows.push(super::super::accounts::field(cx, "focus.appq", "Add an app", "Calendar, Slack…", 220.0, false, Some(enter)).detail("Type its name, then pick it"));
+    for (app, name) in &found {
+        let (id, entries) = (mid.clone(), private::entries_for(app, name));
+        let pick = cx.on(move |cx, _| add(cx, &id, entries.clone()));
+        rows.push(Row::new(name.clone()).buttons(vec![btn("Allow")], pick));
+    }
+    let g = p.group("Allowed apps");
+    g.footer("Their banners still show while this mode is on. Urgent alerts always do.");
+    if list.is_empty() {
+        g.row(Row::text("None yet: every banner waits in Notification Center."));
+    }
+    for r in rows {
+        g.row(r);
+    }
+}
+
+/// The mode as the feed has it now (a button pressed after another change)
+fn mode_now(cx: &Ctx, id: &str) -> Value {
+    feed(cx)["focus"]["modes"].as_array().and_then(|a| a.iter().find(|m| m["id"].as_str() == Some(id)).cloned()).unwrap_or(Value::Null)
+}
+
+/// Turn on automatically: full screen, Game Mode, a Wi-Fi network
+fn triggers(cx: &mut Ctx, p: &mut Page, mode: &Value) {
+    let mid = mode["id"].as_str().unwrap_or("").to_string();
+    let t = &mode["triggers"];
+    let flip = |cx: &mut Ctx, key: &'static str, on: bool| {
+        let id = mid.clone();
+        cx.on(move |cx, _| {
+            let m = mode_now(cx, &id);
+            patch(cx, &id, json!({ "triggers": with_trigger(&m, key, json!(!on)) }));
+        })
+    };
+    let full = t["fullscreen"].as_bool().unwrap_or(false);
+    let game = t["gameMode"].as_bool().unwrap_or(false);
+    let fs = flip(cx, "fullscreen", full);
+    let gm = flip(cx, "gameMode", game);
+    let wifi = {
+        let id = mid.clone();
+        cx.on(move |cx, a| {
+            let v = a.s.trim().to_string();
+            let m = mode_now(cx, &id);
+            if a.i == 1 && m["triggers"]["ssid"].as_str().unwrap_or("") != v {
+                patch(cx, &id, json!({ "triggers": with_trigger(&m, "ssid", json!(v)) }));
+            }
+        })
+    };
+    cx.want("status");
+    let now = cx.shell.get::<crate::services::status::Wifi>().map(|w| w.ssid.clone()).unwrap_or_default();
+    let hint = if now.is_empty() { "Its name exactly; empty for none".to_string() } else { format!("Its name exactly; now: {now}") };
+    p.group("Turn on automatically")
+        .footer("It turns off again when that ends. A mode you turn on or off yourself stays as you left it.")
+        .row(Row::new("When an app is full screen").detail("Games, videos, presentations").switch(full, fs))
+        .row(Row::new("During Game Mode").switch(game, gm))
+        .row(Row::new("On a Wi-Fi network").detail(hint).field(t["ssid"].as_str().unwrap_or(""), "None", wifi).width(200.0));
 }
 
 #[cfg(test)]
@@ -256,6 +355,18 @@ mod tests {
         assert!(is_time("0:00") && is_time("23:59"));
         assert_eq!(toggle_day(&[1, 3], 2), vec![1, 2, 3]);
         assert_eq!(toggle_day(&[1, 2, 3], 2), vec![1, 3]);
-        assert_eq!(app_list(" Calendar, ,Slack "), vec!["Calendar".to_string(), "Slack".to_string()]);
+    }
+
+    #[test]
+    fn allowed_apps_and_triggers_keep_the_rest() {
+        let m = json!({"id": "work", "allowApps": ["Slack", "org.gnome.Calendar", 3], "triggers": {"gameMode": true, "ssid": "Office"}});
+        assert_eq!(allowed(&m), vec!["Slack".to_string(), "org.gnome.Calendar".to_string()]);
+        assert!(allowed(&json!({})).is_empty());
+        let t = with_trigger(&m, "fullscreen", json!(true));
+        assert_eq!(t, json!({"gameMode": true, "ssid": "Office", "fullscreen": true}));
+        assert_eq!(with_trigger(&json!({}), "ssid", json!("Cafe")), json!({"ssid": "Cafe"}));
+        // (picked apps stay in allowApps' own format: plain strings, as before)
+        let now = private::added(&allowed(&m), &private::entries_for("com.slack.Slack", "Slack"));
+        assert_eq!(now, vec!["Slack".to_string(), "org.gnome.Calendar".to_string(), "com.slack.Slack".to_string()]);
     }
 }

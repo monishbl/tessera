@@ -4,14 +4,19 @@
 //! light/dark mode while it's on. Modes run on a schedule or for a while.
 //! Modes and the current state live in <config>/focus.json. The menu bar
 //! shows it through the shell's state `focus` {on, icon, name, status}.
+//! A mode can also turn on by itself (`triggers`: an app in full screen,
+//! Game Mode, a Wi-Fi network) and off again when that ends, never over a
+//! mode you turned on or off yourself; when Focus ends, one notification
+//! says how many it held (Notif's list knows: `notify.focusHeld`).
 //! (This is not the focus history: that's focushist.rs.)
 
 use super::hx;
 use super::Io;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tessera_core::host::Host;
 use tessera_core::services::calendar as cal;
+use tessera_core::services::hypr::Snapshot;
 use tessera_core::util::{now_ms, strftime};
 
 fn defaults() -> Vec<Value> {
@@ -54,6 +59,84 @@ pub fn scheduled_at(mode: &Value, now_min: i64, weekday: i64) -> bool {
     (days.contains(&weekday) && now_min >= from) || (days.contains(&yesterday) && now_min < to)
 }
 
+// ── Turning on by itself ────────────────────────────────────────────────────
+
+/// What a mode's triggers look at, read every couple of seconds
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    /// a window is in real full screen (not maximized) on a space shown now
+    pub fullscreen: bool,
+    pub game_mode: bool,
+    /// the Wi-Fi network joined ("" none)
+    pub ssid: String,
+}
+
+/// A window fills a screen: full screen proper (Hyprland's 2, or 3 with
+/// maximized), on a space some monitor shows, not hidden in a group
+pub fn fullscreen_now(s: &Snapshot) -> bool {
+    s.clients.iter().any(|c| c.fullscreen & 2 != 0 && !c.hidden && s.active.values().any(|w| *w == c.workspace.id))
+}
+
+/// A mode has a trigger set
+pub fn has_triggers(m: &Value) -> bool {
+    let t = &m["triggers"];
+    t["fullscreen"] == true || t["gameMode"] == true || t["ssid"].as_str().is_some_and(|x| !x.trim().is_empty())
+}
+
+/// Why a mode would be on by itself now (None: none of its triggers holds)
+pub fn triggered(m: &Value, f: &Facts) -> Option<String> {
+    let t = &m["triggers"];
+    if t["gameMode"] == true && f.game_mode {
+        return Some("On during Game Mode".into());
+    }
+    if t["fullscreen"] == true && f.fullscreen {
+        return Some("On while an app is full screen".into());
+    }
+    let ssid = t["ssid"].as_str().unwrap_or("").trim();
+    (!ssid.is_empty() && ssid == f.ssid.trim()).then(|| format!("On while on {ssid}"))
+}
+
+/// What the triggers do next
+#[derive(Clone, Debug, PartialEq)]
+pub enum Auto {
+    Stay,
+    /// turn this mode on (by itself)
+    On(String),
+    /// the mode they turned on: its trigger ended
+    Off,
+}
+
+/// Turn a mode on or off by itself? Only over nothing, or over a mode they
+/// turned on: one you turned on (by hand, a rule, its schedule) stays as it
+/// is; a mode in `skip` (you turned it off while its trigger held) waits
+/// for that trigger to end. The first mode in the list wins.
+pub fn auto_step(modes: &[Value], active: &str, source: &str, f: &Facts, skip: &HashSet<String>) -> Auto {
+    if !active.is_empty() && source != "auto" {
+        return Auto::Stay;
+    }
+    if !active.is_empty() {
+        if modes.iter().any(|m| m["id"] == active && triggered(m, f).is_some()) {
+            return Auto::Stay;
+        }
+    }
+    let next = modes.iter().filter(|m| m["id"].as_str().is_some_and(|id| !skip.contains(id))).find(|m| triggered(m, f).is_some());
+    match (next.and_then(|m| m["id"].as_str()), active.is_empty()) {
+        (Some(id), _) => Auto::On(id.to_string()),
+        (None, true) => Auto::Stay,
+        (None, false) => Auto::Off,
+    }
+}
+
+/// "3 notifications arrived during Work" (None when none were held)
+pub fn held_text(count: usize, mode: &str) -> Option<String> {
+    let mode = if mode.is_empty() { "Focus" } else { mode };
+    match count {
+        0 => None,
+        1 => Some(format!("1 notification arrived during {mode}")),
+        n => Some(format!("{n} notifications arrived during {mode}")),
+    }
+}
+
 fn local_now() -> (i64, i64, i64) {
     let secs = now_ms() / 1000;
     let f = |fmt: &str| strftime(fmt, secs).trim().parse::<i64>().unwrap_or(0);
@@ -73,8 +156,17 @@ pub struct FocusModes {
     pub active: String,
     /// ms timestamp; 0 = until turned off (or the schedule ends)
     until: i64,
-    /// manual | schedule
+    /// manual | schedule | auto (its triggers)
     source: String,
+    /// ms: when Focus came on (kept while one mode follows another; the
+    /// held notifications are counted from it)
+    since: i64,
+    /// why a mode its triggers turned on is on ("On during Game Mode")
+    why: String,
+    /// modes you turned off while their trigger held: not again until it ends
+    auto_skip: HashSet<String>,
+    /// the modes whose trigger held at the last look
+    auto_now: Vec<String>,
     /// A schedule turned off by hand stays off until its window ends: by
     /// mode id (one number for all modes kept every other mode's schedule
     /// off too; "*" is that old number, read from an older focus.json)
@@ -129,6 +221,8 @@ impl FocusModes {
         let Some(m) = self.mode() else { return "Off".into() };
         if self.until > 0 {
             format!("On until {}", self.fmt_time(self.until))
+        } else if self.source == "auto" {
+            if self.why.is_empty() { "On automatically".into() } else { self.why.clone() }
         } else if self.source == "schedule" {
             format!("On until {}", self.fmt_hhmm(m["schedule"]["to"].as_str().unwrap_or("0:0")))
         } else {
@@ -204,14 +298,20 @@ impl FocusModes {
     // ── actions ──────────────────────────────────────────────────────────────
     /// duration_ms: 0 = until turned off; -1 = until this evening (or tomorrow morning)
     pub fn activate(&mut self, h: &mut Host, io: &mut Io, id: &str, duration_ms: i64, from_schedule: bool) {
+        self.start(h, io, id, duration_ms, if from_schedule { "schedule" } else { "manual" });
+    }
+    fn start(&mut self, h: &mut Host, io: &mut Io, id: &str, duration_ms: i64, source: &str) {
         let Some(m) = self.by_id(id) else { return };
+        if !self.on() {
+            self.since = now_ms();
+        }
         let again = self.on() && self.active == id; // same mode, new duration
         // (another mode on: its record of your look is kept, and the new
         // mode's look goes on top; never undone and read back, which read
         // the old mode's look as yours)
         let keep = if self.on() && !again { std::mem::replace(&mut self.restore, json!({})) } else { json!({}) };
         self.active = id.to_string();
-        self.source = if from_schedule { "schedule" } else { "manual" }.into();
+        self.source = source.into();
         self.until = if duration_ms > 0 { now_ms() + duration_ms } else if duration_ms == -1 { Self::until_evening() } else { 0 };
         // Re-applying would overwrite what to restore with the mode's own look
         if !again {
@@ -219,16 +319,34 @@ impl FocusModes {
         }
         self.changed(h, io);
     }
+    /// Off by hand (Quick Settings, the bar, a rule, Settings): a schedule or
+    /// a trigger that holds now doesn't turn it straight back on
     pub fn deactivate(&mut self, h: &mut Host, io: &mut Io) {
+        if self.on() {
+            self.auto_skip.extend(self.auto_now.iter().cloned());
+        }
+        self.off(h, io);
+    }
+    fn off(&mut self, h: &mut Host, io: &mut Io) {
         let Some(m) = self.mode().cloned() else { return };
         if self.source == "schedule" || Self::scheduled_now(&m) {
             let id = m["id"].as_str().unwrap_or("").to_string();
             self.skip_until.insert(id, Self::schedule_end(&m));
         }
+        self.end(h, io);
+    }
+    /// Focus is over: the look put back, and what it held said once
+    fn end(&mut self, h: &mut Host, io: &mut Io) {
+        let name = self.mode().and_then(|m| m["name"].as_str()).unwrap_or("").to_string();
+        let since = std::mem::take(&mut self.since);
         self.undo_effects();
         self.active.clear();
         self.until = 0;
         self.source.clear();
+        self.why.clear();
+        if since > 0 {
+            h.ask("notify.focusHeld", json!([name, since]));
+        }
         self.changed(h, io);
     }
     pub fn toggle(&mut self, h: &mut Host, io: &mut Io, id: &str) {
@@ -243,14 +361,11 @@ impl FocusModes {
     pub fn tick(&mut self, h: &mut Host, io: &mut Io) {
         let now = now_ms();
         if self.on() && self.until > 0 && now >= self.until {
-            return self.deactivate(h, io);
+            return self.off(h, io);
         }
         if let Some(m) = self.mode().cloned() {
             if self.source == "schedule" && !Self::scheduled_now(&m) {
-                self.undo_effects();
-                self.active.clear();
-                self.source.clear();
-                return self.changed(h, io);
+                return self.end(h, io);
             }
         } else {
             self.skip_until.retain(|_, until| now < *until);
@@ -261,6 +376,26 @@ impl FocusModes {
             }
         }
         self.publish(h); // (the status text ages)
+    }
+
+    /// Any mode with a trigger, or one they turned on (its trigger may have
+    /// gone from Settings): the triggers need looking at
+    pub fn wants_auto(&self) -> bool {
+        self.source == "auto" || !self.auto_skip.is_empty() || self.modes.iter().any(has_triggers)
+    }
+    /// The triggers, looked at (Wm's shared second, every other one)
+    pub fn auto(&mut self, h: &mut Host, io: &mut Io, f: &Facts) {
+        self.auto_now = self.modes.iter().filter(|m| triggered(m, f).is_some()).filter_map(|m| m["id"].as_str().map(String::from)).collect();
+        let now = &self.auto_now;
+        self.auto_skip.retain(|id| now.contains(id));
+        match auto_step(&self.modes, &self.active, &self.source, f, &self.auto_skip) {
+            Auto::Stay => {}
+            Auto::On(id) => {
+                self.why = self.by_id(&id).and_then(|m| triggered(&m, f)).unwrap_or_default();
+                self.start(h, io, &id, 0, "auto");
+            }
+            Auto::Off => self.end(h, io),
+        }
     }
 
     /// Edit modes from Settings
@@ -309,7 +444,7 @@ impl FocusModes {
         }
     }
     pub fn save(&self) {
-        let text = serde_json::to_string_pretty(&json!({"modes": self.modes, "active": self.active, "until": self.until, "source": self.source, "restore": self.restore, "skipScheduleUntil": self.skip_until})).unwrap_or_default();
+        let text = serde_json::to_string_pretty(&json!({"modes": self.modes, "active": self.active, "until": self.until, "source": self.source, "since": self.since, "restore": self.restore, "skipScheduleUntil": self.skip_until})).unwrap_or_default();
         let path = Self::path();
         // (on the files lane: in order, waited for on the way out)
         tessera_core::cfgfile::write_later(path, text.into_bytes());
@@ -329,6 +464,7 @@ impl FocusModes {
                 self.active = j["active"].as_str().unwrap_or("").into();
                 self.until = j["until"].as_f64().unwrap_or(0.0) as i64;
                 self.source = j["source"].as_str().unwrap_or("").into();
+                self.since = if self.active.is_empty() { 0 } else { j["since"].as_f64().unwrap_or(0.0) as i64 };
                 self.restore = if j["restore"].is_object() { j["restore"].clone() } else { json!({}) };
                 self.skip_until = skip_of(&j["skipScheduleUntil"]);
                 self.loaded = true;
@@ -443,5 +579,84 @@ mod tests {
         let t = cal::local(local_at(base, 0, 19 * 60) * 1000);
         assert_eq!((t.y, t.mo, t.d), (2026, 2, 29));
         assert_eq!(strftime("%H:%M", local_at(base, 1, 7 * 60)), "07:00");
+    }
+
+    fn modes() -> Vec<Value> {
+        vec![
+            json!({"id": "dnd", "name": "Do Not Disturb"}),
+            json!({"id": "game", "name": "Gaming", "triggers": {"gameMode": true, "fullscreen": true}}),
+            json!({"id": "office", "name": "Office", "triggers": {"ssid": "Office Net"}}),
+        ]
+    }
+    fn facts(fullscreen: bool, game_mode: bool, ssid: &str) -> Facts {
+        Facts { fullscreen, game_mode, ssid: ssid.into() }
+    }
+
+    #[test]
+    fn triggers_turn_a_mode_on_and_off_again() {
+        let (m, none) = (modes(), HashSet::new());
+        // nothing on, a trigger holds: on; the first mode in the list wins
+        assert_eq!(auto_step(&m, "", "", &facts(true, false, ""), &none), Auto::On("game".into()));
+        assert_eq!(auto_step(&m, "", "", &facts(true, false, "Office Net"), &none), Auto::On("game".into()));
+        assert_eq!(auto_step(&m, "", "", &facts(false, false, "Office Net"), &none), Auto::On("office".into()));
+        assert_eq!(auto_step(&m, "", "", &facts(false, false, "Home"), &none), Auto::Stay);
+        // on by itself: stays while it holds, then off (or the next that holds)
+        assert_eq!(auto_step(&m, "game", "auto", &facts(false, true, ""), &none), Auto::Stay);
+        assert_eq!(auto_step(&m, "game", "auto", &facts(false, false, ""), &none), Auto::Off);
+        assert_eq!(auto_step(&m, "game", "auto", &facts(false, false, "Office Net"), &none), Auto::On("office".into()));
+        // a mode with no triggers is never turned on by them
+        assert_eq!(triggered(&m[0], &facts(true, true, "Office Net")), None);
+    }
+
+    #[test]
+    fn triggers_never_override_what_you_did() {
+        let (m, none) = (modes(), HashSet::new());
+        // a mode you (a rule, its schedule) turned on stays, whatever holds
+        for src in ["manual", "schedule"] {
+            assert_eq!(auto_step(&m, "dnd", src, &facts(true, true, ""), &none), Auto::Stay);
+            assert_eq!(auto_step(&m, "game", src, &facts(false, false, ""), &none), Auto::Stay);
+        }
+        // turned off by hand while its trigger held: not again until it ends
+        let skip: HashSet<String> = ["game".to_string()].into();
+        assert_eq!(auto_step(&m, "", "", &facts(true, false, ""), &skip), Auto::Stay);
+        assert_eq!(auto_step(&m, "", "", &facts(true, false, "Office Net"), &skip), Auto::On("office".into()));
+    }
+
+    #[test]
+    fn what_holds_and_why() {
+        let m = modes();
+        assert_eq!(triggered(&m[1], &facts(false, true, "")).as_deref(), Some("On during Game Mode"));
+        assert_eq!(triggered(&m[1], &facts(true, false, "")).as_deref(), Some("On while an app is full screen"));
+        assert_eq!(triggered(&m[2], &facts(false, false, " Office Net ")).as_deref(), Some("On while on Office Net"));
+        // (the name exactly: another network, or none, isn't it)
+        assert_eq!(triggered(&m[2], &facts(false, false, "office net")), None);
+        assert_eq!(triggered(&m[2], &facts(false, false, "")), None);
+        assert!(has_triggers(&m[1]) && has_triggers(&m[2]) && !has_triggers(&m[0]));
+        assert!(!has_triggers(&json!({"triggers": {"fullscreen": false, "gameMode": false, "ssid": "  "}})));
+    }
+
+    #[test]
+    fn full_screen_is_a_shown_window_in_real_full_screen() {
+        use tessera_core::services::hypr::{Client, WsRef};
+        let win = |ws: i32, fullscreen: u8, hidden: bool| Client { workspace: WsRef { id: ws }, fullscreen, hidden, ..Default::default() };
+        let mut s = Snapshot::default();
+        s.active.insert("DP-1".into(), 1);
+        s.active.insert("HDMI-A-1".into(), 4);
+        s.clients = vec![win(1, 1, false)];
+        assert!(!fullscreen_now(&s)); // maximized isn't full screen
+        s.clients = vec![win(4, 2, false)];
+        assert!(fullscreen_now(&s)); // on the other monitor's space: still shown
+        s.clients = vec![win(2, 2, false), win(1, 3, true)];
+        assert!(!fullscreen_now(&s)); // a space not shown, or hidden in a group
+        s.clients = vec![win(1, 3, false)];
+        assert!(fullscreen_now(&s));
+    }
+
+    #[test]
+    fn the_held_count_said_once() {
+        assert_eq!(held_text(0, "Work"), None);
+        assert_eq!(held_text(1, "Work").as_deref(), Some("1 notification arrived during Work"));
+        assert_eq!(held_text(12, "Sleep").as_deref(), Some("12 notifications arrived during Sleep"));
+        assert_eq!(held_text(2, "").as_deref(), Some("2 notifications arrived during Focus"));
     }
 }

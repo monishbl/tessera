@@ -392,8 +392,19 @@ impl Automations {
             }
             Action::Volume { percent } => h.ask("audio.setVolume", pct(percent)),
             Action::Brightness { percent } => h.ask("brightness.set", pct(percent)),
-            Action::Dnd { on: true } => h.ask("focus.activate", json!(["dnd", 0, false])),
-            Action::Dnd { on: false } => h.ask("focus.deactivate", json!([])),
+            Action::Focus { mode, on, .. } => {
+                // (a mode Focus doesn't have, deleted since the rule was made: said, not passed over)
+                let modes = h.state("focus.modes");
+                if !mode.is_empty() && modes.as_array().is_some_and(|m| !m.is_empty() && !m.iter().any(|x| x["id"] == mode.as_str())) {
+                    return Err(format!("there's no Focus mode {}", tessera_core::automations::focus_name(mode, "")));
+                }
+                if *on {
+                    h.ask("focus.activate", json!([mode, 0, false]));
+                } else if mode.is_empty() || h.state("focus.active").as_str() == Some(mode.as_str()) {
+                    // (off: that mode, only if it's the one on; no mode: whichever is)
+                    h.ask("focus.deactivate", json!([]));
+                }
+            }
             Action::Look { look } => {
                 if cfg_str(h.cfg(), "appearance.look", "glass") != look {
                     h.ask("settings", json!(["act", "look", "switchLook", look]));

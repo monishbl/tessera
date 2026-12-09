@@ -27,7 +27,9 @@
 //! Conditions: time (from, to), battery (on: on battery / plugged in),
 //! displays (op atLeast | exactly | atMost, n), focus (on).
 //! Actions: open (app, space), move (app, space), volume, brightness
-//! (percent), dnd (on), look (glass | material), appearance (light | dark |
+//! (percent), focus (mode: a Focus mode's id, name: how it's said, on; off
+//! with no mode: whichever is on; the older dnd (on) reads as focus "dnd"),
+//! look (glass | material), appearance (light | dark |
 //! auto), wallpaper (path), wifi, bluetooth (on), power (mode), url (http
 //! or https), notify (title, body), ipc (target, func, args: only what
 //! IPC_ALLOW lists) and command (advanced: off unless
@@ -92,7 +94,9 @@ pub enum Action {
     Move { app: String, space: u32 },
     Volume { percent: u8 },
     Brightness { percent: u8 },
-    Dnd { on: bool },
+    /// a Focus mode on or off (mode: its id; "" with off: whichever is
+    /// on). name: how Settings said it when it was picked (the sentence)
+    Focus { mode: String, name: String, on: bool },
     Look { look: String },
     Appearance { mode: String },
     Wallpaper { path: String },
@@ -332,7 +336,21 @@ pub fn action_from(v: &Value) -> Result<Action, String> {
         "move" => Action::Move { app: need(v, "app", MAX_TEXT)?, space: int(v, "space", 1, 99, None)? as u32 },
         "volume" => Action::Volume { percent: pct("percent")? },
         "brightness" => Action::Brightness { percent: pct("percent")? },
-        "dnd" => Action::Dnd { on: flag(v, "on", true)? },
+        // (the older action: Do Not Disturb on, or Focus off whatever the mode)
+        "dnd" => {
+            let on = flag(v, "on", true)?;
+            Action::Focus { mode: if on { "dnd".into() } else { String::new() }, name: if on { "Do Not Disturb".into() } else { String::new() }, on }
+        }
+        "focus" => {
+            let on = flag(v, "on", true)?;
+            let mode = text(v, "mode", MAX_TEXT)?;
+            if !mode.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+                return Err("mode should be a Focus mode's id".into());
+            }
+            // (on with no mode: Do Not Disturb, the one every install has)
+            let mode = if on && mode.is_empty() { "dnd".to_string() } else { mode };
+            Action::Focus { mode, name: text(v, "name", MAX_TEXT)?, on }
+        }
         "look" => Action::Look { look: one_of(v, "look", LOOKS)? },
         "appearance" => Action::Appearance { mode: one_of(v, "mode", MODES)? },
         "wallpaper" => {
@@ -486,7 +504,7 @@ pub fn action_value(a: &Action) -> Value {
         Action::Move { app, space } => json!({"kind": "move", "app": app, "space": space}),
         Action::Volume { percent } => json!({"kind": "volume", "percent": percent}),
         Action::Brightness { percent } => json!({"kind": "brightness", "percent": percent}),
-        Action::Dnd { on } => json!({"kind": "dnd", "on": on}),
+        Action::Focus { mode, name, on } => json!({"kind": "focus", "mode": mode, "name": name, "on": on}),
         Action::Look { look } => json!({"kind": "look", "look": look}),
         Action::Appearance { mode } => json!({"kind": "appearance", "mode": mode}),
         Action::Wallpaper { path } => json!({"kind": "wallpaper", "path": path}),
@@ -657,7 +675,7 @@ pub fn action_text(a: &Action) -> String {
         Action::Move { app, space } => format!("move {app} to space {space}"),
         Action::Volume { percent } => format!("set the volume to {percent}%"),
         Action::Brightness { percent } => format!("set the brightness to {percent}%"),
-        Action::Dnd { on: b } => format!("turn Do Not Disturb {}", on(b)),
+        Action::Focus { mode, name, on: b } => format!("turn {} {}", focus_name(mode, name), on(b)),
         Action::Look { look } => format!("switch to {}", if look == "material" { "Material" } else { "Glass" }),
         Action::Appearance { mode } => match mode.as_str() {
             "auto" => "set the appearance to Auto".into(),
@@ -671,6 +689,22 @@ pub fn action_text(a: &Action) -> String {
         Action::Notify { title, .. } => format!("show {}", quoted(title)),
         Action::Ipc { target, func, args } => format!("run {}", quoted(&std::iter::once(target.as_str()).chain(std::iter::once(func.as_str())).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" "))),
         Action::Command { command } => format!("run the command {}", quoted(&command.chars().take(40).collect::<String>())),
+    }
+}
+
+/// How a Focus mode is said: the name it was picked by, else the built-in
+/// four's own, else its id; no mode at all is whichever is on ("Focus")
+pub fn focus_name(mode: &str, name: &str) -> String {
+    if !name.is_empty() {
+        return name.to_string();
+    }
+    match mode {
+        "" => "Focus".into(),
+        "dnd" => "Do Not Disturb".into(),
+        "work" => "Work".into(),
+        "personal" => "Personal".into(),
+        "sleep" => "Sleep".into(),
+        m => m.into(),
     }
 }
 
@@ -896,7 +930,7 @@ pub fn templates() -> Vec<(&'static str, Value)> {
         (
             "11 pm → Do Not Disturb + dark",
             json!({"name": "Night", "enabled": true, "trigger": {"kind": "time", "at": "23:00", "days": []}, "conditions": [],
-                   "actions": [{"kind": "dnd", "on": true}, {"kind": "appearance", "mode": "dark"}]}),
+                   "actions": [{"kind": "focus", "mode": "dnd", "name": "Do Not Disturb", "on": true}, {"kind": "appearance", "mode": "dark"}]}),
         ),
         (
             "Headphones connected → volume 40%",
@@ -935,7 +969,7 @@ pub const ACTION_KINDS: &[(&str, &str)] = &[
     ("move", "Move an app's windows"),
     ("volume", "Set the volume"),
     ("brightness", "Set the brightness"),
-    ("dnd", "Do Not Disturb"),
+    ("focus", "Focus mode"),
     ("look", "Switch the look"),
     ("appearance", "Light or dark"),
     ("wallpaper", "Set the wallpaper"),
@@ -978,7 +1012,7 @@ pub fn default_action(kind: &str) -> Value {
         "move" => json!({"kind": "move", "app": "", "space": 2}),
         "volume" => json!({"kind": "volume", "percent": 40}),
         "brightness" => json!({"kind": "brightness", "percent": 70}),
-        "dnd" => json!({"kind": "dnd", "on": true}),
+        "focus" | "dnd" => json!({"kind": "focus", "mode": "dnd", "name": "Do Not Disturb", "on": true}),
         "look" => json!({"kind": "look", "look": "glass"}),
         "appearance" => json!({"kind": "appearance", "mode": "dark"}),
         "wallpaper" => json!({"kind": "wallpaper", "path": ""}),
@@ -1311,5 +1345,29 @@ mod tests {
         assert_eq!(parse_hm("noon"), None);
         assert_eq!(hm(1385), "23:05");
         assert_eq!(clock_text(0, false), "12:00 AM");
+    }
+
+    #[test]
+    fn any_focus_mode_on_or_off_and_the_older_dnd_still_reads() {
+        let a = |v: Value| action_from(&v).unwrap();
+        // the older action: Do Not Disturb on; off is Focus off, whatever mode is on
+        assert_eq!(a(json!({"kind": "dnd"})), Action::Focus { mode: "dnd".into(), name: "Do Not Disturb".into(), on: true });
+        assert_eq!(a(json!({"kind": "dnd", "on": false})), Action::Focus { mode: String::new(), name: String::new(), on: false });
+        assert_eq!(action_text(&a(json!({"kind": "dnd", "on": false}))), "turn Focus off");
+        // any mode, by its id; said by the name it was picked by
+        let w = a(json!({"kind": "focus", "mode": "reading-1733", "name": "Reading", "on": true}));
+        assert_eq!(w, Action::Focus { mode: "reading-1733".into(), name: "Reading".into(), on: true });
+        assert_eq!(action_text(&w), "turn Reading on");
+        assert_eq!(action_text(&a(json!({"kind": "focus", "mode": "work", "on": false}))), "turn Work off");
+        // (written back as the new kind, and read the same again)
+        assert_eq!(action_from(&action_value(&w)).unwrap(), w);
+        let old = a(json!({"kind": "dnd", "on": true}));
+        assert_eq!(action_value(&old)["kind"], "focus");
+        assert_eq!(action_from(&action_value(&old)).unwrap(), old);
+        // on with no mode: Do Not Disturb; a mode that isn't an id is refused
+        assert_eq!(a(json!({"kind": "focus", "on": true})), Action::Focus { mode: "dnd".into(), name: String::new(), on: true });
+        assert!(action_from(&json!({"kind": "focus", "mode": "../x", "on": true})).unwrap_err().contains("mode"));
+        assert!(action_from(&json!({"kind": "focus", "mode": "work", "on": "yes"})).unwrap_err().contains("on"));
+        assert_eq!(action_from(&default_action("focus")).unwrap(), Action::Focus { mode: "dnd".into(), name: "Do Not Disturb".into(), on: true });
     }
 }

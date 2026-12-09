@@ -34,7 +34,7 @@ mod dynspace;
 mod feed;
 mod findptr;
 mod focushist;
-mod focusmodes;
+pub(crate) mod focusmodes;
 pub mod hx;
 mod layouts;
 mod reopen;
@@ -457,6 +457,19 @@ impl Service for Wm {
     fn every_second(&mut self, h: &mut Host, n: u64) {
         if n % 2 == 0 {
             tessera_core::perf::time(|| "tick feed.send".to_string(),|| self.tick(h, "feed.send"));
+            // Focus modes that turn on by themselves (full screen, Game Mode,
+            // a Wi-Fi network): looked at only when a mode has one
+            if self.modes.wants_auto() {
+                let f = focusmodes::Facts {
+                    fullscreen: h.st.shell.get::<tessera_core::services::hypr::Snapshot>().is_some_and(focusmodes::fullscreen_now),
+                    game_mode: h.state("gameMode.on").as_bool().unwrap_or(false),
+                    ssid: h.st.shell.get::<tessera_core::services::status::Wifi>().map(|w| w.ssid.clone()).unwrap_or_default(),
+                };
+                let mut io = self.io.take();
+                self.modes.auto(h, &mut io, &f);
+                self.io.restore(io);
+                self.settings_feed(h);
+            }
         }
         // (the windows as last seen, for what closes: a floating window
         // moved or resized says nothing to Hyprland's events)

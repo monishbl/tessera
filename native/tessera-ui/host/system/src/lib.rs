@@ -182,6 +182,8 @@ impl Mirror {
         h.st.idle_set(idle::LONG, Some((300_000, true)));
         let i = h.st.shell.get::<idle::Idle>().cloned().unwrap_or_default();
         bus::put("idle", json!({"isIdle": i.is(idle::SCREEN_TIME), "isIdleLong": i.is(idle::LONG)}));
+        // Game Mode, for Focus modes that turn on with it (the desktop crate's Wm)
+        h.set_state("gameMode.on", json!(bus::field("system", "gameMode") == true));
         // Updates: the count of pending packages
         h.set_state("updates", json!(bus::field("updates", "count").as_i64().unwrap_or(0)));
         // The displays, each with its level (the island's brightness list: IslandLevels)

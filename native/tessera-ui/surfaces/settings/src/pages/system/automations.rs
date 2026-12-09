@@ -372,6 +372,26 @@ fn condition_rows(cx: &mut Ctx, i: usize, c: &Value) -> Vec<Row> {
     rows
 }
 
+/// The Focus modes as Settings → Focus has them (the shell's feed), else the four every install starts with
+fn focus_modes(cx: &Ctx) -> Vec<(String, String)> {
+    let list: Vec<(String, String)> = cx.feed["notify"]["focus"]["modes"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|m| Some((m["id"].as_str()?.to_string(), m["name"].as_str().unwrap_or("").to_string()))).collect())
+        .unwrap_or_default();
+    if list.is_empty() {
+        ["dnd", "work", "personal", "sleep"].iter().map(|id| (id.to_string(), auto::focus_name(id, ""))).collect()
+    } else {
+        list
+    }
+}
+
+/// The modes a Focus action can pick: turning off can also be "Any mode"
+pub fn mode_choices(modes: &[(String, String)], on: bool) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = if on { vec![] } else { vec![(String::new(), "Any mode".to_string())] };
+    out.extend(modes.iter().map(|(id, name)| (id.clone(), if name.is_empty() { auto::focus_name(id, "") } else { name.clone() })));
+    out
+}
+
 fn action_rows(cx: &mut Ctx, i: usize, a: &Value, n: usize) -> Vec<Row> {
     let at = Spot::Action(i);
     let kind = a["kind"].as_str().unwrap_or("").to_string();
@@ -400,7 +420,27 @@ fn action_rows(cx: &mut Ctx, i: usize, a: &Value, n: usize) -> Vec<Row> {
         }
         "volume" => rows.push(percent_row(cx, "Volume", a, at)),
         "brightness" => rows.push(percent_row(cx, "Brightness", a, at)),
-        "dnd" => rows.push(seg(cx, "Do Not Disturb", &["On", "Off"], vec![json!(true), json!(false)], &a["on"], at, "on")),
+        "focus" | "dnd" => {
+            let modes = focus_modes(cx);
+            let on = a["on"].as_bool().unwrap_or(true);
+            let mode = s("mode");
+            rows.push(seg(cx, "Turn", &["On", "Off"], vec![json!(true), json!(false)], &json!(on), at, "on"));
+            // (off: "Any mode" turns off whichever is on)
+            let opts = mode_choices(&modes, on);
+            let names: Vec<String> = opts.iter().map(|(_, n)| n.clone()).collect();
+            let index = opts.iter().position(|(id, _)| *id == mode).unwrap_or(0) as i32;
+            let id = cx.on(move |cx, x| {
+                if let Some((id, name)) = opts.get(x.i.max(0) as usize).cloned() {
+                    edit(cx, |d| {
+                        let Some(p) = at.get(d) else { return };
+                        p["kind"] = json!("focus");
+                        p["mode"] = json!(id);
+                        p["name"] = json!(if id.is_empty() { String::new() } else { name });
+                    });
+                }
+            });
+            rows.push(Row::new("Mode").choice(&names, index, id).menu_choice());
+        }
         "wifi" => rows.push(seg(cx, "Wi-Fi", &["On", "Off"], vec![json!(true), json!(false)], &a["on"], at, "on")),
         "bluetooth" => rows.push(seg(cx, "Bluetooth", &["On", "Off"], vec![json!(true), json!(false)], &a["on"], at, "on")),
         "look" => rows.push(seg(cx, "Look", &["Glass", "Material"], vec![json!("glass"), json!("material")], &a["look"], at, "look")),
@@ -580,6 +620,16 @@ fn editor(cx: &mut Ctx, p: &mut Page) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_actions_pick_a_mode_and_off_can_be_any() {
+        let modes = vec![("dnd".to_string(), "Do Not Disturb".to_string()), ("reading-1".to_string(), "Reading".to_string()), ("work".to_string(), String::new())];
+        let on = mode_choices(&modes, true);
+        assert_eq!(on.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), vec!["Do Not Disturb", "Reading", "Work"]);
+        let off = mode_choices(&modes, false);
+        assert_eq!(off[0], (String::new(), "Any mode".to_string()));
+        assert_eq!(off.len(), 4);
+    }
 
     #[test]
     fn a_spot_is_its_part_of_the_draft() {
