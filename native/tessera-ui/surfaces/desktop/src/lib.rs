@@ -2546,7 +2546,9 @@ mod tests {
         assert_eq!(c.graph, "area");
         // the same lists Config.qml has
         let qml = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../shell/common/Config.qml")).unwrap();
-        let line = |name: &str| qml.lines().find(|l| l.contains(&format!("property list<string> {name}:"))).unwrap().split_once(':').unwrap().1.split("//").next().unwrap().trim().to_string();
+        // (in desktop's own section: lock has a widgets list too)
+        let desktop = qml.lines().skip_while(|l| !l.contains("property JsonObject desktop:")).collect::<Vec<_>>();
+        let line = |name: &str| desktop.iter().find(|l| l.contains(&format!("property list<string> {name}:"))).unwrap().split_once(':').unwrap().1.split("//").next().unwrap().trim().to_string();
         assert_eq!(serde_json::from_str::<Vec<String>>(&line("widgets")).unwrap(), c.widgets);
         assert_eq!(serde_json::from_str::<Vec<String>>(&line("worldClocks")).unwrap(), c.cities);
         assert_eq!(serde_json::from_str::<Vec<String>>(&line("stocks")).unwrap(), c.stocks);
