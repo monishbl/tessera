@@ -254,6 +254,7 @@ RENAMED = (
     ("/etc/modprobe.d/irice-phonecam.conf", "/etc/modprobe.d/tessera-phonecam.conf"),
     ("/etc/modules-load.d/irice-phonecam.conf", "/etc/modules-load.d/tessera-phonecam.conf"),
 )
+OLD_PHONECAM_CONF = "irice-phonecam.conf"  # (the phone camera's file under the old name)
 
 
 def move_old_folders(prefix):
@@ -1540,7 +1541,7 @@ def phonecam_others(etc="/etc", lib_dirs=PHONECAM_LIB_DIRS):
     """Other programs' modprobe.d files with v4l2loopback options, in the
     order modprobe reads them: [(file name, path, options)] (ours and its
     old name left out; a file in /etc hides a same-named one elsewhere)."""
-    ours = {os.path.basename(PHONECAM_FILES[0]), "irice-phonecam.conf"}
+    ours = {os.path.basename(PHONECAM_FILES[0]), OLD_PHONECAM_CONF}
     seen = {}
     for d in (os.path.join(etc, "modprobe.d"),) + tuple(lib_dirs):
         try:

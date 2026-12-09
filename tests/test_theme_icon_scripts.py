@@ -278,8 +278,9 @@ class AppEnergy(unittest.TestCase):
         now = time.time()
         ring = [{"t": now - 4000, "apps": {"app:old": 100 * tick}}, {"t": now - 600, "apps": {"app:a": 30 * tick, "app:b": 0.5 * tick}}]
         got = m.top(ring, {"app:a": 10 * tick, "app:c": 5 * tick}, now)
-        # (older than the hour: out; under a second: out; the most first)
-        self.assertEqual(got, [{"key": "app:a", "seconds": 40.0}, {"key": "app:c", "seconds": 5.0}])
+        # (older than the hour: out; under a second: out; the most first;
+        # share: of all the CPU time counted, the half second included)
+        self.assertEqual(got, [{"key": "app:a", "seconds": 40.0, "share": 87.9}, {"key": "app:c", "seconds": 5.0, "share": 11.0}])
         self.assertEqual(len(m.top([], {f"app:{i}": (i + 1) * tick for i in range(9)}, now)), 5)
 
 

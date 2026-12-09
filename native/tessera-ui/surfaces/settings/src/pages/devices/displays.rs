@@ -54,7 +54,7 @@ fn night_light(cx: &mut Ctx, p: &mut Page) {
         _ => "Only when you turn it on".to_string(),
     };
     p.group("Night Light")
-        .footer("Warmer colours in the evening, easier on the eyes. Turning it on or off by hand (here or in Control Center) holds until the schedule's next change. Sunset and sunrise come from the weather's location.")
+        .footer("Warmer colours in the evening, easier on the eyes. Turning it on or off by hand (here or in Quick Settings) holds until the schedule's next change. Sunset and sunrise come from the weather's location.")
         .row(Row::new("Night Light").icon("moon-stars").detail(if on { format!("On · {} K", nl["temp"].as_i64().unwrap_or(temp)) } else { "Off".to_string() }).switch(on, flip))
         .row(Row::new("Schedule").detail(detail).segmented(&["Off", "Sunset to sunrise", "Custom"], at as i32, pick).width(330.0))
         .row(Row::new("From").choice(&labels, fi, fid).visible(values[at] == "custom"))
