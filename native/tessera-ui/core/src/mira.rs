@@ -197,6 +197,9 @@ pub fn request(method: &str, path: &str, token: &str, body: Option<&Value>, time
     let resp = match (method, body) {
         ("POST", Some(b)) => a.post(&url).header("Authorization", &auth).header(NONCE, &n).header("Content-Type", "application/json").send(b.to_string()),
         ("POST", None) => a.post(&url).header("Authorization", &auth).header(NONCE, &n).send_empty(),
+        ("PUT", Some(b)) => a.put(&url).header("Authorization", &auth).header(NONCE, &n).header("Content-Type", "application/json").send(b.to_string()),
+        // (a PUT without a body is a mistake here, never a GET that answers 200)
+        ("PUT", None) => return Err("PUT needs a body".into()),
         _ => a.get(&url).header("Authorization", &auth).header(NONCE, &n).call(),
     }
     .map_err(|e| e.to_string())?;
@@ -384,6 +387,121 @@ pub struct PhoneNote {
     pub time: i64,
     pub clearable: bool,
     pub call: bool,
+    /// its buttons, as the phone sent them (an older mirad sends none)
+    pub actions: Vec<PhoneAction>,
+}
+
+/// One of a phone notification's buttons (the doc's Action)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PhoneAction {
+    /// the phone's own number for it (not its place in the list)
+    pub index: u8,
+    pub title: String,
+    /// it takes typed text (a Reply)
+    pub input: bool,
+}
+
+/// A call's own buttons (the doc's): Answer, Decline, Hang up
+pub const ANSWER: u8 = 100;
+pub const DECLINE: u8 = 101;
+pub const HANG_UP: u8 = 102;
+
+/// The most buttons kept of one notification (the doc says at most 3; a
+/// call's own three and an app's, should a phone send both, still fit)
+const ACTIONS_MAX: usize = 6;
+
+/// The buttons from a notification's `actions`: each with an index of
+/// 0–255 and a title, the rest dropped; none at all from an older mirad
+pub fn actions_from(v: &Value) -> Vec<PhoneAction> {
+    let Some(list) = v.as_array() else { return vec![] };
+    let mut out: Vec<PhoneAction> = Vec::new();
+    for a in list {
+        let Some(index) = a["index"].as_u64().and_then(|i| u8::try_from(i).ok()) else { continue };
+        let title: String = a["title"].as_str().unwrap_or("").trim().chars().take(40).collect();
+        if title.is_empty() || out.iter().any(|x| x.index == index) {
+            continue;
+        }
+        out.push(PhoneAction { index, title, input: a["input"].as_bool().unwrap_or(false) });
+        if out.len() == ACTIONS_MAX {
+            break;
+        }
+    }
+    out
+}
+
+/// The longest reply the phone takes (the doc's)
+pub const TEXT_MAX: usize = 1000;
+
+/// POST /v1/notifications/{id}/action's body: the button, and the text only
+/// for a button that takes it (trimmed; empty or only spaces is none; capped
+/// at the phone's limit)
+pub fn action_body(index: u8, text: Option<&str>) -> Value {
+    let mut b = serde_json::json!({ "index": index });
+    if let Some(t) = text.map(str::trim).filter(|t| !t.is_empty()) {
+        b["text"] = Value::from(t.chars().take(TEXT_MAX).collect::<String>());
+    }
+    b
+}
+
+/// What went wrong with a press, in words for a short notice: None when the
+/// phone was told (200), else (title, body)
+pub fn action_failed(answer: &Result<(u16, String), String>) -> Option<(&'static str, &'static str)> {
+    match answer {
+        Ok((200, _)) => None,
+        Ok((409, _)) => Some(("Your phone didn't answer", "It isn't linked right now. Use your phone instead.")),
+        Ok((404, _)) => Some(("Your phone didn't answer", "That's no longer on your phone.")),
+        Ok((429, _)) => Some(("Your phone didn't answer", "Too many at once. Try again in a moment.")),
+        _ => Some(("Your phone didn't answer", "Try again, or use your phone.")),
+    }
+}
+
+/// What GET or PUT /v1/settings said
+#[derive(Clone, Debug, PartialEq)]
+pub enum Settings {
+    /// a proven 200 whose `clipboard_to_phone` is a yes or no
+    Known { clipboard_to_phone: bool },
+    /// an older mirad, without /v1/settings (404, or 405 for a PUT)
+    Unsupported,
+    /// anything else: no mirad, no proof, an error, a field not as the doc says
+    Failed,
+}
+
+pub fn settings_from(answer: &Result<(u16, String), String>) -> Settings {
+    match answer {
+        Ok((200, body)) => match serde_json::from_str::<Value>(body).ok().and_then(|v| v["clipboard_to_phone"].as_bool()) {
+            Some(on) => Settings::Known { clipboard_to_phone: on },
+            None => Settings::Failed,
+        },
+        Ok((404 | 405, _)) => Settings::Unsupported,
+        _ => Settings::Failed,
+    }
+}
+
+/// PUT /v1/settings's body: only the one switch a desktop may change
+pub fn settings_body(clipboard_to_phone: bool) -> Value {
+    serde_json::json!({ "clipboard_to_phone": clipboard_to_phone })
+}
+
+/// Ask mirad for its settings (blocking, a few seconds at most: off the UI thread)
+pub fn get_settings() -> Settings {
+    let Ok(token) = read_token() else { return Settings::Failed };
+    settings_from(&request("GET", "/v1/settings", &token, None, Duration::from_secs(3)))
+}
+
+/// Change "clipboard to phone" in Mira (blocking: off the UI thread)
+pub fn put_clipboard_to_phone(on: bool) -> Settings {
+    let Ok(token) = read_token() else { return Settings::Failed };
+    settings_from(&request("PUT", "/v1/settings", &token, Some(&settings_body(on)), Duration::from_secs(3)))
+}
+
+/// Press one of a notification's buttons on the phone (blocking: off the UI
+/// thread). Only ever for a press here: nothing calls it on its own
+pub fn press(id: &str, index: u8, text: Option<&str>) -> Result<(u16, String), String> {
+    if !note_id_ok(id) {
+        return Err("not a notification id".into());
+    }
+    let token = read_token()?;
+    request("POST", &format!("/v1/notifications/{id}/action"), &token, Some(&action_body(index, text)), Duration::from_secs(3))
 }
 
 /// The id is the doc's: 16 hex (URL-safe); anything else is refused, so a
@@ -413,6 +531,7 @@ pub fn note_from(v: &Value) -> Option<PhoneNote> {
         time: v["time"].as_i64().unwrap_or(0),
         clearable: v["clearable"].as_bool().unwrap_or(false),
         call: v["call"].as_bool().unwrap_or(false),
+        actions: actions_from(&v["actions"]),
     })
 }
 
@@ -599,5 +718,49 @@ mod tests {
         assert_eq!(event_from("notification_removed", r#"{"id":"9c41d07ab2e3f6a1","reason":"phone"}"#), Some(Event::Removed("9c41d07ab2e3f6a1".into(), "phone".into())));
         assert_eq!(event_from("something_new", "{}"), None);
         assert_eq!(event_from("notification_posted", r#"{"notification":{"id":"a b"}}"#), None);
+    }
+    #[test]
+    fn a_notifications_buttons() {
+        let n = json!({"id": "9c41d07ab2e3f6a1", "title": "Alex", "actions": [
+            {"index": 2, "title": "Reply", "input": true}, {"index": 0, "title": " Mark as read "},
+            {"index": 300, "title": "Too big"}, {"index": 1, "title": ""}, {"index": 0, "title": "Again"}, {"title": "No index"}]});
+        let a = note_from(&n).unwrap().actions;
+        assert_eq!(a, vec![PhoneAction { index: 2, title: "Reply".into(), input: true }, PhoneAction { index: 0, title: "Mark as read".into(), input: false }]);
+        // an older mirad: no actions at all, or not a list
+        assert!(note_from(&json!({"id": "9c41d07ab2e3f6a1"})).unwrap().actions.is_empty());
+        assert!(actions_from(&json!("Reply")).is_empty());
+        let many: Vec<Value> = (0..10).map(|i| json!({"index": i, "title": "B"})).collect();
+        assert_eq!(actions_from(&Value::Array(many)).len(), ACTIONS_MAX);
+    }
+
+    #[test]
+    fn a_press_says_only_what_it_should() {
+        assert_eq!(action_body(ANSWER, None), json!({"index": 100}));
+        assert_eq!(action_body(2, Some("  On my way ")), json!({"index": 2, "text": "On my way"}));
+        // (only spaces: pressed as it is)
+        assert_eq!(action_body(2, Some(" \n ")), json!({"index": 2}));
+        assert_eq!(action_body(2, Some(&"x".repeat(1500)))["text"].as_str().unwrap().chars().count(), TEXT_MAX);
+        assert_eq!(action_failed(&Ok((200, r#"{"ok":true,"sent":true}"#.into()))), None);
+        for s in [400, 404, 409, 429, 500] {
+            assert!(action_failed(&Ok((s, String::new()))).is_some(), "{s}");
+        }
+        assert!(action_failed(&Err("no proof: not mirad".into())).is_some());
+        assert!(press("../x", 0, None).is_err());
+    }
+
+    #[test]
+    fn mirads_settings_fail_closed() {
+        let ok = |b: &str| settings_from(&Ok((200, b.to_string())));
+        assert_eq!(ok(r#"{"clipboard_to_phone": true, "clipboard_from_phone": true, "notifications": true}"#), Settings::Known { clipboard_to_phone: true });
+        assert_eq!(ok(r#"{"clipboard_to_phone": false}"#), Settings::Known { clipboard_to_phone: false });
+        assert_eq!(ok(r#"{"clipboard_to_phone": "yes"}"#), Settings::Failed);
+        assert_eq!(ok("{"), Settings::Failed);
+        // an older mirad
+        assert_eq!(settings_from(&Ok((404, r#"{"error":"not found"}"#.into()))), Settings::Unsupported);
+        assert_eq!(settings_from(&Ok((405, String::new()))), Settings::Unsupported);
+        assert_eq!(settings_from(&Ok((500, r#"{"error":"couldn't save"}"#.into()))), Settings::Failed);
+        assert_eq!(settings_from(&Ok((400, String::new()))), Settings::Failed);
+        assert_eq!(settings_from(&Err("no proof: not mirad".into())), Settings::Failed);
+        assert_eq!(settings_body(true), json!({"clipboard_to_phone": true}));
     }
 }

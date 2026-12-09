@@ -162,6 +162,13 @@ fn action_for<'a>(n: &'a Note, words: &[&str]) -> Option<&'a tessera_core::servi
     n.actions.iter().find(|a| a.id != "inline-reply" && a.id != "default" && (word_in(&a.id, words) || word_in(&a.text, words)))
 }
 
+/// A call from the phone through Mira (host-sharing's mira.rs): its Answer
+/// and Decline are the phone's own buttons, keyed "mira-answer-100"…, which
+/// ANSWER and DECLINE find like any app's
+fn phone_call(n: &Note) -> bool {
+    n.actions.iter().any(|a| a.id.starts_with("mira-"))
+}
+
 /// Calls.describe
 pub fn describe(h: &Host, n: &Note) -> Info {
     let apps_list = h.st.shell.get::<Apps>();
@@ -387,7 +394,8 @@ impl Calls {
 
     pub fn answer(&mut self, h: &mut Host) {
         let Some(r) = self.stop_ringing(h) else { return };
-        if !r.info.open_only {
+        // (a phone's call, through Mira, is answered on the phone: no window here to watch for)
+        if !r.info.open_only && !phone_call(&r.n) {
             // Its call window (or microphone) shows the live activity
             let before = self.windows(h).iter().filter(|c| window_of(r.info.known, &r.info.keys, c)).map(|c| c.address.clone()).collect();
             self.answered = Some(Answered { app: r.info.app.clone(), app_icon: r.info.app_icon.clone(), known: r.info.known, keys: r.info.keys.clone(), at: now(), before });
@@ -540,6 +548,19 @@ mod tests {
         assert_eq!(meeting_in("WhatsApp"), None);
         assert_eq!(meeting_in("Slack | general"), None);
         assert_eq!(meeting_in("Huddle with Ana | Slack"), Some("Slack"));
+    }
+
+    #[test]
+    fn a_phones_call_buttons_are_found() {
+        use tessera_core::services::notify::model::Action;
+        let n = Note { actions: vec![Action { id: "mira-answer-100".into(), text: "Répondre".into() }, Action { id: "mira-decline-101".into(), text: "Refuser".into() }], ..Default::default() };
+        assert_eq!(action_for(&n, ANSWER).map(|a| a.id.as_str()), Some("mira-answer-100"));
+        assert_eq!(action_for(&n, DECLINE).map(|a| a.id.as_str()), Some("mira-decline-101"));
+        assert!(phone_call(&n));
+        let hang = Note { actions: vec![Action { id: "mira-hangup-102".into(), text: "Raccrocher".into() }], ..Default::default() };
+        assert_eq!(action_for(&hang, DECLINE).map(|a| a.id.as_str()), Some("mira-hangup-102"));
+        assert!(action_for(&hang, ANSWER).is_none());
+        assert!(!phone_call(&Note::default()));
     }
 
     #[test]

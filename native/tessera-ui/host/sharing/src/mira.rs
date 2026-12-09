@@ -28,8 +28,22 @@
 //! The phone ids' notification ids are kept in $XDG_RUNTIME_DIR, so a shell
 //! started again closes the ones it showed before when the phone drops them.
 //!
-//! The clipboard both ways is mirad's own (Mira's Admin → Files); this only
-//! shows its setting. The lock screen's "Unlock with your phone" asks mirad
+//! The phone's buttons (Mira's `actions`) come along as the notification's
+//! own: a call's Answer / Decline (Hang up) as keys the island's ringing card
+//! finds (today/calls.rs: "mira-answer-100"…), a text's buttons as buttons
+//! and its first typed one ("Reply") as the server's inline reply. A press
+//! here (the server's ActionInvoked / NotificationReplied for one of ours,
+//! which only a person's click or reply makes) is checked against the
+//! note's buttons as the phone last sent them, then POSTed to mirad
+//! (/v1/notifications/{id}/action); a press that didn't reach the phone says
+//! so in a short notification. The close that follows a press (the server
+//! dismisses a pressed one) doesn't dismiss it on the phone too. An older
+//! mirad sends no buttons: nothing changes then.
+//!
+//! The clipboard both ways is mirad's own (Mira's Admin → Files). "Clipboard
+//! to phone" is a switch in Settings when mirad has /v1/settings (asked once
+//! each time the stream opens; changed with a PUT, shown at once and put back
+//! when Mira says no); an older mirad's is only shown. The lock screen's "Unlock with your phone" asks mirad
 //! itself (surfaces/lock), never through here.
 
 use serde_json::{json, Value};
@@ -39,7 +53,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tessera_core::host::{Host, Service};
-use tessera_core::mira::{self, Event, PhoneNote};
+use tessera_core::mira::{self, Event, PhoneAction, PhoneNote, Settings};
 
 const NAME: &str = "Mira";
 
@@ -60,6 +74,9 @@ pub enum Act {
     Close(String),
     /// ask mirad to dismiss it (POST /v1/notifications/{id}/dismiss)
     Dismiss(String),
+    /// press one of its buttons on the phone (POST /v1/notifications/{id}/action):
+    /// only ever after a press here
+    Press { id: String, index: u8, text: Option<String> },
 }
 
 /// What's known of one phone notification
@@ -71,10 +88,65 @@ struct Known {
     shown: bool,
     clearable: bool,
     call: bool,
+    /// its buttons as the phone last sent them (a press is checked against these)
+    actions: Vec<PhoneAction>,
+    /// one of its buttons was pressed here: the close that follows isn't a dismiss
+    acted: bool,
 }
 
+impl Known {
+    fn of(n: &PhoneNote, sig: String, shown: bool, call: bool) -> Self {
+        Known { sig, shown, clearable: n.clearable, call, actions: n.actions.clone(), acted: false }
+    }
+}
+
+/// Its content (buttons too: an update may change them, and the ones shown
+/// must be the latest)
 fn sig(n: &PhoneNote) -> String {
-    format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", n.app, n.title, n.text, n.device_name)
+    let buttons: Vec<String> = n.actions.iter().map(|a| format!("{}:{}:{}", a.index, a.input, a.title)).collect();
+    format!("{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}", n.app, n.title, n.text, n.device_name, buttons.join("\u{1e}"))
+}
+
+/// A button's key on our notification: a call's own by what they do (so the
+/// island's ringing card finds Answer and Decline whatever language the
+/// phone's titles are in: today/calls.rs looks for these words), the rest by
+/// the phone's number
+pub fn action_key(a: &PhoneAction) -> String {
+    match a.index {
+        mira::ANSWER => format!("mira-answer-{}", a.index),
+        mira::DECLINE => format!("mira-decline-{}", a.index),
+        mira::HANG_UP => format!("mira-hangup-{}", a.index),
+        i => format!("mira-{i}"),
+    }
+}
+
+/// The phone's number for a key of ours, None for any other key
+pub fn key_index(key: &str) -> Option<u8> {
+    let rest = key.strip_prefix("mira-")?;
+    let num = rest.rsplit('-').next()?;
+    let i: u8 = num.parse().ok()?;
+    (action_key(&PhoneAction { index: i, ..Default::default() }) == key).then_some(i)
+}
+
+/// The Notify call's actions (key, label pairs): a call's buttons first
+/// (Answer, Decline, Hang up), then the others; the first that takes text
+/// as the server's inline reply (a call has none), others that take text
+/// left out (pressed without text they'd do the app's guess)
+pub fn notify_actions(n: &PhoneNote) -> Vec<String> {
+    let mut buttons: Vec<&PhoneAction> = n.actions.iter().filter(|a| !a.input).collect();
+    buttons.sort_by_key(|a| !(mira::ANSWER..=mira::HANG_UP).contains(&a.index));
+    let mut out = Vec::new();
+    for a in buttons {
+        out.push(action_key(a));
+        out.push(a.title.clone());
+    }
+    if !n.call {
+        if let Some(a) = n.actions.iter().find(|a| a.input) {
+            out.push("inline-reply".into());
+            out.push(a.title.clone());
+        }
+    }
+    out
 }
 
 /// The phone notifications and what's shown of them: pure, the service's
@@ -92,7 +164,7 @@ impl Mirror {
     /// snapshot says whether they're still on the phone
     pub fn adopt(&mut self, ids: impl IntoIterator<Item = String>) {
         for id in ids {
-            self.known.entry(id).or_insert(Known { sig: String::new(), shown: true, clearable: false, call: false });
+            self.known.entry(id).or_insert(Known { sig: String::new(), shown: true, clearable: false, call: false, actions: vec![], acted: false });
         }
     }
 
@@ -106,17 +178,17 @@ impl Mirror {
         match k {
             // (adopted from the last run: the same one, still shown)
             Some(k) if k.shown && k.sig.is_empty() => {
-                self.known.insert(n.id.clone(), Known { sig: s, shown: true, clearable: n.clearable, call: n.call });
+                self.known.insert(n.id.clone(), Known::of(n, s, true, n.call));
                 vec![]
             }
             Some(k) if k.sig == s => {
-                self.known.insert(n.id.clone(), Known { clearable: n.clearable, ..k });
+                self.known.insert(n.id.clone(), Known { clearable: n.clearable, actions: n.actions.clone(), ..k });
                 vec![]
             }
             // A call changed on the phone (answered there, or now ongoing):
             // the ringing here stops, it never rings again
             Some(k) if k.call || n.call => {
-                self.known.insert(n.id.clone(), Known { sig: s, shown: false, clearable: n.clearable, call: true });
+                self.known.insert(n.id.clone(), Known::of(n, s, false, true));
                 if k.shown {
                     vec![Act::Close(n.id.clone())]
                 } else {
@@ -125,7 +197,7 @@ impl Mirror {
             }
             Some(k) => {
                 let show = self.on && (k.shown || fresh);
-                self.known.insert(n.id.clone(), Known { sig: s, shown: show, clearable: n.clearable, call: false });
+                self.known.insert(n.id.clone(), Known::of(n, s, show, false));
                 if show {
                     vec![Act::Show { note: n.clone(), icon: String::new(), entry: String::new() }]
                 } else {
@@ -134,7 +206,7 @@ impl Mirror {
             }
             None => {
                 let show = self.on && fresh;
-                self.known.insert(n.id.clone(), Known { sig: s, shown: show, clearable: n.clearable, call: n.call });
+                self.known.insert(n.id.clone(), Known::of(n, s, show, n.call));
                 if show {
                     vec![Act::Show { note: n.clone(), icon: String::new(), entry: String::new() }]
                 } else {
@@ -185,15 +257,48 @@ impl Mirror {
             return vec![];
         }
         k.shown = false;
+        let acted = std::mem::take(&mut k.acted);
         if reason != DISMISSED {
             return vec![];
         }
         self.dismissed.insert(id.to_string(), k.sig.clone());
-        if k.clearable {
+        // (a button pressed here: the server closes it after, which is the
+        // press's doing, not a dismiss for the phone)
+        if k.clearable && !acted {
             vec![Act::Dismiss(id.to_string())]
         } else {
             vec![]
         }
+    }
+
+    /// One of our buttons was pressed here (the server's ActionInvoked):
+    /// sent to the phone only if the note has that button now, and never
+    /// one that takes text (those come as a reply)
+    pub fn invoked(&mut self, id: &str, key: &str) -> Vec<Act> {
+        let Some(i) = key_index(key) else { return vec![] };
+        let Some(k) = self.known.get_mut(id) else { return vec![] };
+        if !k.actions.iter().any(|a| a.index == i && !a.input) {
+            return vec![];
+        }
+        k.acted = true;
+        vec![Act::Press { id: id.to_string(), index: i, text: None }]
+    }
+
+    /// A reply typed here (the server's NotificationReplied): to the note's
+    /// first button that takes text, the one shown as its reply
+    pub fn replied(&mut self, id: &str, text: &str) -> Vec<Act> {
+        let t = text.trim();
+        if t.is_empty() {
+            return vec![];
+        }
+        let Some(k) = self.known.get_mut(id) else { return vec![] };
+        if k.call {
+            return vec![];
+        }
+        let Some(a) = k.actions.iter().find(|a| a.input) else { return vec![] };
+        let index = a.index;
+        k.acted = true;
+        vec![Act::Press { id: id.to_string(), index, text: Some(t.chars().take(mira::TEXT_MAX).collect()) }]
     }
 
     /// The setting turned off: everything shown goes (nothing is asked of the phone)
@@ -213,6 +318,78 @@ impl Mirror {
             }
         }
         out
+    }
+}
+
+/// "Clipboard to phone", Mira's setting, as Settings' switch shows it: pure
+/// (tested below); the service asks mirad what it says
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Clip {
+    /// mirad has /v1/settings (None: not asked yet, or it didn't answer)
+    pub api: Option<bool>,
+    /// the switch as shown
+    pub on: bool,
+    /// a change on its way: what it was before (put back if Mira says no)
+    before: Option<bool>,
+    /// why the last change didn't happen ("" none)
+    pub error: String,
+}
+
+const CLIP_ERROR: &str = "Mira couldn't change it. Try again, or change it in Mira on this computer.";
+
+impl Clip {
+    /// The switch can change it: mirad has /v1/settings
+    pub fn settable(&self) -> bool {
+        self.api == Some(true)
+    }
+
+    /// What GET /v1/settings said (asked as the stream opens)
+    pub fn got(&mut self, s: Settings) {
+        match s {
+            Settings::Known { clipboard_to_phone } => {
+                self.api = Some(true);
+                if self.before.is_none() {
+                    self.on = clipboard_to_phone;
+                }
+            }
+            Settings::Unsupported => self.api = Some(false),
+            // (no answer: the switch waits for the next connect, the text stays)
+            Settings::Failed => {}
+        }
+    }
+
+    /// mirad's state (a snapshot) says it; a change on its way keeps its own
+    pub fn seen(&mut self, on: bool) {
+        if self.before.is_none() {
+            self.on = on;
+        }
+    }
+
+    /// The switch was flipped: true when the PUT should go now (shown at once)
+    pub fn want(&mut self, on: bool) -> bool {
+        if !self.settable() || self.before.is_some() || on == self.on {
+            return false;
+        }
+        self.before = Some(self.on);
+        self.on = on;
+        self.error.clear();
+        true
+    }
+
+    /// What the PUT said: Mira's value, or back as it was with why
+    pub fn put(&mut self, s: Settings) {
+        let before = self.before.take();
+        match s {
+            Settings::Known { clipboard_to_phone } => self.on = clipboard_to_phone,
+            Settings::Unsupported => {
+                self.api = Some(false);
+                self.on = before.unwrap_or(self.on);
+            }
+            Settings::Failed => {
+                self.on = before.unwrap_or(self.on);
+                self.error = CLIP_ERROR.into();
+            }
+        }
     }
 }
 
@@ -253,6 +430,12 @@ enum Msg {
     Ev(Event),
     /// the server closed one of ours: (phone id, reason)
     Closed(String, u32),
+    /// a button of ours was pressed: (phone id, its key)
+    Invoked(String, String),
+    /// a reply was typed into one of ours: (phone id, text)
+    Replied(String, String),
+    /// mirad's settings: (what it said, the answer to our PUT)
+    Settings(Settings, bool),
 }
 
 /// The notification ids of the phone ids shown, shared by the outbox and the
@@ -320,7 +503,7 @@ fn outbox(rx: mpsc::Receiver<Act>, ids: Arc<Mutex<Ids>>) {
                     "/org/freedesktop/Notifications",
                     Some("org.freedesktop.Notifications"),
                     "Notify",
-                    &(app.as_str(), replaces, icon.as_str(), note.title.as_str(), escape(&note.text).as_str(), Vec::<&str>::new(), hints, -1i32),
+                    &(app.as_str(), replaces, icon.as_str(), note.title.as_str(), escape(&note.text).as_str(), notify_actions(&note), hints, -1i32),
                 );
                 match r.and_then(|m| m.body().deserialize::<u32>()) {
                     Ok(n) => {
@@ -369,21 +552,64 @@ fn outbox(rx: mpsc::Receiver<Act>, ids: Arc<Mutex<Ids>>) {
                     Err(e) => eprintln!("tessera-ui: mira: dismiss on the phone: {e}"),
                 }
             }
+            Act::Press { id, index, text } => {
+                let answer = mira::press(&id, index, text.as_deref());
+                let Some((title, body)) = mira::action_failed(&answer) else { continue };
+                match &answer {
+                    Ok((s, _)) => eprintln!("tessera-ui: mira: a press on the phone: HTTP {s}"),
+                    Err(e) => eprintln!("tessera-ui: mira: a press on the phone: {e}"),
+                }
+                // (a short notice of our own: not a phone id's, so nothing
+                // of ours follows it)
+                if conn.is_none() {
+                    conn = session();
+                }
+                if let Some(c) = conn.as_ref() {
+                    let mut hints: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
+                    hints.insert("urgency", zbus::zvariant::Value::U8(1));
+                    hints.insert("transient", zbus::zvariant::Value::Bool(true));
+                    let r = c.call_method(
+                        Some("org.freedesktop.Notifications"),
+                        "/org/freedesktop/Notifications",
+                        Some("org.freedesktop.Notifications"),
+                        "Notify",
+                        &("Phone", 0u32, "phone", title, body, Vec::<&str>::new(), hints, 6000i32),
+                    );
+                    if r.is_err() {
+                        conn = None;
+                    }
+                }
+            }
         }
     }
 }
 
-/// The server's NotificationClosed for ours: (phone id, reason) to the service
+/// The server's signals for ours: NotificationClosed (phone id, reason),
+/// ActionInvoked (phone id, key) and NotificationReplied (phone id, text),
+/// to the service in the order the server sent them (a press comes before
+/// the close that follows it, so its id is still known)
 fn closed_watch(ids: Arc<Mutex<Ids>>, send: impl Fn(Box<dyn Any + Send>) + Send + 'static, stop: Arc<AtomicBool>) {
     let run = || -> zbus::Result<()> {
         let conn = zbus::blocking::Connection::session()?;
-        let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).sender("org.freedesktop.Notifications")?.interface("org.freedesktop.Notifications")?.member("NotificationClosed")?.path("/org/freedesktop/Notifications")?.build();
+        let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).sender("org.freedesktop.Notifications")?.interface("org.freedesktop.Notifications")?.path("/org/freedesktop/Notifications")?.build();
         let it = zbus::blocking::MessageIterator::for_match_rule(rule, &conn, Some(64))?;
         for m in it {
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
             let Ok(m) = m else { continue };
+            let member = m.header().member().map(|x| x.to_string()).unwrap_or_default();
+            if member == "ActionInvoked" || member == "NotificationReplied" {
+                let Ok((n, what)) = m.body().deserialize::<(u32, String)>() else { continue };
+                let id = ids.lock().ok().and_then(|i| i.by_ours.get(&n).cloned());
+                if let Some(id) = id {
+                    send(Box::new(if member == "ActionInvoked" { Msg::Invoked(id, what) } else { Msg::Replied(id, what) }));
+                }
+                continue;
+            }
+            if member != "NotificationClosed" {
+                continue;
+            }
             let Ok((n, reason)) = m.body().deserialize::<(u32, u32)>() else { continue };
             let id = ids.lock().ok().and_then(|mut i| {
                 let id = i.by_ours.remove(&n);
@@ -500,6 +726,7 @@ pub struct Mira {
     out: Option<mpsc::Sender<Act>>,
     stop: Arc<AtomicBool>,
     last: Value,
+    clip: Clip,
 }
 
 impl Mira {
@@ -528,6 +755,7 @@ impl Mira {
         let now = tessera_core::util::now_ms();
         let acts = match e {
             Event::Snapshot(st, notes) => {
+                self.clip.seen(st.clipboard_to_phone);
                 self.state = st;
                 self.mirror.snapshot(&notes, now)
             }
@@ -558,7 +786,10 @@ impl Mira {
         let v = json!({
             "installed": self.installed, "running": self.running, "linked": linked,
             "name": if linked { p.name } else { String::new() }, "link": if linked { p.link } else { String::new() },
-            "clipboardToPhone": self.running && self.state.clipboard_to_phone,
+            "clipboardToPhone": self.running && self.clip.on,
+            // (Settings' switch, when this mirad can change it; else the text)
+            "clipboardSettable": self.running && self.clip.settable(),
+            "clipboardError": if self.running { self.clip.error.clone() } else { String::new() },
         });
         if v != self.last {
             self.last = v.clone();
@@ -570,6 +801,24 @@ impl Mira {
 impl Service for Mira {
     fn name(&self) -> &'static str {
         NAME
+    }
+
+    fn calls(&self) -> &'static [&'static str] {
+        &["mira"]
+    }
+
+    /// mira.setClipboardToPhone [on]: Settings' switch
+    fn call(&mut self, h: &mut Host, call: &str, args: &Value) {
+        if call != "mira.setClipboardToPhone" {
+            return;
+        }
+        let on = args.get(0).unwrap_or(args).as_bool();
+        let Some(on) = on else { return };
+        if self.running && self.clip.want(on) {
+            let send = h.sender(NAME);
+            let _ = std::thread::Builder::new().name("mira-settings".into()).spawn(move || send(Box::new(Msg::Settings(mira::put_clipboard_to_phone(on), true))));
+        }
+        self.publish(h);
     }
 
     fn start(&mut self, h: &mut Host) {
@@ -606,6 +855,11 @@ impl Service for Mira {
                 self.running = on;
                 if !on {
                     self.state = mira::State::default();
+                    self.clip = Clip::default();
+                } else {
+                    // (whether this mirad has /v1/settings, and what it says)
+                    let send = h.sender(NAME);
+                    let _ = std::thread::Builder::new().name("mira-settings".into()).spawn(move || send(Box::new(Msg::Settings(mira::get_settings(), false))));
                 }
             }
             Msg::Ev(e) => self.event(h, e),
@@ -613,6 +867,23 @@ impl Service for Mira {
                 let acts = self.mirror.closed_here(&id, reason);
                 self.run(h, acts);
             }
+            Msg::Invoked(id, key) => {
+                let acts = self.mirror.invoked(&id, &key);
+                self.run(h, acts);
+            }
+            Msg::Replied(id, text) => {
+                let acts = self.mirror.replied(&id, &text);
+                self.run(h, acts);
+            }
+            Msg::Settings(s, put) if self.running => {
+                if put {
+                    self.clip.put(s);
+                } else {
+                    self.clip.got(s);
+                }
+            }
+            // (an answer from before mirad's stream ended is nothing now)
+            Msg::Settings(..) => {}
         }
         self.publish(h);
     }
@@ -627,7 +898,7 @@ mod tests {
     use super::*;
 
     fn note(id: &str, title: &str, at: i64) -> PhoneNote {
-        PhoneNote { id: id.into(), device_name: "Test phone".into(), package: "org.example.chat".into(), app: "Chat".into(), title: title.into(), text: "hi".into(), time: at, clearable: true, call: false }
+        PhoneNote { id: id.into(), device_name: "Test phone".into(), package: "org.example.chat".into(), app: "Chat".into(), title: title.into(), text: "hi".into(), time: at, clearable: true, call: false, actions: vec![] }
     }
     fn shows(a: &[Act]) -> Vec<String> {
         a.iter().filter_map(|a| if let Act::Show { note, .. } = a { Some(note.id.clone()) } else { None }).collect()
@@ -734,5 +1005,142 @@ mod tests {
         assert_eq!(backoff(4), Duration::from_secs(16));
         assert_eq!(backoff(5), Duration::from_secs(30));
         assert_eq!(backoff(99), Duration::from_secs(30));
+    }
+    fn act(index: u8, title: &str, input: bool) -> PhoneAction {
+        PhoneAction { index, title: title.into(), input }
+    }
+    fn call(id: &str) -> PhoneNote {
+        let mut c = note(id, "Alex", NOW);
+        c.call = true;
+        c.clearable = false;
+        c.actions = vec![act(mira::ANSWER, "Répondre", false), act(mira::DECLINE, "Refuser", false)];
+        c
+    }
+    fn message(id: &str) -> PhoneNote {
+        let mut n = note(id, "Alex", NOW);
+        n.actions = vec![act(2, "Reply", true), act(0, "Mark as read", false), act(5, "Quick reply", true)];
+        n
+    }
+
+    #[test]
+    fn a_calls_buttons_are_found_by_what_they_do() {
+        let c = call("ca11");
+        // (by number, whatever the phone's language: the island finds the words in the key)
+        assert_eq!(notify_actions(&c), vec!["mira-answer-100", "Répondre", "mira-decline-101", "Refuser"]);
+        let mut up = c.clone();
+        up.actions = vec![act(7, "Speaker", false), act(mira::HANG_UP, "Hang up", false)];
+        assert_eq!(notify_actions(&up), vec!["mira-hangup-102", "Hang up", "mira-7", "Speaker"]);
+        // a call never offers a typed reply
+        up.actions.push(act(3, "Reply", true));
+        assert!(!notify_actions(&up).contains(&"inline-reply".to_string()));
+        assert_eq!(key_index("mira-answer-100"), Some(100));
+        assert_eq!(key_index("mira-0"), Some(0));
+        for k in ["mira-answer-101", "mira-100", "mira-x", "mira-256", "default", "inline-reply", "answer", "mira-", "mira-01"] {
+            assert_eq!(key_index(k), None, "{k}");
+        }
+    }
+
+    #[test]
+    fn a_texts_buttons_and_its_reply() {
+        let n = message("a1");
+        // the first that takes text is the reply; another that takes text isn't offered
+        assert_eq!(notify_actions(&n), vec!["mira-0", "Mark as read", "inline-reply", "Reply"]);
+        // an older mirad: no buttons at all, as before
+        assert!(notify_actions(&note("b2", "Sam", NOW)).is_empty());
+    }
+
+    #[test]
+    fn a_press_goes_to_the_phone_only_as_pressed() {
+        let mut m = Mirror { on: true, ..Default::default() };
+        m.posted(&message("a1"), NOW);
+        assert_eq!(m.invoked("a1", "mira-0"), vec![Act::Press { id: "a1".into(), index: 0, text: None }]);
+        // a button it hasn't (any more), one that takes text, a key not ours, a note not known
+        assert!(m.invoked("a1", "mira-9").is_empty());
+        assert!(m.invoked("a1", "mira-2").is_empty());
+        assert!(m.invoked("a1", "default").is_empty());
+        assert!(m.invoked("zz", "mira-0").is_empty());
+        // the reply goes to its first typed button, trimmed; an empty one is nothing
+        assert_eq!(m.replied("a1", "  On my way \n"), vec![Act::Press { id: "a1".into(), index: 2, text: Some("On my way".into()) }]);
+        assert!(m.replied("a1", "   ").is_empty());
+        // updated with other buttons: the latest count
+        let mut n = message("a1");
+        n.actions = vec![act(4, "Archive", false)];
+        m.posted(&n, NOW);
+        assert!(m.invoked("a1", "mira-0").is_empty());
+        assert!(m.replied("a1", "hi").is_empty());
+        assert_eq!(m.invoked("a1", "mira-4").len(), 1);
+        // a note from the last run (no buttons known yet): nothing sent
+        m.adopt(["c3".to_string()]);
+        assert!(m.invoked("c3", "mira-0").is_empty());
+    }
+
+    #[test]
+    fn a_pressed_one_closing_isnt_a_dismiss() {
+        let mut m = Mirror { on: true, ..Default::default() };
+        m.posted(&message("a1"), NOW);
+        m.invoked("a1", "mira-0");
+        // (the server dismisses a pressed one: not sent to the phone as a dismiss)
+        assert!(m.closed_here("a1", DISMISSED).is_empty());
+        m.posted(&message("b2"), NOW);
+        m.replied("b2", "ok");
+        assert!(m.closed_here("b2", DISMISSED).is_empty());
+        // dismissed without a press: as before
+        m.posted(&message("c3"), NOW);
+        assert_eq!(m.closed_here("c3", DISMISSED), vec![Act::Dismiss("c3".into())]);
+    }
+
+    #[test]
+    fn a_ringing_call_answers_through_the_phone() {
+        let mut m = Mirror { on: true, ..Default::default() };
+        let c = call("ca11");
+        assert_eq!(shows(&m.posted(&c, NOW)), vec!["ca11"]);
+        assert_eq!(m.invoked("ca11", "mira-answer-100"), vec![Act::Press { id: "ca11".into(), index: 100, text: None }]);
+        assert_eq!(m.invoked("ca11", "mira-decline-101"), vec![Act::Press { id: "ca11".into(), index: 101, text: None }]);
+        // no Hang up on a ringing call; no typed reply on a call
+        assert!(m.invoked("ca11", "mira-hangup-102").is_empty());
+        assert!(m.replied("ca11", "hi").is_empty());
+        // a call from an older mirad has no buttons: the island's Answer sends nothing
+        let mut old = call("ca22");
+        old.actions.clear();
+        m.posted(&old, NOW);
+        assert!(m.invoked("ca22", "mira-answer-100").is_empty());
+    }
+
+    #[test]
+    fn the_clipboard_switch() {
+        let mut c = Clip::default();
+        // not asked yet, or an older mirad: no switch, the text stays
+        assert!(!c.settable() && !c.want(true));
+        c.got(Settings::Unsupported);
+        assert!(!c.settable() && !c.want(true));
+        let mut c = Clip::default();
+        c.got(Settings::Failed);
+        assert_eq!(c.api, None);
+        c.got(Settings::Known { clipboard_to_phone: false });
+        assert!(c.settable() && !c.on);
+        // flipped: shown at once, sent once
+        assert!(c.want(true));
+        assert!(c.on);
+        assert!(!c.want(false), "one change at a time");
+        // a snapshot meanwhile doesn't undo it
+        c.seen(false);
+        assert!(c.on);
+        c.put(Settings::Known { clipboard_to_phone: true });
+        assert!(c.on && c.error.is_empty());
+        // Mira says no: back as it was, with why
+        assert!(c.want(false));
+        c.put(Settings::Failed);
+        assert!(c.on);
+        assert!(!c.error.is_empty());
+        // the next try clears it
+        assert!(c.want(false));
+        assert!(c.error.is_empty());
+        // an older mirad after all: back, and no switch
+        c.put(Settings::Unsupported);
+        assert!(c.on && !c.settable());
+        // the same as shown: nothing to send
+        let mut c = Clip::default();
+        c.got(Settings::Known { clipboard_to_phone: true });
+        assert!(!c.want(true));
     }
 }

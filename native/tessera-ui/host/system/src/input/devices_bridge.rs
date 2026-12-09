@@ -156,7 +156,8 @@ fn parse_bluez_objects(v: &Value) -> (String, BTreeSet<String>) {
 fn mira_feed(m: &Value) -> Value {
     let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
     json!({"installed": m["installed"] == true, "running": m["running"] == true, "linked": m["linked"] == true,
-        "name": s("name"), "link": s("link"), "clipboardToPhone": m["clipboardToPhone"] == true})
+        "name": s("name"), "link": s("link"), "clipboardToPhone": m["clipboardToPhone"] == true,
+        "clipboardSettable": m["clipboardSettable"] == true, "clipboardError": s("clipboardError")})
 }
 
 fn protocol_name(p: &str) -> &'static str {
@@ -678,6 +679,8 @@ impl DevicesBridge {
             "phoneMirror" => h.ask("phone.mirror", json!([s0])),
             "phonePair" => h.ask("phone.pair", json!([])),
             "phoneCancelPair" => h.ask("phone.cancelPair", json!([])),
+            // (Mira's "Clipboard to phone": host-sharing's mira.rs)
+            "miraClipboard" => h.ask("mira.setClipboardToPhone", json!([arg_bool(a, 0)])),
             "phoneSetUpCam" => h.ask("phone.setUpCam", json!([])),
             "phoneWebcam" => h.ask("phone.setWebcam", json!([arg_bool(a, 0)])),
             // (again, with the other camera)
@@ -849,8 +852,12 @@ mod tests {
         assert_eq!(m["name"], "Test phone");
         assert_eq!(m["link"], "usb");
         assert_eq!(m["linked"], true);
+        assert_eq!(m["clipboardSettable"], false);
+        let m = mira_feed(&json!({"running": true, "clipboardToPhone": true, "clipboardSettable": true, "clipboardError": "No"}));
+        assert_eq!((m["clipboardToPhone"].clone(), m["clipboardSettable"].clone(), m["clipboardError"].clone()), (json!(true), json!(true), json!("No")));
         let none = mira_feed(&Value::Null);
         assert_eq!(none["installed"], false);
+        assert_eq!(none["clipboardSettable"], false);
         assert_eq!(none["name"], "");
     }
 

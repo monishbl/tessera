@@ -235,15 +235,25 @@ fn mira(cx: &mut Ctx, p: &mut Page, m: &Value) {
     let (notes, unlock, wired) = (cx.b("phone.mirrorNotifications"), cx.b("phone.unlockWithPhone"), cx.b("phone.unlockWiredOnly"));
     let (tn, tu, tw) = (cx.toggle("phone.mirrorNotifications"), cx.toggle("phone.unlockWithPhone"), cx.toggle("phone.unlockWiredOnly"));
     let to_phone = m["clipboardToPhone"].as_bool().unwrap_or(false);
+    let clip = if m["clipboardSettable"].as_bool() == Some(true) {
+        let flip = cx.on(move |cx, _| ask(cx, "miraClipboard", json!([!to_phone])));
+        let error = s(&m["clipboardError"]);
+        Row::new("Send copied text to your phone")
+            .detail(if error.is_empty() { "What you copy here goes to your phone's clipboard while it's linked. Not passwords from password managers.".to_string() } else { error.clone() })
+            .tone(if error.is_empty() { 0 } else { 2 })
+            .switch(to_phone, flip)
+    } else {
+        // (an older Mira can't change it from here: its own setting, shown)
+        Row::new("Send copied text to your phone").detail(format!("{}. Change it in Mira on this computer: Admin → Files → Clipboard to phone.", if to_phone { "On" } else { "Off" }))
+    };
     p.group("Mira")
         .above(24.0)
         .footer("Unlocks only while your phone's encrypted Mira link is active; your password always works.")
         .row(Row::new(label).detail(detail))
         .row(Row::new("Show phone notifications here")
-            .detail("Your phone's notifications and calls appear on this computer. Dismissing one here dismisses it on the phone too, if the phone allows it.")
+            .detail("Your phone's notifications and calls appear on this computer, with their buttons: answer a call or reply to a text from here. Dismissing one here dismisses it on the phone too, if the phone allows it.")
             .switch(notes, tn))
-        .row(Row::new("Send copied text to your phone")
-            .detail(format!("{}. Change it in Mira on this computer: Admin → Files → Clipboard to phone.", if to_phone { "On" } else { "Off" })))
+        .row(clip)
         .row(Row::new("Unlock with your phone")
             .detail("The lock screen unlocks when your phone links again after this computer locked, such as plugging it in. Not at startup: type your password once first.")
             .switch(unlock, tu))
