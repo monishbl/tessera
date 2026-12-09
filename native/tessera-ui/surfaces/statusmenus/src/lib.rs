@@ -581,7 +581,13 @@ impl StatusMenus {
     fn push_privacy(&self, st: &State) {
         let Some(w) = &self.win else { return };
         let p = &self.feed["privacy"];
-        let rows: Vec<ui::SmUse> = model::in_use(p).into_iter().map(|u| ui::SmUse { app: u.app.into(), what: u.what.into(), icon: tessera_core::icons::glyph(u.icon).into(), tint: hex(u.color), res: u.res.into(), stop: u.stop, quit: u.quit, armed: self.quit_armed.as_ref().is_some_and(|(r, a)| r == u.res && *a == u.app) }).collect();
+        let rows: Vec<ui::SmUse> = model::in_use(p)
+            .into_iter()
+            .map(|u| {
+                let armed = self.quit_armed.as_ref().is_some_and(|(r, a)| r == u.res && *a == u.app);
+                ui::SmUse { app: u.app.into(), what: u.what.into(), icon: tessera_core::icons::glyph(u.icon).into(), tint: hex(u.color), res: u.res.into(), stop: u.stop, quit: u.quit, armed }
+            })
+            .collect();
         let small = self.small();
         w.ui.set_in_use(model(rows));
         w.ui.set_nothing_h(bridge::text_height("Nothing is using your microphone, camera, location or screen.", small, model::W));
