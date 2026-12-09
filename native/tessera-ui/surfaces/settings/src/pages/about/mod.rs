@@ -1,5 +1,5 @@
 //! The "about" page group: Software Update (update.qml; its sub-pages
-//! Options and Go back are Rust only), About (about.qml)
+//! Options, Go back and Snapshots are Rust only), About (about.qml)
 //! and its subpages Back up and restore (Rust only: backup.rs), Report a Bug
 //! (about-bugreport.qml) and Login Items (about-loginitems.qml) (System health
 //! is part of System → Health now: health.rs builds its services part).
@@ -15,6 +15,7 @@ pub mod backup;
 pub mod bugreport;
 pub mod health;
 pub mod loginitems;
+pub mod snapshots;
 pub mod sysinfo;
 pub mod update;
 pub mod version;
@@ -28,6 +29,7 @@ pub fn build(page: &str, cx: &mut Ctx, p: &mut Page) -> bool {
         "update" => update::page(cx, p),
         "update/options" => update::options(cx, p),
         "update/back" => update::back(cx, p),
+        "update/snapshots" => snapshots::page(cx, p),
         "about" => about::page(cx, p),
         "about/backup" => backup::page(cx, p),
         "about/bugreport" => bugreport::page(cx, p),

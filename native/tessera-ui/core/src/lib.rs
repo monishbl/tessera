@@ -62,6 +62,8 @@ pub mod runloop;
 pub mod seed;
 pub mod services;
 pub mod settings;
+pub mod settings_history; // (config.json's earlier copies, kept as Tessera changes it: Settings → Software Update → Snapshots)
+pub mod snapshots; // (the system's snapshots listed, read only: Settings → Software Update → Snapshots)
 pub mod shell;
 pub mod spacemap;
 pub mod stats;

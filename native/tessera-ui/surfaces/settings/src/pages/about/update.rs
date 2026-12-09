@@ -6,8 +6,9 @@
 //! the end) and Cancel. An error is one row under the status: what
 //! happened, how to fix it, one action. Then two links: Options
 //! (update/options: the channel, checking on its own, the AUR, unused
-//! packages, snapshots, the build cache) and Go back to the previous
-//! version (update/back, only when there's one). Hyprland's "keep back"
+//! packages, snapshots, the build cache), Snapshots (update/snapshots:
+//! snapshots.rs) and Go back to the previous version (update/back, only
+//! when there's one). Hyprland's "keep back"
 //! shows only when its update would break the glass plugin.
 //!
 //! Sheets take the page's place (a log, What's new, the packages, the
@@ -611,6 +612,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     let can_back = n(&back["count"]) > 0 || back["skipped"].as_array().is_some_and(|a| !a.is_empty());
     p.group("")
         .row(Row::link("Options", "update/options").icon("gear-six"))
+        .row(Row::link("Snapshots", "update/snapshots").icon("list-checks"))
         .row(Row::link("Go back to the previous version", "update/back").icon("clock-counter-clockwise").value(s(&back["day"])).visible(can_back && s(&u["snap"]["booted"]).is_empty()));
 }
 
@@ -690,6 +692,7 @@ pub fn options(cx: &mut Ctx, p: &mut Page) {
     let installing = b(&feed(cx)["needsInstalling"]);
     let g = p.group("Snapshots");
     g.footer("If the desktop doesn't start after an update, Tessera offers to go back on its own. From a text console (Ctrl+Alt+F3), run: tessera undo-update");
+    g.row(Row::link("See your snapshots", "update/snapshots"));
     g.row(Row::new("Snapshot before each update").detail(match tool.as_str() {
         "snapper" => "Snapper takes one before the system's packages change.".to_string(),
         "timeshift" => "Timeshift takes one before the system's packages change.".to_string(),

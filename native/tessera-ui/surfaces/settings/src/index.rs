@@ -22,7 +22,7 @@ pub const PAGE_IDS: &[&str] = &[
     "mouse", "mouse/gestures", "shortcuts", "automations",
     "accounts", "calendar", "ai", "ai/models", "ai/assistant", "ai/privacy", "ai/sidebar", "ai/writing", "ai/circle", "ai/voice", "defaultapps",
     "security", "biometrics", "power", "power/cooldown", "accessibility", "health", "screentime",
-    "update", "update/options", "update/back", "about", "about/backup", "about/bugreport", "about/loginitems",
+    "update", "update/options", "update/back", "update/snapshots", "about", "about/backup", "about/bugreport", "about/loginitems",
 ];
 
 /// What the search finds on one page as it was just built: its subpage
@@ -359,6 +359,7 @@ const RUST_PAGES: &[(&str, &str, &[(&str, &str)])] = &[
     ("screentime", include_str!("pages/system/screentime.rs"), &[]),
     // about
     ("update", include_str!("pages/about/update.rs"), &[("options", "update/options"), ("back", "update/back")]),
+    ("update/snapshots", include_str!("pages/about/snapshots.rs"), &[]),
     ("about", include_str!("pages/about/about.rs"), &[]),
     // (System health: a part of the one Health page now)
     ("health", include_str!("pages/about/health.rs"), &[]),

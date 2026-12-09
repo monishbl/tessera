@@ -96,3 +96,14 @@ test('the login and pairing fixes keep the password', () => {
     assert.equal(decide(action('org.tessera.root.fix', HELPER, ['fix', 'wifidaemons'])), null);
     assert.equal(decide(action('org.tessera.root.fix', HELPER, ['fix', 'networkmanager'])), 'yes');
 });
+
+test('the snapshot list passes quietly, only as its one read-only verb', () => {
+    assert.equal(decide(action('org.tessera.root.snapshots', HELPER, ['snapshots', 'list'])), 'yes');
+    assert.equal(decide(action('org.tessera.root.snapshots', HELPER, ['snapshots', 'rollback', '12'])), null);
+    assert.equal(decide(action('org.tessera.root.snapshots', HELPER, ['snapshots', 'list', 'x'])), null);
+    assert.equal(decide(action('org.tessera.root.snapshots', HELPER, ['snapshots'])), null);
+    assert.equal(decide(action('org.tessera.root.snapshots', HELPER, ['snapshots', 'list']), subject({ groups: ['users'] })), null);
+    assert.equal(decide(action('org.tessera.root.snapshots', HELPER, ['snapshots', 'list']), subject({ local: false })), null);
+    // (the boot menu, which changes GRUB's, still asks)
+    assert.equal(decide(action('org.tessera.root.bootmenu', HELPER, ['bootmenu', 'on'])), null);
+});

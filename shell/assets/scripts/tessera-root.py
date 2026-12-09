@@ -16,6 +16,13 @@ Without a password, for an administrator (wheel) at this computer
                      read (your home it can't): a style, the look, light or
                      dark, Material's colours and the clock's style, each
                      checked against its few values; nothing else is taken
+  snapshots list     the system's snapshots, read only (Settings → Software
+                     Update → Snapshots, when Snapper doesn't let you list
+                     them yourself, and Timeshift, which only root can ask):
+                     snapper's or timeshift's own fixed list command, its
+                     answer as JSON on stdout ({"tool", "snapshots": [{number,
+                     date, description, type, pre, cleanup, userdata, tags}]});
+                     it takes nothing and changes nothing
   fix <id>          one of the fixed fixes below (system services,
                      Bluetooth's pairing prompts); nothing free-form ever
                      runs. (fix firewall, from shells before sharing-ports:
@@ -1739,6 +1746,75 @@ def bootmenu(on, run=subprocess.run, which=shutil.which, exists=os.path.exists):
         return ["enabled grub-btrfsd"]
     run(["systemctl", "disable", "--now", "grub-btrfsd.service"], capture_output=True)
     return ["disabled grub-btrfsd"]
+
+
+# ── snapshots list (Settings → Software Update → Snapshots) ──────────────
+# Read only: the list, never a rollback (Btrfs Assistant restores, as you
+# choose there). Fixed commands; nothing it's given reaches them.
+SNAPPER_LIST = ["snapper", "--jsonout", "-c", "root", "list", "--disable-used-space"]
+TIMESHIFT_LIST = ["timeshift", "--list", "--scripted"]
+# timeshift's tags: On demand, Boot, Hourly, Daily, Weekly, Monthly
+TIMESHIFT_ROW = re.compile(r"^\s*(\d+)\s+>\s+(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d)(?:\s+([OBHDWM]+)(?=\s|$))?\s*(.*)$")
+
+
+def snapper_snapshots(text):
+    """snapper --jsonout list's answer as the list's entries: its configs'
+    snapshots (root's), without 0 ("current", the live system)"""
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("not snapper's list")
+    rows = data.get("root")
+    if not isinstance(rows, list):
+        rows = next((v for v in data.values() if isinstance(v, list)), [])
+    out = []
+    for r in rows:
+        if not isinstance(r, dict) or not isinstance(r.get("number"), int) or r["number"] <= 0:
+            continue
+        pre = r.get("pre-number", r.get("pre_number"))
+        kind = r.get("type") if r.get("type") in ("single", "pre", "post") else ("post" if isinstance(pre, int) else "single")
+        ud = r.get("userdata")
+        if isinstance(ud, str):  # (older snappers: "key=value, key=value")
+            ud = dict(x.strip().split("=", 1) for x in ud.split(",") if "=" in x)
+        out.append({"number": r["number"], "date": str(r.get("date") or ""), "description": str(r.get("description") or ""),
+                    "type": kind, "pre": pre if isinstance(pre, int) and kind == "post" else None,
+                    "cleanup": str(r.get("cleanup") or ""), "userdata": {str(k): str(v) for k, v in (ud or {}).items()} if isinstance(ud, dict) else {},
+                    "tags": ""})
+    return out
+
+
+def timeshift_snapshots(text):
+    """timeshift --list's table as the list's entries (its name is the date)"""
+    out = []
+    for line in text.splitlines():
+        m = TIMESHIFT_ROW.match(line)
+        if not m:
+            continue
+        name = m.group(2)
+        date = name[:10] + " " + name[11:].replace("-", ":")
+        out.append({"number": int(m.group(1)), "date": date, "description": m.group(4).strip(), "type": "single", "pre": None,
+                    "cleanup": "", "userdata": {}, "tags": m.group(3) or "", "name": name})
+    return out
+
+
+def snapshots_list(run=subprocess.run, exists=os.path.exists, which=shutil.which):
+    """The snapshots, read only: Snapper's root config, else Timeshift's"""
+    if exists("/etc/snapper/configs/root") and which("snapper"):
+        r = run(SNAPPER_LIST, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 and "disable-used-space" in (r.stderr or "") + (r.stdout or ""):
+            # (an older snapper without the option: it reads the space too)
+            r = run(SNAPPER_LIST[:-1], capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            raise Refused("snapper couldn't list the snapshots: " + (r.stderr or "").strip()[:200])
+        try:
+            return {"tool": "snapper", "snapshots": snapper_snapshots(r.stdout)}
+        except (ValueError, TypeError, AttributeError) as e:
+            raise Refused(f"snapper's list couldn't be read ({e})")
+    if which("timeshift"):
+        r = run(TIMESHIFT_LIST, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            raise Refused("timeshift couldn't list the snapshots: " + (r.stderr or "").strip()[:200])
+        return {"tool": "timeshift", "snapshots": timeshift_snapshots(r.stdout)}
+    raise Refused("no snapshot tool (Snapper with a root config, or Timeshift)")
 
 
 def priority(on, prefix=None, run=subprocess.run):
@@ -4854,6 +4930,9 @@ def main(argv):
             for d in bootmenu(args[0] == "on"):
                 print(d)
             return 0
+        if cmd == "snapshots" and args == ["list"]:
+            print(json.dumps(snapshots_list(), sort_keys=True))
+            return 0
         if cmd == "priority" and len(args) == 1 and args[0] in ("on", "off"):
             for d in priority(args[0] == "on"):
                 print("changed", d)
@@ -4899,7 +4978,7 @@ def main(argv):
             for d in setup(args[0], uid):
                 print("installed", d)
             return 0
-        raise Refused("usage: tessera-root wallpaper <path> | login-look <json> | fix <id> | wifi-helper | fingerprint on|off <where> | unhold | phonecam on|off | face … | bootmenu on|off | "
+        raise Refused("usage: tessera-root wallpaper <path> | login-look <json> | fix <id> | wifi-helper | fingerprint on|off <where> | unhold | phonecam on|off | face … | bootmenu on|off | snapshots list | "
                       "bootsplash <id>|system|none | quickshare-trust on|off | priority on|off | sharing-ports open [<set>…]|close | "
                       "update … | boot-check [--repair] | rescue [undo|status] | features <ids> [--face-camera <camera>] [--fprintd-wait] [--login-look <json>] [--shell <folder>] | setup <folder> | login-switch on <shell folder> <look json> | login-switch off [<login manager>]")
     except Refused as e:

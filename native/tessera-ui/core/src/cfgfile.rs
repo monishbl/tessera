@@ -487,8 +487,12 @@ impl Drop for DirLock {
 fn edit(path: &Path, kind: Kind, f: impl FnOnce(&mut Map<String, Value>) -> bool) -> std::io::Result<bool> {
     let _g = PROCESS_LOCK.lock();
     let _dir = DirLock::new(path, kind);
+    let mut was_fine = false;
     let mut m = match read_settled(path) {
-        Read::Fine(m) => m,
+        Read::Fine(m) => {
+            was_fine = true;
+            m
+        }
         Read::Missing => match kind {
             // (a first change before the start made a file: as a first start)
             Kind::Config => first_run(),
@@ -511,6 +515,8 @@ fn edit(path: &Path, kind: Kind, f: impl FnOnce(&mut Map<String, Value>) -> bool
         }
         Read::Unreadable(e) => return Err(std::io::Error::other(format!("{} can't be opened: {e}", path.display()))),
     };
+    // (the settings as they were, for their history: settings_history.rs)
+    let before = (kind == Kind::Config && was_fine && crate::settings_history::follows(path)).then(|| m.clone());
     if !f(&mut m) {
         return Ok(false);
     }
@@ -526,6 +532,9 @@ fn edit(path: &Path, kind: Kind, f: impl FnOnce(&mut Map<String, Value>) -> bool
     write_whole(path, &text)?;
     if kind == Kind::Config {
         if let Value::Object(m) = v {
+            if let Some(old) = before {
+                crate::settings_history::note(&old, &m);
+            }
             remember(path, &m);
         }
     }

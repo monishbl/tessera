@@ -348,7 +348,7 @@ class RootHelper(unittest.TestCase):
         rules = (ROOT / "shell/assets/polkit/49-tessera.rules").read_text()
         silent = re.search(r"var silent = \{(.*?)\};", rules, re.S).group(1)
         self.assertEqual(sorted(re.findall(r'"org\.tessera\.root\.([a-z-]+)"', silent)),
-                         ["fix", "login-look", "priority", "sharing-ports", "wallpaper"])
+                         ["fix", "login-look", "priority", "sharing-ports", "snapshots", "wallpaper"])
         self.assertIn('subject.active && subject.local && subject.isInGroup("wheel")', rules)
         # Every action asks for an administrator by default
         tree = ET.parse(ROOT / "shell/assets/polkit/org.tessera.root.policy")
