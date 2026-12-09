@@ -93,5 +93,6 @@ test('the login and pairing fixes keep the password', () => {
     // (they rewrite PAM files / restart Bluetooth: audit #782)
     assert.equal(decide(action('org.tessera.root.fix', HELPER, ['fix', 'login'])), null);
     assert.equal(decide(action('org.tessera.root.fix', HELPER, ['fix', 'btpairing'])), null);
+    assert.equal(decide(action('org.tessera.root.fix', HELPER, ['fix', 'wifidaemons'])), null);
     assert.equal(decide(action('org.tessera.root.fix', HELPER, ['fix', 'networkmanager'])), 'yes');
 });

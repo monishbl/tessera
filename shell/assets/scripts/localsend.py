@@ -77,6 +77,7 @@ answers = {}    # session id -> threading.Event, with result in sessions
 session_lock = threading.RLock()
 peer_lock = threading.RLock()
 TLS_CONTEXT = None
+TLS_FILES = None # (certificate, key): also shown when sending (configure_tls)
 MAX_BODY = 1 << 20
 MAX_SESSIONS = 8
 DISCOVERY_SLOTS = threading.BoundedSemaphore(8)
@@ -135,6 +136,11 @@ class PinnedHTTPSConnection(http.client.HTTPSConnection):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE # self-signed, authenticated by discovery fingerprint below
+        # (our own certificate, the one our fingerprint is of: LocalSend 1.19
+        # trusts only a sender's proven certificate, so without it Tessera was
+        # never a favorite and every file was asked about)
+        if TLS_FILES:
+            ctx.load_cert_chain(*TLS_FILES)
         super().__init__(peer["ip"], peer["port"], timeout=timeout, context=ctx)
         self.fingerprint = peer.get("fingerprint", "").lower().replace(":", "")
 
@@ -157,7 +163,7 @@ def connect(p, timeout=10):
 
 
 def configure_tls(directory=None):
-    global FINGERPRINT, TLS_CONTEXT
+    global FINGERPRINT, TLS_CONTEXT, TLS_FILES
     directory = Path(directory or (os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"))) / "tessera/localsend"
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(directory, 0o700)
@@ -175,6 +181,7 @@ def configure_tls(directory=None):
     TLS_CONTEXT = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     TLS_CONTEXT.minimum_version = ssl.TLSVersion.TLSv1_2
     TLS_CONTEXT.load_cert_chain(cert, key)
+    TLS_FILES = (str(cert), str(key))
 
 
 def cancel_incoming(sid, message="Cancelled"):

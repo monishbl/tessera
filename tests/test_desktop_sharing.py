@@ -209,5 +209,32 @@ class DesktopSharingTests(unittest.TestCase):
         self.assertIn('declined', [event for event, _ in sent])
         self.assertNotIn('finished', [event for event, _ in sent])
 
+    def test_localsend_sender_proves_its_own_certificate(self):
+        # (LocalSend 1.19 trusts only a sender's proven certificate: without
+        # one, Tessera was never a favorite and every file was asked about)
+        import hashlib, socket, ssl
+        sender, receiver = load('localsend'), load('localsend')
+        sender.configure_tls(self.root / 'sender-tls')
+        receiver.configure_tls(self.root / 'receiver-tls')
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(*receiver.TLS_FILES)
+        ctx.verify_mode = ssl.CERT_OPTIONAL
+        ctx.load_verify_locations(sender.TLS_FILES[0])  # (as LocalSend: any self-signed one, read by fingerprint)
+        listener = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(listener.close)
+        seen = []
+        def serve():
+            conn, _ = listener.accept()
+            with ctx.wrap_socket(conn, server_side=True) as tls:
+                cert = tls.getpeercert(binary_form=True)
+                seen.append(hashlib.sha256(cert).hexdigest() if cert else '')
+        worker = threading.Thread(target=serve, daemon=True)
+        worker.start()
+        c = sender.connect({'alias': 'r', 'ip': '127.0.0.1', 'port': listener.getsockname()[1], 'protocol': 'https', 'fingerprint': receiver.FINGERPRINT})
+        c.connect()
+        c.close()
+        worker.join(10)
+        self.assertEqual(seen, [sender.FINGERPRINT])
+
 if __name__ == '__main__':
     unittest.main()
