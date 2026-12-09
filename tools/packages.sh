@@ -7,7 +7,7 @@ PACKAGES=(
     base-devel git pkgconf qt6-shadertools cmake ninja rust
     qt6-declarative qt6-svg qt6-imageformats qt6-multimedia qt6-multimedia-ffmpeg ffmpeg qt6-wayland plasma-integration
     # Sound, network, Bluetooth, power, keyring, polkit
-    pipewire pipewire-pulse pipewire-alsa wireplumber networkmanager bluez bluez-utils upower power-profiles-daemon
+    pipewire pipewire-pulse pipewire-alsa wireplumber networkmanager iw bluez bluez-utils upower power-profiles-daemon
     gnome-keyring libsecret openssl polkit brightnessctl playerctl libnotify mesa mesa-utils xdg-user-dirs
     # External monitors' brightness over DDC/CI (the keys, the slider; its udev rule gives you /dev/i2c-*;
     # the i2c-dev module is loaded by the "monitors" feature: tessera-root.py), on every computer

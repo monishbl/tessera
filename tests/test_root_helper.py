@@ -850,6 +850,47 @@ class PasskeysRetired(unittest.TestCase):
         self.assertFalse((ROOT / "native/tessera-passkeys").exists())
 
 
+class WifiDaemons(unittest.TestCase):
+    """fix wifidaemons: iwd off, and the Wi-Fi card given back the interface
+    iwd takes away as it stops (9 Dec: it left the laptop without Wi-Fi)"""
+
+    def run_script(self, nmconf="", nm_active=True, cards=(("phy0", False),)):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            bin_, sys_, log = d / "bin", d / "sys", d / "log"
+            bin_.mkdir()
+            for name, body in {"systemctl": 'echo "systemctl $*" >> "$LOG"; case "$*" in *is-active*) exit %d;; esac' % (0 if nm_active else 3),
+                               "NetworkManager": 'printf "%b" "$NMCONF"',
+                               "iw": 'echo "iw $*" >> "$LOG"'}.items():
+                (bin_ / name).write_text("#!/bin/sh\n" + body + "\n")
+                (bin_ / name).chmod(0o755)
+            for phy, has_net in cards:
+                (sys_ / "class/ieee80211" / phy / "device").mkdir(parents=True)
+                if has_net:
+                    (sys_ / "class/ieee80211" / phy / "device/net/wlan0").mkdir(parents=True)
+                    (sys_ / "class/net/wlan0").mkdir(parents=True, exist_ok=True)
+            env = {"PATH": f"{bin_}:/usr/bin:/bin", "LOG": str(log), "NMCONF": nmconf, "TESSERA_SYSFS": str(sys_), "TESSERA_WIFI_SETTLE": "0"}
+            r = subprocess.run(R.FIXES["wifidaemons"], env=env, capture_output=True, text=True, timeout=20)
+            return r.returncode, log.read_text() if log.exists() else ""
+
+    def test_iwd_off_and_the_card_gets_its_interface_back(self):
+        code, log = self.run_script()
+        self.assertEqual(code, 0)
+        self.assertIn("systemctl disable --now iwd", log)
+        self.assertIn("iw phy phy0 interface add wlan0 type managed", log)
+        # (a card that still has one: left alone; the next name is free)
+        code, log = self.run_script(cards=(("phy0", True), ("phy1", False)))
+        self.assertNotIn("phy phy0", log)
+        self.assertIn("iw phy phy1 interface add wlan1 type managed", log)
+
+    def test_never_when_networkmanager_uses_iwd_or_isnt_running(self):
+        for kw in ({"nmconf": "[device]\\nwifi.backend=iwd\\n"}, {"nm_active": False}):
+            code, log = self.run_script(**kw)
+            self.assertNotEqual(code, 0, kw)
+            self.assertNotIn("disable", log, kw)
+            self.assertNotIn("iw phy", log, kw)
+
+
 class Monitors(unittest.TestCase):
     """tessera-root.py monitors: i2c-dev now and at every start (GitHub #3)"""
 

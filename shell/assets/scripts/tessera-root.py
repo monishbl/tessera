@@ -503,6 +503,22 @@ if ! systemctl is-active --quiet NetworkManager; then
     exit 1
 fi
 systemctl disable --now iwd
+# (iwd made the card's interfaces itself and takes them away as it stops:
+# each Wi-Fi card left with none gets one back, as the kernel makes at boot;
+# NetworkManager picks it up)
+sleep "${TESSERA_WIFI_SETTLE:-1}"
+sys="${TESSERA_SYSFS:-/sys}"
+n=0
+for phy in "$sys"/class/ieee80211/*; do
+    [ -e "$phy" ] || continue
+    if [ -z "$(ls "$phy/device/net" 2>/dev/null)" ]; then
+        while [ -e "$sys/class/net/wlan$n" ]; do n=$((n + 1)); done
+        if ! iw phy "$(basename "$phy")" interface add "wlan$n" type managed; then
+            echo "Wi-Fi needs a restart of the computer to come back" >&2
+        fi
+        n=$((n + 1))
+    fi
+done
 '''
 WIFI_SHOWN = "systemctl disable --now iwd"
 

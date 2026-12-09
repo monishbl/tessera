@@ -1629,7 +1629,9 @@ services() {
         if systemctl is-enabled --quiet iwd 2>/dev/null || systemctl is-active --quiet iwd; then
             if ! NetworkManager --print-config 2>/dev/null | grep -Eq '^[[:space:]]*wifi\.backend[[:space:]]*=[[:space:]]*iwd'; then
                 note "iwd ran beside NetworkManager's Wi-Fi: turned off (NetworkManager runs the Wi-Fi)"
-                run sudo systemctl disable --now iwd
+                # (the root helper's own script: it gives the card back the
+                # interface iwd takes away as it stops)
+                run sudo /bin/sh -c "$(python3 -I -c 'import importlib.util,sys; s=importlib.util.spec_from_file_location("r", sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.WIFI_SCRIPT)' "$ROOT/shell/assets/scripts/tessera-root.py")"
             fi
         fi
     fi
