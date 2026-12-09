@@ -311,6 +311,11 @@ pub struct Power {
     energy_users: i32,
     energy_apps: Value,
     energy_minutes: i64,
+    /// the last 24 hours' and the last 7 days' top apps (app-energy.py
+    /// report's "day" and "week"), and how much each covers
+    energy_day: Value,
+    energy_week: Value,
+    energy_span: (i64, i64),
     ticks: u64,
     reporting: bool,
     last: Value,
@@ -361,6 +366,9 @@ impl Default for Power {
             energy_users: 0,
             energy_apps: json!([]),
             energy_minutes: 0,
+            energy_day: json!([]),
+            energy_week: json!([]),
+            energy_span: (0, 0),
             ticks: 0,
             reporting: false,
             saver_released: false,
@@ -841,7 +849,8 @@ impl Power {
             "winner": w.owner, "requests": reqs, "ppd": self.ppd, "hasPerformance": self.has_perf, "profile": self.profile, "stage": self.warned,
             "guardActive": self.guard_active, "guardError": self.guard_error, "ownHypridle": self.own_hypridle,
             "userHypridle": tessera_core::util::xdg("XDG_CONFIG_HOME", ".config").join("hypr/hypridle.conf").to_string_lossy(),
-            "energyApps": self.energy_apps, "energyMinutes": self.energy_minutes, "lidMine": !self.lid.is_empty(), "sandboxed": tessera_core::env::sandboxed(),
+            "energyApps": self.energy_apps, "energyMinutes": self.energy_minutes,
+            "energyDay": self.energy_day, "energyWeek": self.energy_week, "energyDayHours": self.energy_span.0, "energyWeekDays": self.energy_span.1, "lidMine": !self.lid.is_empty(), "sandboxed": tessera_core::env::sandboxed(),
             "saver": {"on": self.saver.on, "mode": self.cfg["saver"], "level": policy::saver_level(&self.cfg), "byHand": self.saver.forced.is_some()},
             "names": {"power-saver": "Low Power", "balanced": "Balanced", "performance": "Performance"},
         });
@@ -937,6 +946,9 @@ impl Service for Power {
             "energyUsers" => self.energy_users = (self.energy_users + a.first().and_then(Value::as_i64).unwrap_or(0) as i32).max(0),
             "clearEnergy" => {
                 self.energy_apps = json!([]);
+                self.energy_day = json!([]);
+                self.energy_week = json!([]);
+                self.energy_span = (0, 0);
                 crate::util::run_async(&["python3", "-I", &crate::util::script("app-energy.py"), "clear"]);
             }
             "syncGuard" => self.sync_guard(h),
@@ -1055,6 +1067,10 @@ impl Service for Power {
                 if let Ok(r) = serde_json::from_str::<Value>(&t) {
                     self.energy_apps = r["apps"].clone().as_array().map(|_| r["apps"].clone()).unwrap_or(json!([]));
                     self.energy_minutes = r["minutes"].as_i64().unwrap_or(0);
+                    let list = |k: &str| if r[k].is_array() { r[k].clone() } else { json!([]) };
+                    self.energy_day = list("day");
+                    self.energy_week = list("week");
+                    self.energy_span = (r["dayHours"].as_i64().unwrap_or(0), r["weekDays"].as_i64().unwrap_or(0));
                 }
             }
         }

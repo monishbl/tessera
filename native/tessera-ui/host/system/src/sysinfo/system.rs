@@ -15,6 +15,12 @@
 //! …, `system.live [bool]`, `system.page [id]`). IPC target `caffeine`
 //! (toggle | on <minutes> | off). State is on the bus as "system" and in the
 //! shell's state as caffeine.{on,status}.
+//!
+//! Night Light's schedule (config `nightLight`: schedule off | sunset |
+//! custom, from, to, temp; Settings → Displays): every 15 s the schedule's
+//! wish is worked out, and Night Light is switched only when it changes (a
+//! boundary passed), so turning it on or off by hand holds until the next
+//! boundary. `temp` from the config sets the temperature when it changes.
 
 use super::bridge_system::SystemBridge;
 use super::helpers::{self, Tick, Ticker, Tx};
@@ -58,6 +64,13 @@ pub struct System {
     inhibit_asking: bool,
     inhibit_run: u64,
     sunset: Option<Child>,
+    /// what Night Light's schedule wanted at the last look (None: no
+    /// schedule, or not looked yet)
+    night_wish: Option<bool>,
+    /// the config's temperature as last applied
+    night_cfg_temp: Option<i64>,
+    /// the schedule's window as published (minutes of the day)
+    night_window: Option<(i32, i32)>,
     t_until: Ticker,
     t_sleep: Ticker,
     t_tabs: Ticker,
@@ -86,6 +99,9 @@ impl Default for System {
             inhibit_asking: false,
             inhibit_run: 0,
             sunset: None,
+            night_wish: None,
+            night_cfg_temp: None,
+            night_window: None,
             t_until: Ticker::new("keepUntil"),
             t_sleep: Ticker::new("sleepGuard"),
             t_tabs: Ticker::new("gestureReload"),
@@ -93,6 +109,42 @@ impl Default for System {
             applied: None,
             bridge: SystemBridge::default(),
         }
+    }
+}
+
+/// Night Light's scheduled window (minutes of the day, from → to; it may
+/// cross midnight) for config.json's `nightLight` section and today's
+/// sunrise and sunset (`sun`: sunrise, sunset); None when it isn't scheduled
+pub fn night_window(nl: &Value, sun: (i32, i32)) -> Option<(i32, i32)> {
+    let at = |k: &str, d: u16| nl[k].as_str().and_then(tessera_core::screentime::parse_hm).unwrap_or(d) as i32;
+    match nl["schedule"].as_str().unwrap_or("off") {
+        "sunset" => Some((sun.1, sun.0)),
+        "custom" => Some((at("from", 21 * 60), at("to", 7 * 60))),
+        _ => None,
+    }
+}
+
+/// Is `minute` inside the window? (from == to: never)
+pub fn in_night_window(minute: i32, (from, to): (i32, i32)) -> bool {
+    if from == to {
+        false
+    } else if from < to {
+        minute >= from && minute < to
+    } else {
+        minute >= from || minute < to
+    }
+}
+
+/// What the schedule does now: Some(on) to switch Night Light, None to
+/// leave it. Only a change of wish switches it (a boundary passed), so a
+/// switch by hand in between holds until the next boundary. The first
+/// look (a start, the schedule just turned on) turns it on inside the
+/// window, never off outside it (a light turned on by hand stays).
+pub fn night_step(prev: Option<bool>, wish: bool) -> Option<bool> {
+    match prev {
+        None => wish.then_some(true),
+        Some(p) if p != wish => Some(wish),
+        _ => None,
     }
 }
 
@@ -189,7 +241,8 @@ impl System {
             "system",
             json!({
                 "keepAwake": self.keep_awake, "keepAwakeUntil": self.keep_until, "keepAwakeMinutes": self.keep_minutes, "keepAwakeStatus": status,
-                "nightLight": self.night_light, "nightLightTemp": self.night_temp, "gameMode": self.game_mode, "antiFlashbang": self.anti_flash,
+                "nightLight": self.night_light, "nightLightTemp": self.night_temp,
+                "nightLightWindow": self.night_window.map(|w| json!([w.0, w.1])).unwrap_or(Value::Null), "gameMode": self.game_mode, "antiFlashbang": self.anti_flash,
                 "easyEffects": self.easy_effects, "warp": self.warp, "locked": self.locked, "lockSecure": self.lock_secure, "sandboxed": sandboxed(),
             }),
         );
@@ -289,6 +342,44 @@ impl System {
                     }
                 });
             }
+        }
+    }
+
+    /// Night Light's schedule and the config's temperature (every 15 s and
+    /// on a config change)
+    fn night_schedule(&mut self, h: &mut Host) {
+        let nl = h.cfg()["nightLight"].clone();
+        let mut changed = false;
+        if let Some(t) = nl["temp"].as_i64().map(|t| t.clamp(1000, 6500)) {
+            if self.night_cfg_temp != Some(t) {
+                self.night_cfg_temp = Some(t);
+                if t != self.night_temp {
+                    self.set_prop(h, "nightLightTemp", &json!(t));
+                    changed = true;
+                }
+            }
+        }
+        let (sunrise, sunset) = tessera_core::wallpaper::sun();
+        let window = night_window(&nl, (sunrise, sunset));
+        if window != self.night_window {
+            self.night_window = window;
+            changed = true;
+        }
+        match window {
+            None => self.night_wish = None,
+            Some(w) => {
+                let wish = in_night_window(tessera_core::wallpaper::Day::now(sunrise, sunset).minute, w);
+                if let Some(on) = night_step(self.night_wish, wish) {
+                    if on != self.night_light {
+                        self.set_prop(h, "nightLight", &json!(on));
+                        changed = true;
+                    }
+                }
+                self.night_wish = Some(wish);
+            }
+        }
+        if changed {
+            self.publish(h);
         }
     }
 
@@ -514,9 +605,12 @@ impl Service for System {
     }
     /// Caffeine 'for an hour' by the wall clock: its timer stops while the
     /// computer sleeps, so a wake past the end ends it here
-    fn every_second(&mut self, h: &mut Host, _n: u64) {
+    fn every_second(&mut self, h: &mut Host, n: u64) {
         if self.keep_awake && self.keep_until > 0.0 && helpers::now_ms() >= self.keep_until {
             self.set_keep_awake(h, false, 0);
+        }
+        if n % 15 == 0 {
+            self.night_schedule(h);
         }
     }
     fn calls(&self) -> &'static [&'static str] {
@@ -572,6 +666,7 @@ impl Service for System {
 
     fn config_changed(&mut self, h: &mut Host) {
         self.apply_config(h);
+        self.night_schedule(h);
         self.publish(h); // (the clock format, in the status)
     }
 
@@ -873,6 +968,43 @@ fn run_power(cmd: &[&str], action: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn night_light_schedule_windows() {
+        let sun = (6 * 60 + 30, 18 * 60 + 30);
+        assert_eq!(night_window(&json!({}), sun), None);
+        assert_eq!(night_window(&json!({"schedule": "off", "from": "20:00"}), sun), None);
+        assert_eq!(night_window(&json!({"schedule": "sunset"}), sun), Some((18 * 60 + 30, 6 * 60 + 30)));
+        assert_eq!(night_window(&json!({"schedule": "custom", "from": "22:15", "to": "06:45"}), sun), Some((22 * 60 + 15, 6 * 60 + 45)));
+        assert_eq!(night_window(&json!({"schedule": "custom", "from": "junk"}), sun), Some((21 * 60, 7 * 60)));
+        // across midnight, and within a day
+        let night = (21 * 60, 7 * 60);
+        assert!(in_night_window(23 * 60, night) && in_night_window(0, night) && in_night_window(6 * 60 + 59, night));
+        assert!(!in_night_window(7 * 60, night) && !in_night_window(12 * 60, night));
+        assert!(in_night_window(13 * 60, (13 * 60, 14 * 60)) && !in_night_window(14 * 60, (13 * 60, 14 * 60)));
+        assert!(!in_night_window(5, (300, 300)));
+    }
+
+    #[test]
+    fn night_light_switches_only_at_a_boundary() {
+        // first look: on inside the window, left alone outside it
+        assert_eq!(night_step(None, true), Some(true));
+        assert_eq!(night_step(None, false), None);
+        // the same wish: nothing (a switch by hand holds)
+        assert_eq!(night_step(Some(true), true), None);
+        assert_eq!(night_step(Some(false), false), None);
+        // a boundary: the schedule wins again
+        assert_eq!(night_step(Some(false), true), Some(true));
+        assert_eq!(night_step(Some(true), false), Some(false));
+        // a night: by hand off at 23:00 stays off until sunrise, then on again next evening
+        let mut prev = None;
+        let mut said = Vec::new();
+        for wish in [false, true, true, true, false, false, true] {
+            said.push(night_step(prev, wish));
+            prev = Some(wish);
+        }
+        assert_eq!(said, vec![None, Some(true), None, None, Some(false), None, Some(true)]);
+    }
     #[test]
     fn a_refused_shutdown_says_why() {
         assert!(power_asks("shutdown") && power_asks("restart") && power_asks("logout"));

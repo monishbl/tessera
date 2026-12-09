@@ -5,7 +5,8 @@
 //! priority, quitting an app and Cool-down go through it (cx.ask). The
 //! idle, lid and password settings are config.json's, applied by the shell.
 
-use super::super::super::model::{btn, Ctx, Page, Row};
+use super::super::super::model::{btn, Ctx, Opt, Page, Row};
+use super::health::{bar, chart};
 use serde_json::{json, Value};
 
 fn s(v: &Value) -> String {
@@ -44,6 +45,87 @@ pub fn cpu_time(seconds: f64) -> String {
     } else {
         format!("{} s of CPU", seconds.round())
     }
+}
+
+/// The spans the energy list shows (Settings' own choice, not saved)
+const ENERGY_SPANS: [&str; 3] = ["hour", "day", "week"];
+
+fn energy_span(v: &str) -> &'static str {
+    ENERGY_SPANS.iter().copied().find(|s| *s == v).unwrap_or("hour")
+}
+
+/// "12% · 40 min of CPU" (the share of all the CPU time counted in the
+/// span); a report without shares (an older script) says the time alone
+pub fn energy_detail(seconds: f64, share: f64) -> String {
+    if share < 0.0 {
+        return cpu_time(seconds);
+    }
+    let pct = if share >= 1.0 { format!("{}%", share.round()) } else { "Under 1%".into() };
+    format!("{pct} · {}", cpu_time(seconds))
+}
+
+/// What the list counts, over how much of the span there's a record of
+pub fn energy_footer(span: &str, minutes: i64, hours: i64, days: i64) -> String {
+    let over = match span {
+        "day" if hours > 0 && hours < 24 => format!("the last {}", if hours == 1 { "hour".to_string() } else { format!("{hours} hours") }),
+        "day" => "the last 24 hours".into(),
+        "week" if days > 0 && days < 7 => format!("the last {}", if days == 1 { "day".to_string() } else { format!("{days} days") }),
+        "week" => "the last 7 days".into(),
+        _ if minutes > 0 && minutes < 60 => format!("the last {minutes} minutes"),
+        _ => "the last hour".into(),
+    };
+    format!("Share of energy use, measured as CPU time: each app's part of the processor time used over {over}. Screen, Wi-Fi and graphics aren't counted. A look every 5 minutes; kept only on this computer.")
+}
+
+/// The battery's level over the last 24 hours (battery-history.sh's
+/// samples: time, percent, charging), one slot an hour: each hour's start
+/// and its last reading, None for an hour with none
+pub fn battery_hours(samples: &[(i64, f64, bool)], now: i64) -> Vec<(i64, Option<(f64, bool)>)> {
+    let from = now - 86400;
+    (0..24)
+        .map(|i| {
+            let start = from + i * 3600;
+            let last = samples.iter().filter(|s| s.0 >= start && s.0 < start + 3600).max_by_key(|s| s.0).map(|s| (s.1.clamp(0.0, 100.0), s.2));
+            (start, last)
+        })
+        .collect()
+}
+
+fn battery_samples(out: &str) -> Vec<(i64, f64, bool)> {
+    out.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            Some((f.first()?.parse().ok()?, f.get(1)?.parse().ok()?, f.get(2) == Some(&"c")))
+        })
+        .collect()
+}
+
+/// The battery's level over the last day (the desktop widget's history,
+/// UPower's record), read once while Settings is open
+fn battery_chart(cx: &mut Ctx, p: &mut Page) {
+    let v = cx.once("power.batteryHistory", || {
+        let Some(script) = crate::util::asset("shell/assets/scripts/battery-history.sh") else { return json!("") };
+        let out = std::process::Command::new("bash").arg(script).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+        json!(out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default())
+    });
+    let samples = battery_samples(v.as_str().unwrap_or(""));
+    if samples.len() < 2 {
+        return; // (no history: UPower keeps none, or it's still being read)
+    }
+    let now = tessera_core::util::now_ms() / 1000;
+    let hours = battery_hours(&samples, now);
+    let label = |t: i64| tessera_core::util::strftime("%H:%M", t);
+    let bars: Vec<Opt> = hours
+        .iter()
+        .map(|(t, r)| match r {
+            Some((pct, charging)) => bar(pct / 100.0, format!("{} · {}%{}", label(*t), pct.round(), if *charging { ", charging" } else { "" }), 0),
+            None => bar(0.0, format!("{} · no record", label(*t)), 3),
+        })
+        .collect();
+    let last = samples.last().map(|s| s.1.round()).unwrap_or(0.0);
+    let lo = samples.iter().map(|s| s.1).fold(100.0, f64::min).round();
+    let hi = samples.iter().map(|s| s.1).fold(0.0, f64::max).round();
+    p.group("Battery level").row(chart("Last 24 hours", format!("{last}% now"), "100%".into(), bars, "24 hours ago", format!("Battery level over the last 24 hours: {lo}% to {hi}%"), true, true));
 }
 
 /// A timer row: a Dropdown of durations for `power.<key>`
@@ -177,6 +259,7 @@ pub fn power(cx: &mut Ctx, p: &mut Page) {
 
     // ── Battery ──
     if battery {
+        battery_chart(cx, p);
         let crit = cx.b("power.critical");
         let t = cx.toggle("power.critical");
         let guard = s(&pw["guardError"]);
@@ -254,7 +337,8 @@ pub fn power(cx: &mut Ctx, p: &mut Page) {
             );
 
         // Apps using significant energy (the report runs while this page shows:
-        // RustBridgeSystem.qml counts it in Power.energyUsers)
+        // RustBridgeSystem.qml counts it in Power.energyUsers). What's measured
+        // is CPU time, so it's said as a share of that, not as watts
         let track = cx.b("power.appEnergy");
         let tt = cx.on(move |cx, _| {
             cx.set("power.appEnergy", !track);
@@ -263,18 +347,27 @@ pub fn power(cx: &mut Ctx, p: &mut Page) {
                 cx.ask("system", "clearEnergy", Value::Null);
             }
         });
-        let minutes = pw["energyMinutes"].as_i64().unwrap_or(0);
-        let apps: Vec<(String, f64)> = pw["energyApps"].as_array().map(|a| a.iter().map(|x| (s(&x["key"]), x["seconds"].as_f64().unwrap_or(0.0))).collect()).unwrap_or_default();
+        let span = energy_span(&cx.local_s("power.energySpan"));
+        let pick_span = cx.on(|cx, a| cx.local_set("power.energySpan", ENERGY_SPANS.get(a.i.max(0) as usize).copied().unwrap_or("hour")));
+        let list = match span {
+            "day" => &pw["energyDay"],
+            "week" => &pw["energyWeek"],
+            _ => &pw["energyApps"],
+        };
+        let apps: Vec<(String, f64, f64)> = list.as_array().map(|a| a.iter().map(|x| (s(&x["key"]), x["seconds"].as_f64().unwrap_or(0.0), x["share"].as_f64().unwrap_or(-1.0))).collect()).unwrap_or_default();
         let shell = cx.shell;
         let entries = shell.get::<crate::services::apps::Apps>();
         cx.want("apps");
         let most = apps.first().map(|a| a.1).filter(|m| *m > 0.0).unwrap_or(1.0);
         let mut rows = vec![Row::new("Keep track").switch(track, tt)];
+        if track {
+            rows.push(Row::new("Show").segmented(&["Last hour", "Last 24 hours", "Last 7 days"], ENERGY_SPANS.iter().position(|v| *v == span).unwrap_or(0) as i32, pick_span).width(330.0));
+        }
         if track && apps.is_empty() {
             rows.push(Row::new("Nothing has used much energy lately").detail("Apps show up here after they've kept the processor busy"));
         }
         if track {
-            for (key, secs) in &apps {
+            for (key, secs, share) in &apps {
                 let (kind, ident) = key.split_once(':').map_or((key.as_str(), ""), |(k, i)| (k, i));
                 let name = if kind == "proc" { None } else { entries.and_then(|e| e.entry_for(ident)).map(|e| e.name.clone()).filter(|n| !n.is_empty()) };
                 let quit = if kind != "proc" {
@@ -290,7 +383,7 @@ pub fn power(cx: &mut Ctx, p: &mut Page) {
                 };
                 rows.push(
                     Row::new(name.unwrap_or_else(|| ident.to_string()))
-                        .detail(cpu_time(*secs))
+                        .detail(energy_detail(*secs, *share))
                         .ctl("system", "energy", quit.unwrap_or_default())
                         .num((secs / most) as f32)
                         .data(if kind != "proc" { vec![btn("Quit")] } else { Vec::new() }),
@@ -301,7 +394,7 @@ pub fn power(cx: &mut Ctx, p: &mut Page) {
         g.footer(if !track {
             "Off: nothing is recorded.".to_string()
         } else {
-            format!("CPU time over the last {}. A look every 5 minutes; kept only on this computer.", if minutes > 0 && minutes < 60 { format!("{minutes} minutes") } else { "hour".into() })
+            energy_footer(span, pw["energyMinutes"].as_i64().unwrap_or(0), pw["energyDayHours"].as_i64().unwrap_or(0), pw["energyWeekDays"].as_i64().unwrap_or(0))
         });
         for r in rows {
             g.row(r);
@@ -416,6 +509,36 @@ fn gpu_detail(choice: &str, desktop: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn energy_is_said_as_a_share_of_cpu_time() {
+        assert_eq!(energy_detail(2400.0, 12.4), "12% · 40 min of CPU");
+        assert_eq!(energy_detail(20.0, 0.4), "Under 1% · 20 s of CPU");
+        assert_eq!(energy_detail(20.0, -1.0), "20 s of CPU");
+        assert_eq!(energy_span("week"), "week");
+        assert_eq!(energy_span("nonsense"), "hour");
+        assert!(energy_footer("day", 0, 24, 0).contains("over the last 24 hours"));
+        assert!(energy_footer("day", 0, 3, 0).contains("over the last 3 hours"));
+        assert!(energy_footer("week", 0, 0, 1).contains("over the last day"));
+        assert!(energy_footer("week", 0, 0, 7).contains("over the last 7 days"));
+        assert!(energy_footer("hour", 20, 0, 0).contains("over the last 20 minutes"));
+        assert!(energy_footer("hour", 20, 0, 0).starts_with("Share of energy use, measured as CPU time"));
+    }
+
+    #[test]
+    fn battery_history_reads_one_level_an_hour() {
+        let now = 1_000_000;
+        let from = now - 86400;
+        let s = battery_samples(&format!("{} 80 d\n{} 75 d\nbad line\n{} 90 c\n", from + 60, from + 1800, now - 100));
+        assert_eq!(s.len(), 3);
+        let h = battery_hours(&s, now);
+        assert_eq!(h.len(), 24);
+        assert_eq!(h[0], (from, Some((75.0, false)))); // (the hour's last reading)
+        assert_eq!(h[1], (from + 3600, None));
+        assert_eq!(h[23].1, Some((90.0, true)));
+        // (readings older than a day are left out)
+        assert!(battery_hours(&[(from - 10, 50.0, false)], now).iter().all(|x| x.1.is_none()));
+    }
 
     #[test]
     fn odd_timers_say_their_unit() {

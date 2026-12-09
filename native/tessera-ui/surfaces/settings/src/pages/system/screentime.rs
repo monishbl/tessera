@@ -39,7 +39,7 @@ pub fn hour_label(h: usize, clock24: bool) -> String {
 }
 
 /// A minute of the day as the clock shows it
-fn time_label(m: u16, clock24: bool) -> String {
+pub(crate) fn time_label(m: u16, clock24: bool) -> String {
     if clock24 {
         st::hm(m)
     } else {
@@ -309,15 +309,21 @@ fn bedtime(cx: &mut Ctx, p: &mut Page, c24: bool) {
     let labels: Vec<String> = times.iter().map(|m| time_label(*m, c24)).collect();
     let (fi, fid) = time_pick(cx, "screentime.bedtimeFrom", 22 * 60 + 30, &times);
     let (ti, tid) = time_pick(cx, "screentime.bedtimeTo", 7 * 60, &times);
+    let focus = cx.b("screentime.bedtimeFocus");
+    let ft = cx.toggle("screentime.bedtimeFocus");
+    let light = cx.b("screentime.bedtimeNightLight");
+    let lt = cx.toggle("screentime.bedtimeNightLight");
     p.group("Bedtime")
-        .footer("Once a night, during these hours, the island reminds you gently. Nothing is locked or closed.")
+        .footer("Once a night, during these hours, the island reminds you gently. Nothing is locked or closed. What turns on as bedtime starts can be turned off as usual.")
         .row(Row::new("Bedtime reminder").icon("moon-stars").switch(on, t))
         .row(Row::new("From").choice(&labels, fi, fid).visible(on))
-        .row(Row::new("To").choice(&labels, ti, tid).visible(on));
+        .row(Row::new("To").choice(&labels, ti, tid).visible(on))
+        .row(Row::new("Turn on Sleep focus").detail("As bedtime starts, until it ends. Not when another focus mode is on").switch(focus, ft).visible(on))
+        .row(Row::new("Turn on Night Light").detail("As bedtime starts").switch(light, lt).visible(on));
 }
 
 /// A time setting's place among `times`, and its action
-fn time_pick(cx: &mut Ctx, key: &'static str, fallback: u16, times: &[u16]) -> (i32, String) {
+pub(crate) fn time_pick(cx: &mut Ctx, key: &'static str, fallback: u16, times: &[u16]) -> (i32, String) {
     let cur = st::parse_hm(&cx.s(key)).unwrap_or(fallback);
     let i = times.iter().position(|m| *m == cur).map_or(-1, |i| i as i32);
     let ts = times.to_vec();

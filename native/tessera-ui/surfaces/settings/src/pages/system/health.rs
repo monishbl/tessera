@@ -429,7 +429,7 @@ pub fn nice_top(max: f64, floor: f64) -> f64 {
 }
 
 /// A bar chart row (settings-system.slint's "chart"): one bar a slot
-fn chart(title: &str, now: String, top: String, bars: Vec<Opt>, low: &str, summary: String, first: bool, last: bool) -> Row {
+pub(crate) fn chart(title: &str, now: String, top: String, bars: Vec<Opt>, low: &str, summary: String, first: bool, last: bool) -> Row {
     let mut r = Row::custom("system", "chart").data(bars);
     r.label = title.into();
     r.value = now;
@@ -444,7 +444,7 @@ fn chart(title: &str, now: String, top: String, bars: Vec<Opt>, low: &str, summa
 
 /// A bar: its height (0..1), what hovering it says, and its style (0 the
 /// accent, 1 a warning, 3 no record)
-fn bar(frac: f64, says: String, style: i32) -> Opt {
+pub(crate) fn bar(frac: f64, says: String, style: i32) -> Opt {
     Opt::new("").num(frac.clamp(0.0, 1.0) as f32).detail(says).style(style)
 }
 

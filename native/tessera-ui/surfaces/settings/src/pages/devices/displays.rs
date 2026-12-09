@@ -25,6 +25,43 @@ fn placed_of(m: &Value) -> Placed {
     Placed { name: s(&m["name"]), x: n("x"), y: n("y"), w: n("lw").max(1.0), h: n("lh").max(1.0) }
 }
 
+/// Night Light (host system.rs: hyprsunset, and its schedule): on now (by
+/// hand, as Control Center's tile), when it comes on by itself, and how warm
+fn night_light(cx: &mut Ctx, p: &mut Page) {
+    use super::super::system::screentime::{time_label, time_pick};
+    let nl = cx.feed["system"]["nightLight"].clone();
+    let on = nl["on"].as_bool().unwrap_or(false);
+    let flip = cx.on(move |cx, _| cx.ask("system", "nightLight", json!([!on])));
+    let values = ["off", "sunset", "custom"];
+    let sched = cx.s("nightLight.schedule");
+    let at = values.iter().position(|v| *v == sched).unwrap_or(0);
+    let pick = cx.pick("nightLight.schedule", &values);
+    let c24 = cx.clock24();
+    let window = nl["window"].as_array().map(|w| (w.first().and_then(Value::as_i64).unwrap_or(0).clamp(0, 1439) as u16, w.get(1).and_then(Value::as_i64).unwrap_or(0).clamp(0, 1439) as u16));
+    let times: Vec<u16> = (0..48).map(|i| i * 30).collect();
+    let labels: Vec<String> = times.iter().map(|m| time_label(*m, c24)).collect();
+    let (fi, fid) = time_pick(cx, "nightLight.from", 21 * 60, &times);
+    let (ti, tid) = time_pick(cx, "nightLight.to", 7 * 60, &times);
+    let temp = match cx.i("nightLight.temp") {
+        t if t > 0 => t,
+        _ => nl["temp"].as_i64().unwrap_or(4500),
+    };
+    let set_temp = cx.num("nightLight.temp", 100.0);
+    let detail = match (values[at], window) {
+        ("sunset", Some((from, to))) => format!("Today from {} to {}", time_label(from, c24), time_label(to, c24)),
+        ("sunset", None) => "From sunset to sunrise".to_string(),
+        ("custom", _) => "At the times below".to_string(),
+        _ => "Only when you turn it on".to_string(),
+    };
+    p.group("Night Light")
+        .footer("Warmer colours in the evening, easier on the eyes. Turning it on or off by hand (here or in Control Center) holds until the schedule's next change. Sunset and sunrise come from the weather's location.")
+        .row(Row::new("Night Light").icon("moon-stars").detail(if on { format!("On · {} K", nl["temp"].as_i64().unwrap_or(temp)) } else { "Off".to_string() }).switch(on, flip))
+        .row(Row::new("Schedule").detail(detail).segmented(&["Off", "Sunset to sunrise", "Custom"], at as i32, pick).width(330.0))
+        .row(Row::new("From").choice(&labels, fi, fid).visible(values[at] == "custom"))
+        .row(Row::new("To").choice(&labels, ti, tid).visible(values[at] == "custom"))
+        .row(Row::new("Colour temperature").detail(format!("{temp} K")).slider(temp as f32, 2500.0, 6000.0, 100.0, set_temp).words("Warmer", "Cooler").width(240.0));
+}
+
 /// The box around every display (canvas.box)
 pub fn bounds(ps: &[Placed]) -> (f64, f64, f64, f64) {
     if ps.is_empty() {
@@ -392,6 +429,8 @@ pub fn displays(cx: &mut Ctx, p: &mut Page) {
     for r in rows {
         g.row(r);
     }
+
+    night_light(cx, p);
 
     // ── More options ──
     p.more(cx);

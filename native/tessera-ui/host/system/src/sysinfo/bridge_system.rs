@@ -212,7 +212,8 @@ impl SystemBridge {
         let cap = state("captions");
         let dict = state("dictation");
         let sys = obj("system");
-        let apps: Vec<Value> = pw["energyApps"].as_array().map(|a| a.iter().map(|x| json!({"key": x["key"], "seconds": x["seconds"]})).collect()).unwrap_or_default();
+        let energy = |k: &str| -> Vec<Value> { pw[k].as_array().map(|a| a.iter().map(|x| json!({"key": x["key"], "seconds": x["seconds"], "share": x["share"]})).collect()).unwrap_or_default() };
+        let apps = energy("energyApps");
         let langs: Vec<Value> = cap["languages"].as_array().map(|a| a.iter().map(|l| json!({"value": l["value"], "label": l["label"]})).collect()).unwrap_or_default();
         // Captions.hasBinary/hasModel are Dictation's (its reading is the freshest after an install or download)
         let has_bin = b(&dict["hasBinary"]) || b(&cap["hasBinary"]);
@@ -255,10 +256,14 @@ impl SystemBridge {
                 "modeName": get(&pw, "modeName", &json!("")), "hasPerformance": b(&pw["hasPerformance"]) || b(&be["hasPerformanceProfile"]),
                 "guardError": get(&pw, "guardError", &json!("")), "ownHypridle": b(&pw["ownHypridle"]), "userHypridle": b(&pw["userHypridle"]),
                 "energyMinutes": get(&pw, "energyMinutes", &json!(0)), "energyApps": apps,
+                "energyDay": energy("energyDay"), "energyWeek": energy("energyWeek"),
+                "energyDayHours": get(&pw, "energyDayHours", &json!(0)), "energyWeekDays": get(&pw, "energyWeekDays", &json!(0)),
                 "keepAwake": b(&sys["keepAwake"]), "keepAwakeStatus": s(&sys["keepAwakeStatus"]),
                 "onBattery": b(&pw["onBattery"]), "saver": get(&pw, "saver", &json!({})),
                 "priority": {"available": b(&pr["available"]), "on": b(&pr["on"]), "busy": b(&pr["busy"]), "error": get(&pr, "error", &json!(""))},
             },
+            // (Displays' Night Light group: on now, and the schedule's window)
+            "nightLight": {"on": b(&sys["nightLight"]), "temp": get(&sys, "nightLightTemp", &json!(4500)), "window": sys["nightLightWindow"].clone()},
             "cooldown": {"active": b(&cd["active"]), "why": get(&cd, "why", &json!(""))},
             "captions": {
                 "hasBinary": has_bin, "hasModel": has_model, "ready": has_bin && has_model, "error": s(&cap["error"]),
@@ -398,6 +403,8 @@ impl SystemBridge {
             }
             "coolDownToggle" => ask("cooldown.toggle", json!([])),
             "saverToggle" => ask("power.saverToggle", json!([])),
+            // Night Light (Displays): by hand, as Control Center's tile
+            "nightLight" => ask("system.setNightLight", json!([a0.as_bool().unwrap_or(false)])),
             // Live captions
             "captionsInstall" => ask("captions", json!(["install"])),
             "captionsDownload" => ask("captions", json!(["download"])),

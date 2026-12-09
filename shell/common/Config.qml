@@ -517,6 +517,16 @@ Singleton {
                 property bool bedtime: false // a gentle reminder in the island once a night
                 property string bedtimeFrom: "22:30"
                 property string bedtimeTo: "07:00"
+                property bool bedtimeFocus: false // as bedtime starts, turn on the Sleep focus mode until it ends
+                property bool bedtimeNightLight: false // as bedtime starts, turn on Night Light
+            }
+            // (Rust shell) Night Light's schedule (Settings → Displays); whether
+            // it's on right now is the shell's (Control Center), kept within a boot
+            property JsonObject nightLight: JsonObject {
+                property string schedule: "off" // off | sunset (sunset to sunrise, the weather's times) | custom (from/to)
+                property string from: "21:00"
+                property string to: "07:00"
+                property int temp: 4500 // K, 2500-6000
             }
             property JsonObject weather: JsonObject {
                 property bool enabled: true // (Rust shell) off: wttr.in is never asked and no weather shows

@@ -16,7 +16,11 @@
 //! The app is never closed. With the island off, a notification instead.
 //!
 //! Bedtime (`screentime.bedtime`, its own switch): once a night, during the
-//! window, while the user is there, the island says it's bedtime.
+//! window, while the user is there, the island says it's bedtime. As the
+//! window begins it can also turn on the Sleep focus mode until it ends
+//! (`bedtimeFocus`, through focus.activate) and Night Light
+//! (`bedtimeNightLight`, system.set), both off by default
+//! (tessera_core::screentime::bedtime_start decides).
 //!
 //! Calls: screentime.more [app], screentime.ignore [app], screentime.clear
 //! (Settings' Clear all: what's waiting to be written goes too).
@@ -47,6 +51,9 @@ pub struct ScreenTime {
     cleaned: String,
     /// the night (its start date) the bedtime reminder was shown for
     bed_shown: String,
+    /// inside the bedtime window at the last look (None: Bedtime off, or
+    /// not looked yet)
+    bed_was_in: Option<bool>,
 }
 
 pub fn services() -> Vec<Box<dyn Service>> {
@@ -180,6 +187,17 @@ impl ScreenTime {
                 }
             }
         }
+
+        // As bedtime begins: Sleep and Night Light, when asked for
+        let focus_on = h.state("focus.on").as_bool().unwrap_or(false);
+        let start = st::bedtime_start(&s, self.bed_was_in, minute, focus_on);
+        if let Some(ms) = start.focus_ms {
+            h.ask("focus.activate", json!(["sleep", ms, false]));
+        }
+        if start.night_light {
+            h.ask("system.set", json!(["nightLight", true]));
+        }
+        self.bed_was_in = s.bedtime.then(|| st::in_bedtime(minute, s.bed_from, s.bed_to));
     }
 
     /// The app in front, against its limit (only the one in use can run out)

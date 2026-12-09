@@ -34,6 +34,27 @@ class AppEnergy(unittest.TestCase):
         self.assertEqual(energy.scope_app("app-firefox@abc.service"), "firefox")
         self.assertIsNone(energy.scope_app("session-c3.scope"))
 
+    def test_random_unit_suffixes_dont_split_an_app(self):
+        # (launchers add hex ids, not only numbers: every launch was an app of its own)
+        self.assertEqual(energy.scope_app("app-tessera-terminal-089e5e9f.scope"), "tessera-terminal")
+        self.assertEqual(energy.scope_app("app-tessera-terminal-1a2b3c4d5e6f.scope"), "tessera-terminal")
+        self.assertEqual(energy.scope_app("app-Hyprland-kitty@0123abcd4567ef89.service"), "Hyprland-kitty")
+        self.assertEqual(energy.scope_app("app-org.example.Editor-6f1c2a9e-1b2c-4d3e-8f9a-0b1c2d3e4f5a.scope"), "org.example.Editor")
+        self.assertEqual(energy.scope_app("app-flatpak-org.example.Viewer-89abcdef01.scope"), "org.example.Viewer")
+        # a launch of the same app twice is one app
+        a = energy.scope_app("app-tessera-terminal-089e5e9f.scope")
+        b = energy.scope_app("app-tessera-terminal-77c01d2b.scope")
+        self.assertEqual(a, b)
+
+    def test_names_that_look_like_hex_stay_apart(self):
+        # words made of a-f, short hex, and a name's own version stay part of the name
+        self.assertEqual(energy.scope_app("app-org.example.cafe.scope"), "org.example.cafe")
+        self.assertEqual(energy.scope_app("app-my-facade.scope"), "my-facade")
+        self.assertEqual(energy.scope_app("app-tool-beef.scope"), "tool-beef")
+        self.assertEqual(energy.scope_app("app-game-2d.scope"), "game-2d")  # (too short for an id)
+        self.assertNotEqual(energy.scope_app("app-org.example.Mail-089e5e9f.scope"), energy.scope_app("app-org.example.Chat-089e5e9f.scope"))
+        self.assertEqual(energy.scope_app("app-deadbeef-cafe-12.scope"), "deadbeef-cafe")
+
     def test_grouping_by_scope_window_and_top_process(self):
         # pid: (ppid, start, ticks, comm, cgroup)
         procs = {
@@ -72,7 +93,48 @@ class AppEnergy(unittest.TestCase):
         ring = [{"t": now - 4000, "apps": {"app:old": 999 * tick}},
                 {"t": now - 600, "apps": {"app:a": 30 * tick, "app:b": 0.5 * tick}}]
         out = energy.top(ring, {"app:a": 10 * tick}, now)
-        self.assertEqual(out, [{"key": "app:a", "seconds": 40.0}])
+        self.assertEqual(out, [{"key": "app:a", "seconds": 40.0, "share": 98.8}])  # (b's half second counts in the whole)
+
+    def test_shares_are_of_all_the_cpu_time_counted(self):
+        tick = energy.TICK
+        out = energy.ranked({"app:a": 30 * tick, "app:b": 10 * tick, "proc:x": 0.5 * tick})
+        self.assertEqual([o["key"] for o in out], ["app:a", "app:b"])
+        self.assertAlmostEqual(out[0]["share"], 74.1, places=1)  # (the trivia counts in the whole)
+        self.assertEqual(energy.ranked({}), [])
+
+    def test_a_day_of_hours_and_a_week_of_days_are_kept(self):
+        tick = energy.TICK
+        now = time.mktime((2026, 12, 9, 12, 30, 0, 0, 0, -1))
+        state = {}
+        # nine days, a look a day at noon (each day's own date)
+        for back in range(8, -1, -1):
+            hours, days = energy.keep(state, {"app:a": 60 * tick}, now - back * energy.DAY)
+            state = {"hours": hours, "days": days}
+        self.assertEqual(len(state["days"]), energy.WEEK_DAYS)
+        self.assertEqual(sorted(state["days"])[-1], "2026-12-09")
+        self.assertEqual(sorted(state["days"])[0], "2026-12-03")
+        self.assertEqual(list(state["hours"]), [str(energy.hour_of(now))])  # (older hours gone)
+        # two more looks this hour add up; one an hour later starts its own
+        hours, days = energy.keep(state, {"app:b": 30 * tick}, now + 60)
+        hours, days = energy.keep({"hours": hours, "days": days}, {"app:a": 30 * tick}, now + energy.HOUR)
+        state = {"hours": hours, "days": days}
+        self.assertEqual(len(state["hours"]), 2)
+        self.assertEqual(state["days"]["2026-12-09"], {"app:a": 90 * tick, "app:b": 30 * tick})
+
+    def test_spans_report_the_day_and_the_week(self):
+        tick = energy.TICK
+        now = time.mktime((2026, 12, 9, 12, 30, 0, 0, 0, -1))
+        state = {
+            "hours": {str(energy.hour_of(now)): {"app:a": 60 * tick},
+                      str(energy.hour_of(now - 2 * energy.DAY)): {"app:old": 999 * tick}},
+            "days": {"2026-12-09": {"app:a": 60 * tick}, "2026-12-07": {"app:b": 180 * tick}},
+        }
+        out = energy.spans(state, {"app:a": 60 * tick}, now)
+        self.assertEqual(out["day"], [{"key": "app:a", "seconds": 120.0, "share": 100.0}])
+        self.assertEqual([o["key"] for o in out["week"]], ["app:b", "app:a"])
+        self.assertEqual(out["week"][0]["share"], 60.0)
+        self.assertEqual(out["dayHours"], 1)
+        self.assertEqual(out["weekDays"], 2)
 
 
 class BatteryGuard(unittest.TestCase):

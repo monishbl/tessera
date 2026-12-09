@@ -48,6 +48,9 @@ pub struct Settings {
     /// minutes of the day
     pub bed_from: u16,
     pub bed_to: u16,
+    /// as bedtime starts: the Sleep focus mode until it ends, and Night Light
+    pub bed_focus: bool,
+    pub bed_night_light: bool,
 }
 
 impl Settings {
@@ -65,6 +68,8 @@ impl Settings {
             bedtime,
             bed_from: parse_hm(from).unwrap_or(22 * 60 + 30),
             bed_to: parse_hm(to).unwrap_or(7 * 60),
+            bed_focus: cfg["screentime"]["bedtimeFocus"].as_bool().unwrap_or(false),
+            bed_night_light: cfg["screentime"]["bedtimeNightLight"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -475,6 +480,32 @@ pub fn in_bedtime(minute: u16, from: u16, to: u16) -> bool {
     }
 }
 
+/// What bedtime's start turns on (Settings → Screen time's two switches)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BedtimeStart {
+    /// the Sleep focus mode, for this long (ms: until bedtime ends)
+    pub focus_ms: Option<i64>,
+    pub night_light: bool,
+}
+
+/// What to turn on now that bedtime may have started: only as the window
+/// begins (`was_in` false at the last look, in it now), not on the first
+/// look after a start (a restart at midnight doesn't turn Sleep back on
+/// after you turned it off), and never with Bedtime off. A focus mode
+/// already on (yours) is left as it is; the Sleep mode runs until bedtime
+/// ends.
+pub fn bedtime_start(s: &Settings, was_in: Option<bool>, minute: u16, focus_on: bool) -> BedtimeStart {
+    let now_in = in_bedtime(minute, s.bed_from, s.bed_to);
+    if !s.bedtime || was_in != Some(false) || !now_in {
+        return BedtimeStart::default();
+    }
+    let left = (s.bed_to as i64 - minute as i64).rem_euclid(1440);
+    BedtimeStart {
+        focus_ms: (s.bed_focus && !focus_on && left > 0).then_some(left * 60_000),
+        night_light: s.bed_night_light,
+    }
+}
+
 /// The date the night now in progress began on (today, or yesterday after midnight)
 pub fn night_of(today: &str, minute: u16, from: u16, to: u16) -> String {
     if from > to && minute < to {
@@ -604,6 +635,34 @@ pub fn change_words(this: u32, last: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bedtime_turns_things_on_as_it_begins() {
+        let cfg = |focus: bool, light: bool| json!({"screentime": {"bedtime": true, "bedtimeFrom": "22:30", "bedtimeTo": "07:00", "bedtimeFocus": focus, "bedtimeNightLight": light}});
+        let s = Settings::from_cfg(&cfg(true, true));
+        assert!(s.bed_focus && s.bed_night_light);
+        // the window begins: Sleep until 07:00 (8.5 hours), Night Light on
+        let at = 22 * 60 + 30;
+        assert_eq!(bedtime_start(&s, Some(false), at, false), BedtimeStart { focus_ms: Some(510 * 60_000), night_light: true });
+        // waking past the start (it was outside at the last look): until 07:00 from now
+        assert_eq!(bedtime_start(&s, Some(false), 60, false).focus_ms, Some(360 * 60_000));
+        // already inside, or the first look after a start: nothing
+        assert_eq!(bedtime_start(&s, Some(true), at + 1, false), BedtimeStart::default());
+        assert_eq!(bedtime_start(&s, None, at, false), BedtimeStart::default());
+        // outside the window: nothing
+        assert_eq!(bedtime_start(&s, Some(false), 12 * 60, false), BedtimeStart::default());
+        // a focus mode of yours already on stays; Night Light still comes on
+        assert_eq!(bedtime_start(&s, Some(false), at, true), BedtimeStart { focus_ms: None, night_light: true });
+        // each switch on its own (both off by default)
+        assert_eq!(bedtime_start(&Settings::from_cfg(&cfg(false, true)), Some(false), at, false), BedtimeStart { focus_ms: None, night_light: true });
+        assert_eq!(bedtime_start(&Settings::from_cfg(&cfg(true, false)), Some(false), at, false).night_light, false);
+        let d = Settings::from_cfg(&json!({"screentime": {"bedtime": true}}));
+        assert!(!d.bed_focus && !d.bed_night_light);
+        assert_eq!(bedtime_start(&d, Some(false), at, false), BedtimeStart::default());
+        // Bedtime off: nothing, whatever the switches say
+        let off = Settings { bedtime: false, ..s };
+        assert_eq!(bedtime_start(&off, Some(false), at, false), BedtimeStart::default());
+    }
 
     /// UTC minutes: day 0 is 1970-01-01
     fn utc(ms: i64) -> (String, u16) {
