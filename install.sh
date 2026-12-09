@@ -1623,6 +1623,15 @@ services() {
         fi
     else
         svc_on NetworkManager || return 1
+        # (iwd left on beside NetworkManager's own wpa_supplicant: both work
+        # the same Wi-Fi card and fight over it; NetworkManager keeps it,
+        # unless it was set to use iwd: tessera-root.py WIFI_SCRIPT)
+        if systemctl is-enabled --quiet iwd 2>/dev/null || systemctl is-active --quiet iwd; then
+            if ! NetworkManager --print-config 2>/dev/null | grep -Eq '^[[:space:]]*wifi\.backend[[:space:]]*=[[:space:]]*iwd'; then
+                note "iwd ran beside NetworkManager's Wi-Fi: turned off (NetworkManager runs the Wi-Fi)"
+                run sudo systemctl disable --now iwd
+            fi
+        fi
     fi
     svc_on bluetooth
     # mDNS: how phones and computers on the same network find this one by name

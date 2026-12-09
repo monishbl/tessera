@@ -118,6 +118,10 @@ class Arguments(unittest.TestCase):
     def test_fixes_are_a_fixed_list(self):
         self.assertEqual(R.fix_command("avahi"), ["systemctl", "enable", "--now", "avahi-daemon"])
         self.assertNotIn("firewall", R.FIXES)  # (fix firewall: sharing-ports open, in main)
+        # (iwd beside NetworkManager's own Wi-Fi: turned off, never when NetworkManager uses it)
+        w = R.FIXES["wifidaemons"][2]
+        self.assertIn("systemctl disable --now iwd", w)
+        self.assertLess(w.index("wifi\\.backend"), w.index("disable --now iwd"))
         fprintd = R.fix_command("fprintd")[2]
         self.assertIn("TimeoutStartSec=5min", fprintd)
         self.assertIn("/etc/systemd/system/fprintd.service.d/tessera-timeout.conf", fprintd)

@@ -487,6 +487,25 @@ systemctl enable --now NetworkManager
 '''
 NETWORK_SHOWN = "systemctl enable --now NetworkManager"
 
+# Two Wi-Fi programs on one card (9 Dec): iwd left running (many distributions
+# install and enable it) beside NetworkManager's own wpa_supplicant; both scan
+# and connect the same card and fight over it. NetworkManager runs the Wi-Fi
+# (Tessera's menus use it) with wpa_supplicant, its default: iwd is turned off.
+# Never when NetworkManager was set to use iwd (wifi.backend=iwd: then iwd is
+# the one that works), nor when NetworkManager isn't running.
+WIFI_SCRIPT = r'''set -e
+if NetworkManager --print-config 2>/dev/null | grep -Eq '^[[:space:]]*wifi\.backend[[:space:]]*=[[:space:]]*iwd'; then
+    echo "NetworkManager uses iwd for Wi-Fi: iwd stays" >&2
+    exit 1
+fi
+if ! systemctl is-active --quiet NetworkManager; then
+    echo "NetworkManager isn't running: iwd stays" >&2
+    exit 1
+fi
+systemctl disable --now iwd
+'''
+WIFI_SHOWN = "systemctl disable --now iwd"
+
 # fprintd stopped while Broadcom's driver updates the reader's firmware (about
 # a minute, on its first start): longer to start, then started (this waits
 # for it)
@@ -507,6 +526,7 @@ FIXES = {
     "profiles": ["systemctl", "enable", "--now", "power-profiles-daemon"],
     "btpairing": ["/bin/sh", "-c", PAIRING_SCRIPT],
     "fprintd": ["/bin/sh", "-c", FPRINTD_SCRIPT],
+    "wifidaemons": ["/bin/sh", "-c", WIFI_SCRIPT],
     # (Settings → Health → Login screen: the boot check, and Tessera's own
     # part in anything wrong undone; boot_check_and_repair)
     "login": [LIB + "/tessera-root", "boot-check", "--repair"],

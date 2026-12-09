@@ -61,12 +61,15 @@ elif name == "busctl":
 elif name == "hyprctl":
     if "tessera-glass" in args: print("tessera-glass " + os.environ.get("FAKE_PLUGIN", "6"))
     elif "version" in args: print('{"tag": "' + os.environ.get("FAKE_HYPR", "v0.56.2") + '"}')
+elif name == "NetworkManager":
+    # (every unit reads active here: iwd beside NetworkManager, as its backend)
+    sys.stdout.write(os.environ.get("FAKE_NMCONF", "[main]\nplugins=keyfile\n\n[device]\nwifi.backend=iwd\n"))
 elif name == "qs":
     print("Quickshell " + os.environ.get("FAKE_QS", "0.3.2") + " (revision x)")
 else:
     sys.stdout.write(answers.get(name, ""))
 '''
-COMMANDS = ["pkexec", "pactl", "pw-cli", "systemctl", "nmcli", "busctl", "pgrep", "hyprctl", "qs", "cliphist", "gpu-screen-recorder", "wf-recorder",
+COMMANDS = ["pkexec", "pactl", "pw-cli", "systemctl", "nmcli", "NetworkManager", "busctl", "pgrep", "hyprctl", "qs", "cliphist", "gpu-screen-recorder", "wf-recorder",
             "hypridle", "setsid", "wl-paste"]
 SCHEMA = {"id": str, "name": str, "group": str, "status": str, "detail": str, "fix": str, "canFix": bool, "fixRoot": bool, "fixCommand": str,
           "page": str, "target": str, "steps": list}
@@ -247,6 +250,19 @@ class HealthCheck(unittest.TestCase):
                              env=dict(self.env, FAKE_HYPR="v0.58.0"), capture_output=True, text=True, timeout=20)
         rows = {r["id"]: r for r in json.loads(out.stdout)}
         self.assertEqual(rows["hyprland"]["status"], "warn")
+
+    def test_iwd_beside_networkmanagers_own_wifi_is_turned_off(self):
+        # (9 Dec: iwd left on beside NetworkManager's wpa_supplicant, both on one card)
+        w = self.rows(FAKE_UNITS="iwd,NetworkManager", FAKE_NMCONF="[main]\nplugins=keyfile\n")["wifidaemons"]
+        self.assertEqual(w["status"], "warn")
+        self.assertTrue(w["canFix"])
+        self.assertTrue(w["fixRoot"])
+        self.assertEqual(w["fixCommand"], "systemctl disable --now iwd")
+        # NetworkManager set to use iwd: that's the one that works
+        self.assertEqual(self.rows(FAKE_UNITS="iwd,NetworkManager")["wifidaemons"]["status"], "ok")
+        # one of them only
+        for units in ("NetworkManager", "iwd"):
+            self.assertEqual(self.rows(FAKE_UNITS=units, FAKE_NMCONF="")["wifidaemons"]["status"], "ok")
 
     def test_another_network_or_power_manager_is_off_not_broken(self):
         rows = self.rows(FAKE_DOWN="nmcli,busctl:ActiveProfile", FAKE_UNITS="iwd,wireplumber")

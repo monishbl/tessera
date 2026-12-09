@@ -88,7 +88,8 @@ _spec = importlib.util.spec_from_file_location("sharing_check", os.path.join(HER
 sharing = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sharing)
 ROOT_FIXES = sharing.tessera_root.FIXES
-SHOWN = {"btpairing": sharing.PAIRING_SHOWN, "networkmanager": sharing.tessera_root.NETWORK_SHOWN}  # (what the page shows for these)
+SHOWN = {"btpairing": sharing.PAIRING_SHOWN, "networkmanager": sharing.tessera_root.NETWORK_SHOWN,
+         "wifidaemons": sharing.tessera_root.WIFI_SHOWN}  # (what the page shows for these)
 # Root fixes that always ask for the password (their polkit action is
 # auth_admin, not the fixed passwordless `fix`): the login rescue's Restore,
 # Settings → Health → Login screen's "Restore the login screen" (audit #805:
@@ -227,6 +228,27 @@ def check_networkmanager(_):
                           f"Network managed by {'/'.join(others)}; Tessera's Wi-Fi menus need NetworkManager")
     return result("networkmanager", "NetworkManager", "Network & sharing", "fail", "Not running: Wi-Fi and the network menu won't work",
                   "sudo systemctl enable --now NetworkManager", page="network", target="Wi-Fi")
+
+
+def nm_backend_is_iwd(config):
+    """NetworkManager --print-config's answer: Wi-Fi through iwd?"""
+    return bool(re.search(r"^\s*wifi\.backend\s*=\s*iwd\s*$", config, re.M))
+
+
+def check_wifidaemons(_):
+    """One program runs the Wi-Fi card (9 Dec: iwd left running beside
+    NetworkManager's wpa_supplicant, both scanning and connecting it)"""
+    name = "Wi-Fi service"
+    if not active("iwd") or not active("NetworkManager"):
+        return result("wifidaemons", name, "Network & sharing", "ok", "One service runs the Wi-Fi")
+    code, out = run(["NetworkManager", "--print-config"])
+    if code == 0 and nm_backend_is_iwd(out):
+        return result("wifidaemons", name, "Network & sharing", "ok", "NetworkManager runs the Wi-Fi through iwd")
+    if code != 0:
+        return result("wifidaemons", name, "Network & sharing", "ok", "One service runs the Wi-Fi")
+    return result("wifidaemons", name, "Network & sharing", "warn",
+                  "iwd runs beside NetworkManager's own Wi-Fi service; both use the card, so Wi-Fi can drop",
+                  "sudo systemctl disable --now iwd")
 
 
 def adapters(tree):
@@ -790,7 +812,7 @@ def check_watchers(_):
                   steps=["Press Fix: it ends them (only helpers whose shell is gone)", "Or " + RESTART + ": it ends them as it starts"])
 
 
-CHECKS = [check_pipewire, check_wireplumber, check_networkmanager, check_bluetooth, check_avahi, check_firewall,
+CHECKS = [check_pipewire, check_wireplumber, check_networkmanager, check_wifidaemons, check_bluetooth, check_avahi, check_firewall,
           check_btpairing, check_goa, check_geoclue,
           check_upower, check_profiles, check_hypridle, check_portal, check_notifications, check_polkit, check_clipboard,
           check_recorder, check_disk, check_hyprland, check_plugin, check_native, check_quickshell, check_watchers, check_login]
