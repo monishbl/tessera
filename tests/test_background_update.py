@@ -596,6 +596,22 @@ class Flow(unittest.TestCase):
         self.assertIn("didn't start", r["error"])
         self.assertTrue(tree)
 
+    def test_the_plugin_follows_hyprlands_package_not_only_its_version(self):
+        # (9 Dec: hyprland 0.57.2-2 rebuilt as -4 for a new hyprgraphics)
+        m = self.m
+        m.hyprland_headers = lambda: "0.57.2"
+        with tempfile.TemporaryDirectory() as d:
+            vh = Path(d) / "version.h"
+            vh.write_text('#pragma once\n#define GIT_COMMIT_HASH    "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947"\n')
+            a = m.hyprland_build(str(vh), package="hyprland 0.57.2-2.1")
+            b = m.hyprland_build(str(vh), package="hyprland 0.57.2-4.1")
+            self.assertEqual(a, "0.57.2+11cbc6c577b8+0.57.2-2.1")
+            self.assertNotEqual(a, b)
+            # (no pacman, no version.h: the version alone, as before)
+            self.assertEqual(m.hyprland_build(str(Path(d) / "none"), package=""), "0.57.2")
+        m.hyprland_headers = lambda: ""
+        self.assertEqual(m.hyprland_build(package="hyprland 1-1"), "")
+
     def test_parts_are_rebuilt_only_when_their_sources_change(self):
         m = self.m
         keys = {"plugin": "p1", "shaders": "s1", "native": "n1"}

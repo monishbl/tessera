@@ -2221,6 +2221,22 @@ def hyprland_headers():
     return _out(["pkg-config", "--modversion", "hyprland"])
 
 
+HYPR_VERSION_H = "/usr/include/hyprland/src/version.h"
+
+
+def hyprland_build(version_h=HYPR_VERSION_H, package=None):
+    """The Hyprland the plugin is built against: its version, its source
+    commit and its package's release, so a rebuilt package at the same
+    version (9 Dec: 0.57.2-2 to -4, for a new hyprgraphics) builds the
+    plugin again too. "" without the headers"""
+    version = hyprland_headers()
+    if not version:
+        return ""
+    m = re.search(r'GIT_COMMIT_HASH\s+"([0-9a-f]+)"', _read_text(version_h))
+    pkg = _out(["pacman", "-Q", "hyprland"]) if package is None else package
+    return "+".join([version] + ([m.group(1)[:12]] if m else []) + ([pkg.split()[-1]] if pkg.split() else []))
+
+
 def qt_version():
     return _out(["/usr/lib/qt6/bin/qtpaths", "--qt-version"]) or _out(["qmake6", "-query", "QT_VERSION"])
 
@@ -2232,7 +2248,7 @@ def part_key(part, rev, headers=None, qt=None):
     """What PART at REV is built from (None: it isn't in that version)"""
     if part == "plugin":
         t = git("rev-parse", "--verify", "--quiet", rev + ":hypr/plugin/tessera-glass", check=False).strip()
-        return t and t + ":" + (hyprland_headers() if headers is None else headers)
+        return t and t + ":" + (hyprland_build() if headers is None else headers)
     if part == "native":
         t = git("rev-parse", "--verify", "--quiet", rev + ":shell/native", check=False).strip()
         return t and t + ":" + (qt_version() if qt is None else qt)
