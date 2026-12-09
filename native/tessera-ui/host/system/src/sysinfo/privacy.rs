@@ -13,12 +13,21 @@
 //! too) and into the shell's state as privacy.{any,camera,mic,location,share}
 //! (the menu bar's bridge says the same).
 //! Calls: privacy.stopSharing, privacy.camera, privacy.location,
-//! privacy.screenshare, privacy.pulseEvent [line].
+//! privacy.screenshare, privacy.pulseEvent [line], privacy.stopMic [app]
+//! (its recording streams cut: pactl kill-source-output), privacy.quitApp
+//! [mic|camera, app] (SIGTERM to the app, only yours and never the shell or
+//! the session), privacy.clearHistory.
+//! Each change is written to the 7-day history (privacy_log.rs), published
+//! as the bus's privacy.recent (Settings → Privacy & Security), and an app
+//! starting on the microphone or camera pops the island for a moment
+//! (island kind "privacy": Settings → Notifications & Island).
 
 use super::helpers::{self, Tick, Ticker, Tx};
+use super::privacy_log::{self, Entry};
 use crate::util;
 use serde_json::{json, Value};
 use std::any::Any;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::time::Duration;
 use tessera_core::host::{Host, Service};
@@ -35,11 +44,25 @@ pub fn nice(name: &str) -> String {
 
 /// A location client as the dot names it ("?" is unknown)
 pub fn location_name(a: &str) -> String {
-    if a == "?" {
-        "An app".into()
-    } else {
-        nice(a.strip_suffix(".desktop").unwrap_or(a).rsplit('.').next().unwrap_or(""))
+    location_name_with(a, &|id| tessera_core::util::desktop_name(id))
+}
+
+/// location_name, `desktop` naming a desktop file id (its Name=): GeoClue's
+/// DesktopId is the app's desktop file, so "org.gnome.Maps" says "Maps" and
+/// "firefox" "Firefox" as the app calls itself; an id with no desktop file
+/// is named from its last part. (GeoClue says nothing else of a client: no
+/// pid, and it refuses to start one without a DesktopId, so "?" is only a
+/// client seen before it had said its id.)
+pub fn location_name_with(a: &str, desktop: &dyn Fn(&str) -> Option<String>) -> String {
+    let id = a.trim();
+    if id == "?" || id.is_empty() {
+        return "An app".into();
     }
+    let id = id.strip_suffix(".desktop").unwrap_or(id);
+    if let Some(n) = desktop(id).map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+        return n;
+    }
+    nice(id.rsplit('.').next().unwrap_or(""))
 }
 
 /// What a camera.sh / location.sh line says: "[a,b]" -> ["a","b"]
@@ -75,11 +98,17 @@ fn pid_prop(p: &Value, k: &str) -> i64 {
 /// client's), else what the client says (application.process.id); a
 /// server's or portal's own pid is passed over. None: not known.
 fn real_program(props: &[&Value], exe: &dyn Fn(i64) -> Option<String>) -> Option<String> {
+    real_process(props, exe).map(|r| r.1)
+}
+
+/// real_program, with the pid it was found by
+fn real_process(props: &[&Value], exe: &dyn Fn(i64) -> Option<String>) -> Option<(i64, String)> {
     for k in ["pipewire.sec.pid", "application.process.id"] {
         for p in props {
-            if let Some(n) = exe(pid_prop(p, k)) {
+            let pid = pid_prop(p, k);
+            if let Some(n) = exe(pid) {
                 if !SERVERS.contains(&n.as_str()) {
-                    return Some(n);
+                    return Some((pid, n));
                 }
             }
         }
@@ -113,7 +142,7 @@ pub fn parse_mic_with(text: &str, exe: &dyn Fn(i64) -> Option<String>) -> (Vec<S
             continue;
         }
         let client = clients.iter().find(|c| !o["client"].is_null() && c["index"].to_string().trim_matches('"') == o["client"].to_string().trim_matches('"')).map_or(&null, |c| &c["properties"]);
-        let real = real_program(&[p, client], exe).unwrap_or_default();
+        let (real_pid, real) = real_process(&[p, client], exe).unwrap_or_default();
         let ours = OURS.contains(&real.as_str());
         let meter = p["media.name"] == "Peak detect" && MIXERS.contains(&real.as_str());
         if ours || meter {
@@ -122,10 +151,12 @@ pub fn parse_mic_with(text: &str, exe: &dyn Fn(i64) -> Option<String>) -> (Vec<S
         let aname = p["application.name"].as_str().unwrap_or("");
         let n = nice(if aname.is_empty() { bin } else { aname });
         if !apps.contains(&n) {
-            apps.push(n);
+            apps.push(n.clone());
         }
         let pid = p["application.process.id"].as_str().and_then(|s| s.parse::<i64>().ok()).or_else(|| p["application.process.id"].as_i64()).unwrap_or(0);
-        streams.push(json!({"name": aname, "bin": bin, "pid": pid}));
+        // (index: the stream, for Stop; realPid: the program the sound
+        // server saw, for Quit; app: the name the menu shows)
+        streams.push(json!({"name": aname, "bin": bin, "pid": pid, "index": o["index"], "realPid": real_pid, "real": real, "app": n}));
     }
     (apps, streams)
 }
@@ -200,6 +231,13 @@ pub fn read_graph_with(graph: &[Value], known: &[Value], hint: (String, bool), n
     out
 }
 
+/// The history read again, its list said to the service
+fn send_recent(tx: &Tx, p: &std::path::Path, in_use: &[(&'static str, Vec<String>)]) {
+    let now = helpers::now_ms() as i64;
+    let es = privacy_log::load(p, now);
+    tx(Box::new(Ev::Recent(privacy_log::recent(&es, now, in_use))));
+}
+
 enum Ev {
     Pulse(String),
     Mic(String),
@@ -212,6 +250,10 @@ enum Ev {
     LocationDead,
     CastRaw(String),
     Cast { at: f64, target: String, window: bool },
+    /// the history's list for Settings, read again
+    Recent(Value),
+    /// an app started on the microphone or camera: its alert, its icon found
+    Alert { res: &'static str, app: String, picture: String },
 }
 
 #[derive(Default)]
@@ -246,6 +288,17 @@ pub struct Privacy {
     share_run: (f64, u32),
     /// a microphone look asked for while one ran: another follows it
     mic_again: bool,
+    /// camera.sh's names as it said them (Quit finds the processes by them)
+    camera_raw: Vec<String>,
+    /// the apps last written to the history, per resource
+    logged: HashMap<&'static str, Vec<String>>,
+    /// the resources read once already (their first reading, the apps
+    /// using them when the shell started, pops nothing)
+    heard: HashSet<&'static str>,
+    /// "res\napp" -> when it was last seen starting or stopping (alert_due)
+    seen: HashMap<String, f64>,
+    /// the history's list for Settings (privacy_log::recent)
+    recent: Value,
 }
 
 /// After a watcher that started at `started` ended at `now` having ended
@@ -254,6 +307,206 @@ pub struct Privacy {
 pub fn rest_after_end(started: f64, now: f64, quick: u32) -> (u32, u64) {
     let quick = if now - started < 60_000.0 { quick + 1 } else { 0 };
     (quick, crate::net::pulse_events::rest_ms(5000, quick.saturating_sub(1), 300_000))
+}
+
+// ── Alerts ───────────────────────────────────────────────────────────────
+
+/// An app that started (or stopped) on the microphone or camera this long
+/// ago doesn't pop the island again (a call app opening and closing its
+/// microphone as you join and leave)
+pub const ALERT_QUIET_MS: f64 = 60_000.0;
+/// How long the island shows it
+pub const ALERT_MS: u64 = 3500;
+
+/// Is an app's start news, given when it was last seen starting or stopping
+pub fn alert_due(last: Option<f64>, now: f64) -> bool {
+    last.map_or(true, |l| now - l >= ALERT_QUIET_MS)
+}
+
+/// The island's alert for an app starting on the microphone or camera:
+/// short (ALERT_MS), "Show" opens the privacy menu; `picture` the app's
+/// icon when one was found. Its kind "privacy" is the gate (Settings →
+/// Notifications & Island), and the island keeps it out over a fullscreen
+/// app in "Only important" mode, as every other kind
+pub fn alert_event(res: &str, app: &str, picture: &str) -> Value {
+    let (what, icon, color) = if res == "camera" { ("Using the camera", "video-camera", "#30D158") } else { ("Using the microphone", "microphone", "#FF9F0A") };
+    let mut e = json!({
+        "kind": "privacy", "gate": "privacy", "icon": icon, "color": color,
+        "title": app, "subtitle": what,
+        "action": "Show", "onAction": {"call": "panels.show", "args": ["privacyMenu"]},
+    });
+    if !picture.is_empty() {
+        e["picture"] = json!(picture);
+    }
+    e
+}
+
+/// An app's icon as a file the island can draw (it decodes pictures, not
+/// SVG): by its desktop file's Icon=, else by the names given
+pub fn icon_file(names: &[String]) -> Option<String> {
+    for n in names.iter().filter(|n| !n.is_empty()) {
+        let icon = tessera_core::util::desktop_field(n, "Icon").unwrap_or_else(|| n.to_lowercase());
+        let found = if icon.starts_with('/') { Some(std::path::PathBuf::from(&icon)) } else { tessera_core::icon_theme::find(&icon, None) };
+        if let Some(p) = found.filter(|p| p.is_file() && !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"))) {
+            return Some(p.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+// ── Stop and Quit ────────────────────────────────────────────────────────
+
+/// The recording streams of an app (as the menu names it) that Stop cuts:
+/// never one of the shell's own
+pub fn mic_indices(streams: &[Value], app: &str) -> Vec<i64> {
+    streams
+        .iter()
+        .filter(|s| s["app"].as_str() == Some(app) && !OURS.contains(&s["real"].as_str().unwrap_or("")))
+        .filter_map(|s| s["index"].as_i64().or_else(|| s["index"].as_str().and_then(|x| x.parse().ok())))
+        .filter(|i| *i >= 0)
+        .collect()
+}
+
+/// The pids an app's recording streams come from (the program the sound
+/// server saw, else what the app said)
+pub fn mic_pids(streams: &[Value], app: &str) -> Vec<i64> {
+    let mut out: Vec<i64> = Vec::new();
+    for s in streams.iter().filter(|s| s["app"].as_str() == Some(app)) {
+        let pid = s["realPid"].as_i64().filter(|p| *p > 0).or_else(|| s["pid"].as_i64()).unwrap_or(0);
+        if pid > 0 && !out.contains(&pid) {
+            out.push(pid);
+        }
+    }
+    out
+}
+
+/// A process, as /proc says it
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Proc {
+    pub pid: i64,
+    pub ppid: i64,
+    pub uid: u32,
+    pub comm: String,
+    pub exe: String,
+}
+
+/// The parent in /proc/<pid>/stat (after the name, which may hold anything)
+pub fn stat_ppid(stat: &str) -> Option<i64> {
+    stat[stat.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The real uid in /proc/<pid>/status
+pub fn status_uid(status: &str) -> Option<u32> {
+    status.lines().find_map(|l| l.strip_prefix("Uid:")).and_then(|r| r.split_whitespace().next()?.parse().ok())
+}
+
+fn read_proc(pid: i64) -> Option<Proc> {
+    let d = format!("/proc/{pid}");
+    Some(Proc {
+        pid,
+        ppid: stat_ppid(&std::fs::read_to_string(format!("{d}/stat")).ok()?)?,
+        uid: status_uid(&std::fs::read_to_string(format!("{d}/status")).ok()?)?,
+        comm: std::fs::read_to_string(format!("{d}/comm")).unwrap_or_default().trim().to_string(),
+        exe: exe_name(pid).unwrap_or_default(),
+    })
+}
+
+/// Every process there is
+fn procs() -> Vec<Proc> {
+    std::fs::read_dir("/proc")
+        .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<i64>().ok())).filter_map(read_proc).collect())
+        .unwrap_or_default()
+}
+
+/// Programs Quit never ends, whoever asks: the session, the compositor, the
+/// buses, the sound server and portals, and the shell itself
+const KEEP_ALIVE: &[&str] = &[
+    "systemd", "init", "dbus-daemon", "dbus-broker", "dbus-broker-launch", "Hyprland", "hyprland", "Xwayland", "sway", "niri", "kwin_wayland", "gnome-shell", "mutter", "greetd", "login", "sddm", "gdm", "agetty",
+    "sshd", "polkitd", "uwsm", "gnome-keyring-daemon", "kwalletd5", "kwalletd6", "hyprlock", "swaylock",
+];
+
+fn kept_alive(name: &str) -> bool {
+    !name.is_empty() && (KEEP_ALIVE.contains(&name) || OURS.contains(&name) || SERVERS.contains(&name) || name.starts_with("tessera") || name.starts_with("xdg-desktop-portal"))
+}
+
+/// May Quit end this process: yours (and you're not root), not the shell
+/// nor anything it runs under (the compositor, the session), not a system
+/// program, not pid 1
+pub fn may_quit(p: &Proc, me_pid: i64, me_uid: u32, ancestors: &[i64]) -> bool {
+    p.pid > 1 && p.pid != me_pid && !ancestors.contains(&p.pid) && me_uid != 0 && p.uid == me_uid && !kept_alive(&p.comm) && !kept_alive(&p.exe)
+}
+
+/// The processes `pid` runs under (its parent, theirs…)
+pub fn ancestors(pid: i64, procs: &[Proc]) -> Vec<i64> {
+    let mut out = Vec::new();
+    let mut cur = pid;
+    for _ in 0..64 {
+        let Some(p) = procs.iter().find(|p| p.pid == cur) else { break };
+        if p.ppid <= 0 || out.contains(&p.ppid) {
+            break;
+        }
+        out.push(p.ppid);
+        cur = p.ppid;
+    }
+    out
+}
+
+fn same_program(a: &Proc, b: &Proc) -> bool {
+    if !a.exe.is_empty() && !b.exe.is_empty() {
+        a.exe == b.exe
+    } else {
+        !a.comm.is_empty() && a.comm == b.comm
+    }
+}
+
+/// The app a process belongs to: up through its parents while they're the
+/// same program as yours (a browser's tab process → the browser)
+pub fn root_of(pid: i64, procs: &[Proc]) -> i64 {
+    let mut cur = pid;
+    for _ in 0..64 {
+        let Some(p) = procs.iter().find(|p| p.pid == cur) else { break };
+        match procs.iter().find(|q| q.pid == p.ppid) {
+            Some(parent) if parent.pid > 1 && parent.uid == p.uid && same_program(parent, p) => cur = parent.pid,
+            _ => break,
+        }
+    }
+    cur
+}
+
+/// Does a process go by a camera user's name (camera.sh's: a process name,
+/// or the app name PipeWire was told), case aside; /proc's comm is cut at
+/// 15 characters
+pub fn names_match(raw: &str, p: &Proc) -> bool {
+    let r = raw.trim().to_lowercase();
+    if r.is_empty() {
+        return false;
+    }
+    let short: String = r.chars().take(15).collect();
+    p.exe.to_lowercase() == r || p.comm.to_lowercase() == short
+}
+
+/// What Quit ends for these pids: each one's app (root_of), once, those it
+/// may (may_quit)
+pub fn quit_targets(pids: &[i64], procs: &[Proc], me_pid: i64, me_uid: u32) -> Vec<i64> {
+    let anc = ancestors(me_pid, procs);
+    let mut out: Vec<i64> = Vec::new();
+    for &pid in pids {
+        let root = root_of(pid, procs);
+        if out.contains(&root) {
+            continue;
+        }
+        if procs.iter().find(|p| p.pid == root).is_some_and(|p| may_quit(p, me_pid, me_uid, &anc)) {
+            out.push(root);
+        }
+    }
+    out
+}
+
+/// The processes going by a camera user's names whose parent doesn't (the
+/// app, not each of its helpers)
+pub fn camera_pids(raw: &[String], procs: &[Proc]) -> Vec<i64> {
+    let hit = |p: &Proc| raw.iter().any(|r| names_match(r, p));
+    procs.iter().filter(|p| hit(p) && !procs.iter().any(|q| q.pid == p.ppid && hit(q))).map(|p| p.pid).collect()
 }
 
 impl Default for Privacy {
@@ -278,6 +531,11 @@ impl Default for Privacy {
             location_run: (0.0, 0),
             share_run: (0.0, 0),
             mic_again: false,
+            camera_raw: vec![],
+            logged: HashMap::new(),
+            heard: HashSet::new(),
+            seen: HashMap::new(),
+            recent: json!([]),
         }
     }
 }
@@ -311,6 +569,7 @@ impl Privacy {
                 "shareIndicator": ind, "shareInIsland": share_in_island, "shareDot": share_dot,
                 "mic": mic, "camera": camera, "location": location, "any": any,
                 "stopping": self.stopping, "stopFailed": self.stop_failed,
+                "recent": self.recent,
             }),
         );
         h.set_state("privacy.any", json!(any));
@@ -361,7 +620,9 @@ impl Privacy {
         let Some(tx) = self.tx.clone() else { return };
         let tx2 = tx.clone();
         self.location_run.0 = helpers::now_ms();
-        helpers::watch(vec![util::script("location.sh")], move |l| tx(Box::new(Ev::Location(list_line(&l).iter().map(|a| a.to_string()).collect()))), move || tx2(Box::new(Ev::LocationDead)));
+        // (named here, on the watcher's thread: a desktop file looked for
+        // reads the applications folders)
+        helpers::watch(vec![util::script("location.sh")], move |l| tx(Box::new(Ev::Location(list_line(&l).iter().map(|a| location_name(a)).collect()))), move || tx2(Box::new(Ev::LocationDead)));
     }
 
     fn watch_share(&mut self) {
@@ -435,6 +696,138 @@ impl Privacy {
             self.stopping = false;
         }
         self.publish(h);
+        self.track("screen");
+    }
+
+    /// The apps using a resource now
+    fn apps_of(&self, res: &str) -> Vec<String> {
+        match res {
+            "mic" => self.mic_apps.clone(),
+            "camera" => self.camera_apps.clone(),
+            "location" => self.location_apps.clone(),
+            _ => {
+                let mut v: Vec<String> = Vec::new();
+                for a in self.shares.iter().filter_map(|s| s["app"].as_str()) {
+                    if !v.iter().any(|x| x == a) {
+                        v.push(a.to_string());
+                    }
+                }
+                v
+            }
+        }
+    }
+
+    fn in_use(&self) -> Vec<(&'static str, Vec<String>)> {
+        privacy_log::RESOURCES.iter().map(|(r, _)| (*r, self.apps_of(r))).collect()
+    }
+
+    /// A reading of a resource: who started and stopped goes to the history,
+    /// and an app starting on the microphone or camera pops the island (not
+    /// on the first reading: those were using it before the shell started)
+    fn track(&mut self, res: &'static str) {
+        let first = self.heard.insert(res);
+        let now_apps = self.apps_of(res);
+        let before = self.logged.insert(res, now_apps.clone()).unwrap_or_default();
+        let (started, stopped) = privacy_log::changes(&before, &now_apps);
+        if started.is_empty() && stopped.is_empty() {
+            return;
+        }
+        let now = helpers::now_ms();
+        for a in &stopped {
+            self.seen.insert(format!("{res}\n{a}"), now);
+        }
+        for a in &started {
+            let k = format!("{res}\n{a}");
+            let due = alert_due(self.seen.get(&k).copied(), now);
+            self.seen.insert(k, now);
+            if due && !first && (res == "mic" || res == "camera") {
+                self.alert(res, a);
+            }
+        }
+        let t = now as i64;
+        let entries: Vec<Entry> = started.iter().map(|a| Entry::new(t, res, a, true)).chain(stopped.iter().map(|a| Entry::new(t, res, a, false))).collect();
+        let in_use = self.in_use();
+        let Some(tx) = self.tx.clone() else { return };
+        std::thread::spawn(move || {
+            let p = privacy_log::path();
+            let _ = privacy_log::append(&p, &entries, t);
+            send_recent(&tx, &p, &in_use);
+        });
+    }
+
+    /// The island's alert, once the app's icon is looked for (a thread: it
+    /// reads the icon theme)
+    fn alert(&self, res: &'static str, app: &str) {
+        let Some(tx) = self.tx.clone() else { return };
+        let mut names: Vec<String> = Vec::new();
+        if res == "mic" {
+            for s in self.mic_streams.iter().filter(|s| s["app"].as_str() == Some(app)) {
+                for k in ["real", "bin"] {
+                    if let Some(n) = s[k].as_str().filter(|n| !n.is_empty()) {
+                        names.push(n.to_string());
+                    }
+                }
+            }
+        } else {
+            names.extend(self.camera_raw.iter().filter(|r| nice(r) == app).cloned());
+        }
+        names.push(app.to_string());
+        let app = app.to_string();
+        std::thread::spawn(move || {
+            let picture = icon_file(&names).unwrap_or_default();
+            tx(Box::new(Ev::Alert { res, app, picture }));
+        });
+    }
+
+    /// Stop: an app's recording streams cut (it may open new ones: Quit
+    /// ends it)
+    fn stop_mic(&mut self, app: &str) {
+        let ids: Vec<String> = mic_indices(&self.mic_streams, app).iter().map(i64::to_string).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let mut cmd = vec!["sh".to_string(), "-c".into(), "for i in \"$@\"; do pactl kill-source-output \"$i\" >/dev/null 2>&1; done".into(), "sh".into()];
+        cmd.extend(ids);
+        let c: Vec<&str> = cmd.iter().map(String::as_str).collect();
+        tessera_core::services::bridge::run(&c);
+        if let Some(tx) = self.tx.as_ref() {
+            self.mic_refresh.once(tx, 400);
+        }
+    }
+
+    /// Quit: the app using the microphone or camera is asked to end
+    /// (SIGTERM: it may save first), if it's yours and not the shell's or
+    /// the session's (quit_targets)
+    fn quit_app(&mut self, res: &str, app: &str) {
+        let (pids, raw) = match res {
+            "mic" => (mic_pids(&self.mic_streams, app), vec![]),
+            "camera" => (vec![], self.camera_raw.iter().filter(|r| nice(r) == app).cloned().collect::<Vec<_>>()),
+            _ => return,
+        };
+        if pids.is_empty() && raw.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            let ps = procs();
+            let pids = if raw.is_empty() { pids } else { camera_pids(&raw, &ps) };
+            let me_uid = unsafe { libc::getuid() };
+            for pid in quit_targets(&pids, &ps, std::process::id() as i64, me_uid) {
+                unsafe {
+                    libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                }
+            }
+        });
+    }
+
+    /// Clear history (Settings): the file goes; what's in use now stays listed
+    fn clear_history(&mut self) {
+        let in_use = self.in_use();
+        let Some(tx) = self.tx.clone() else { return };
+        std::thread::spawn(move || {
+            let p = privacy_log::path();
+            privacy_log::clear(&p);
+            send_recent(&tx, &p, &in_use);
+        });
     }
 
     /// Stop sharing: cut the stream's links, so the app gets no more frames
@@ -483,6 +876,9 @@ impl Service for Privacy {
         // Hyprland's screencast event
         let t = tx.clone();
         helpers::hypr_events(&["screencast", "screencastv2"], move |_, data| t(Box::new(Ev::CastRaw(data))));
+        // The history: read (and its old lines dropped) for Settings
+        let t = tx.clone();
+        std::thread::spawn(move || send_recent(&t, &privacy_log::path(), &[]));
         self.publish(h);
     }
 
@@ -494,13 +890,29 @@ impl Service for Privacy {
         match call {
             "privacy.stopSharing" => self.stop_sharing(h),
             "privacy.camera" => {
-                self.camera_apps = Self::apps_from_args(args).iter().map(|a| nice(a)).collect();
+                self.camera_raw = Self::apps_from_args(args);
+                self.camera_apps = self.camera_raw.iter().map(|a| nice(a)).collect();
                 self.publish(h);
+                self.track("camera");
             }
             "privacy.location" => {
                 self.location_apps = Self::apps_from_args(args).iter().map(|a| location_name(a)).collect();
                 self.publish(h);
+                self.track("location");
             }
+            "privacy.stopMic" => {
+                let a = Self::apps_from_args(args);
+                if let Some(app) = a.first() {
+                    self.stop_mic(app);
+                }
+            }
+            "privacy.quitApp" => {
+                let a = Self::apps_from_args(args);
+                if let (Some(res), Some(app)) = (a.first(), a.get(1)) {
+                    self.quit_app(res, app);
+                }
+            }
+            "privacy.clearHistory" => self.clear_history(),
             "privacy.screenshare" => {
                 let g = Self::graph_from_args(args);
                 let hint = self.cast_hint();
@@ -555,17 +967,21 @@ impl Service for Privacy {
                 self.mic_apps = a;
                 self.mic_streams = s;
                 self.publish(h);
+                self.track("mic");
                 if std::mem::take(&mut self.mic_again) {
                     self.mic_list();
                 }
             }
             Ev::Camera(a) => {
                 self.camera_apps = a.iter().map(|x| nice(x)).collect();
+                self.camera_raw = a;
                 self.publish(h);
+                self.track("camera");
             }
             Ev::Location(a) => {
-                self.location_apps = a.iter().map(|x| location_name(x)).collect();
+                self.location_apps = a;
                 self.publish(h);
+                self.track("location");
             }
             Ev::Graph(g) => {
                 let hint = self.cast_hint();
@@ -575,7 +991,9 @@ impl Service for Privacy {
             Ev::CameraDead => {
                 // (its last word may be stale: no dot rather than a stuck one)
                 self.camera_apps.clear();
+                self.camera_raw.clear();
                 self.publish(h);
+                self.track("camera");
                 let (quick, wait) = rest_after_end(self.camera_run.0, helpers::now_ms(), self.camera_run.1);
                 self.camera_run.1 = quick;
                 self.camera_retry.once(self.tx.as_ref().unwrap(), wait);
@@ -583,6 +1001,7 @@ impl Service for Privacy {
             Ev::LocationDead => {
                 self.location_apps.clear();
                 self.publish(h);
+                self.track("location");
                 let (quick, wait) = rest_after_end(self.location_run.0, helpers::now_ms(), self.location_run.1);
                 self.location_run.1 = quick;
                 self.location_retry.once(self.tx.as_ref().unwrap(), wait);
@@ -603,6 +1022,18 @@ impl Service for Privacy {
                     let at = helpers::now_ms();
                     self.last_cast = Some(LastCast { owner: owner.clone(), name: name.clone(), at, target: if owner == "1" { if name.is_empty() { "A window".into() } else { name.clone() } } else if name.is_empty() { "Your screen".into() } else { name.clone() }, window: owner == "1" });
                     self.resolve_cast(owner, name, at);
+                }
+            }
+            Ev::Recent(v) => {
+                if v != self.recent {
+                    self.recent = v;
+                    self.publish(h);
+                }
+            }
+            Ev::Alert { res, app, picture } => {
+                // (still using it: one gone again meanwhile pops nothing)
+                if self.apps_of(res).contains(&app) {
+                    helpers::island_post(h, alert_event(res, &app, &picture), ALERT_MS);
                 }
             }
             Ev::Cast { at, target, window } => {
@@ -705,6 +1136,114 @@ mod tests {
         // a name with "gsr" in it, or the recorder's name, from another program: a share
         assert_eq!(read_graph_with(&g("gsr-cast", "66"), &[], ("Your screen".into(), false), 5.0, &fake_exe).len(), 1);
         assert_eq!(read_graph_with(&g("gpu-screen-recorder", "66"), &[], ("Your screen".into(), false), 5.0, &fake_exe).len(), 1);
+    }
+
+    #[test]
+    fn location_clients_are_named_by_their_desktop_files() {
+        let desk = |id: &str| match id {
+            "org.gnome.Maps" => Some("Maps".to_string()),
+            "firefox" => Some("Firefox Web Browser".to_string()),
+            "blank" => Some("  ".to_string()),
+            _ => None,
+        };
+        assert_eq!(location_name_with("org.gnome.Maps.desktop", &desk), "Maps");
+        assert_eq!(location_name_with("firefox", &desk), "Firefox Web Browser");
+        // (no desktop file, or an empty Name=: its last part)
+        assert_eq!(location_name_with("org.example.weather", &desk), "Weather");
+        assert_eq!(location_name_with("blank", &desk), "Blank");
+        assert_eq!(location_name_with("?", &desk), "An app");
+        assert_eq!(location_name_with(" ", &desk), "An app");
+    }
+
+    #[test]
+    fn an_app_pops_the_island_once_a_minute_at_most() {
+        assert!(alert_due(None, 1000.0));
+        assert!(!alert_due(Some(1000.0), 1000.0 + ALERT_QUIET_MS - 1.0));
+        assert!(alert_due(Some(1000.0), 1000.0 + ALERT_QUIET_MS));
+        let e = alert_event("camera", "Zoom", "");
+        assert_eq!(e["kind"], "privacy");
+        assert_eq!(e["gate"], "privacy");
+        assert_eq!(e["title"], "Zoom");
+        assert_eq!(e["subtitle"], "Using the camera");
+        assert_eq!(e["onAction"], json!({"call": "panels.show", "args": ["privacyMenu"]}));
+        assert!(e.get("picture").is_none());
+        let e = alert_event("mic", "Discord", "/icons/discord.png");
+        assert_eq!(e["icon"], "microphone");
+        assert_eq!(e["picture"], "/icons/discord.png");
+        // (short, and never sticky: it goes by itself)
+        assert!(ALERT_MS <= 5000 && e.get("sticky").is_none());
+    }
+
+    #[test]
+    fn stop_cuts_one_apps_streams_never_the_shells() {
+        let t = r#"[{"index":7,"source":1,"properties":{"application.name":"discord","pipewire.sec.pid":"66"}},{"index":8,"source":1,"properties":{"application.name":"discord","application.process.id":"66"}},{"index":9,"source":1,"properties":{"application.name":"zoom","application.process.id":"77"}},{"index":3,"source":1,"properties":{"application.name":"discord","pipewire.sec.pid":"10"}}]
+
+[{"index":1,"name":"mic"}]
+"#;
+        let (apps, streams) = parse_mic_with(t, &fake_exe);
+        assert_eq!(apps, vec!["Discord", "Zoom"]);
+        // (the shell's own stream, named "discord", isn't listed, so never cut)
+        assert_eq!(mic_indices(&streams, "Discord"), vec![7, 8]);
+        assert_eq!(mic_indices(&streams, "Zoom"), vec![9]);
+        assert!(mic_indices(&streams, "Nobody").is_empty());
+        assert_eq!(mic_pids(&streams, "Discord"), vec![66]);
+        assert_eq!(mic_pids(&streams, "Zoom"), vec![77]);
+        // a stream that slipped through as the shell's is still never cut
+        let ours = vec![json!({"app": "X", "index": 4, "real": "tessera-ui"})];
+        assert!(mic_indices(&ours, "X").is_empty());
+    }
+
+    fn pr(pid: i64, ppid: i64, uid: u32, name: &str) -> Proc {
+        Proc { pid, ppid, uid, comm: name.chars().take(15).collect(), exe: name.into() }
+    }
+
+    #[test]
+    fn proc_files_are_read() {
+        assert_eq!(stat_ppid("1234 (my (odd) app) S 1200 1234 1234 0 -1"), Some(1200));
+        assert_eq!(stat_ppid("garbage"), None);
+        assert_eq!(status_uid("Name:\tx\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\n"), Some(1000));
+        assert_eq!(status_uid("Name: x\n"), None);
+    }
+
+    #[test]
+    fn quit_ends_the_app_never_the_shell_the_session_or_others() {
+        // systemd(1) → Hyprland(500) → tessera-ui(600, us); Hyprland → firefox(700)
+        // → its tab (701); a root program (800); another user's (900); the
+        // sound server (950)
+        let ps = vec![
+            pr(1, 0, 0, "systemd"),
+            pr(500, 1, 1000, "Hyprland"),
+            pr(600, 500, 1000, "tessera-ui"),
+            pr(700, 500, 1000, "firefox"),
+            pr(701, 700, 1000, "firefox"),
+            pr(800, 1, 0, "zoom"),
+            pr(900, 1, 1001, "discord"),
+            pr(950, 1, 1000, "pipewire"),
+            pr(960, 500, 1000, "obs"),
+        ];
+        // a tab's stream: the browser
+        assert_eq!(root_of(701, &ps), 700);
+        assert_eq!(quit_targets(&[701, 700], &ps, 600, 1000), vec![700]);
+        // never the shell, what it runs under, root's, another user's, a server
+        for pid in [600, 500, 1, 800, 900, 950] {
+            assert!(quit_targets(&[pid], &ps, 600, 1000).is_empty(), "{pid}");
+        }
+        // as root, nothing at all
+        assert!(quit_targets(&[960], &ps, 600, 0).is_empty());
+        assert_eq!(quit_targets(&[960], &ps, 600, 1000), vec![960]);
+        // gone meanwhile: nothing
+        assert!(quit_targets(&[4242], &ps, 600, 1000).is_empty());
+    }
+
+    #[test]
+    fn camera_users_are_found_by_name() {
+        let ps = vec![pr(500, 1, 1000, "Hyprland"), pr(700, 500, 1000, "firefox"), pr(701, 700, 1000, "firefox"), pr(710, 500, 1000, "averyverylongprogramname")];
+        // (PipeWire's "Firefox" is the process firefox; its helpers aren't asked)
+        assert_eq!(camera_pids(&["Firefox".into()], &ps), vec![700]);
+        // (comm is cut at 15 characters; exe isn't)
+        assert!(names_match("averyverylongprogramname", &Proc { comm: "averyverylongpr".into(), ..Default::default() }));
+        assert_eq!(camera_pids(&["averyverylongprogramname".into()], &ps), vec![710]);
+        assert!(camera_pids(&["".into(), "zoom".into()], &ps).is_empty());
     }
 
     #[test]

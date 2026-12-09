@@ -21,7 +21,8 @@
 //!   when Settings says), from services::audio.
 //! - Battery: services::status' battery; its health (BatteryHealth), the
 //!   energy mode (Power, power-profiles-daemon, or who manages power).
-//! - Privacy: Privacy's apps and shared screens; Stop sharing.
+//! - Privacy: Privacy's apps and shared screens; Stop sharing; Stop (an
+//!   app's microphone) and Quit (an app on the microphone or camera).
 //! - Resources: Resources' CPU, memory and swap.
 //! - Weather: services::weather.
 //! - Now Playing: services::mpris; the player Media shows (`media.bus`), the
@@ -104,6 +105,10 @@ enum M {
     Volume(f32),
     Mode(i32),
     StopSharing,
+    /// the privacy menu's Stop: an app's microphone
+    UseStop(String),
+    /// the privacy menu's Quit: (resource, app)
+    UseQuit(String, String),
     PowerSettings,
     /// the weather menu's "Full forecast…"
     WeatherDetails,
@@ -338,6 +343,8 @@ impl StatusMenus {
         ui.set_sound_blocks(self.sound_rows.model());
         on!(on_mode, |i| M::Mode(i));
         on!(on_stop_sharing, | | M::StopSharing);
+        on!(on_use_stop, |a| M::UseStop(a.to_string()));
+        on!(on_use_quit, |r, a| M::UseQuit(r.to_string(), a.to_string()));
         on!(on_power_settings, | | M::PowerSettings);
         on!(on_weather_details, | | M::WeatherDetails);
         on!(on_np_do, |w| M::Np(w.to_string()));
@@ -557,7 +564,7 @@ impl StatusMenus {
     fn push_privacy(&self, st: &State) {
         let Some(w) = &self.win else { return };
         let p = &self.feed["privacy"];
-        let rows: Vec<ui::SmUse> = model::in_use(p).into_iter().map(|u| ui::SmUse { app: u.app.into(), what: u.what.into(), icon: tessera_core::icons::glyph(u.icon).into(), tint: hex(u.color) }).collect();
+        let rows: Vec<ui::SmUse> = model::in_use(p).into_iter().map(|u| ui::SmUse { app: u.app.into(), what: u.what.into(), icon: tessera_core::icons::glyph(u.icon).into(), tint: hex(u.color), res: u.res.into(), stop: u.stop, quit: u.quit }).collect();
         let small = self.small();
         w.ui.set_in_use(model(rows));
         w.ui.set_nothing_h(bridge::text_height("Nothing is using your microphone, camera, location or screen.", small, model::W));
@@ -1044,6 +1051,9 @@ impl Part for StatusMenus {
                 }
             }
             M::StopSharing => shell::ask("statusmenus", json!(["stopSharing"])),
+            M::UseStop(app) => shell::ask("statusmenus", json!(["stopMic", app])),
+            // (its row goes by itself once the app has ended)
+            M::UseQuit(res, app) => shell::ask("statusmenus", json!(["quitApp", res, app])),
             M::PowerSettings => {
                 shell::ask("panels.openSettings", json!(["power", ""]));
                 self.close(st, true);

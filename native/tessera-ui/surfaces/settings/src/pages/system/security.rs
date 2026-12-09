@@ -570,6 +570,52 @@ pub fn biometrics(cx: &mut Ctx, p: &mut Page) {
     }
 }
 
+/// Recently used's rows: (app, "Microphone · Today 14:02"), per resource in
+/// the history's order, each's apps the most recent first (`recent`:
+/// privacy_log::recent, as feed.system.privacyRecent; times in ms, `now` in s)
+pub fn recent_rows(recent: &Value, now: i64) -> Vec<(String, String)> {
+    let mut out = vec![];
+    for r in recent.as_array().into_iter().flatten() {
+        let what = s(&r["what"]);
+        for a in r["apps"].as_array().into_iter().flatten() {
+            let last = a["last"].as_i64().unwrap_or(0) / 1000;
+            let when = if now - last < 60 { "Now".to_string() } else { super::health::when(last, now) };
+            out.push((s(&a["app"]), format!("{what} · {when}")));
+        }
+    }
+    out
+}
+
+/// Privacy & Security → Recently used: the apps that used the camera,
+/// microphone, location or screen in the last 7 days (the shell's history,
+/// kept on this computer only), and Clear history (asked twice)
+fn recently_used(cx: &mut Ctx, p: &mut Page) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let rows = recent_rows(&cx.feed["system"]["privacyRecent"], now);
+    let asking = cx.local_b("privacy.clearing");
+    let g = p.group("Recently used");
+    g.footer("Apps that used your camera, microphone, location or screen in the last 7 days. The history stays on this computer.");
+    if rows.is_empty() {
+        g.row(Row::new("Nothing in the last 7 days").tone(1));
+        return;
+    }
+    for (app, detail) in rows {
+        g.row(Row::new(app).detail(detail));
+    }
+    let b = if asking { vec![btn("Keep"), btn("Clear history").danger()] } else { vec![btn("Clear history…")] };
+    let id = cx.on(move |cx, a| {
+        if !asking {
+            cx.local_set("privacy.clearing", true);
+        } else {
+            cx.local_set("privacy.clearing", false);
+            if a.i == 1 {
+                cx.ask("system", "privacyClearHistory", Value::Null);
+            }
+        }
+    });
+    g.row(Row::new(if asking { "Clear the history?" } else { "History" }).detail(if asking { "The list starts again from now." } else { "" }).buttons(b, id));
+}
+
 /// Privacy & Security (security.qml)
 pub fn security(cx: &mut Ctx, p: &mut Page) {
     // The add-a-finger sheet takes the page while it's open
@@ -610,6 +656,7 @@ pub fn security(cx: &mut Ctx, p: &mut Page) {
             .segmented(&["Island", "Dot", "Both"], values.iter().position(|v| *v == ind).unwrap_or(0) as i32, pick)
             .width(240.0),
     );
+    recently_used(cx, p);
 
     let check = &sys["check"];
     let passwordless = check["passwordless"].as_bool().unwrap_or(false);
@@ -726,6 +773,22 @@ mod tests {
         assert_eq!(admin_detail(false, false), "Needs an infrared camera");
         assert_eq!(admin_detail(false, true), "Needs an infrared camera");
         assert!(admin_detail(true, false).contains("fingerprint or password"));
+    }
+
+    #[test]
+    fn recently_used_lists_each_app_with_when() {
+        let now = 1_800_000_000; // (s)
+        let recent = json!([
+            {"res": "camera", "what": "Camera", "apps": [{"app": "Zoom", "last": (now - 10) * 1000, "times": 1}]},
+            {"res": "mic", "what": "Microphone", "apps": [{"app": "Discord", "last": (now - 7200) * 1000, "times": 3}, {"app": "Zoom", "last": (now - 3 * 86400) * 1000, "times": 1}]},
+        ]);
+        let rows = recent_rows(&recent, now);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], ("Zoom".to_string(), "Camera · Now".to_string()));
+        assert_eq!(rows[1].0, "Discord");
+        assert!(rows[1].1.starts_with("Microphone · "));
+        assert!(rows[2].1.starts_with("Microphone · ") && !rows[2].1.contains("Today"));
+        assert!(recent_rows(&Value::Null, now).is_empty());
     }
 
     #[test]

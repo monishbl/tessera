@@ -3,6 +3,7 @@
 //!   root_helper      services/RootHelper.qml
 //!   system_info      services/SystemInfo.qml
 //!   privacy          services/Privacy.qml
+//!   privacy_log      the 7-day privacy history (Rust only)
 //!   system           services/System.qml (+ the prefix "system")
 //!   bridge_system    modules/settings/RustBridgeSystem.qml (part of system)
 //!   updates          services/Updates.qml
@@ -15,6 +16,7 @@ pub mod bridge_about;
 pub mod bridge_system;
 pub mod helpers;
 pub mod privacy;
+pub mod privacy_log;
 pub mod root_helper;
 pub mod software_update;
 pub mod system;

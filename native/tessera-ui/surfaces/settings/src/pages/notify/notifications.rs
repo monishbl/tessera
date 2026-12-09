@@ -306,7 +306,7 @@ pub fn startup(cx: &mut Ctx, p: &mut Page) {
 
 /// Kinds added after the setting existed count as on until touched
 /// (Island.newKinds)
-const NEW_KINDS: [&str; 8] = ["usb", "displays", "audio", "temperature", "network", "transfers", "calls", "sysupdate"];
+const NEW_KINDS: [&str; 9] = ["usb", "displays", "audio", "temperature", "network", "transfers", "calls", "sysupdate", "privacy"];
 
 /// Island.wants: is this kind of alert on?
 pub fn wants(events: &[String], known: &[String], kind: &str) -> bool {
@@ -380,7 +380,7 @@ pub fn island(cx: &mut Ctx, p: &mut Page) {
         let known = cx.list("island.known");
         let can_watch = feed(cx)["networkCanWatch"].as_bool().unwrap_or(true);
         let reason = feed(cx)["networkReason"].as_str().unwrap_or("").to_string();
-        let kinds: [(&'static str, &str); 17] = [
+        let kinds: [(&'static str, &str); 18] = [
             ("music", "New song"),
             ("charging", "Charger connected or removed"),
             ("battery", "Low battery"),
@@ -396,6 +396,7 @@ pub fn island(cx: &mut Ctx, p: &mut Page) {
             ("calls", "Incoming calls, and calls and meetings in progress (live)"),
             ("sysupdate", "System updates (live, and when they finish)"),
             ("resources", "CPU or memory stays high"),
+            ("privacy", "An app starts using the microphone or camera"),
             ("temperature", "CPU running hot (alert, and the island turns red)"),
             ("notifications", "Notifications as cards in the island (instead of banners)"),
         ];

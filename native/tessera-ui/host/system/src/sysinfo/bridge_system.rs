@@ -18,6 +18,7 @@
 //!        installError, installing, camera:{name}}
 //!   state "quickshare" {trusted, trustBusy, trustError} (host-sharing)
 //!   state "sharing".ports {error, failedWith, busy} (host-sharing)
+//!   bus "privacy".recent (Privacy's 7-day history, for Recently used)
 //!   bus "Power" {hasBattery, why, mode, modeName, guardError, ownHypridle,
 //!        userHypridle, energyMinutes, energyApps:[{key,seconds}]}
 //!   state "backends" {ppd, powerShort, powerReason} (Performance: Power's hasPerformance)
@@ -28,7 +29,7 @@
 //!        downloadProgress, downloadError, lastDownload, downloading} (desktop)
 //!   asks: fingerprint.{refresh,enroll,cancelEnroll,remove,fix,install,
 //!        setPam}, face.{refresh,install,setUpCamera,addFace,clearFaces},
-//!        quickshare.setTrusted, sharingports.retry, power.{setMode,
+//!        quickshare.setTrusted, sharingports.retry, privacy.clearHistory, power.{setMode,
 //!        clearEnergy,energyUsers}, shellpriority.set, apps.quit,
 //!        cooldown.toggle, captions [install|download|refresh], dictation.{refresh,
 //!        cancelDownload}.
@@ -214,6 +215,7 @@ impl SystemBridge {
         let sys = obj("system");
         let energy = |k: &str| -> Vec<Value> { pw[k].as_array().map(|a| a.iter().map(|x| json!({"key": x["key"], "seconds": x["seconds"], "share": x["share"]})).collect()).unwrap_or_default() };
         let apps = energy("energyApps");
+        let privacy = obj("privacy");
         let langs: Vec<Value> = cap["languages"].as_array().map(|a| a.iter().map(|l| json!({"value": l["value"], "label": l["label"]})).collect()).unwrap_or_default();
         // Captions.hasBinary/hasModel are Dictation's (its reading is the freshest after an install or download)
         let has_bin = b(&dict["hasBinary"]) || b(&cap["hasBinary"]);
@@ -250,6 +252,8 @@ impl SystemBridge {
             "quickShare": {"trusted": b(&qs["trusted"]), "trustBusy": b(&qs["trustBusy"]), "trustError": s(&qs["trustError"])},
             "ports": {"error": s(&ports["error"]), "failedWith": get(&ports, "failedWith", &json!("")), "busy": b(&ports["busy"])},
             "updatesRunning": b(&crate::bus::field("updates", "running")),
+            // (Privacy & Security → Recently used: privacy_log::recent)
+            "privacyRecent": get(&privacy, "recent", &json!([])),
             "power": {
                 "ppd": get(&be, "ppd", &json!(false)), "powerShort": s(&be["powerShort"]), "powerReason": s(&be["powerReason"]),
                 "hasBattery": b(&pw["hasBattery"]), "why": get(&pw, "why", &json!("")), "mode": get(&pw, "mode", &json!("balanced")),
@@ -387,6 +391,8 @@ impl SystemBridge {
             // Sharing's trust and the firewall's ports
             "quickShareTrust" => ask("quickshare.setTrusted", json!([a0.as_bool().unwrap_or(false)])),
             "portsRetry" => ask("sharingports.retry", json!([])),
+            // Privacy's history (Recently used)
+            "privacyClearHistory" => ask("privacy.clearHistory", json!([])),
             // Power
             "powerMode" => {
                 if matches!(a0.as_str(), Some("power-saver" | "balanced" | "performance")) {

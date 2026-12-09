@@ -12,6 +12,8 @@
 //! is drawn; then within 250 ms of a change, StatusMenusFeed.qml's debounce), and what
 //! the menus ask (`shell::ask("statusmenus", [what, …])`) is done here:
 //!   stopSharing             Privacy.stopSharing()
+//!   stopMic <app>           privacy.stopMic (its recording streams cut)
+//!   quitApp <mic|camera> <app>  privacy.quitApp (SIGTERM, never the shell)
 //!   mode <profile>          Power.setMode (power-saver | balanced | performance)
 //!   profile <i>             AudioProfiles.pick(alternatives[i])
 //!   btFix                   Backends.fixBluetooth()
@@ -122,6 +124,14 @@ impl Service for StatusMenusFeed {
         };
         match str_arg(&a, 0).as_str() {
             "stopSharing" => h.ask("privacy.stopSharing", json!([])),
+            // [app]: its recording streams cut; [mic|camera, app]: the app asked to quit
+            "stopMic" => h.ask("privacy.stopMic", json!([str_arg(&a, 1)])),
+            "quitApp" => {
+                let res = str_arg(&a, 1);
+                if res == "mic" || res == "camera" {
+                    h.ask("privacy.quitApp", json!([res, str_arg(&a, 2)]));
+                }
+            }
             "mode" => {
                 let m = str_arg(&a, 1);
                 if ["power-saver", "balanced", "performance"].contains(&m.as_str()) {

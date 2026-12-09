@@ -17,6 +17,9 @@ export struct SmUse {
     what: string,
     icon: string, // a Phosphor glyph
     tint: color,
+    res: string, // camera | mic | location | screen
+    stop: bool, // Stop: its microphone streams cut
+    quit: bool, // Quit: the app asked to end
 }
 
 // A label and its value (battery health)
@@ -314,6 +317,8 @@ export component StatusMenus inherits Window {
     callback volume(float);
     callback mode(int);
     callback stop-sharing();
+    callback use-stop(string); // the app: its microphone streams cut
+    callback use-quit(string, string); // the resource, the app: asked to quit
     callback power-settings(); // the battery menu's last row: Settings → Battery & Power
     callback weather-details(); // the weather menu's last row: the full forecast (wttr.in)
     callback np-do(string);
@@ -490,6 +495,25 @@ export component StatusMenus inherits Window {
                                     color: Theme.secondary;
                                     font-size: Theme.small;
                                 }
+                            }
+                            // Stop (the microphone) and Quit (the app)
+                            if u.stop: PillButton {
+                                y: (parent.height - self.height) / 2;
+                                text: "Stop";
+                                label: "Stop " + u.app + " using the microphone";
+                                kind: 0;
+                                compact: true;
+                                capsule: true;
+                                clicked => { use-stop(u.app); }
+                            }
+                            if u.quit: PillButton {
+                                y: (parent.height - self.height) / 2;
+                                text: "Quit";
+                                label: "Quit " + u.app;
+                                kind: 6;
+                                compact: true;
+                                capsule: true;
+                                clicked => { use-quit(u.res, u.app); }
                             }
                         }
                         // Stop sharing (every shared screen at once)

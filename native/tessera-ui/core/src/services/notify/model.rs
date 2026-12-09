@@ -356,7 +356,7 @@ pub fn focus_allows(n: &Note, focus: &Value, now_ms: i64) -> bool {
 /// Island.qml's wants: in island.events, or a kind newer than the setting
 /// that the user hasn't touched (island.known)
 pub fn island_wants(cfg: &Value, kind: &str) -> bool {
-    const NEW_KINDS: &[&str] = &["usb", "displays", "audio", "temperature", "network", "transfers", "calls", "sysupdate"];
+    const NEW_KINDS: &[&str] = &["usb", "displays", "audio", "temperature", "network", "transfers", "calls", "sysupdate", "privacy"];
     let island = &cfg["island"];
     let has = |k: &str, v: &Value| v.as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(k)));
     if island["events"].is_array() {
@@ -707,6 +707,10 @@ mod tests {
         // Focus holds it
         assert_eq!(route(&n, &cfg, &json!({"active": "dnd"}), now, true), Route::Quiet);
         assert!(island_wants(&json!({}), "calls") && !island_wants(&json!({}), "notifications"));
+        // the privacy alert (an app starting on the microphone or camera): a
+        // newer kind, on until switched off
+        assert!(island_wants(&json!({}), "privacy") && island_wants(&json!({"island": {"events": ["music"]}}), "privacy"));
+        assert!(!island_wants(&json!({"island": {"events": [], "known": ["privacy"]}}), "privacy"));
     }
 
     #[test]

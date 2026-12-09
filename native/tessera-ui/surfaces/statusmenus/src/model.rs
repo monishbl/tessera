@@ -314,31 +314,42 @@ pub const MODES: [&str; 3] = ["power-saver", "balanced", "performance"];
 
 // ── Privacy ──────────────────────────────────────────────────────────────
 
-/// One app using something: app, what, its Phosphor icon, its colour (#rrggbb)
+/// One app using something: app, what, its Phosphor icon, its colour
+/// (#rrggbb), which resource ("camera", "mic", "location", "screen"), and
+/// its buttons: Stop (the microphone: its recording cut) and Quit (an app on
+/// the microphone or camera)
 #[derive(Clone, Debug, PartialEq)]
 pub struct InUse {
     pub app: String,
     pub what: String,
     pub icon: &'static str,
     pub color: u32,
+    pub res: &'static str,
+    pub stop: bool,
+    pub quit: bool,
 }
 
 /// The privacy menu's rows: cameras, microphones, location, shared screens
 pub fn in_use(p: &Value) -> Vec<InUse> {
     let apps = |k: &str| p[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
     let mut out = vec![];
+    // (an app the shell can't name, "An app", has nothing to stop or quit by)
+    let named = |a: &str| a != "An app" && !a.is_empty();
     for a in apps("cameraApps") {
-        out.push(InUse { app: a, what: "Camera".into(), icon: "video-camera", color: 0x30D158 });
+        let quit = named(&a);
+        out.push(InUse { app: a, what: "Camera".into(), icon: "video-camera", color: 0x30D158, res: "camera", stop: false, quit });
     }
     for a in apps("micApps") {
-        out.push(InUse { app: a, what: "Microphone".into(), icon: "microphone", color: 0xFF9F0A });
+        let on = named(&a);
+        out.push(InUse { app: a, what: "Microphone".into(), icon: "microphone", color: 0xFF9F0A, res: "mic", stop: on, quit: on });
     }
     for a in apps("locationApps") {
-        out.push(InUse { app: a, what: "Location".into(), icon: "navigation-arrow", color: 0x0A84FF });
+        out.push(InUse { app: a, what: "Location".into(), icon: "navigation-arrow", color: 0x0A84FF, res: "location", stop: false, quit: false });
     }
     for x in p["shares"].as_array().into_iter().flatten() {
         let window = x["window"].as_bool().unwrap_or(false);
-        out.push(InUse { app: s(x, "app"), what: format!("Sharing {}", s(x, "target")), icon: if window { "app-window" } else { "screencast" }, color: 0xBF5AF2 });
+        // (Stop sharing, under the rows, stops every share)
+        out.push(InUse { app: s(x, "app"), what: format!("Sharing {}", s(x, "target")), icon: if window { "app-window" } else { "screencast" }, color: 0xBF5AF2, res: "screen", stop: false, quit: false });
     }
     out
 }
@@ -494,6 +505,10 @@ mod tests {
         let rows = in_use(&p);
         assert_eq!(rows.iter().map(|r| r.what.as_str()).collect::<Vec<_>>(), vec!["Camera", "Microphone", "Microphone", "Sharing DP-1"]);
         assert_eq!((rows[3].icon, rows[3].color), ("screencast", 0xBF5AF2));
+        // Stop for the microphone, Quit for the microphone and camera, nothing else
+        assert_eq!(rows.iter().map(|r| (r.res, r.stop, r.quit)).collect::<Vec<_>>(), vec![("camera", false, true), ("mic", true, true), ("mic", true, true), ("screen", false, false)]);
+        let rows = in_use(&json!({"micApps": ["An app"], "locationApps": ["Maps"]}));
+        assert_eq!(rows.iter().map(|r| (r.res, r.stop, r.quit)).collect::<Vec<_>>(), vec![("mic", false, false), ("location", false, false)]);
         assert_eq!(stop_failed(&p), "OBS is still sharing. Stop it in OBS.");
         assert!(in_use(&json!(null)).is_empty() && stop_failed(&json!({})).is_empty());
     }
