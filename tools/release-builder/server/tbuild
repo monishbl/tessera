@@ -1,0 +1,10 @@
+#!/bin/bash
+# A Tessera build on this laptop (also used for work), in a cgroup scope of
+# its own: low CPU/IO weight (your apps always come first; builds get what's
+# left, up to every core), capped memory, and watched by tgovernor (pauses a
+# build when memory runs short, resumes it when there's room again).
+#   tbuild <cargo args…>   e.g. tbuild build --profile fast --locked
+unit="tessera-build-${TBUILD_URGENT:+urgent-}$(date +%s)-$$"
+exec systemd-run --user --scope --quiet --collect --unit="$unit" \
+    -p CPUWeight=10 -p IOWeight=10 -p MemoryHigh=9G -p MemoryMax=12G \
+    nice -n 10 cargo "$@"

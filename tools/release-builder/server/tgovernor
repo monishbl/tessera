@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Keeps Tessera builds from starving anything on this laptop. Every 2 s:
+memory short (under 3 GB available, or memory pressure over 15%) → pause
+(cgroup freeze) the newest running build; room again (over 6 GB, pressure
+under 5%) → resume the oldest paused one; paused over 20 minutes while still
+short → cancel it. ~/.cache/tessera-governor.hold present (the gate
+measuring): every build paused until it's removed. CPU and IO need nothing: builds have the lowest weights.
+Status: ~/.cache/tessera-governor.json; log: ~/.cache/tessera-governor.log"""
+import glob, json, os, time
+BASE = f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice"
+LOG = os.path.expanduser("~/.cache/tessera-governor.log")
+STATUS = os.path.expanduser("~/.cache/tessera-governor.json")
+LOW, ROOM, PAUSE_MAX = 3 << 30, 6 << 30, 20 * 60
+paused_at = {}
+
+def log(m):
+    with open(LOG, "a") as f:
+        f.write(time.strftime("%H:%M:%S ") + m + "\n")
+
+def avail():
+    for l in open("/proc/meminfo"):
+        if l.startswith("MemAvailable:"):
+            return int(l.split()[1]) * 1024
+def psi(kind):
+    try:
+        return float(open(f"/proc/pressure/{kind}").readline().split()[1].split("=")[1])
+    except Exception:
+        return 0.0
+def builds():
+    out = []
+    for d in glob.glob(BASE + "/tessera-build-*.scope"):
+        try:
+            frozen = open(d + "/cgroup.freeze").read().strip() == "1"
+            mem = int(open(d + "/memory.current").read())
+            out.append({"unit": os.path.basename(d), "dir": d, "frozen": frozen, "mem": mem, "start": os.stat(d).st_ctime})
+        except OSError:
+            pass
+    return sorted(out, key=lambda b: b["start"])
+def freeze(b, on):
+    try:
+        open(b["dir"] + "/cgroup.freeze", "w").write("1" if on else "0")
+        return True
+    except OSError as e:
+        log(f"can't {'pause' if on else 'resume'} {b['unit']}: {e}")
+        return False
+
+log("started")
+while True:
+    a, pm = avail(), psi("memory")
+    bs = builds()
+    running = [b for b in bs if not b["frozen"]]
+    frozen = [b for b in bs if b["frozen"]]
+    action = ""
+    hp = os.path.expanduser("~/.cache/tessera-governor.hold")
+    hold = os.path.exists(hp)
+    # (a hold can't starve the builds: at most 10 minutes, then they run
+    # until it's let go and made again; urgent builds skip holds: TBUILD_URGENT)
+    if hold:
+        held_for = time.time() - os.stat(hp).st_mtime
+        if held_for > 600:
+            hold = False
+    if hold:
+        # (the gate is measuring: every build paused until it's done)
+        for b in running:
+            if b["unit"].startswith("tessera-build-urgent"):
+                continue
+            if freeze(b, True):
+                paused_at[b["unit"]] = time.time()
+                action = f"paused {b['unit']} for a measurement"
+    elif running and (pm > 15 or (a < LOW and [r for r in running if not r["unit"].startswith("tessera-build-urgent")])):
+        # (the newest ordinary build first; urgent ones only under real
+        # pressure: low "available" alone re-paused an urgent build every 2 s)
+        plain = [r for r in running if not r["unit"].startswith("tessera-build-urgent")]
+        b = (plain or running)[-1]
+        if freeze(b, True):
+            paused_at[b["unit"]] = time.time()
+            action = f"paused {b['unit']} ({b['mem']>>20} MB): {a>>20} MB free, memory pressure {pm:.0f}%"
+    elif frozen and pm < 5 and (a > ROOM or not running):
+        # (with every build paused, their own memory keeps "available" low:
+        # waiting for free memory deadlocked them all (17 Nov, 4 builds frozen
+        # holding 22 GB). One runs again whenever nothing runs and there's no
+        # memory pressure: urgent first, else the oldest; pressure re-pauses it)
+        urgent = [f for f in frozen if f["unit"].startswith("tessera-build-urgent")]
+        b = (urgent or frozen)[0]
+        if freeze(b, False):
+            paused_at.pop(b["unit"], None)
+            action = f"resumed {b['unit']}: {a>>20} MB free"
+    for b in ([] if hold else frozen):
+        t = paused_at.setdefault(b["unit"], time.time())
+        if time.time() - t > PAUSE_MAX and a < LOW and running and not b["unit"].startswith("tessera-build-urgent"):
+            os.system(f"systemctl --user kill --signal=KILL {b['unit']} >/dev/null 2>&1")
+            freeze(b, False)
+            paused_at.pop(b["unit"], None)
+            action = f"cancelled {b['unit']}: paused {PAUSE_MAX//60} min and memory still short"
+    if action:
+        log(action)
+    json.dump({"at": time.time(), "mem_avail_mb": a >> 20, "psi_mem": pm, "psi_cpu": psi("cpu"), "psi_io": psi("io"),
+               "builds": [{"unit": b["unit"], "paused": b["frozen"], "mem_mb": b["mem"] >> 20} for b in builds()],
+               "last": action, "hold": hold}, open(STATUS + ".tmp", "w"))
+    os.replace(STATUS + ".tmp", STATUS)
+    time.sleep(2)
