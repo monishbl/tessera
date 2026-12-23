@@ -309,6 +309,12 @@ struct Reader {
     wanted: bool,
     /// the screens' power at the last tick (one coming on starts a scan)
     screens: Vec<(String, bool)>,
+    /// when a scan was last ended on a thread of its own (end_scan): fprintd
+    /// may still be closing the reader
+    ended_at: Option<std::time::Instant>,
+    /// a wake's look at the reader is still owed (nothing could scan yet:
+    /// the lid's "opened" came after the wake)
+    wake_due: bool,
 }
 
 impl Default for Reader {
@@ -332,6 +338,8 @@ impl Default for Reader {
             tell_after: false,
             wanted: false,
             screens: Vec::new(),
+            ended_at: None,
+            wake_due: false,
         }
     }
 }
@@ -1679,6 +1687,7 @@ impl Lock {
     /// reader go as its helper's connection closes)
     fn end_scan(&mut self) {
         if let Some(c) = self.finger.conv.take() {
+            self.finger.ended_at = Some(std::time::Instant::now());
             std::thread::spawn(move || {
                 c.stop(Duration::from_secs(1));
             });
@@ -1690,8 +1699,10 @@ impl Lock {
     /// `M::Probed` starts it
     fn fresh(&mut self, st: &State, why: reader::Why) {
         if !self.finger_wanted() {
+            self.finger.wake_due |= why == reader::Why::Wake;
             return;
         }
+        let why = if std::mem::take(&mut self.finger.wake_due) && why == reader::Why::Fresh { reader::Why::Wake } else { why };
         self.t_finger.stop();
         self.finger.gen += 1;
         self.finger.probing = true;
@@ -2767,10 +2778,13 @@ impl Part for Lock {
                     }
                     let convs: Vec<Conv> = [self.finger.conv.take(), self.face.conv.take()].into_iter().flatten().collect();
                     let fd = self.sleep_fd.take();
+                    // (the lid shutting ended the scan just before: fprintd may
+                    // still be closing the reader, waited for all the same)
+                    let just_ended = self.finger.ended_at.take().is_some_and(|t| t.elapsed() < Duration::from_secs(10));
                     eprintln!("tessera-ui: lock: going to sleep: ending {} scan(s){}", convs.len(), if fd.is_some() { " before letting the sleep go" } else { "" });
                     std::thread::spawn(move || {
                         let t = std::time::Instant::now();
-                        let s = reader::before_sleep(convs, fd, &reader::SystemFprint, Duration::from_secs(2));
+                        let s = reader::before_sleep(convs, just_ended, fd, &reader::SystemFprint, Duration::from_secs(2));
                         eprintln!("tessera-ui: lock: ready to sleep after {} ms ({s:?})", t.elapsed().as_millis());
                     });
                 } else {

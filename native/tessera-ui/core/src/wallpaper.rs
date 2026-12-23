@@ -149,7 +149,7 @@ pub fn picture(cfg: &Value, c: &Context) -> String {
 /// chosen, the time-of-day or light/dark one, a live wallpaper's poster
 pub fn showing_now(cfg: &Value, material: bool) -> String {
     let tf = time_folder(cfg);
-    let folder = if tf.is_empty() { Vec::new() } else { folder_pictures(tf) };
+    let folder = if tf.is_empty() { Vec::new() } else { folder_pictures(tf).unwrap_or_default() };
     let lv = live(cfg);
     let poster = (!lv.is_empty()).then(|| poster_path(&cache_dir(), lv)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned());
     let (sunrise, sunset) = sun();
@@ -201,9 +201,10 @@ pub fn time_picture(day: &Day, folder: Option<&[String]>, bundled: &dyn Fn(&str)
 /// A time-of-day folder's pictures, in name order (as Wallpaper.qml lists
 /// them: `find -L <folder> -maxdepth 1 -type f` of jpg, jpeg, png and webp in
 /// any case, sorted). One on a drive that hasn't answered: as last listed
-/// (away.rs)
-pub fn folder_pictures(folder: &str) -> Vec<String> {
-    crate::away::known("pictures", Path::new(folder), list_pictures).unwrap_or_default()
+/// (away.rs); None: not known yet, so not to be kept (a ConfigChanged comes
+/// with the answer)
+pub fn folder_pictures(folder: &str) -> Option<Vec<String>> {
+    crate::away::known("pictures", Path::new(folder), list_pictures)
 }
 
 fn list_pictures(folder: &Path) -> Vec<String> {
@@ -519,10 +520,10 @@ mod tests {
         for n in ["b.PNG", "a.jpg", "c.webp", "notes.txt", "d.JPEG"] {
             std::fs::write(d.join(n), b"x").unwrap();
         }
-        let names: Vec<String> = folder_pictures(d.to_str().unwrap()).iter().map(|p| p.rsplit('/').next().unwrap().to_string()).collect();
+        let names: Vec<String> = folder_pictures(d.to_str().unwrap()).unwrap().iter().map(|p| p.rsplit('/').next().unwrap().to_string()).collect();
         assert_eq!(names, vec!["a.jpg", "b.PNG", "c.webp", "d.JPEG"]);
         let _ = std::fs::remove_dir_all(&d);
-        assert!(folder_pictures("/nonexistent/folder").is_empty());
+        assert!(folder_pictures("/nonexistent/folder").unwrap().is_empty());
     }
 
     #[test]

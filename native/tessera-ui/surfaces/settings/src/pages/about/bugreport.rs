@@ -39,7 +39,7 @@ fn crashes(cx: &mut Ctx, p: &mut Page) {
         if a.i == 0 {
             match crash::save_bundle() {
                 Ok(path) => cx.toast(format!("Saved to Downloads as {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), None),
-                Err(e) => cx.toast(format!("Couldn't save the reports ({e}). Check that your Downloads folder exists and has space, then try again."), None),
+                Err(e) => cx.toast(crash::save_said(&e, "crash reports"), None),
             }
         } else {
             let n = crash::delete_all();

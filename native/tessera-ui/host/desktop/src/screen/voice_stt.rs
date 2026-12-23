@@ -177,6 +177,11 @@ impl Stt {
     pub fn rest_ms(&self) -> u64 {
         rest_after(self.soon)
     }
+    /// Set up again, or the wake word chosen anew: no rest left from before
+    pub fn rested(&mut self) {
+        self.soon = 0;
+        self.rest_until = None;
+    }
     pub fn resting(&self) -> bool {
         self.rest_until.is_some_and(|t| Instant::now() < t)
     }
@@ -259,6 +264,7 @@ impl Stt {
             SttMsg::JobEnd => {
                 let after = self.busy.strip_prefix("install+").map(String::from);
                 self.busy.clear();
+                self.rested();
                 self.refresh(h);
                 if let Some(m) = after.filter(|_| self.error.is_empty()) {
                     self.runtime = true;

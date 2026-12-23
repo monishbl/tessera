@@ -655,7 +655,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
                 let n = name.clone();
                 let act = cx.on(move |cx, _| match tessera_core::crash::save_one(&n) {
                     Ok(path) => cx.toast(format!("Saved to Downloads as {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), None),
-                    Err(e) => cx.toast(format!("Couldn't save the report ({e}). Check that your Downloads folder exists and has space, then try again."), None),
+                    Err(e) => cx.toast(tessera_core::crash::save_said(&e, "report"), None),
                 });
                 row.buttons(vec![btn(if kept { "Save report" } else { "Report deleted" }).icon("download-simple").off(!kept)], act)
             }

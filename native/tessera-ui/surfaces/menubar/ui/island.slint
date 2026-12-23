@@ -3693,8 +3693,9 @@ export component Island inherits Rectangle {
                 clip: true;
                 // (the closed pill's own things keep clear of its round ends: a
                 // straight clip. A round one is drawn through a texture of the
-                // whole island, made again at every step of the dancing bars; 24 Dec)
-                border-radius: compact && shape.height <= 27px ? 0px : radius;
+                // whole island, made again at every step of the dancing bars; 24 Dec.
+                // Only once its width has arrived: growing, they lie across the ends)
+                border-radius: compact && shape.height <= 27px && shape.width >= compact-w - 1px ? 0px : radius;
 
                 // Top row: the spaces
                 spaces := Spaces {

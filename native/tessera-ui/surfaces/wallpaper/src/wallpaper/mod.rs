@@ -188,7 +188,7 @@ impl WallpaperPicker {
         let material = st.shell.look.material;
         let cfg = &st.shell.cfg;
         let tf = wallpaper::time_folder(cfg);
-        let folder = if tf.is_empty() { Vec::new() } else { wallpaper::folder_pictures(tf) };
+        let folder = if tf.is_empty() { Vec::new() } else { wallpaper::folder_pictures(tf).unwrap_or_default() };
         let live = wallpaper::live(cfg);
         let poster = (!live.is_empty()).then(|| wallpaper::poster_path(&wallpaper::cache_dir(), live)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned());
         let day = self.day();

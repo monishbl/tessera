@@ -1129,9 +1129,12 @@ impl Sidebar {
         let to = Self::thread_sender(st);
         std::thread::spawn(move || {
             // (the text on stdin: translate-shell reads it there with no text given)
+            // (asked first: `timeout` is always there, so a missing trans isn't NotFound)
+            if !tessera_core::util::on_path("trans") {
+                return to(M::Translated(gen, Err("Translating needs translate-shell. Install it, then try again.".to_string())));
+            }
             let out = run_with_input(&["timeout", "30", "trans", "-brief", "-no-ansi", "-s", &source, "-t", &target], &text);
             let r = match out {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("Translating needs translate-shell. Install it, then try again.".to_string()),
                 Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
                 _ => Err("Couldn't translate. Check your connection and translate-shell installation.".to_string()),
             };

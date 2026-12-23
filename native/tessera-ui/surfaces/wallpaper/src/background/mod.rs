@@ -298,7 +298,11 @@ impl Background {
         let material = st.shell.look.material;
         let tf = wallpaper::time_folder(cfg);
         if tf != self.folder.0 {
-            self.folder = (tf.to_string(), if tf.is_empty() { Vec::new() } else { wallpaper::folder_pictures(tf) });
+            // (its drive hasn't answered: asked again when it has, not kept as empty)
+            self.folder = match if tf.is_empty() { Some(Vec::new()) } else { wallpaper::folder_pictures(tf) } {
+                Some(pics) => (tf.to_string(), pics),
+                None => (String::new(), Vec::new()),
+            };
         }
         let live = wallpaper::live(cfg);
         if live != self.poster.0 {

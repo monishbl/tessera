@@ -213,6 +213,15 @@ pub fn bundle(paths: &[PathBuf]) -> String {
     s
 }
 
+/// What a button says when a save to Downloads gave this error
+pub fn save_said(e: &std::io::Error, what: &str) -> String {
+    if e.kind() == std::io::ErrorKind::WouldBlock {
+        format!("Your Downloads folder is slow to answer. The {what} will appear there when it does.")
+    } else {
+        format!("Couldn't save the {what} ({e}). Check that your Downloads folder exists and has space, then try again.")
+    }
+}
+
 /// Save every report as one file in Downloads: the file
 pub fn save_bundle() -> std::io::Result<PathBuf> {
     let paths = list();
@@ -241,7 +250,11 @@ fn to_downloads(stem: String, write: impl FnOnce(&std::path::Path) -> std::io::R
         write(&path).map_err(|e| e.to_string())?;
         Ok(path)
     });
-    saved.unwrap_or_else(|| Err("the Downloads folder's drive isn't answering yet".into())).map_err(std::io::Error::other)
+    match saved {
+        Some(r) => r.map_err(std::io::Error::other),
+        // (not a failure: the write goes on)
+        None => Err(std::io::ErrorKind::WouldBlock.into()),
+    }
 }
 
 /// Is a report (by its file name, "20261116-140233-dock.txt") still kept?

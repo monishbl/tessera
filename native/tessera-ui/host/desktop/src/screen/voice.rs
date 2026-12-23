@@ -742,6 +742,9 @@ impl VoiceSvc {
     fn follow_wake(&mut self, h: &mut Host) {
         let d = h.state("dictation").clone();
         let wake_mode = talk::mode(h.cfg()) == talk::Mode::Wake && !self.locked && d["stage"].as_str().unwrap_or("").is_empty();
+        if talk::mode(h.cfg()) != talk::Mode::Wake {
+            self.stt.rested();
+        }
         let spot = wake_mode && self.stt.spots(h.cfg());
         // (its worker ended as soon as it started: WakeAgain comes back here)
         if spot && !self.spotting && self.stt.resting() {

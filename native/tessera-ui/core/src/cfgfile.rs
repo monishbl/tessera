@@ -210,8 +210,22 @@ fn blank(path: &Path) -> bool {
 
 /// The settings to go on from when the file has none: as this process last
 /// read them, else the newest copy of their history (settings_history.rs)
-fn known_good(path: &Path) -> Option<Map<String, Value>> {
-    last_good(path).filter(|m| !m.is_empty()).or_else(|| if crate::settings_history::follows(path) { crate::settings_history::newest() } else { None })
+fn known_good(path: &Path) -> Option<(Used, Map<String, Value>)> {
+    if let Some(m) = last_good(path).filter(|m| !m.is_empty()) {
+        return Some((Used::LastRead, m));
+    }
+    let (at, m) = crate::settings_history::follows(path).then(crate::settings_history::newest)??;
+    Some((Used::Copy(at), m))
+}
+
+/// What the settings went on from when their file couldn't be read
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Used {
+    Defaults,
+    LastRead,
+    /// a copy of their history, kept then (seconds since the epoch): changes
+    /// after it are lost
+    Copy(i64),
 }
 
 /// `read_settled` for the settings: an emptied file is a broken one when
@@ -403,10 +417,10 @@ fn check_locked(path: &Path) -> String {
             let good = known_good(path);
             let aside = keep_aside(path, Kind::Config);
             match &aside {
-                Some(a) => tell_broken(path, a, &why, good.is_some()),
+                Some(a) => tell_broken(path, a, &why, good.as_ref().map_or(Used::Defaults, |g| g.0)),
                 None => return format!("broken ({why}), and it can't be moved aside: left alone"),
             }
-            let fresh = config_text(&Value::Object(good.unwrap_or_else(first_run)));
+            let fresh = config_text(&Value::Object(good.map_or_else(first_run, |g| g.1)));
             match write_whole(path, &fresh) {
                 Ok(()) => format!("broken ({why}): kept as {}", aside.map(|a| a.display().to_string()).unwrap_or_default()),
                 Err(e) => format!("broken ({why}), kept aside, but can't write a new one: {e}"),
@@ -540,8 +554,8 @@ fn edit(path: &Path, kind: Kind, f: impl FnOnce(&mut Map<String, Value>) -> bool
             match kind {
                 Kind::Config => {
                     let good = known_good(path);
-                    tell_broken(path, &aside, &why, good.is_some());
-                    good.unwrap_or_else(first_run)
+                    tell_broken(path, &aside, &why, good.as_ref().map_or(Used::Defaults, |g| g.0));
+                    good.map_or_else(first_run, |g| g.1)
                 }
                 Kind::State => {
                     eprintln!("tessera-ui: {} couldn't be read ({why}); kept as {}", path.display(), aside.display());
@@ -605,9 +619,9 @@ fn keep_aside(path: &Path, kind: Kind) -> Option<PathBuf> {
 
 /// The person told, once per broken file: a notification a few seconds on
 /// (the shell's own notification server may be starting with it)
-/// (`restored`: the settings as last read went on, not the defaults)
-fn tell_broken(path: &Path, aside: &Path, why: &str, restored: bool) {
-    eprintln!("tessera-ui: {} couldn't be read ({why}); kept as {}, {} used", path.display(), aside.display(), if restored { "the last good settings" } else { "defaults" });
+/// (`used`: what the settings went on from)
+fn tell_broken(path: &Path, aside: &Path, why: &str, used: Used) {
+    eprintln!("tessera-ui: {} couldn't be read ({why}); kept as {}, {} used", path.display(), aside.display(), match used { Used::Defaults => "defaults", Used::LastRead => "the last good settings", Used::Copy(_) => "the newest copy from their history" });
     static TOLD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     if let Ok(mut t) = TOLD.lock() {
         if t.iter().any(|p| p == aside) {
@@ -619,10 +633,13 @@ fn tell_broken(path: &Path, aside: &Path, why: &str, restored: bool) {
         return;
     }
     let file = aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let body = if restored {
-        format!("Tessera is using your settings as it last read them. The file it couldn't read is kept as {file}.")
-    } else {
-        format!("Tessera is using its default settings. Your old file is kept as {file}: fix it and rename it to config.json to get your settings back.")
+    let body = match used {
+        Used::LastRead => format!("Tessera is using your settings as it last read them. The file it couldn't read is kept as {file}."),
+        Used::Copy(at) => format!(
+            "Tessera is using a copy of your settings from {}. Anything you changed after that needs setting again. The file it couldn't read is kept as {file}.",
+            crate::util::strftime("%-d %B", at)
+        ),
+        Used::Defaults => format!("Tessera is using its default settings. Your old file is kept as {file}: fix it and rename it to config.json to get your settings back."),
     };
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(4));

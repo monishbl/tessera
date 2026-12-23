@@ -252,7 +252,7 @@ class LinkShare(unittest.TestCase):
     def test_a_phone_never_fills_the_disk(self):
         LINK.emit = lambda obj: None
         keep = LINK.KEEP_FREE
-        LINK.KEEP_FREE = shutil.disk_usage(tempfile.gettempdir()).free + 1
+        LINK.KEEP_FREE = shutil.disk_usage(tempfile.gettempdir()).free + (64 << 30)  # (others free space meanwhile)
         try:
             with tempfile.TemporaryDirectory() as d:
                 base = self.serve(LINK.Share("receive", "tok", folder=d))

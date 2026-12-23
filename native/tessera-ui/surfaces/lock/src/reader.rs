@@ -312,11 +312,12 @@ pub struct Settled {
 
 /// Before a sleep (off the UI thread): end the scans, wait until fprintd
 /// lets the reader go, then drop `inhibitor` (the sleep goes on), all within
-/// `within`
-pub fn before_sleep<I>(convs: Vec<Conv>, inhibitor: Option<I>, f: &dyn Fprint, within: Duration) -> Settled {
+/// `within`. `just_ended`: a finger scan was ended a moment ago elsewhere,
+/// so the reader is waited for with none in `convs`
+pub fn before_sleep<I>(convs: Vec<Conv>, just_ended: bool, inhibitor: Option<I>, f: &dyn Fprint, within: Duration) -> Settled {
     let start = Instant::now();
     let left = || within.saturating_sub(start.elapsed()).max(Duration::from_millis(50));
-    let finger = convs.iter().any(|c| c.kind == Kind::Finger);
+    let finger = just_ended || convs.iter().any(|c| c.kind == Kind::Finger);
     let mut ended = true;
     for c in &convs {
         ended &= c.stop(left());
@@ -578,7 +579,7 @@ mod tests {
         let helper = Command::new("sh").args(["-c", &format!("trap 'touch {}; exit 0' TERM; while :; do sleep 0.05; done", mark.display())]).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(100));
         let conv = Conv::of_child(Kind::Finger, 7, helper);
-        let s = before_sleep(vec![conv], Some(Inhibitor(log.clone())), &f, Duration::from_secs(2));
+        let s = before_sleep(vec![conv], false, Some(Inhibitor(log.clone())), &f, Duration::from_secs(2));
         assert!(s.ended);
         assert_eq!(s.reader, Some(Probe::Ready));
         assert!(mark.exists(), "the helper had SIGTERM and ended by itself");
@@ -596,7 +597,7 @@ mod tests {
         let log = f.log.clone();
         let t = Instant::now();
         let conv = Conv::of_child(Kind::Finger, 1, Command::new("sleep").arg("30").spawn().unwrap());
-        let s = before_sleep(vec![conv], Some(Inhibitor(log.clone())), &f, Duration::from_millis(600));
+        let s = before_sleep(vec![conv], false, Some(Inhibitor(log.clone())), &f, Duration::from_millis(600));
         assert!(t.elapsed() < Duration::from_millis(900));
         assert!(matches!(s.reader, Some(Probe::Busy(_))));
         assert_eq!(log.lock().unwrap().last().unwrap(), "sleep let go");
@@ -604,13 +605,13 @@ mod tests {
         let f = Fake::new(vec![Ok(Some(DEV.into()))], vec![Ok(())]);
         let log = f.log.clone();
         let conv = Conv::of_child(Kind::Face, 2, Command::new("sleep").arg("30").spawn().unwrap());
-        let s = before_sleep(vec![conv], Some(Inhibitor(log.clone())), &f, Duration::from_secs(2));
+        let s = before_sleep(vec![conv], false, Some(Inhibitor(log.clone())), &f, Duration::from_secs(2));
         assert_eq!(s.reader, None);
         assert_eq!(*log.lock().unwrap(), vec!["sleep let go"]);
         // nothing running: let go at once
         let f = Fake::new(vec![Ok(Some(DEV.into()))], vec![Ok(())]);
         let log = f.log.clone();
-        let s = before_sleep(Vec::new(), Some(Inhibitor(log.clone())), &f, Duration::from_secs(2));
+        let s = before_sleep(Vec::new(), false, Some(Inhibitor(log.clone())), &f, Duration::from_secs(2));
         assert_eq!(s, Settled { ended: true, reader: None });
         assert_eq!(*log.lock().unwrap(), vec!["sleep let go"]);
     }
