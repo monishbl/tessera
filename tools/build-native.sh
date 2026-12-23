@@ -40,6 +40,18 @@ if [[ "${1:-}" == --stage ]]; then
         echo "cargo not found. On Arch it comes with the rust package."
         exit 1
     }
+    # rustup with no toolchain chosen (as Arch's package leaves it), or one
+    # too old for this version (native-install.py's second try sets
+    # TESSERA_RUST_UPDATE): the newest stable, for this build only; which
+    # one is your default isn't changed (23 Dec: the update just failed)
+    if command -v rustup >/dev/null && { [[ "${TESSERA_RUST_UPDATE:-}" == 1 ]] || ! cargo --version >/dev/null 2>&1; }; then
+        echo "Getting the Rust compiler (rustup, stable)"
+        rustup toolchain install stable --profile minimal --no-self-update || {
+            echo "error: rustup couldn't get the Rust compiler. Check the connection, or run: rustup default stable"
+            exit 1
+        }
+        export RUSTUP_TOOLCHAIN=stable
+    fi
     # Where cargo works: TESSERA_CARGO_TARGET (native-install.py: the build
     # cache, one folder per variant, outside the checkout, kept between
     # updates), else each crate's own target folder. The profile:

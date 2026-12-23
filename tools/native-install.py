@@ -1017,9 +1017,15 @@ RETRY_CACHE = re.compile(r"invalid metadata|found invalid|failed to parse proces
                          r"failed to load bitcode|file (not recognized|truncated)|internal compiler error|the compiler unexpectedly panicked|crate .* compiled by an incompatible", re.I)
 
 
+RETRY_RUST = re.compile(r"requires rustc [0-9.]+ or newer|rustc [0-9.]+ is not supported by|is not supported by the following package|"
+                        r"requires the Cargo feature|lock file version .* requires|feature `edition20\d\d` is required", re.I)
+
+
 def retry_how(last, code):
-    """"network" | "memory" | "cache" | "" (it wouldn't help)"""
+    """"network" | "memory" | "cache" | "rust" | "" (it wouldn't help)"""
     text = "\n".join(last)
+    if RETRY_RUST.search(text):
+        return "rust" if shutil.which("rustup") else ""
     if code in (-9, 137) or RETRY_MEMORY.search(text):
         return "memory"
     if RETRY_NETWORK.search(text):
@@ -1029,7 +1035,8 @@ def retry_how(last, code):
 
 RETRY_SAYS = {"network": "The connection dropped while getting the crates: trying again",
               "memory": "The build ran out of memory: trying again, one file at a time",
-              "cache": "The build cache was damaged: trying again from scratch"}
+              "cache": "The build cache was damaged: trying again from scratch",
+              "rust": "This Rust is too old for the new version: getting the newest one, then trying again"}
 
 
 def make_room(target, free=None):
@@ -1098,6 +1105,8 @@ def run_build(stage, tuned, ui, say, root=None):
             time.sleep(float(os.environ.get("TESSERA_RETRY_WAIT", "20")))
         elif how == "memory":
             env.update(TESSERA_BUILD_JOBS="1")
+        elif how == "rust":
+            env.update(TESSERA_RUST_UPDATE="1")
         else:
             shutil.rmtree(target, ignore_errors=True)
             if not os.environ.get("TESSERA_NATIVE_BUILDER"):
@@ -1160,6 +1169,9 @@ def build_env(tuned, repo=None, variant=None):
 def build_error(last, code):
     """Why a build failed, in one line: the compiler's first error (from
     build-progress.json, when the build wrote one), else the last line said"""
+    # (pacman's own Rust, too old: the system's update has the new one)
+    if RETRY_RUST.search("\n".join(last)):
+        return "your Rust is too old for this version: update your system first (Settings → Software Update), then Tessera"
     path = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "tessera", "build-progress.json")
     try:
         with open(path) as f:

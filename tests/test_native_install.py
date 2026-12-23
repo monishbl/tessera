@@ -1082,6 +1082,33 @@ class BuildSaysWhatItIs(unittest.TestCase):
         out, _, _ = self.build('if (( n == 1 )); then echo "signal: 9, SIGKILL: kill"; exit 101; fi\n[[ $TESSERA_BUILD_JOBS == 1 ]] || exit 5\n' + ok)
         self.assertIn("tessera-events", out)
 
+    def test_a_rust_too_old_is_updated_or_said(self):
+        old = 'echo "error: rustc 1.80.0 is not supported by the following package:"; exit 101\n'
+        ok = '[[ $TESSERA_RUST_UPDATE == 1 ]] && { echo x > "$out/tessera-events"; exit 0; }\n'
+        with mock.patch.object(ni.shutil, "which", return_value="/usr/bin/rustup"):
+            out, _, runs = self.build(ok + old)
+        self.assertIn("tessera-events", out)
+        self.assertEqual(runs, 2)
+        with mock.patch.object(ni.shutil, "which", return_value=None):  # (pacman's rust)
+            out, _, runs = self.build(old)
+        self.assertEqual(runs, 1)
+        self.assertIn("update your system first", out.why)
+
+    def test_rustup_without_a_toolchain_gets_one(self):
+        d = Path(self.tmp.name)
+        b = d / "bin"
+        b.mkdir()
+        (b / "cargo").write_text('#!/bin/sh\n[ "$RUSTUP_TOOLCHAIN" = stable ] || exit 1\n[ "$1" = --version ] && exit 0\necho "built with $RUSTUP_TOOLCHAIN" >> ' + str(d / "log") + "\nexit 1\n")
+        (b / "rustup").write_text('#!/bin/sh\necho "rustup $*" >> ' + str(d / "log") + "\n")
+        for f in b.iterdir():
+            f.chmod(0o755)
+        subprocess.run(["bash", str(ROOT / "tools/build-native.sh"), "--stage", str(d / "s")], capture_output=True, text=True, timeout=60,
+                       env={"PATH": f"{b}:/usr/bin:/bin", "HOME": str(d), "TESSERA_BUILD_GENTLE": "0", "TESSERA_CARGO_TARGET": str(d / "t")})
+        log = (d / "log").read_text()
+        self.assertIn("rustup toolchain install stable --profile minimal", log)
+        self.assertNotIn("default", log)
+        self.assertIn("built with stable", log)
+
     def test_a_compilers_own_error_is_not_tried_again(self):
         out, _, runs = self.build('echo "error[E0382]: borrow of moved value: \`x\`"; exit 101\n')
         self.assertIsInstance(out, ni.Failed)
