@@ -508,9 +508,9 @@ impl Model {
     /// name in it selected
     pub fn edit_name(&mut self) {
         self.auth_edit_name();
-        if self.other {
-            self.out.push(Effect::FocusName);
-        }
+        // (a check still running: the name can't change now, and the list
+        // that had the keyboard is gone: back to the password)
+        self.out.push(if self.other { Effect::FocusName } else { Effect::FocusPassword });
     }
 
     /// From the username field to the password (Enter or Tab)

@@ -1097,8 +1097,17 @@ def run_build(stage, tuned, ui, say, root=None):
     say("STEP Building " + ("tessera-ui and tessera-events" if ui else "tessera-events") + " here" + (", tuned" if tuned else ""))
     if not os.environ.get("TESSERA_NATIVE_BUILDER"):
         make_room(target)
+    global UI_WHY
+    UI_WHY = ""
+
+    # (the script ends well without tessera-ui, for tessera-events' sake: a
+    # shell that didn't build is a failed build all the same. Only the first,
+    # small program was ever tried again, 24 Dec)
+    def failed(code):
+        return code != 0 or (ui and not os.path.isfile(os.path.join(stage, "tessera-ui")))
+
     code, last = _build_once(cmd, env)
-    how = retry_how(last, code) if code != 0 else ""
+    how = retry_how(last + (progress_tail() if failed(code) else []), code) if failed(code) else ""
     if how:
         say("! " + RETRY_SAYS[how])
         if how == "network":
@@ -1115,6 +1124,8 @@ def run_build(stage, tuned, ui, say, root=None):
     files = {n: os.path.join(stage, n) for n in PROGRAMS + OPTIONAL if os.path.isfile(os.path.join(stage, n))}
     if code != 0 or "tessera-events" not in files:
         raise Failed("it didn't build (" + build_error(last, code) + ")", "build")
+    if failed(code):
+        UI_WHY = build_error(last, code)
     if not os.environ.get("TESSERA_NATIVE_BUILDER"):
         try:
             cache_prune(target)
@@ -1164,6 +1175,29 @@ def build_env(tuned, repo=None, variant=None):
     if channel:
         env["TESSERA_BUILD_CHANNEL"] = channel
     return env
+
+
+# Why the last build here made no tessera-ui ("": it did)
+UI_WHY = ""
+
+
+def ui_failed():
+    return Failed("tessera-ui didn't build" + (" (" + UI_WHY + ")" if UI_WHY and "didn't build" not in UI_WHY else ""), "build")
+
+
+def progress_tail():
+    """The last lines of the build that just failed, as build-progress.py
+    kept them (on a terminal its output goes straight through, unseen here)"""
+    path = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "tessera", "build-progress.json")
+    try:
+        with open(path) as f:
+            snap = json.load(f)
+        if snap.get("phase") != "failed" or time.time() - snap.get("updated_at", 0) > 600:
+            return []
+        tail = snap.get("tail") or []
+        return [str(x) for x in (tail if isinstance(tail, list) else str(tail).splitlines())] + [str(snap.get("error") or "")]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
 
 
 def build_error(last, code):
@@ -1663,7 +1697,7 @@ def stage(ref, mode=None, ui=False, source=None, dest=None, repo=None, say=None,
                 # or the restart ran the old tessera-ui against the new
                 # version's files, stamped as its build; audit #77)
                 if build_ui and "tessera-ui" in todo and "tessera-ui" not in files:
-                    raise Failed("tessera-ui didn't build", "build")
+                    raise ui_failed()
                 record["files"] = {n: os.path.relpath(p, sdir) for n, p in files.items()}
                 record["info"] = info
                 record["keep"] = [n for n in names if n not in files]

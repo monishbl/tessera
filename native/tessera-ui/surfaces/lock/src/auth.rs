@@ -63,6 +63,8 @@ pub enum Outcome {
     Failure(String),
     /// it couldn't ask (PAM itself failed, the helper couldn't start)
     Error(String),
+    /// the account itself can't be used (expired, not allowed): PAM's words
+    Refused(String),
 }
 
 /// A conversation's news, to the lock part (its `message`)
@@ -264,7 +266,7 @@ pub fn parse_result(rest: &str) -> Outcome {
         Ok(PAM_ABORT) | Ok(PAM_SYSTEM_ERR) | Ok(PAM_BUF_ERR) | Ok(PAM_CONV_ERR) | Ok(PAM_SERVICE_ERR) | Ok(PAM_AUTHINFO_UNAVAIL) => Outcome::Error(text.to_string()),
         // (the account itself, not the password: PAM's own words, never
         // "Incorrect password" for the right one; audit #91)
-        Ok(PAM_PERM_DENIED) | Ok(PAM_ACCT_EXPIRED) => Outcome::Error(text.to_string()),
+        Ok(PAM_PERM_DENIED) | Ok(PAM_ACCT_EXPIRED) => Outcome::Refused(text.to_string()),
         Ok(_) => Outcome::Failure(text.to_string()),
         Err(_) => Outcome::Error(rest.to_string()),
     }
@@ -437,7 +439,7 @@ mod tests {
         assert_eq!(parse_result("9 Authentication service cannot retrieve authentication info"), Outcome::Error("Authentication service cannot retrieve authentication info".into()));
         assert!(matches!(parse_result("nonsense"), Outcome::Error(_)));
         // (the account, not the password: never "Incorrect password"; audit #91)
-        assert_eq!(parse_result("13 User account has expired"), Outcome::Error("User account has expired".into()));
+        assert_eq!(parse_result("13 User account has expired"), Outcome::Refused("User account has expired".into()));
     }
 
     #[test]

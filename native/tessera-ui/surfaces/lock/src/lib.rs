@@ -2005,7 +2005,7 @@ impl Lock {
             Auth::Done(Kind::Password, id, out) if is_pass(id, self.pass_id) => {
                 self.t_pass.stop();
                 // (what happened, never what was typed)
-                eprintln!("tessera-ui: lock: password check: {}", match &out { Outcome::Success => "success", Outcome::Failure(_) => "failure", Outcome::Error(_) => "error" });
+                eprintln!("tessera-ui: lock: password check: {}", match &out { Outcome::Success => "success", Outcome::Failure(_) => "failure", Outcome::Error(_) => "error", Outcome::Refused(_) => "account refused" });
                 self.pass_conv = None;
                 self.busy = false;
                 match out {
@@ -2021,6 +2021,12 @@ impl Lock {
                         self.error_count += 1;
                         crate::shell::tell(NAME, serde_json::json!({"sound": "error"}));
                         self.check_lockout(st);
+                    }
+                    // (the right password, the account refused: PAM says why)
+                    Outcome::Refused(why) => {
+                        eprintln!("tessera-ui: lock: the account was refused: {why}");
+                        self.error = if why.trim().is_empty() { "This account can't be used right now.".into() } else { why };
+                        self.error_count += 1;
                     }
                     Outcome::Error(why) => {
                         eprintln!("tessera-ui: lock: password check couldn't run: {why}");
@@ -2134,7 +2140,7 @@ impl Lock {
                 // (pam_exec says "system error" for any no from the blink
                 // check; one that spoke looked, so it's a miss, not a broken camera)
                 let out = match out {
-                    Outcome::Error(why) if std::mem::take(&mut self.face.checked) => Outcome::Failure(why),
+                    Outcome::Error(why) | Outcome::Refused(why) if std::mem::take(&mut self.face.checked) => Outcome::Failure(why),
                     o => {
                         self.face.checked = false;
                         o
@@ -2164,7 +2170,7 @@ impl Lock {
                         }
                     }
                     // (Howdy or the camera isn't working: the password is there)
-                    Outcome::Error(_) => {
+                    Outcome::Error(_) | Outcome::Refused(_) => {
                         self.face.broken = true;
                         self.face.text.clear();
                     }

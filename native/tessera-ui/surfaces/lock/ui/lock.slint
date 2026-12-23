@@ -546,12 +546,6 @@ component BedCalendar inherits Rectangle {
                 vertical-alignment: center;
                 accessible-role: none;
             }
-            Rectangle {
-                x: parent.width - self.width;
-                width: Theme.material ? 32px : 22px;
-                height: self.width;
-                Icon { text: "\u{e3d4}"; font-size: Theme.material ? 18px : 12px; color: root.ink2; } // plus
-            }
         }
         if LockData.cal-items.length == 0: Text {
             text: "Nothing on this day."; // (nothing can be added from the lock)

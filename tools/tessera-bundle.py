@@ -1341,7 +1341,7 @@ def build_here(source, commit, channel, *, data=None, say=None, run=subprocess.r
         else:
             files = ni().run_build(progs, False, True, lambda s: say(s[5:] if s.startswith("STEP ") else s), root=source)
         if not all(n in files for n in PROGRAMS):
-            raise Failed("tessera-ui didn't build", "build")
+            raise Failed(str(ni().ui_failed().why), "build")
         say("Building the shaders, native helpers and glass plugin")
         plugin = os.path.join(work, "plugin")
         os.makedirs(plugin)

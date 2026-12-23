@@ -453,7 +453,7 @@ impl Part for UpdateScreen {
             anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             size: (0, 0),
             exclusive: -1,
-            keyboard: if error { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None },
+            keyboard: if error { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::OnDemand },
             margin_left: 0,
         });
         let ui = ui::UpdateScreen::new().expect("UpdateScreen");
@@ -473,10 +473,9 @@ impl Part for UpdateScreen {
         g.set_leaving(self.quit.running());
         ui.show().expect("show");
         let w = Win { output: name.to_string(), surface, ui, opened: false, settled: false, hit: (0, 0, 0, 0) };
-        st.set_input_region(&w.surface, if error { None } else { Some(&[]) });
-        if error {
-            w.ui.invoke_focus_keys();
-        }
+        // (from the start, not only once an error came: clicks went through
+        // the opaque screen to the windows under it; 24 Dec)
+        Self::input_of(st, &w, error);
         self.wins.push(w);
         self.push();
     }

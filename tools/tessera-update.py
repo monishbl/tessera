@@ -360,6 +360,53 @@ def load_json(path, fallback):
         return fallback
 
 
+def settings_backup(config_dir):
+    """A new folder for the settings as they are before an update: beside
+    them, or in the state folder when that can't be written (settings kept
+    read-only, as some dotfiles tools do; every update stopped there)"""
+    stamp = time.strftime("%Y%m%d-%H%M%S") + "-" + str(time.time_ns() % 1000000000)
+    try:
+        backup = os.path.join(config_dir, "backups", "update-" + stamp)
+        os.makedirs(backup, exist_ok=True)
+    except OSError:
+        backup = os.path.join(state_dir(), "backups", "update-" + stamp)
+        os.makedirs(backup, exist_ok=True)
+    for name in ("config.json", "keybinds.json"):
+        if os.path.exists(os.path.join(config_dir, name)):
+            shutil.copy2(os.path.join(config_dir, name), backup)
+    return backup
+
+
+def settings_back(backup, config_dir):
+    """The settings as settings_backup kept them; one already the same isn't
+    touched (and so can't fail)"""
+    for name in ("config.json", "keybinds.json"):
+        src, dst = os.path.join(backup, name), os.path.join(config_dir, name)
+        if not os.path.exists(src):
+            continue
+        try:
+            with open(src, "rb") as a, open(dst, "rb") as b:
+                if a.read() == b.read():
+                    continue
+        except OSError:
+            pass
+        shutil.copy2(src, dst)
+
+
+def readable_settings(path):
+    """May this settings file be written? Not when it's there and isn't a JSON
+    object: broken, it's the shell's to keep aside and say"""
+    try:
+        with open(path) as f:
+            text = f.read()
+    except OSError:
+        return not os.path.exists(path)
+    try:
+        return not text.strip() or isinstance(json.loads(text), dict)
+    except ValueError:
+        return False
+
+
 def get_path(d, path):
     for k in path.split("."):
         if not isinstance(d, dict) or k not in d:
@@ -386,9 +433,17 @@ def write_json(path, data):
     # (a temp name of its own: two writers never share one; on disk before
     # the rename, and the rename itself, so a power cut leaves the old file
     # or the new one, never an empty one: the journal is for exactly that)
+    # (to the file a link points at, with its permissions, as the shell and
+    # settings_file.py write: an update turned a dotfiles link into a plain
+    # file, 24 Dec)
+    path = os.path.realpath(path)
     tmp = "%s.tmp-%d-%s" % (path, os.getpid(), os.urandom(3).hex())
     try:
         with open(tmp, "w") as f:
+            try:
+                os.fchmod(f.fileno(), os.stat(path).st_mode & 0o7777)
+            except OSError:
+                pass  # (a new file: as the umask says)
             json.dump(data, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
@@ -1111,12 +1166,7 @@ def bundle_finish(config_dir, s):
     if not os.path.isfile(os.path.join(vdir, "bundle.json")):
         raise SystemExit("The prepared update's files are gone. Check for updates again.")
     progress(5, "Backing up your settings")
-    stamp = time.strftime("%Y%m%d-%H%M%S") + "-" + str(time.time_ns() % 1000000000)
-    backup = os.path.join(config_dir, "backups", "update-" + stamp)
-    os.makedirs(backup, exist_ok=True)
-    for name in ("config.json", "keybinds.json"):
-        if os.path.exists(os.path.join(config_dir, name)):
-            shutil.copy2(os.path.join(config_dir, name), backup)
+    backup = settings_backup(config_dir)
     # The decisions again, against exactly the files of the version staged
     report = {"conflicts": []}
     settings_conflicts(report, config_dir, "dir:" + REPO, "dir:" + vdir)
@@ -1140,9 +1190,7 @@ def bundle_finish(config_dir, s):
         try:
             if swapped:
                 B.undo()
-            for name in ("config.json", "keybinds.json"):
-                if os.path.exists(os.path.join(backup, name)):
-                    shutil.copy2(os.path.join(backup, name), os.path.join(config_dir, name))
+            settings_back(backup, config_dir)
             restored = " Nothing was changed: Tessera and your settings are as they were."
             back = True
         except Exception as e2:
@@ -1823,12 +1871,8 @@ def apply(config_dir, choices, extra=(), channel=None, staged=None):
 
     progress(5, "Backing up your settings")
     # Back up settings and shortcuts
-    stamp = time.strftime("%Y%m%d-%H%M%S") + "-" + str(time.time_ns() % 1000000000)
-    backup = os.path.join(config_dir, "backups", "update-" + stamp)
-    os.makedirs(backup, exist_ok=True)
-    for name in ("config.json", "keybinds.json"):
-        if os.path.exists(os.path.join(config_dir, name)):
-            shutil.copy2(os.path.join(config_dir, name), backup)
+    backup = settings_backup(config_dir)
+    stamp = os.path.basename(backup)[len("update-"):]
 
     progress(15, "Installing the new version")
     # Code: set your edits aside, take the update, put back what you keep.
@@ -1942,9 +1986,7 @@ def apply(config_dir, choices, extra=(), channel=None, staged=None):
             if stash:
                 git("stash", "pop")
             put_back_untracked()
-            for name in ("config.json", "keybinds.json"):
-                if os.path.exists(os.path.join(backup, name)):
-                    shutil.copy2(os.path.join(backup, name), os.path.join(config_dir, name))
+            settings_back(backup, config_dir)
             restored = " Nothing was changed: Tessera, your edits and your settings are as they were."
             back = True
         except Exception as e2:
@@ -2078,6 +2120,28 @@ def _alive(pid):
     return bool(pid) and os.path.exists("/proc/" + str(pid))
 
 
+def drop_index_lock():
+    """git's own lock, left by a checkout a power cut ended: every git command
+    after it refused, at every login. Only called holding repo_lock with the
+    update that made it gone; a git still running here keeps its lock."""
+    path = git("rev-parse", "--git-path", "index.lock", check=False).strip()
+    path = path and os.path.join(REPO, path)
+    if not path or not os.path.exists(path):
+        return
+    here = os.path.realpath(REPO)
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open("/proc/%s/comm" % pid) as f:
+                if f.read().strip().startswith("git") and os.path.realpath("/proc/%s/cwd" % pid).startswith(here):
+                    return
+        except OSError:
+            continue
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def recover():
     """At the next start after an update that was cut off (launch-shell.sh,
     before any shell; and the shell, if one starts anyway): everything back
@@ -2105,6 +2169,7 @@ def recover():
     at = STEPS.index(step) if step in STEPS else 0
     old_head = j["old_head"]
     if at >= STEPS.index("taking"):
+        drop_index_lock()
         undo = j.get("undo") or {"here": j.get("here", ""), "branch": j.get("here", ""), "moved": False}
         if not j.get("undo") and j.get("here") and local_branch() != j.get("here"):
             undo = {"here": j["here"], "branch": local_branch(), "had": None, "moved": True}
@@ -2127,9 +2192,11 @@ def recover():
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copy2(src, dst)
     if at >= STEPS.index("taken") and j.get("config") and j.get("backup"):
-        for name in ("config.json", "keybinds.json"):
-            if os.path.exists(os.path.join(j["backup"], name)):
-                shutil.copy2(os.path.join(j["backup"], name), os.path.join(j["config"], name))
+        try:
+            settings_back(j["backup"], j["config"])
+        except OSError as e:
+            # (never what keeps the journal: the same old settings came back at every login)
+            print("Your settings from before the update couldn't be put back (%s); they're in %s" % (e, j["backup"]), file=sys.stderr)
     try:
         os.remove(journal_path())
     except OSError:
@@ -2167,9 +2234,12 @@ def apply_after_merge(config_dir, choices, report, edited, merged, stash):
     lock = settings_lock(config_path)
     try:
         config = load_json(config_path, {})
+        config_was = json.dumps(config)
         user_path = os.path.join(config_dir, "keybinds.json")
         user = load_json(user_path, {"version": 1, "keybinds": {}, "shortcuts": [], "gestures": {"changes": {}, "custom": []}})
+        user_was = json.dumps(user)
         user.setdefault("keybinds", {})
+        user_same = json.dumps(user)
         for c in report["conflicts"]:
             pick = choices[c["id"]]
             if c["kind"] == "setting" and pick == "new":
@@ -2199,11 +2269,14 @@ def apply_after_merge(config_dir, choices, report, edited, merged, stash):
                         for s in user.get("shortcuts", []):
                             if s.get("id") == y["id"]:
                                 s["disabled"] = True
-        if config:
+        # (only what changed; never over a file that doesn't parse, which
+        # read as empty and was replaced by the few keys decided here)
+        if config and json.dumps(config) != config_was and readable_settings(config_path):
             write_json(config_path, config)
     finally:
         lock.__exit__(None, None, None)
-    write_json(user_path, user)
+    if json.dumps(user) not in (user_was, user_same) and readable_settings(user_path):
+        write_json(user_path, user)
 
 
 class _NoLock:

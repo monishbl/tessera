@@ -123,7 +123,10 @@ if [[ "${1:-}" == --stage ]]; then
     if cargo_build tessera-ui "the shell" tessera-ui --profile "$P" --locked --manifest-path "$UI_CRATE/Cargo.toml" --target-dir "$T" --bin tessera-ui; then
         cp "$T/$P/tessera-ui" "$STAGE/tessera-ui"
     else
+        # (nothing after it: build-progress.json keeps why, which
+        # native-install.py reads to say it and to try again)
         echo "tessera-ui didn't build"
+        exit 0
     fi
     # tessera-web (Tessera's quick-look browser, native/tessera-ui/web): with
     # tessera-ui when WebKitGTK 6 is there to build against; optional, so one

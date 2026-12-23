@@ -441,6 +441,9 @@ impl Polkit {
             if cookie != self.details_for {
                 self.details_for = cookie;
                 ui.set_details_open(false);
+                // (never one request's password in the next one's field: with
+                // two waiting, one more Enter allowed the second; 24 Dec)
+                ui.set_text("".into());
             }
             let rows: Vec<ui::PkDetail> = rows.into_iter().map(|(k, v)| ui::PkDetail { label: k.into(), value: v.into() }).collect();
             ui.set_details(slint::ModelRc::new(slint::VecModel::from(rows)));
@@ -756,6 +759,10 @@ impl Polkit {
                 if typed {
                     self.quick_fails = 0;
                     self.error = "Incorrect password. Try again.".into();
+                    // (emptied, as the lock and the login screen do)
+                    if let Some(w) = &self.win {
+                        w.ui.set_text("".into());
+                    }
                     self.error_count += 1;
                     self.start_session(st);
                     return self.push(st);
@@ -932,6 +939,13 @@ impl Part for Polkit {
         // (the on-screen keyboard came up or went: Panels' state)
         if what == std::any::TypeId::of::<crate::services::bridge::ShellState>() {
             self.aids_now(st);
+        }
+    }
+
+    /// (the only screen went and came back with a request waiting)
+    fn output_added(&mut self, st: &mut State, _output: &crate::shell::WlOutput, _name: &str) {
+        if self.win.is_none() && self.shown() {
+            self.push(st);
         }
     }
 

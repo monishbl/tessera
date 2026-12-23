@@ -1052,7 +1052,7 @@ class BuildSaysWhatItIs(unittest.TestCase):
         self.run("git", "-C", str(self.repo), "checkout", "-q", "-b", "mine")
         self.assertEqual(ni.build_env(False, repo=str(self.repo)), {"TESSERA_BUILD_KIND": "local", "TESSERA_BUILD_VARIANT": "generic"})
 
-    def build(self, script):
+    def build(self, script, ui=False):
         """run_build with a builder that says and does SCRIPT's: (files or the Failed, what it said, runs)"""
         d = Path(self.tmp.name)
         b = d / "b"
@@ -1064,7 +1064,7 @@ class BuildSaysWhatItIs(unittest.TestCase):
         stage.mkdir()
         with mock.patch.dict(os.environ, {"TESSERA_NATIVE_BUILDER": str(b), "TESSERA_RETRY_WAIT": "0", "XDG_CACHE_HOME": str(d / "c"), "XDG_STATE_HOME": str(d / "st")}):
             try:
-                out = ni.run_build(str(stage), False, True, said.append)
+                out = ni.run_build(str(stage), False, ui, said.append)
             except ni.Failed as e:
                 out = e
         return out, said, int((d / "n").read_text())
@@ -1081,6 +1081,18 @@ class BuildSaysWhatItIs(unittest.TestCase):
         # (out of memory: one job the second time)
         out, _, _ = self.build('if (( n == 1 )); then echo "signal: 9, SIGKILL: kill"; exit 101; fi\n[[ $TESSERA_BUILD_JOBS == 1 ]] || exit 5\n' + ok)
         self.assertIn("tessera-events", out)
+
+    def test_the_shell_not_building_is_tried_again_too(self):
+        # (the script ends with exit 0 without tessera-ui: 24 Dec)
+        events = 'echo x > "$out/tessera-events"\n'
+        ui = 'echo x > "$out/tessera-ui"\n'
+        out, said, runs = self.build(events + 'if (( n == 1 )); then echo "signal: 9, SIGKILL: kill"; echo "tessera-ui didn\'t build"; exit 0; fi\n' + ui, ui=True)
+        self.assertEqual(runs, 2)
+        self.assertIn("tessera-ui", out)
+        # still not there: tessera-events is kept, and why is said
+        out, _, runs = self.build(events + 'echo "error[E0382]: borrow of moved value"\n', ui=True)
+        self.assertEqual((runs, sorted(out)), (1, ["tessera-events"]))
+        self.assertIn("E0382", ni.ui_failed().why)
 
     def test_a_rust_too_old_is_updated_or_said(self):
         old = 'echo "error: rustc 1.80.0 is not supported by the following package:"; exit 101\n'

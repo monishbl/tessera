@@ -1464,7 +1464,8 @@ install_files() {
             run cp -a "$CONFIG/quickshell/tessera" "$installed_backup/shell" || return 1
         fi
         if [[ -d "$CONFIG/hypr" ]]; then
-            run cp -a "$CONFIG/hypr" "$installed_backup/hypr" || return 1
+            # (-H: a dotfiles link's files, not the link)
+            run cp -aH "$CONFIG/hypr" "$installed_backup/hypr" || return 1
         fi
         note "Installed configuration backup: $installed_backup"
         # Only the last five are kept (each holds the whole shell and hypr)
@@ -1499,7 +1500,21 @@ install_files() {
     old_names_quickshell "$CONFIG" "$DRY"
     # Hyprland config: yours is backed up once, before Tessera first replaces it
     if [[ -d "$CONFIG/hypr" && ! -d "$CONFIG/hypr/tessera" && ! -e "$CONFIG/hypr.pre-tessera" ]]; then
-        run cp -a "$CONFIG/hypr" "$CONFIG/hypr.pre-tessera"
+        if [[ -L "$CONFIG/hypr" ]]; then
+            # (a dotfiles link: the link itself is the backup, and a folder of
+            # its own with the same files takes its place. Copied as it was, the
+            # "backup" was a second link and Tessera's config went into your
+            # dotfiles; 24 Dec)
+            run rm -rf "$CONFIG/.hypr.new-$$"
+            run cp -aL "$CONFIG/hypr/." "$CONFIG/.hypr.new-$$" || warn "Some of $CONFIG/hypr couldn't be copied (a link to nothing?): your own is kept whole"
+            [[ $DRY == 1 || -d "$CONFIG/.hypr.new-$$" ]] || return 1
+            run mv -T "$CONFIG/hypr" "$CONFIG/hypr.pre-tessera" || return 1
+            run mv -T "$CONFIG/.hypr.new-$$" "$CONFIG/hypr" || { run mv -T "$CONFIG/hypr.pre-tessera" "$CONFIG/hypr"; return 1; }
+        else
+            run cp -a "$CONFIG/hypr" "$CONFIG/hypr.pre-tessera"
+        fi
+        # (hyprland.lua alone a link: Tessera's is a file here, not written through it)
+        [[ -L "$CONFIG/hypr/hyprland.lua" ]] && run rm -f "$CONFIG/hypr/hyprland.lua"
         note "Your Hyprland config is backed up to $CONFIG/hypr.pre-tessera"
     fi
     run mkdir -p "$CONFIG/hypr/tessera"

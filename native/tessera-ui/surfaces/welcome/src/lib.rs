@@ -839,6 +839,14 @@ impl Part for Welcome {
         self.sync(st);
     }
 
+    /// The only screen went and came back (a monitor switched off, a dock):
+    /// the card with it, else it stayed lost, and the welcome unfinished
+    fn output_added(&mut self, st: &mut State, _output: &tessera_core::shell::WlOutput, name: &str) {
+        if self.win.is_none() && self.wanted() {
+            self.show_on(st, name.to_string(), false);
+        }
+    }
+
     fn output_removed(&mut self, st: &mut State, name: &str) {
         if self.win.as_ref().is_some_and(|w| w.output == name) {
             self.drop_win(st);

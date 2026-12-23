@@ -234,5 +234,68 @@ class Jobs(unittest.TestCase):
         self.assertEqual(self.m.resume(A()), {"resumed": False})
 
 
+class SettingsFiles(unittest.TestCase):
+    """24 Dec: dotfiles links, read-only folders and broken files"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = Path(self.tmp.name)
+        self.cfg = self.t / "config"
+        self.cfg.mkdir()
+        self.tu = load()
+
+    def tearDown(self):
+        os.chmod(self.cfg, 0o755)
+        self.tmp.cleanup()
+
+    REPORT = {"conflicts": [{"id": "s", "kind": "setting", "title": "dock.magnify", "old": True, "new": False}]}
+
+    def apply(self, pick="keep"):
+        self.tu.apply_after_merge(str(self.cfg), {"s": pick}, self.REPORT, [], {}, None)
+
+    def test_a_link_stays_a_link_with_its_permissions(self):
+        real = self.t / "dotfiles.json"
+        real.write_text('{"dock": {}}')
+        real.chmod(0o600)
+        (self.cfg / "config.json").symlink_to(real)
+        self.apply()
+        self.assertTrue((self.cfg / "config.json").is_symlink())
+        self.assertEqual(json.loads(real.read_text()), {"dock": {"magnify": True}})
+        self.assertEqual(real.stat().st_mode & 0o777, 0o600)
+        self.assertFalse((self.cfg / "keybinds.json").exists(), "nothing changed in it: not made")
+
+    def test_a_broken_file_is_never_written_over(self):
+        (self.cfg / "config.json").write_text('{"dock": {"magnify": false},')
+        self.apply()
+        self.assertEqual((self.cfg / "config.json").read_text(), '{"dock": {"magnify": false},')
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes anywhere")
+    def test_a_read_only_folder_is_backed_up_in_the_state_folder(self):
+        (self.cfg / "config.json").write_text("{}")
+        os.chmod(self.cfg, 0o555)
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.t / "state")}):
+            b = self.tu.settings_backup(str(self.cfg))
+        self.assertTrue(b.startswith(str(self.t / "state")))
+        self.tu.settings_back(b, str(self.cfg))  # (the same already: nothing to write, no error)
+
+    def test_a_lock_git_left_behind_goes_and_a_running_gits_stays(self):
+        repo = self.t / "r"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        lock = repo / ".git/index.lock"
+        lock.write_text("")
+        with mock.patch.object(self.tu, "REPO", str(repo)):
+            self.tu.drop_index_lock()
+            self.assertFalse(lock.exists())
+            lock.write_text("")
+            p = subprocess.Popen(["git", "cat-file", "--batch"], cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+            try:
+                time.sleep(0.3)
+                self.tu.drop_index_lock()
+                self.assertTrue(lock.exists())
+            finally:
+                p.stdin.close()
+                p.wait()
+
+
 if __name__ == "__main__":
     unittest.main()

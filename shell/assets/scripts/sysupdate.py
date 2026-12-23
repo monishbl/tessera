@@ -230,7 +230,7 @@ def feature_line(s):
 FEATURE_WORDS = {"fingerprint": "the fingerprint reader", "face": "face unlock", "bluetooth": "Bluetooth",
                  "power": "energy modes", "quickshare": "Quick Share", "login": "the login screen",
                  "bootsplash": "the boot animation", "look": "the desktop look", "captions": "live captions",
-                 "battery": "the battery guard"}
+                 "battery": "the battery guard", "monitors": "external monitor brightness"}
 
 
 def parse(line, aur=False):
@@ -1628,7 +1628,7 @@ def plan_of(a, fake=False):
 
 
 # Which features have a root part and which a part done as you (features.py's ROOT_PARTS, USER_PARTS)
-ROOT_FEATURES = {"fingerprint", "face", "bluetooth", "power", "quickshare", "login", "bootsplash"}
+ROOT_FEATURES = {"fingerprint", "face", "bluetooth", "power", "quickshare", "login", "bootsplash", "monitors"}
 USER_FEATURES = {"face", "battery", "look", "captions"}
 
 
