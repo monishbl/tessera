@@ -305,6 +305,8 @@ export component OsdCapsule inherits Window {
         height: root.height - 2 * m;
         border-radius: 26px;
         background: on-glass ? transparent : Theme.panel;
+        border-width: on-glass ? 0 : 0.5px; // (without the plugin, the edge the other panels have)
+        border-color: Theme.separator;
         opacity: progress;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         transform-scale: 0.94 + 0.06 * progress;

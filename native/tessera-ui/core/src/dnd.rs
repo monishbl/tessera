@@ -103,7 +103,7 @@ impl Dnd {
         }
     }
 
-    /// A button went down on a surface (wayland.rs: the pointer)
+    /// A button or a finger went down on a surface (wayland.rs: note_press)
     pub fn pressed(&mut self, serial: u32, surface: &Rc<Surface>) {
         self.press = Some((serial, Rc::downgrade(surface)));
     }

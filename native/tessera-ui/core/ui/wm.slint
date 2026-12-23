@@ -5,6 +5,7 @@
 
 import { Theme, Ease } from "theme.slint";
 import { MenuRow } from "widgets.slint";
+import { MenuPlate } from "squircle.slint";
 
 // A glyph as Icon.qml picks it (Material: a Material Symbol, 1.2× the size)
 export struct WGlyph {
@@ -119,8 +120,9 @@ export struct WMenuRow {
 }
 
 // A context menu inside the surface (ContextMenu.qml): headers, separators,
-// rows that highlight under the pointer or the arrows; Glass on the plugin's
-// glass (Rust sends the shape: x, y, w, h out), Material on its surface
+// rows that highlight under the pointer or the arrows; on a plate close to
+// solid: the windows and icons under it are in this surface, where the
+// plugin's glass (Rust sends the shape: x, y, w, h out) can't blur them
 export component WMenu inherits Rectangle {
     in property <[WMenuRow]> rows;
     in property <length> point-x;
@@ -128,7 +130,6 @@ export component WMenu inherits Rectangle {
     in property <bool> upward;
     in property <length> area-w;
     in property <length> area-h;
-    in property <color> fill; // Glass over the plugin: clear; else its tint
     in-out property <int> current: -1;
     callback activate(int);
     callback dismissed();
@@ -171,9 +172,10 @@ export component WMenu inherits Rectangle {
         width: menu-w;
         height: natural;
         border-radius: Theme.radius-menu; // (every menu's corner: the bar's, the dock's, the desktop's)
-        background: fill;
+        background: transparent;
         opacity: min(1, openness);
         accessible-role: AccessibleRole.list;
+        MenuPlate { }
         TouchArea { }
         list := Flickable {
             width: parent.width;

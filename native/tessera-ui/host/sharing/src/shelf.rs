@@ -49,6 +49,8 @@ pub struct Shelf {
     pub from_drag: bool,
     /// (the shelf surface: the pointer, or a drag, is over it)
     pub hovered: bool,
+    /// emptied while the pointer was over it: it goes once that leaves
+    pub emptied: bool,
     pub zone: bool,
     pub zone_screen: Option<String>,
     // following a drag
@@ -84,6 +86,7 @@ impl Default for Shelf {
             at_y: -1.0,
             from_drag: false,
             hovered: false,
+            emptied: false,
             zone: false,
             zone_screen: None,
             down: false,
@@ -201,6 +204,7 @@ impl Sharing {
         }
         self.shelf.from_drag = how == "shake" || how == "edge";
         self.sched.cancel("shelf_close_soon");
+        self.shelf.emptied = false;
         self.shelf.opened = true;
     }
     pub fn shelf_hide(&mut self) {
@@ -462,8 +466,12 @@ impl Sharing {
         match name {
             "shelf_save" => self.shelf_write(),
             "shelf_close_soon" => {
-                if !self.shelf.hovered && self.shelf.items.is_empty() {
-                    self.shelf_hide();
+                if self.shelf.items.is_empty() {
+                    if self.shelf.hovered {
+                        self.shelf.emptied = true;
+                    } else {
+                        self.shelf_hide();
+                    }
                 }
             }
             "shelf_probe_end" => self.shelf.probe = None,
@@ -526,7 +534,13 @@ impl Sharing {
                     self.panels_share(h, paths, s, "");
                 }
             }
-            "hovered" => self.shelf.hovered = arg(0).as_bool() == Some(true),
+            "hovered" => {
+                self.shelf.hovered = arg(0).as_bool() == Some(true);
+                // (it stayed open, empty, for good: 24 Dec)
+                if !self.shelf.hovered && std::mem::take(&mut self.shelf.emptied) && self.shelf.opened && self.shelf.items.is_empty() {
+                    self.sched.set("shelf_close_soon", 1200);
+                }
+            }
             "zoneHover" => self.shelf_zone_hover(arg(0).as_bool() == Some(true), None),
             "cancelZone" => self.shelf.zone = false,
             "keep" => {

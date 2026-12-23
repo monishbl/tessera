@@ -109,7 +109,7 @@ export component SessionDialog inherits Window {
         // draws nothing over it; Theme.panel and a hairline made it darker, edged twice)
         background: Theme.material ? Theme.m3-surface-container-high : Theme.plugin ? transparent : Theme.panel;
         border-width: Theme.material || Theme.plugin ? 0px : 1px;
-        border-color: #ffffff1a;
+        border-color: Theme.separator;
         // (clicks on the dialog don't reach the scrim)
         TouchArea { }
         fs := FocusScope {

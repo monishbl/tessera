@@ -431,7 +431,11 @@ export component ShareSheet inherits Window {
         transform-scale: 0.94 + 0.06 * max(0, min(1, progress));
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         border-radius: Theme.radius-panel;
-        background: Theme.material ? Theme.m3-surface-container-high : Theme.panel;
+        // (on the plugin's glass, only its glass: the panel's colour over it
+        // was darker, and its circular corners parted from the glass's)
+        background: Theme.material ? Theme.m3-surface-container-high : Theme.plugin ? transparent : Theme.panel;
+        border-width: Theme.material || Theme.plugin ? 0 : 0.5px;
+        border-color: Theme.separator;
         drop-shadow-blur: Theme.material ? 32px : 0;
         drop-shadow-offset-y: Theme.material ? 8px : 0;
         drop-shadow-color: Theme.material ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.32 : 0.14) : transparent;
@@ -728,7 +732,11 @@ export component ShareCard inherits Window {
         transform-scale: 0.9 + 0.1 * shown;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         border-radius: Theme.radius-panel;
-        background: Theme.material ? Theme.m3-surface-container-high : Theme.panel;
+        // (on the plugin's glass, only its glass: the panel's colour over it
+        // was darker, and its circular corners parted from the glass's)
+        background: Theme.material ? Theme.m3-surface-container-high : Theme.plugin ? transparent : Theme.panel;
+        border-width: Theme.material || Theme.plugin ? 0 : 0.5px;
+        border-color: Theme.separator;
         accessible-role: groupbox;
         accessible-label: sender-name;
         TouchArea { }
@@ -903,6 +911,7 @@ export component LinkCard inherits Window {
     in property <string> heading;
     in property <string> help;
     in property <string> stage; // loading | ready | error
+    in property <bool> on-network: true; // served from here (not a web link's own code)
     in property <image> qr;
     in property <string> error;
     in property <bool> can-install; // the error is a missing qrencode
@@ -961,7 +970,11 @@ export component LinkCard inherits Window {
         transform-scale: 0.96 + 0.04 * shown;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         border-radius: Theme.radius-panel;
-        background: Theme.material ? Theme.m3-surface-container-high : Theme.panel;
+        // (on the plugin's glass, only its glass: the panel's colour over it
+        // was darker, and its circular corners parted from the glass's)
+        background: Theme.material ? Theme.m3-surface-container-high : Theme.plugin ? transparent : Theme.panel;
+        border-width: Theme.material || Theme.plugin ? 0 : 0.5px;
+        border-color: Theme.separator;
         accessible-role: groupbox;
         accessible-label: heading;
         TouchArea { }
@@ -1061,7 +1074,7 @@ export component LinkCard inherits Window {
                 font-size: Theme.small;
             }
             // (plain HTTP on the local network: said plainly)
-            if stage == "ready": Text {
+            if stage == "ready" && on-network: Text {
                 horizontal-alignment: center;
                 wrap: word-wrap;
                 text: "Works for 10 minutes, on this network only. Others on it could see what's shared, so use it on networks you trust.";

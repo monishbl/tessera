@@ -180,6 +180,10 @@ export global Theme {
     // desktop's): 14 / 16; their rows 8
     out property <length> radius-menu: material ? 16px : 14px;
     out property <length> radius-menu-row: 8px;
+    // a menu inside its panel's own surface: close to solid (the plugin's
+    // glass lies under the whole surface, so it can't blur the panel's rows
+    // or icons under the menu, and they read through; 24 Dec)
+    out property <color> menu-solid: material ? m3-surface-container : dark ? #242429f7 : #fafafcfa;
     // the menu bar's popovers (Wi-Fi, Bluetooth, Sound, Battery, ...) and
     // big panels: 26 / 28 (Theme.radius-panel; radius-control + their 16 px pad)
     out property <length> radius-popover-panel: radius-panel;

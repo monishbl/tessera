@@ -832,12 +832,19 @@ fn type_back(text: &str, window: &str, class: &str) {
         let _ = hypr::request(&format!("dispatch hl.dsp.focus({{ window = \"address:0x{}\" }})", window.trim_start_matches("0x")));
     }
     std::thread::sleep(Duration::from_millis(60));
-    if tessera_core::util::on_path("wtype") && tessera_core::util::pipe_to_wait(&["wtype", "-"], text.as_bytes()) {
+    // (several lines are pasted: wtype types a new line as Return, which
+    // sends the message in a chat app, 24 Dec)
+    if typed(text) && tessera_core::util::on_path("wtype") && tessera_core::util::pipe_to_wait(&["wtype", "-"], text.as_bytes()) {
         return;
     }
     if tessera_core::util::pipe_to_wait(&["wl-copy"], text.as_bytes()) {
         tessera_core::util::paste_shortcut(class);
     }
+}
+
+/// Text that can be typed: one line
+fn typed(text: &str) -> bool {
+    !text.contains(['\n', '\r'])
 }
 
 impl Part for TextActions {
@@ -1010,6 +1017,12 @@ mod tests {
         assert_eq!(place(SCREEN, None, 320.0, 440.0), (800.0, 320.0, false));
         // a second screen's own coordinates
         assert_eq!(place((1920.0, 0.0, 1920.0, 1080.0), Some((2000.0, 100.0)), 320.0, 440.0), (92.0, 112.0, false));
+    }
+
+    #[test]
+    fn several_lines_are_pasted_not_typed() {
+        assert!(typed("one line"));
+        assert!(!typed("Hi Ada,\n\nthanks") && !typed("a\r\nb"));
     }
 
     #[test]

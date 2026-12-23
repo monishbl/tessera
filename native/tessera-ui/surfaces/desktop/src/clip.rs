@@ -223,12 +223,20 @@ pub fn rendered(line: &str) -> Option<(String, String)> {
     Some((png, v["links"].as_str().unwrap_or("").to_string()))
 }
 
+/// A load that failed: {"event":"error",…}. With --every the renderer stays
+/// and tries again at the next one
+pub fn load_failed(line: &str) -> bool {
+    serde_json::from_str::<Value>(line.trim()).is_ok_and(|v| v["event"].as_str() == Some("error"))
+}
+
 // ── The renderers ────────────────────────────────────────────────────────
 
 /// What a renderer told the desktop
 pub enum Event {
     /// a new picture (its path, its size, the links in it)
     Shot { png: String, size: (u32, u32), links: Vec<Link> },
+    /// the page didn't load (the renderer goes on, and may yet show it)
+    Failed,
     /// it ended (true: well, false: it failed or couldn't start)
     Ended(bool),
 }
@@ -332,6 +340,10 @@ impl Clips {
                 std::thread::spawn(move || {
                     if let Some(o) = out {
                         for line in BufReader::new(o).lines().map_while(Result::ok) {
+                            if load_failed(&line) {
+                                send(idc.clone(), gen, Event::Failed);
+                                continue;
+                            }
                             let Some((png, links)) = rendered(&line) else { continue };
                             let size = image::image_dimensions(&png).unwrap_or((0, 0));
                             let links = std::fs::read_to_string(&links).map(|t| parse_links(&t)).unwrap_or_default();
@@ -356,6 +368,14 @@ impl Clips {
                 let seq = self.shots.get(id).map_or(0, |s| s.seq) + 1;
                 self.shots.insert(id.to_string(), Shot { png, size, links, seq });
                 self.failed.remove(id);
+                true
+            }
+            Event::Failed => {
+                if self.running.get(id).is_none_or(|r| r.gen != gen) {
+                    return false;
+                }
+                // (said on the widget: "Loading…" stayed for good, 24 Dec)
+                self.failed.insert(id.to_string(), true);
                 true
             }
             Event::Ended(_) => {
@@ -521,6 +541,8 @@ mod tests {
         assert_eq!(rendered(r#"{"event":"rendered","png":"/d/shot.png","links":"/d/links.json"}"#), Some(("/d/shot.png".into(), "/d/links.json".into())));
         assert_eq!(rendered(r#"{"event":"closed"}"#), None);
         assert_eq!(rendered("garbage"), None);
+        assert!(load_failed(r#"{"event":"error","message":"the page didn't load"}"#));
+        assert!(!load_failed(r#"{"event":"rendered","png":"/d/shot.png"}"#) && !load_failed("garbage"));
         assert_eq!(parse_rect(" 1, 2.4 ,3,4"), Some((1, 2, 3, 4)));
         assert_eq!(parse_rect("1,2,3"), None);
         assert!(dir("../../x").ends_with("clips/x"));

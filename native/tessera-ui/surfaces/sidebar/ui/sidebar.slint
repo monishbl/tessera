@@ -747,7 +747,8 @@ component MenuItem inherits Rectangle {
     in property <bool> danger;
     in property <length> text-x: Theme.material ? 40px : 26px;
     callback clicked();
-    property <bool> hot: t.has-hover;
+    in property <bool> keyed; // the keyboard is on it
+    property <bool> hot: t.has-hover || keyed;
     property <color> ink: Theme.material && chosen ? Theme.m3-on-tertiary-container : hot ? (Theme.material ? Theme.on-highlight : Theme.on-accent) : danger ? Theme.danger : Theme.label;
     height: Theme.material ? 44px : 30px;
     border-radius: Theme.material ? 12px : 8px;
@@ -805,6 +806,15 @@ component History inherits Rectangle {
     callback undo();
     callback query-edited(string);
     property <bool> by-keys;
+    // the chat menu's row the keyboard is on (-1 none)
+    property <int> menu-at: -1;
+    changed menu-for => { if menu-for == "" { menu-at = -1; } }
+    function menu-act(i: int) {
+        if i == 0 { renaming = menu-for; }
+        else if i == 1 { pin(menu-for, !menu-pinned); }
+        else if i == 2 { delete(menu-for); }
+        menu-for = "";
+    }
 
     public function enter() {
         field.text = "";
@@ -855,6 +865,7 @@ component History inherits Rectangle {
                 query-edited(self.text);
             }
             key-pressed(e) => {
+                if e.text == Key.Escape && menu-for != "" { menu-for = ""; return accept; }
                 if e.text == Key.Escape {
                     if self.text != "" { self.text = ""; query = ""; query-edited(""); } else { back(); }
                     return accept;
@@ -933,6 +944,14 @@ component History inherits Rectangle {
             focus-on-click: false;
             key-pressed(e) => {
                 by-keys = true;
+                // (its menu is open: the keys are the menu's, Esc closes only it)
+                if menu-for != "" {
+                    if e.text == Key.Escape { menu-for = ""; return accept; }
+                    if e.text == Key.DownArrow { menu-at = menu-at >= 2 ? 0 : menu-at + 1; return accept; }
+                    if e.text == Key.UpArrow { menu-at = menu-at <= 0 ? 2 : menu-at - 1; return accept; }
+                    if e.text == Key.Return || e.text == " " { if menu-at >= 0 { menu-act(menu-at); } return accept; }
+                    return accept;
+                }
                 if e.text == Key.DownArrow { move(1); return accept; }
                 if e.text == Key.UpArrow { move(-1); return accept; }
                 if e.text == Key.Return && selected != "" { open(selected); return accept; }
@@ -942,6 +961,7 @@ component History inherits Rectangle {
                     menu-pinned = list.sel-pinned;
                     menu-y = list.sel-y;
                     menu-for = selected;
+                    menu-at = 0;
                     return accept;
                 }
                 if e.text == Key.Escape { back(); return accept; }
@@ -1212,18 +1232,14 @@ component History inherits Rectangle {
             MenuItem {
                 text: "Rename";
                 text-x: Theme.material ? 12px : 10px;
-                clicked => {
-                    renaming = menu-for;
-                    menu-for = "";
-                }
+                keyed: menu-at == 0;
+                clicked => { menu-act(0); }
             }
             MenuItem {
                 text: menu-pinned ? "Unpin" : "Pin";
                 text-x: Theme.material ? 12px : 10px;
-                clicked => {
-                    pin(menu-for, !menu-pinned);
-                    menu-for = "";
-                }
+                keyed: menu-at == 1;
+                clicked => { menu-act(1); }
             }
             Rectangle {
                 height: 9px;
@@ -1238,10 +1254,8 @@ component History inherits Rectangle {
                 text: "Delete";
                 danger: true;
                 text-x: Theme.material ? 12px : 10px;
-                clicked => {
-                    delete(menu-for);
-                    menu-for = "";
-                }
+                keyed: menu-at == 2;
+                clicked => { menu-act(2); }
             }
         }
     }
@@ -1888,6 +1902,12 @@ export component Sidebar inherits Window {
         composer.text = t;
         composer.focus();
     }
+    // (words that couldn't be sent, or typed on another screen: back in the
+    // box, unless something else is in it by now)
+    out property <string> composer-text: composer.text;
+    public function put-back(t: string) {
+        if composer.text == "" { composer.text = t; }
+    }
     public function paste-text() {
         composer.paste();
     }
@@ -1958,6 +1978,8 @@ export component Sidebar inherits Window {
             // (with the plugin, nothing over its glass: Sidebar.qml draws only
             // the Glass; Theme.panel there made it darker than the QML)
             background: Theme.material ? Theme.panel.with-alpha(Theme.panel-alpha) : Theme.plugin ? transparent : Theme.panel;
+            border-width: Theme.material || Theme.plugin ? 0 : 0.5px; // (without the plugin, the edge the other panels have)
+            border-color: Theme.separator;
             drop-shadow-blur: Theme.material ? 24px : 0px;
             drop-shadow-offset-y: Theme.material ? 6px : 0px;
             drop-shadow-color: Theme.material && !Theme.blur ? #00000040 : transparent;

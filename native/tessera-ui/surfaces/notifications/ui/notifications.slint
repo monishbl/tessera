@@ -6,6 +6,7 @@
 // each card goes in the stack; this draws and animates them.
 
 import { Theme, Icon } from "@tessera/theme.slint";
+import { Squircle } from "@tessera/squircle.slint";
 import { PillButton } from "@tessera/widgets.slint";
 
 // Glass without the tessera-glass plugin (Glass.qml's frosted fallback,
@@ -71,19 +72,40 @@ export struct Banner {
 // The tour's notes: an accent wash over the card, a scatter of confetti in
 // its corner and a light that sweeps across once (Reduce motion: still)
 component CheerWash inherits Rectangle {
+    // (the card's own corners: its top and foot, and whether they're
+    // circular; 18 and 20 px of its own stuck out past the card's, 24 Dec)
     in property <length> r;
+    in property <length> r-foot: r;
+    in property <bool> circular: Theme.material;
+    property <brush> wash: @linear-gradient(120deg, a.with-alpha(0.34) 0%, b2.with-alpha(0.2) 60%, a.with-alpha(0.08) 100%);
     property <color> a: Theme.material ? Theme.m3-primary : Theme.accent;
     property <color> b2: Theme.material ? Theme.m3-tertiary : #ff6482;
-    border-radius: r;
-    clip: true;
-    background: @linear-gradient(120deg, a.with-alpha(0.34) 0%, b2.with-alpha(0.2) 60%, a.with-alpha(0.08) 100%);
+    if Theme.material: Rectangle {
+        border-top-left-radius: r;
+        border-top-right-radius: r;
+        border-bottom-left-radius: r-foot;
+        border-bottom-right-radius: r-foot;
+        background: wash;
+    }
+    if !Theme.material: Squircle {
+        radius: r;
+        circular: root.circular;
+        fill: wash;
+    }
     property <float> sweep: 0;
     init => { if !Theme.reduce-motion { sweep = 1; } }
     animate sweep { duration: 1400ms; delay: 250ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
     if sweep > 0 && sweep < 1: Rectangle {
-        x: -120px + sweep * (root.width + 240px);
-        width: 90px;
-        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff38 50%, #ffffff00 100%);
+        border-top-left-radius: r;
+        border-top-right-radius: r;
+        border-bottom-left-radius: r-foot;
+        border-bottom-right-radius: r-foot;
+        clip: true;
+        Rectangle {
+            x: -120px + sweep * (root.width + 240px);
+            width: 90px;
+            background: @linear-gradient(90deg, #ffffff00 0%, #ffffff38 50%, #ffffff00 100%);
+        }
     }
     // (the confetti under the icon, in the card's left column: never over
     // the time or the words)
@@ -98,11 +120,19 @@ component CheerWash inherits Rectangle {
         background: mod(i, 4) == 0 ? a : mod(i, 4) == 1 ? #ffd60a : mod(i, 4) == 2 ? b2 : #64d2ff;
     }
     // the edge, a fine accent line
-    Rectangle {
-        border-radius: r;
+    if Theme.material: Rectangle {
+        border-top-left-radius: r;
+        border-top-right-radius: r;
+        border-bottom-left-radius: r-foot;
+        border-bottom-right-radius: r-foot;
         border-width: 1px;
         border-color: a.with-alpha(0.55);
-        background: transparent;
+    }
+    if !Theme.material: Squircle {
+        radius: r;
+        circular: root.circular;
+        line-width: 1px;
+        line-color: a.with-alpha(0.55);
     }
 }
 
@@ -283,7 +313,10 @@ export component GlassCard {
     property <length> action-share: max(48px, (root.width - 70px - 6px * max(0, action-count - 1)) / max(1, action-count));
     height: col.preferred-height + 24px;
 
-    if b.cheer: CheerWash { r: 18px; }
+    // the card's corners (a banner's; Notification Center passes its own)
+    in property <length> corner: 22px;
+    in property <bool> corner-circular;
+    if b.cheer: CheerWash { r: corner; circular: corner-circular; }
     // the click: the app's default action (behind everything else); a
     // folded stack fans out instead
     TouchArea {
@@ -605,7 +638,10 @@ export component MaterialCard {
     property <length> action-share: max(48px, (root.width - 84px - 8px * max(0, action-count - 1)) / max(1, action-count));
     height: col.preferred-height + 32px;
 
-    if b.cheer: CheerWash { r: 20px; }
+    // the card's corners (a banner's; Notification Center passes its segment's)
+    in property <length> corner: 24px;
+    in property <length> corner-foot: corner;
+    if b.cheer: CheerWash { r: corner; r-foot: corner-foot; }
     TouchArea {
         enabled: !b.replying;
         clicked => {
@@ -1007,6 +1043,7 @@ export component Banners inherits Window {
                 visible: content > 0;
                 gcard := GlassCard {
                     visible: !Theme.material;
+                    corner-circular: !glass-plugin; // (its tint's corners without the plugin)
                     b: b;
                     hovered: card-hover.has-hover && live;
                     activated => { root.activated(b.id); }

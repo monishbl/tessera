@@ -315,6 +315,14 @@ impl System {
 
     /// (UiState.data.nightLight: a shell restart in this boot keeps it, an
     /// update's restart at the lock, a crash; a new boot starts with it off)
+    /// Game Mode and Anti-flashbang live in this Hyprland: a shell started
+    /// again in it takes them up (24 Dec: they stayed on with their switches
+    /// off). Known by its instance, so a new login starts without them
+    fn remember_hypr_modes(&self, h: &mut Host) {
+        let v = if self.game_mode || self.anti_flash { json!({"game": self.game_mode, "antiFlash": self.anti_flash, "hypr": hypr_instance()}) } else { Value::Null };
+        h.ask("uistate.set", json!(["hyprModes", v]));
+    }
+
     fn remember_night_light(&self, h: &mut Host) {
         let v = if self.night_light { json!({"on": true, "temp": self.night_temp, "boot": boot_id()}) } else { Value::Null };
         h.ask("uistate.set", json!(["nightLight", v]));
@@ -407,7 +415,7 @@ impl System {
         }
         self.sleep_pending = false;
         self.t_sleep.stop();
-        tessera_core::services::bridge::run(&["systemctl", "suspend"]);
+        run_power(&["systemctl", "suspend"], "sleep"); // (refused: it says so)
     }
 
     /// `anyway`: Shut Down Anyway (#305), past what holds it up. Without it,
@@ -565,8 +573,9 @@ impl System {
                 let on = v.as_bool().unwrap_or(false);
                 if on != self.game_mode {
                     self.game_mode = on;
+                    self.remember_hypr_modes(h);
                     if on {
-                        Self::hypr_eval("hl.config({ animations = { enabled = false }, decoration = { blur = { enabled = false }, shadow = { enabled = false }, rounding = 0, active_opacity = 1.0, inactive_opacity = 1.0 }, general = { gaps_in = 0, gaps_out = 0 } })");
+                        Self::hypr_eval(GAME_MODE);
                     } else {
                         Self::reload_config(); // (configreloaded then re-applies corners and the shader)
                     }
@@ -576,6 +585,7 @@ impl System {
                 let on = v.as_bool().unwrap_or(false);
                 if on != self.anti_flash {
                     self.anti_flash = on;
+                    self.remember_hypr_modes(h);
                     self.apply_shader();
                 }
             }
@@ -592,6 +602,22 @@ fn arg_bool(a: &Value, i: usize, key: &str) -> bool {
 }
 fn arg_i(a: &Value, i: usize, key: &str) -> i64 {
     a.get(i).and_then(Value::as_i64).or_else(|| a.get(key).and_then(Value::as_i64)).unwrap_or(0)
+}
+
+/// Game Mode, as Hyprland has it
+const GAME_MODE: &str = "hl.config({ animations = { enabled = false }, decoration = { blur = { enabled = false }, shadow = { enabled = false }, rounding = 0, active_opacity = 1.0, inactive_opacity = 1.0 }, general = { gaps_in = 0, gaps_out = 0 } })";
+
+/// The running Hyprland ("" outside one)
+fn hypr_instance() -> String {
+    std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default()
+}
+
+/// Game Mode and Anti-flashbang as remembered for the Hyprland `now`
+fn hypr_modes(saved: &Value, now: &str) -> (bool, bool) {
+    if now.is_empty() || saved["hypr"] != now {
+        return (false, false);
+    }
+    (saved["game"] == true, saved["antiFlash"] == true)
 }
 
 /// This boot's id (/proc/sys/kernel/random/boot_id)
@@ -644,6 +670,15 @@ impl Service for System {
             self.night_temp = nl["temp"].as_i64().unwrap_or(4500);
             self.night_light = true;
             self.sunset_update();
+        }
+        // Game Mode and Anti-flashbang, within the same Hyprland (before
+        // apply_config: corners, gaps and opacity wait for Game Mode's end)
+        (self.game_mode, self.anti_flash) = hypr_modes(&state["hyprModes"], &hypr_instance());
+        if self.game_mode {
+            Self::hypr_eval(GAME_MODE);
+        }
+        if self.anti_flash {
+            self.apply_shader();
         }
         // A shell that restarts while the screen is locked locks again
         let mark = lock_mark();
@@ -887,6 +922,11 @@ impl Service for System {
                     self.apply_gaps(&a.gaps);
                     self.apply_opacity(&a);
                 }
+                // (24 Dec: the file's blur and animations came back with
+                // Game Mode still on)
+                if self.game_mode {
+                    Self::hypr_eval(GAME_MODE);
+                }
                 if self.anti_flash {
                     self.apply_shader();
                 }
@@ -927,7 +967,10 @@ fn refused(action: &str, stderr: &str) -> (String, String) {
         _ => ("Didn't shut down", "Shut Down"),
     };
     let line = stderr.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    let body = if line.to_lowercase().contains("inhibit") {
+    let body = if action == "sleep" && line.to_lowercase().contains("inhibit") {
+        // (Sleep doesn't list what holds it up, as the other two do)
+        "An app is keeping the computer awake. Close it, then choose Sleep again.".to_string()
+    } else if line.to_lowercase().contains("inhibit") {
         format!("An app is holding it up. Choose {again} again to see which, and to {} anyway.", again.to_lowercase())
     } else if line.is_empty() {
         "systemctl stopped with an error.".to_string()
@@ -937,8 +980,8 @@ fn refused(action: &str, stderr: &str) -> (String, String) {
     (title.to_string(), body)
 }
 
-/// Run a restart or shutdown on a thread; when it's refused, say why
-fn run_power(cmd: &[&str], action: &str) {
+/// Run a sleep, restart or shutdown on a thread; when it's refused, say why
+pub(crate) fn run_power(cmd: &[&str], action: &str) {
     let cmd: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
     let action = action.to_string();
     std::thread::spawn(move || {
@@ -968,6 +1011,15 @@ fn run_power(cmd: &[&str], action: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_mode_comes_back_only_in_the_same_hyprland() {
+        let s = json!({"game": true, "antiFlash": false, "hypr": "abc_1"});
+        assert_eq!(hypr_modes(&s, "abc_1"), (true, false));
+        assert_eq!(hypr_modes(&s, "def_2"), (false, false));
+        assert_eq!(hypr_modes(&Value::Null, "abc_1"), (false, false));
+        assert_eq!(hypr_modes(&json!({"game": true, "hypr": ""}), ""), (false, false));
+    }
 
     #[test]
     fn night_light_schedule_windows() {
@@ -1015,6 +1067,8 @@ mod tests {
         let (t, b) = refused("restart", "\nCall to Reboot failed: Access denied\n");
         assert_eq!((t.as_str(), b.as_str()), ("Didn't restart", "Call to Reboot failed: Access denied"));
         assert_eq!(refused("shutdown", "").1, "systemctl stopped with an error.");
+        let (t, b) = refused("sleep", "Operation inhibited by \"mpv\".");
+        assert!(t == "Didn't sleep" && b.starts_with("An app is keeping"), "{b}");
     }
     #[test]
     fn an_ended_child_is_told_from_a_running_one() {

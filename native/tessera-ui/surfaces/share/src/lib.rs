@@ -587,6 +587,38 @@ pub fn next_focus(cur: i32, forward: bool, total: usize) -> i32 {
     (cur + if forward { 1 } else { -1 }).rem_euclid(t)
 }
 
+/// What the sheet's keyboard is on: the ×, a device (its key) or another way
+/// (what the shell does for it)
+#[derive(Clone, Debug, PartialEq)]
+pub enum FocusOn {
+    Close,
+    Device(String),
+    Way(&'static str),
+}
+
+/// What's at a place (0 the ×, 1.. the devices, then the other ways)
+pub fn focus_on(s: &Sheet, at: i32) -> Option<FocusOn> {
+    let i = usize::try_from(at).ok()?;
+    if i == 0 {
+        return Some(FocusOn::Close);
+    }
+    match s.devices.get(i - 1) {
+        Some(d) => Some(FocusOn::Device(d.key.clone())),
+        None => s.ways().get(i - 1 - s.devices.len()).map(|w| FocusOn::Way(w.2)),
+    }
+}
+
+/// Where that is now (-1: gone, or nothing)
+pub fn focus_place(s: &Sheet, on: Option<&FocusOn>) -> i32 {
+    let i = match on {
+        None => None,
+        Some(FocusOn::Close) => Some(0),
+        Some(FocusOn::Device(key)) => s.devices.iter().position(|d| d.key == *key).map(|i| i + 1),
+        Some(FocusOn::Way(what)) => s.ways().iter().position(|w| w.2 == *what).map(|i| i + 1 + s.devices.len()),
+    };
+    i.map_or(-1, |i| i as i32)
+}
+
 /// How far the devices' row scrolls so device `index` is in the middle,
 /// within the row (`view`: its visible width)
 pub fn row_scroll(index: usize, count: usize, view: f32) -> f32 {
@@ -626,7 +658,8 @@ fn glyph(name: &str) -> SharedString {
 
 enum M {
     SheetKey(String),
-    Send(i32),
+    /// (the device's key: the row can change between the click and this)
+    Send(String),
     Way(i32),
     Dismissed,
     SheetClosed,
@@ -676,11 +709,15 @@ pub struct Share {
     feed: Feed,
     /// keyboard: 0 the ×, 1.. the devices, then the other ways (-1 none)
     focus: i32,
+    /// and what it's on: found again when a device comes or goes
+    focus_on: Option<FocusOn>,
     card_focus: i32,
     /// the QR card's keyboard: 0 none, 1 Done (Stop Sharing), 2 Install qrencode
     link_focus: u8,
     /// the header's picture: (its path, decoded) once asked for
     thumb: Option<(String, Option<slint::Image>)>,
+    /// a picture that couldn't be decoded (AVIF, a broken file): shown as a file
+    thumb_bad: String,
     icons: HashMap<String, Option<slint::Image>>,
     qr: Option<(String, Option<slint::Image>)>,
     /// the sheet's devices, its other ways and the card's buttons: handed to
@@ -762,7 +799,15 @@ impl Share {
                 ui.$set(move |$($a),*| to(Box::new($m)));
             }};
         }
-        on!(on_send, |i| M::Send(i));
+        {
+            let (to, weak) = (to.clone(), ui.as_weak());
+            ui.on_send(move |i| {
+                let d = weak.upgrade().and_then(|u| usize::try_from(i).ok().and_then(|i| u.get_devices().row_data(i)));
+                if let Some(d) = d {
+                    to(Box::new(M::Send(d.key.to_string())));
+                }
+            });
+        }
         on!(on_way, |i| M::Way(i));
         on!(on_dismissed, | | M::Dismissed);
         on!(on_closed, | | M::SheetClosed);
@@ -786,6 +831,7 @@ impl Share {
         }
         self.open = true;
         self.focus = -1;
+        self.focus_on = None;
         let w = self.sheet.as_ref().unwrap();
         w.ui.set_people_x(0.0);
         w.ui.set_focus_at(-1);
@@ -862,7 +908,7 @@ impl Share {
             return;
         }
         let s = self.feed.sheet.clone();
-        let picture = s.note.is_empty() && s.paths.len() >= 1 && is_image(&s.paths[0]);
+        let picture = s.note.is_empty() && s.paths.len() >= 1 && is_image(&s.paths[0]) && s.paths[0] != self.thumb_bad;
         if picture {
             self.ask_thumb(st, &s.paths[0]);
         }
@@ -890,7 +936,6 @@ impl Share {
             if s.ports_error.is_empty() { String::new() } else { format!(" {}", s.ports_error) }
         );
         let ndev = devices.len();
-        let nways = ways.len();
         let w = self.sheet.as_ref().unwrap();
         let ui = &w.ui;
         // (QML: elided in the middle; the title's width: the card's, less the
@@ -908,11 +953,15 @@ impl Share {
         ui.set_help(help.into());
         ui.set_errors(s.errors.as_str().into());
         self.way_rows.set(ways);
-        // (the keyboard's place, kept within what's there now)
-        if self.focus >= (1 + ndev + nways) as i32 {
-            self.focus = -1;
+        // (the keyboard's place: on the same device or way as before. It was
+        // a number, so a device coming in moved it onto another one, and
+        // Enter sent the file there, 24 Dec)
+        let at = focus_place(&s, self.focus_on.as_ref());
+        if at != self.focus && at >= 1 && (at as usize) <= ndev {
+            ui.set_people_x(-row_scroll(at as usize - 1, ndev, ui.get_people_width()));
         }
-        ui.set_focus_at(self.focus);
+        self.focus = at;
+        ui.set_focus_at(at);
     }
 
     fn sheet_key(&mut self, st: &State, text: &str) {
@@ -927,6 +976,7 @@ impl Share {
         if is(Key::Tab) || is(Key::Backtab) || is(Key::LeftArrow) || is(Key::RightArrow) {
             let forward = is(Key::Tab) || is(Key::RightArrow);
             self.focus = next_focus(self.focus, forward, total);
+            self.focus_on = focus_on(&self.feed.sheet, self.focus);
             if let Some(w) = &self.sheet {
                 w.ui.set_focus_at(self.focus);
                 if self.focus >= 1 && (self.focus as usize) <= ndev {
@@ -937,17 +987,22 @@ impl Share {
             return;
         }
         if is(Key::Return) || text == " " {
-            match self.focus {
-                0 => self.close_sheet(true),
-                f if f >= 1 && (f as usize) <= ndev => self.send(f - 1),
-                f if f > ndev as i32 && ((f as usize) - 1 - ndev) < nways => self.way(st, f - 1 - ndev as i32),
-                _ => {}
+            match self.focus_on.clone() {
+                Some(FocusOn::Close) => self.close_sheet(true),
+                Some(FocusOn::Device(key)) => self.send(&key),
+                Some(FocusOn::Way(_)) => {
+                    let at = focus_place(&self.feed.sheet, self.focus_on.as_ref());
+                    if at > ndev as i32 {
+                        self.way(st, at - 1 - ndev as i32);
+                    }
+                }
+                None => {}
             }
         }
     }
 
-    fn send(&mut self, i: i32) {
-        let Some(d) = usize::try_from(i).ok().and_then(|i| self.feed.sheet.devices.get(i)) else { return };
+    fn send(&mut self, key: &str) {
+        let Some(d) = self.feed.sheet.devices.iter().find(|d| d.key == key) else { return };
         if d.sending.is_some() {
             return;
         }
@@ -1178,6 +1233,7 @@ impl Share {
         ui.set_can_install(l.error.contains("qrencode"));
         ui.set_installing(l.installing);
         ui.set_install_enabled(!l.updates);
+        ui.set_on_network(l.mode != "url");
         ui.set_status(link_status(&l).into());
         ui.set_status_strong(l.busy || l.count > 0.0);
         ui.set_busy(l.busy);
@@ -1348,12 +1404,15 @@ impl Part for Share {
         };
         match *msg {
             M::SheetKey(t) => self.sheet_key(st, &t),
-            M::Send(i) => self.send(i),
+            M::Send(key) => self.send(&key),
             M::Way(i) => self.way(st, i),
             M::Dismissed => self.close_sheet(true),
             M::SheetClosed => self.sheet_closed(st),
             M::Thumb(p, px) => {
                 if self.thumb.as_ref().is_some_and(|(q, _)| *q == p) {
+                    if px.is_none() {
+                        self.thumb_bad = p.clone();
+                    }
                     self.thumb = Some((p, px.map(slint::Image::from_rgba8)));
                     if self.open {
                         self.push_sheet(st);
@@ -1517,6 +1576,22 @@ mod tests {
 
     fn dev(name: &str, kind: &str) -> Device {
         Device { key: name.to_lowercase(), name: name.into(), kind: kind.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_device_coming_in_leaves_the_keyboard_where_it_was() {
+        let mut s = Sheet { paths: vec!["/a.pdf".into()], devices: vec![dev("Pixel", "mobile")], ..Default::default() };
+        assert_eq!(focus_on(&s, 0), Some(FocusOn::Close));
+        let phone = focus_on(&s, 1);
+        let copy = focus_on(&s, 2);
+        assert_eq!((phone.clone(), copy.clone()), (Some(FocusOn::Device("pixel".into())), Some(FocusOn::Way("copy"))));
+        // another one, before it in the row
+        s.devices.insert(0, dev("Desk", "desktop"));
+        assert_eq!((focus_place(&s, phone.as_ref()), focus_place(&s, copy.as_ref())), (2, 3));
+        // the device gone: on nothing, never on its neighbour
+        s.devices.pop();
+        assert_eq!((focus_place(&s, phone.as_ref()), focus_place(&s, copy.as_ref()), focus_place(&s, None)), (-1, 2, -1));
+        assert_eq!((focus_on(&s, -1), focus_on(&s, 99)), (None, None));
     }
 
     fn req(state: &str, files: &[(&str, &str)]) -> Request {

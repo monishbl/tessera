@@ -8,7 +8,7 @@
 // button group.
 
 import { Theme } from "@tessera/theme.slint";
-import { Keycap, ScrollIndicator } from "@tessera/widgets.slint";
+import { Keycap } from "@tessera/widgets.slint";
 
 export struct CsBind {
     description: string,
@@ -310,16 +310,6 @@ export component Cheatsheet inherits Window {
                                 }
                             }
                         }
-                        // (the kit's scroll indicator, held still over the list's right
-                        // edge while the content moves under it, #358 #1037)
-                        ScrollIndicator {
-                            x: list.width - self.width;
-                            y: -list.content-y;
-                            height: list.height;
-                            content-y: list.content-y;
-                            content-height: list.content-height;
-                            view-height: list.height;
-                        }
                     }
                     // (none yet, or Hyprland gave none with a description)
                     if rows.length == 0: Text {
@@ -339,6 +329,8 @@ export component Cheatsheet inherits Window {
                         animate opacity { duration: Theme.hover; }
                         background: @linear-gradient(180deg, under.with-alpha(0) 0%, under 100%);
                     }
+                    // (the one bar, always there: the kit's indicator beside it
+                    // made two while scrolling, 24 Dec)
                     if span > 1px: Rectangle {
                         property <length> th: max(28px, list.height * list.height / max(1px, list.content-height));
                         x: parent.width + 8px;

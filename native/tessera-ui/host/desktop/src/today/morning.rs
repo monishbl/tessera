@@ -217,17 +217,20 @@ impl Morning {
     /// unlocking
     pub fn tick(&mut self, h: &mut Host, second: u64) {
         let ready = !self.locked(h);
-        if ready && !self.was_ready {
-            self.maybe_show(h);
-        }
-        self.was_ready = ready;
-        if second % 60 == 0 {
+        let unlocked = ready && !self.was_ready;
+        // (at an unlock too, first: after a night asleep the day was still
+        // yesterday's, shown already, and the morning screen stayed away, 24 Dec)
+        if unlocked || second % 60 == 0 {
             let d = day_key(now());
             if d != self.day {
                 self.day = d;
                 self.tidy_widgets(h);
             }
         }
+        if unlocked {
+            self.maybe_show(h);
+        }
+        self.was_ready = ready;
     }
 
     // ── The widget ──────────────────────────────────────────────────────

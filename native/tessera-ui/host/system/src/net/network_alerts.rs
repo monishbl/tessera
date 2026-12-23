@@ -71,7 +71,8 @@ pub fn parse_links(text: &str) -> Conns {
         }
         let (kind, iface, ssid, ap) = (f[0], f[1], f[2], f[3]);
         let name = match kind {
-            "wifi" => if ssid.is_empty() { "Wi-Fi".to_string() } else { ssid.to_string() },
+            // (iw writes non-ASCII names as \xNN)
+            "wifi" => if ssid.is_empty() { "Wi-Fi".to_string() } else { super::speed_test::iw_unescape(ssid) },
             "vpn" => vpn_name(iface),
             _ => format!("Ethernet {iface}"),
         };
@@ -313,6 +314,7 @@ mod tests {
     fn links_and_changes() {
         let a = parse_links("wifi\twlan0\tCafe\t\nvpn\ttailscale0\t\t\nethernet\teth0\t\t\n");
         assert!(a.contains_key("Cafe") && a.contains_key("Tailscale") && a.contains_key("Ethernet eth0"));
+        assert!(parse_links("wifi\twlan0\tCaf\\xc3\\xa9\t\n").contains_key("Café"));
         let b = parse_links("wifi\twlan0\t\t1\n");
         let ch = compare(&a, &b);
         assert!(ch.contains(&("Wi-Fi".into(), "wifi".into(), true, true)));

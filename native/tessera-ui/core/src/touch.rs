@@ -167,8 +167,17 @@ fn perform(f: &Finger, act: Act) {
     }
 }
 
+impl State {
+    /// A finger's press, told to the parts just before Slint hears it, as the
+    /// pointer's is (wayland.rs): menus and popovers close on a press elsewhere
+    /// (24 Dec: by touch they stayed open)
+    fn finger_pressed(&mut self, s: &Rc<crate::wayland::Surface>) {
+        self.each_part(|p, st| p.pointer_pressed(st, s));
+    }
+}
+
 impl TouchHandler for State {
-    fn down(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: u32, _: u32, surface: WlSurface, id: i32, position: (f64, f64)) {
+    fn down(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, serial: u32, _: u32, surface: WlSurface, id: i32, position: (f64, f64)) {
         if FINGER.with(|f| f.borrow().is_some()) {
             return; // (a second finger: only the first is the pointer)
         }
@@ -180,8 +189,10 @@ impl TouchHandler for State {
             q.set(q.get() + 1);
             q.get()
         });
+        self.note_press(serial, &s);
         send(&s, WindowEvent::PointerMoved { position: pos(position) });
         if pressed_at_once(&s.namespace) {
+            self.finger_pressed(&s);
             // (down now, up where it lifts: as a drag from the first moment)
             send(&s, WindowEvent::PointerPressed { position: pos(position), button: PointerEventButton::Left });
             FINGER.with(|f| *f.borrow_mut() = Some(Finger { id, surface: s, start: position, at: position, phase: Phase::Dragging, seq }));
@@ -190,16 +201,18 @@ impl TouchHandler for State {
         FINGER.with(|f| *f.borrow_mut() = Some(Finger { id, surface: s, start: position, at: position, phase: Phase::Waiting, seq }));
         // the long press: a right click where the finger rests
         let timer = smithay_client_toolkit::reexports::calloop::timer::Timer::from_duration(HOLD);
-        let _ = self.loop_handle.insert_source(timer, move |_, _, _state: &mut State| {
-            FINGER.with(|f| {
+        let _ = self.loop_handle.insert_source(timer, move |_, _, state: &mut State| {
+            let held = FINGER.with(|f| {
                 let mut f = f.borrow_mut();
-                if let Some(fg) = f.as_mut().filter(|fg| fg.seq == seq && fg.phase == Phase::Waiting) {
-                    fg.phase = Phase::Held;
-                    let s = &fg.surface;
-                    send(s, WindowEvent::PointerPressed { position: pos(fg.start), button: PointerEventButton::Right });
-                    send(s, WindowEvent::PointerReleased { position: pos(fg.start), button: PointerEventButton::Right });
-                }
+                let fg = f.as_mut().filter(|fg| fg.seq == seq && fg.phase == Phase::Waiting)?;
+                fg.phase = Phase::Held;
+                Some((fg.surface.clone(), pos(fg.start)))
             });
+            if let Some((s, position)) = held {
+                state.finger_pressed(&s);
+                send(&s, WindowEvent::PointerPressed { position, button: PointerEventButton::Right });
+                send(&s, WindowEvent::PointerReleased { position, button: PointerEventButton::Right });
+            }
             smithay_client_toolkit::reexports::calloop::timer::TimeoutAction::Drop
         });
     }
@@ -207,6 +220,9 @@ impl TouchHandler for State {
     fn up(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: u32, _: u32, id: i32) {
         let Some(f) = FINGER.with(|f| f.borrow_mut().take_if(|f| f.id == id)) else { return };
         let (_, act) = step(f.phase, f.start, f.at, true);
+        if act == Act::Tap {
+            self.finger_pressed(&f.surface);
+        }
         perform(&f, act);
         if f.phase == Phase::Held {
             send(&f.surface, WindowEvent::PointerExited);
@@ -214,13 +230,22 @@ impl TouchHandler for State {
     }
 
     fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: u32, id: i32, position: (f64, f64)) {
-        FINGER.with(|f| {
+        let moved = FINGER.with(|f| {
             let mut f = f.borrow_mut();
-            let Some(fg) = f.as_mut().filter(|fg| fg.id == id) else { return };
+            let fg = f.as_mut().filter(|fg| fg.id == id)?;
             fg.at = position;
             let (phase, act) = step(fg.phase, fg.start, fg.at, false);
             fg.phase = phase;
-            perform(fg, act);
+            Some((act, fg.surface.clone()))
+        });
+        let Some((act, s)) = moved else { return };
+        if act == Act::StartDrag {
+            self.finger_pressed(&s);
+        }
+        FINGER.with(|f| {
+            if let Some(fg) = f.borrow().as_ref() {
+                perform(fg, act);
+            }
         });
     }
 

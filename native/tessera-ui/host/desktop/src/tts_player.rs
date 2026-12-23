@@ -90,6 +90,13 @@ impl Player {
                         std::thread::sleep(at - LEAD - now);
                     }
                     if stdin.write_all(frame).is_err() {
+                        // (the player died: this piece and all still to come
+                        // count as heard, or the speech never ends, 24 Dec)
+                        played(p.seq);
+                        for p in rx.iter() {
+                            let _ = std::fs::remove_file(&p.path);
+                            played(p.seq);
+                        }
                         break 'pieces;
                     }
                     level(p.levels.get(k).copied().unwrap_or(0.0));

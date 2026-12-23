@@ -14,6 +14,7 @@ import { Theme } from "@tessera/theme.slint";
 import { Gl, GIcon } from "@tessera/small-icons.slint";
 import { PillButton } from "@tessera/widgets.slint";
 import { SymIcon } from "@tessera/symbols.slint";
+import { Squircle } from "@tessera/squircle.slint";
 import { Hello, IntroTile } from "hello.slint";
 export { IntroTile }
 
@@ -926,17 +927,16 @@ export component Welcome inherits Window {
         y: by;
         width: bw;
         height: bh;
-        border-radius: br;
-        clip: true;
         opacity: t * (1 - dock) * wall-k;
-        if !plugin-glass: Rectangle {
-            background: veil;
+        // (on the glass's own curve: a circular hairline parted from it)
+        if !plugin-glass: Squircle {
+            radius: br;
+            fill: veil;
         }
-        if ending: Rectangle {
-            border-radius: br;
-            border-width: Theme.material ? 0 : 1px;
-            border-color: (Theme.dark ? #ffffff : #000000).with-alpha((Theme.dark ? 0.12 : 0.08) * shrink);
-            background: transparent;
+        if ending: Squircle {
+            radius: br;
+            line-width: Theme.material ? 0px : 1px;
+            line-color: (Theme.dark ? #ffffff : #000000).with-alpha((Theme.dark ? 0.12 : 0.08) * shrink);
         }
         TouchArea {
             scroll-event(e) => { accept }

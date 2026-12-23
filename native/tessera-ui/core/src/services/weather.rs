@@ -305,6 +305,17 @@ fn keep(place: &str, metric: bool, w: &Weather) {
     let _ = crate::util::write_atomic(&path, to_json(place, metric, crate::util::now_ms(), w).to_string().as_bytes());
 }
 
+/// How long until the next fetch, after `offline` fetches in a row that
+/// nothing answered: 30 minutes normally; soon while offline (a start before
+/// Wi-Fi is up said "Offline" for half an hour; 24 Dec), every 5 minutes at
+/// the least often
+fn wait_after(offline: u32) -> Duration {
+    match offline {
+        0 => Duration::from_secs(30 * 60),
+        n => Duration::from_secs(60 * n.min(5) as u64),
+    }
+}
+
 pub fn spawn(tx: Sender<Msg>) {
     let (ptx, prx) = mpsc::channel();
     let _ = POKE.set(Mutex::new(ptx));
@@ -321,6 +332,7 @@ pub fn spawn(tx: Sender<Msg>) {
                 }
             }
         }
+        let mut offline = 0u32;
         loop {
             let cfg = crate::theme::read_json();
             // (nothing shows it: nothing is asked; a settings change looks again)
@@ -339,6 +351,7 @@ pub fn spawn(tx: Sender<Msg>) {
             let (place, metric) = settings(&cfg);
             let url = crate::env::var("WEATHER_URL").filter(|u| !u.is_empty()).unwrap_or_else(|| format!("https://wttr.in/{}?format=j1", encode(&place)));
             let (body, code) = fetch(&url);
+            offline = if code == 0 { offline.saturating_add(1) } else { 0 };
             let t = crate::services::calendar::local(crate::util::now_ms());
             if code != 200 {
                 last.error = match code {
@@ -358,9 +371,9 @@ pub fn spawn(tx: Sender<Msg>) {
             if tx.send(Msg::Data(Box::new(last.clone()))).is_err() {
                 return;
             }
-            // every 30 minutes, or at once when asked (settings changed)
+            // every 30 minutes (sooner while offline), or at once when asked (settings changed)
             // (battery saver: every 2 hours, saver.rs)
-            match prx.recv_timeout(crate::saver::stretch(Duration::from_secs(30 * 60))) {
+            match prx.recv_timeout(crate::saver::stretch(wait_after(offline))) {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
@@ -371,6 +384,12 @@ pub fn spawn(tx: Sender<Msg>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_is_tried_again_soon() {
+        let mins = |n| wait_after(n).as_secs() / 60;
+        assert_eq!([mins(0), mins(1), mins(2), mins(5), mins(400)], [30, 1, 2, 5, 5]);
+    }
 
     #[test]
     fn asked_only_while_something_shows_it() {

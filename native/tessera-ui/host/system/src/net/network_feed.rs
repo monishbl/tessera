@@ -19,7 +19,8 @@ use super::common::*;
 use super::speed_test::{format, format_ms, format_bytes, verdict};
 use serde_json::{json, Value};
 use std::any::Any;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 use std::time::Duration;
 use tessera_core::host::{Host, Service};
 use tessera_core::services::status::Wifi;
@@ -92,12 +93,54 @@ pub fn parse_list(text: &str) -> Vec<Ap> {
     out
 }
 
-/// Names of the saved Wi-Fi profiles (`nmcli -t -f NAME,TYPE connection show`)
-pub fn parse_known(text: &str) -> BTreeSet<String> {
+/// The saved Wi-Fi profiles, (UUID, profile name) (`nmcli -t -f UUID,TYPE,NAME connection show`)
+pub fn parse_known(text: &str) -> Vec<(String, String)> {
     text.lines().filter_map(|l| {
         let f = nm_fields(l);
-        (f.len() >= 2 && f[f.len() - 1] == "802-11-wireless").then(|| f[..f.len() - 1].join(":"))
+        (f.len() >= 3 && f[1] == "802-11-wireless").then(|| (f[0].clone(), f[2..].join(":")))
     }).collect()
+}
+
+/// `nmcli -g connection.uuid,802-11-wireless.ssid connection show uuid …`:
+/// each profile's UUID on a line, its network's name on the next
+pub fn parse_ssids(text: &str, uuids: &[String]) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut it = text.lines();
+    while let Some(l) = it.next() {
+        if uuids.iter().any(|u| u == l) {
+            if let Some(s) = it.next().filter(|s| !s.is_empty()) {
+                out.insert(l.to_string(), s.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The saved networks' names (blocking: on a thread), by SSID and not by the
+/// profile's name (24 Dec: a saved network whose profile is called otherwise
+/// asked for its password again). Asked only for profiles not asked yet or
+/// renamed: `kept` has UUID -> (profile name, SSID)
+fn known_ssids(profiles: &[(String, String)]) -> BTreeSet<String> {
+    static KEPT: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    kept.retain(|u, v| profiles.iter().any(|(pu, pn)| *pu == *u && *pn == v.0));
+    let new: Vec<String> = profiles.iter().filter(|(u, _)| !kept.contains_key(u)).map(|(u, _)| u.clone()).collect();
+    if !new.is_empty() {
+        let mut cmd = vec!["nmcli", "-e", "no", "-g", "connection.uuid,802-11-wireless.ssid", "connection", "show"];
+        for u in &new {
+            cmd.extend(["uuid", u.as_str()]);
+        }
+        let said = crate::util::capture(&cmd, Duration::from_secs(8)).map(|x| x.1).unwrap_or_default();
+        let found = parse_ssids(&said, &new);
+        for (u, n) in profiles {
+            if let Some(s) = found.get(u) {
+                kept.insert(u.clone(), (n.clone(), s.clone()));
+            }
+        }
+    }
+    // (one not answered for: its profile's name, as before)
+    let names: BTreeSet<String> = profiles.iter().map(|(u, n)| kept.get(u).map_or_else(|| n.clone(), |v| v.1.clone())).collect();
+    names
 }
 
 /// The active Wi-Fi connections' UUIDs (`nmcli -t -f UUID,TYPE connection show --active`)
@@ -246,7 +289,7 @@ pub fn notice(unmanaged: bool, backends: &Value) -> Value {
 
 enum M {
     Tick,
-    Listed(String, String),
+    Listed(String, BTreeSet<String>),
     Connected(String, bool),
     /// a disconnect ended (the network, whether it went down)
     Down(String, bool),
@@ -304,7 +347,6 @@ impl NetworkFeed {
             return true;
         }
         use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Mutex;
         static ASKED: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
         static ASKING: AtomicBool = AtomicBool::new(false);
         fn ask() -> bool {
@@ -342,8 +384,8 @@ impl NetworkFeed {
         std::thread::spawn(move || {
             let t = Duration::from_secs(8);
             let a = crate::util::capture(&["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "no"], t).map(|x| x.1).unwrap_or_default();
-            let k = crate::util::capture(&["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"], t).map(|x| x.1).unwrap_or_default();
-            send(Box::new(M::Listed(a, k)));
+            let k = crate::util::capture(&["nmcli", "-t", "-f", "UUID,TYPE,NAME", "connection", "show"], t).map(|x| x.1).unwrap_or_default();
+            send(Box::new(M::Listed(a, known_ssids(&parse_known(&k)))));
         });
     }
 
@@ -559,7 +601,7 @@ impl Service for NetworkFeed {
             M::Listed(a, k) => {
                 self.listing = false;
                 self.aps = parse_list(&a);
-                self.known = parse_known(&k);
+                self.known = k;
                 // not while the pointer is over the menu or a password is being typed
                 if !self.hovered && !self.asking {
                     self.refresh(false);
@@ -679,8 +721,13 @@ mod tests {
         assert!(aps[0].connected && aps[0].signal == 0.82 && !aps[0].open);
         assert!(aps[1].name == "Cafe: 5G" && aps[1].open);
         assert!(aps[2].enterprise);
-        let known = parse_known("Home:802-11-wireless\nVPN:vpn\nCafe\\: 5G:802-11-wireless\n");
-        assert_eq!(known.len(), 2);
+        let saved = parse_known("u-1:802-11-wireless:Home\nu-2:vpn:VPN\nu-3:802-11-wireless:Cafe\\: 5G\n");
+        assert_eq!(saved, vec![("u-1".to_string(), "Home".to_string()), ("u-3".to_string(), "Cafe: 5G".to_string())]);
+        // (the network's name, not the profile's; one that gave none is left out)
+        let ids: Vec<String> = saved.iter().map(|x| x.0.clone()).collect();
+        let by_id = parse_ssids("u-1\nHome Wi-Fi\n\nu-3\n\n", &ids);
+        assert_eq!((by_id.len(), by_id["u-1"].as_str()), (1, "Home Wi-Fi"));
+        let known: BTreeSet<String> = saved.into_iter().map(|(_, n)| n).collect();
         let s = sorted(&aps, &known);
         assert_eq!(s[0].name, "Home");
         assert_eq!(s[1].name, "Cafe: 5G"); // known before the stronger unknown

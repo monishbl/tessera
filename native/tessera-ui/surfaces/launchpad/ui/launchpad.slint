@@ -175,6 +175,8 @@ export component LaunchpadPanel inherits Window {
         height: sh;
         border-radius: 28px;
         background: Theme.material ? Theme.m3-surface.with-alpha(Theme.panel-alpha) : glass-fill;
+        border-width: Theme.material || Theme.plugin ? 0 : 0.5px; // (without the plugin, the edge the other panels have)
+        border-color: Theme.separator;
         opacity: Theme.material ? max(0, min(1, progress * 1.6)) : min(1, progress);
         transform-scale: Theme.material ? 0.94 + 0.06 * progress : gscale;
         transform-origin: { x: self.width / 2, y: Theme.material ? self.height : self.height / 2 };
@@ -791,7 +793,6 @@ export component LaunchpadPanel inherits Window {
         area-h: root.height;
         menu-w: root.menu-w;
         rows-h: root.menu-h;
-        fill: Theme.material ? Theme.panel : glass-fill;
         current <=> menu-current;
         activate(i) => { menu-activate(i); }
         dismissed => { menu-dismissed(); }

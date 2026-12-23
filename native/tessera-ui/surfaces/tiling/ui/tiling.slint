@@ -6,6 +6,7 @@
 // a 2 px primary outline. Full screen, takes no input.
 
 import { Theme } from "@tessera/theme.slint";
+import { Squircle } from "@tessera/squircle.slint";
 
 export component SnapPreview inherits Window {
     in property <bool> active;
@@ -41,17 +42,18 @@ export component SnapPreview inherits Window {
     no-frame: true;
     title: "Snap preview";
 
-    Rectangle {
+    // (on the plugin's glass's own curve; Material: round corners)
+    Squircle {
         x: px * 1px;
         y: py * 1px;
         width: pw * 1px;
         height: ph * 1px;
         opacity: o;
         transform-scale: s;
-        border-radius: radius * 1px;
+        radius: root.radius * 1px;
         // (without the plugin: the panel colour under the tint)
-        background: Theme.material ? Theme.m3-primary-container.with-alpha(0.5) : on-glass ? Theme.accent.with-alpha(0.12) : Theme.panel.mix(Theme.accent, 0.88);
-        border-width: Theme.material ? 2px : 1px;
-        border-color: Theme.material ? Theme.m3-primary : #ffffff59;
+        fill: Theme.material ? Theme.m3-primary-container.with-alpha(0.5) : on-glass ? Theme.accent.with-alpha(0.12) : Theme.panel.mix(Theme.accent, 0.88);
+        line-width: Theme.material ? 2px : 1px;
+        line-color: Theme.material ? Theme.m3-primary : #ffffff59;
     }
 }

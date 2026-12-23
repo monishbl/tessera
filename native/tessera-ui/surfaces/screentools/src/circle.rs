@@ -38,6 +38,7 @@
 use super::geometry::{stroke_box, stroke_kind, Rect, Stroke};
 use super::translate as tr;
 use super::{ic, Bridge, M};
+use crate::services::ai::on_screen::{self, Apps};
 use crate::services::ai::translate::{self as lt, Route};
 use crate::services::ai::models::{self, Model, Opts, Settings};
 use crate::services::ai::{keys::Keys, prompt, stream, Chat, Event, CIRCLE_QUESTION};
@@ -195,10 +196,18 @@ impl Fix {
     }
 }
 
+/// Why nothing of an area may leave the computer (None: it may): the one
+/// decision, core's on_screen. Only the focused window's app was asked about
+/// before, so a password manager beside it went out (24 Dec)
+fn kept_here(cfg: &Value, apps: &Apps, r: Rect) -> Option<&'static str> {
+    on_screen::kept_here(cfg, apps, (r.x, r.y, r.w, r.h)).map(on_screen::Kept::why)
+}
+
 /// Messages from the window's callbacks and the threads
 pub enum Cm {
     /// the screen's picture (gen, it, the pointer on this screen)
-    Captured(u64, Option<Arc<image::RgbaImage>>, Option<(f32, f32)>),
+    /// and the apps' windows in it (None: can't tell)
+    Captured(u64, Option<Arc<image::RgbaImage>>, Option<(f32, f32)>, Apps),
     /// a circle was drawn round this area
     Chosen(Rect),
     /// a press outside the bar and card: a new circle begins
@@ -332,6 +341,8 @@ pub struct Circle {
     /// faded-out window stayed mapped, taking every click)
     hide_gen: u64,
     shot: Option<Arc<image::RgbaImage>>,
+    /// whose windows that picture shows
+    apps: Apps,
     drag: Rc<RefCell<Drag>>,
     crop: Option<Crop>,
     cropping: bool,
@@ -368,9 +379,11 @@ pub struct Circle {
     answer_fix: Fix,
     ai_gen: u64,
     ai_next: u64,
+    /// the question "Send to <model>?" is about (not asked yet)
+    waiting: Option<Asked>,
     /// said Send to "Send to <model>?" for the request about to go (once)
     cloud_yes: bool,
-    /// the circled window is a private app's: nothing goes to the cloud, nor into the thread
+    /// a private app is in the circled area: nothing goes to the cloud, nor into the thread
     ai_private: bool,
     /// tesseract's languages (the shell's pick)
     langs: String,
@@ -712,6 +725,8 @@ impl Circle {
         self.hide_gen += 1;
         self.screen = output.clone();
         self.shot = None;
+        self.apps = None;
+        self.waiting = None;
         self.crop = None;
         self.cropping = false;
         self.pending = None;
@@ -759,8 +774,12 @@ impl Circle {
         // the picture first (the window maps empty: nothing of ours in it), then the glow
         let (to, gen) = (to_part(st), self.gen);
         std::thread::spawn(move || {
+            // (whose windows are in it: asked before and after, as one can
+            // come or go meanwhile)
+            let before = on_screen::apps_now(&output);
             let (img, at) = capture(&output, pointer);
-            to(Cm::Captured(gen, img.map(Arc::new), at));
+            let apps = on_screen::both(before, on_screen::apps_now(&output));
+            to(Cm::Captured(gen, img.map(Arc::new), at, apps));
         });
     }
 
@@ -834,18 +853,33 @@ impl Circle {
 
     /// Ask the person's model about the circled picture
     fn ask(&mut self, st: &mut State, a: Asked) {
+        let cfg = st.shell.cfg.clone();
+        let m = selected(&cfg);
+        let said_yes = std::mem::take(&mut self.cloud_yes);
+        // (off this computer: never with a private app in the area; else the
+        // one question first, "Send to <model>?", unless Circle to Search's
+        // "Don't ask again" is on: cloud_ask.rs. Asked before anything on the
+        // card changes: Not now leaves the last answer as it was, 24 Dec)
+        let kept = kept_here(&cfg, &self.apps, self.sel);
+        let leaves = m.configured() && m.vision && cloud_ask::leaves(&m, &crate::services::ai::ollama::base(&cfg));
+        if leaves && kept.is_none() && cloud_ask::needs_ask(&cfg, Feature::Circle, &m, said_yes) {
+            self.waiting = Some(a);
+            self.status_fix = Fix::AskCloud;
+            return self.set_status(&cloud_ask::question(&m.name), false);
+        }
         self.stop_ai();
         self.asked = a.clone();
         self.answer.clear();
+        self.raw.clear();
         self.answer_fix = Fix::None;
-        let cfg = st.shell.cfg.clone();
-        self.model = selected(&cfg);
-        let m = self.model.clone();
+        self.ai_private = kept.is_some();
+        self.model = m.clone();
         if let Some(w) = &self.win {
             w.ui.set_question("".into());
         }
         if !m.configured() {
-            if a.translate && self.translate_without_ai(st) {
+            // (translate-shell sends the text to Google)
+            if a.translate && kept.is_none() && self.translate_without_ai(st) {
                 return;
             }
             self.model = Model::none();
@@ -854,18 +888,8 @@ impl Circle {
         if !m.vision {
             return self.fail(&format!("{} can't read pictures. Choose a model that can, such as Claude or Gemini, in Settings → AI.", m.name), Fix::Settings);
         }
-        // (off this computer: never from an app marked private; else the one
-        // question first, "Send to <model>?", unless Circle to Search's
-        // "Don't ask again" is on: cloud_ask.rs)
-        self.ai_private = tessera_core::services::ai::private::is_private(&cfg, &lt::active_class());
-        if cloud_ask::leaves(&m, &crate::services::ai::ollama::base(&cfg)) {
-            if self.ai_private {
-                return self.fail("This app is marked private, so nothing from it goes to a cloud model.", Fix::None);
-            }
-            if cloud_ask::needs_ask(&cfg, Feature::Circle, &m, std::mem::take(&mut self.cloud_yes)) {
-                self.status_fix = Fix::AskCloud;
-                return self.set_status(&cloud_ask::question(&m.name), false);
-            }
+        if let Some(why) = kept.filter(|_| leaves) {
+            return self.fail(why, Fix::None);
         }
         let Some(crop) = &self.crop else { return };
         self.sync_answer(0);
@@ -955,6 +979,11 @@ impl Circle {
     fn lens(&mut self, st: &mut State) {
         if self.crop.is_none() || self.chips[1].0 || self.web {
             return;
+        }
+        // (a private app's never does, whatever was said before: 24 Dec)
+        if let Some(why) = kept_here(&st.shell.cfg, &self.apps, self.sel) {
+            self.status_fix = Fix::None;
+            return self.set_status(why, true);
         }
         // (the picture leaves the computer: asked once, remembered)
         if !self.lens_ok && !lens_accepted(&st.shell.cfg) {
@@ -1194,11 +1223,11 @@ impl Circle {
         }
         let Some(crop) = &self.crop else { return true };
         let (to, gen, path, cfg) = (to_part(st), self.gen, crop.path.clone(), st.shell.cfg.clone());
+        let private = kept_here(&cfg, &self.apps, self.sel).is_some();
         // (on a thread: Ollama is asked what it has, the picture read for its colours)
         std::thread::spawn(move || {
-            let class = lt::active_class();
-            let private = tessera_core::services::ai::private::is_private(&cfg, &class);
-            let route = lt::resolve(&cfg, &class);
+            // (resolve asks by app: one that's always private stands for any)
+            let route = lt::resolve(&cfg, if private { tessera_core::services::ai::private::ALWAYS_PRIVATE[0] } else { "" });
             let mut blocks = blocks;
             if let Ok(img) = image::open(&path) {
                 let img = img.to_rgba8();
@@ -1227,7 +1256,7 @@ impl Circle {
             self.status_fix = Fix::Settings;
             self.status_tr = false;
             let why = if private {
-                "This app is marked private, so its text stays on this computer. Install Ollama and a model to translate it here."
+                "A private app may be in this area, so its text stays on this computer. Install Ollama and a model to translate it here."
             } else {
                 "Translating needs a model. Set one up in Settings → AI, or install Ollama to translate on this computer."
             };
@@ -1332,7 +1361,7 @@ impl Circle {
     pub fn message(&mut self, st: &mut State, m: Cm, b: &Bridge) {
         self.langs = if b.ocr_langs.is_empty() { "eng".into() } else { b.ocr_langs.clone() };
         match m {
-            Cm::Captured(gen, img, at) => {
+            Cm::Captured(gen, img, at, apps) => {
                 if gen != self.gen || !self.open {
                     return;
                 }
@@ -1349,6 +1378,7 @@ impl Circle {
                     w.ui.set_frozen(slint::Image::from_rgba8(SharedPixelBuffer::clone_from_slice(i.as_raw(), i.width(), i.height())));
                 }
                 self.shot = img;
+                self.apps = apps;
                 w.ui.set_open(true);
                 self.start_fx(st);
             }
@@ -1466,15 +1496,17 @@ impl Circle {
                 Fix::AskCloud => {
                     self.status_fix = Fix::None;
                     self.set_status("", false);
-                    self.cloud_yes = true;
-                    let a = self.asked.clone();
-                    self.ask(st, a);
+                    if let Some(a) = self.waiting.take() {
+                        self.cloud_yes = true;
+                        self.ask(st, a);
+                    }
                 }
                 Fix::None => {}
             },
             Cm::StatusAct2 => {
                 // (Not now: nothing is sent)
                 if matches!(self.status_fix, Fix::SendToCloud | Fix::AskCloud) {
+                    self.waiting = None; // (one typed is still in the field)
                     self.status_fix = Fix::None;
                     self.set_status("", false);
                 }
@@ -1560,6 +1592,11 @@ impl Circle {
             Cm::Continue => {
                 if self.answer.is_empty() {
                     return;
+                }
+                // (the chat's next message can go to a cloud model, picture and all)
+                if self.ai_private {
+                    self.status_fix = Fix::None;
+                    return self.set_status("A private app may be in this area, so its picture and answer aren't put in the chat.", true);
                 }
                 // (the chat keeps the picture: taken out of the crop, so it
                 // isn't removed when the circle closes)

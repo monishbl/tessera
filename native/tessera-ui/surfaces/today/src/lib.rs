@@ -22,8 +22,7 @@
 //! the shell in `accounts`: it holds their sign-in.
 //!
 //! Not like the QML yet: the content's blur as the panel condenses is a fade
-//! (Slint has no blur), the drop's ring has no blur either; Glass's corners
-//! are round, not continuous (squircles); Material's icons are Material
+//! (Slint has no blur), the drop's ring has no blur either; Material's icons are Material
 //! Symbols without their FILL axis (outlined); Material's segmented buttons
 //! don't widen while pressed; numbers aren't tabular (Slint can't ask for
 //! the font's tnum); with Material's transparency the panel is its surface

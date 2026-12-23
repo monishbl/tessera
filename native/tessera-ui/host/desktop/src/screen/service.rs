@@ -12,6 +12,7 @@ use super::util;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use tessera_core::host::{Host, Service};
+use tessera_core::services::ai::on_screen::{self, Kept};
 use tessera_core::services::clients::Windows;
 
 /// A screen, as the loop sees it: name, global place, logical size
@@ -41,6 +42,9 @@ pub fn focused(h: &Host) -> Option<Screen> {
 // ── Messages from its threads ───────────────────────────────────────────
 /// A shell job ended (ScreenTools.run): its kind, exit status, output
 pub(super) struct JobDone(pub String, pub bool, pub String);
+/// A picture of the screen that may not leave the computer: its job's kind,
+/// what the job wrote, and why
+pub(super) struct KeptHere(pub String, pub String, pub Kept);
 /// The recorder ended: run number, exit code, its stderr
 pub(super) struct RecExit(pub u64, pub i32, pub String);
 pub(super) struct Mics(pub Vec<Value>);
@@ -254,7 +258,8 @@ impl ScreenSvc {
                 let n = |i: usize| a[i].as_f64().unwrap_or(0.0);
                 // (a[6]: the area cut from the selector's frozen picture, our own runtime file)
                 let frozen = a[6].as_str().filter(|f| f.starts_with(&format!("{}/tessera-shots/frozen-", util::runtime()))).map(String::from);
-                self.captured(h, a[0].as_str().unwrap_or(""), scr, (n(2), n(3), n(4), n(5)), frozen);
+                // (a[7]: whether that picture may leave the computer, told by its windows)
+                self.captured(h, a[0].as_str().unwrap_or(""), scr, (n(2), n(3), n(4), n(5)), frozen.map(|f| (f, on_screen::of_word(a[7].as_str()))));
             }
             "screen.cancel" | "screen.cancelSelect" => self.cancel_select(h),
             // (an install through Software Update ended: the system host says

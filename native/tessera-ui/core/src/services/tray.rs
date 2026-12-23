@@ -14,6 +14,7 @@
 //! its app's LayoutUpdated / ItemsPropertiesUpdated read the level shown
 //! again (a network list refreshing, "Connecting…"; #366).
 
+use super::mpris::{timed_out, ASK_AGAIN};
 use crate::Msg;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::collections::HashMap;
@@ -353,11 +354,17 @@ impl IconMemo {
     }
 }
 
-fn read_item(c: &Connection, key: &str, memo: &mut IconMemo) -> Option<TrayItem> {
+/// An item as its app gives it; an error only when the app is frozen: given
+/// up at its first call (each of the nine waited its 2 s, so one frozen app
+/// held every icon back 18 s at login; 24 Dec)
+fn read_item(c: &Connection, key: &str, memo: &mut IconMemo) -> zbus::Result<Option<TrayItem>> {
     let (svc, path) = parse_address(key, "");
-    let p = proxy(c, &svc, &path, ITEM).ok()?;
+    let Ok(p) = proxy(c, &svc, &path, ITEM) else { return Ok(None) };
     let s = |k: &str| p.get_property::<String>(k).unwrap_or_default();
-    let id = s("Id");
+    let id = match p.get_property::<String>("Id") {
+        Err(e) if timed_out(&e) => return Err(e),
+        id => id.unwrap_or_default(),
+    };
     let status = s("Status");
     let attention = status == "NeedsAttention";
     let name = if attention && !s("AttentionIconName").is_empty() { s("AttentionIconName") } else { s("IconName") };
@@ -386,7 +393,7 @@ fn read_item(c: &Connection, key: &str, memo: &mut IconMemo) -> Option<TrayItem>
         })
         .unwrap_or_default();
     let menu = p.get_property::<zbus::zvariant::OwnedObjectPath>("Menu").map(|o| o.to_string()).unwrap_or_default();
-    Some(TrayItem {
+    Ok(Some(TrayItem {
         key: key.to_string(),
         id,
         title: s("Title"),
@@ -395,7 +402,7 @@ fn read_item(c: &Connection, key: &str, memo: &mut IconMemo) -> Option<TrayItem>
         icon,
         menu: if menu == "/" { String::new() } else { menu },
         item_is_menu: p.get_property("ItemIsMenu").unwrap_or(false),
-    })
+    }))
 }
 
 /// What a signal asks to read again
@@ -496,6 +503,9 @@ pub fn spawn(tx: Sender<Msg>) {
             let mut owners: HashMap<String, String> = HashMap::new();
             let mut stale = Stale { all: true, ..Default::default() };
             let mut memo = IconMemo::default();
+            // (the items whose app didn't answer, asked again in a while)
+            let mut late: std::collections::HashSet<String> = Default::default();
+            let mut late_at = std::time::Instant::now();
             loop {
                 let w = proxy(&c, WATCHER, WATCHER_PATH, WATCHER)?;
                 let keys: Vec<String> = w.get_property("RegisteredStatusNotifierItems").unwrap_or_default();
@@ -506,13 +516,28 @@ pub fn spawn(tx: Sender<Msg>) {
                 }
                 items.retain(|k, _| keys.contains(k));
                 owners.retain(|k, _| keys.contains(k));
-                let again: Vec<String> = to_read(&keys, &items, &owners, &stale).into_iter().cloned().collect();
+                late.retain(|k| keys.contains(k));
+                let mut again: Vec<String> = to_read(&keys, &items, &owners, &stale).into_iter().cloned().collect();
+                if late_at.elapsed() >= ASK_AGAIN {
+                    again.extend(late.iter().filter(|k| !again.contains(k)).cloned().collect::<Vec<_>>());
+                }
                 if !again.is_empty() {
                     memo.check(crate::icon_theme::theme_stamp());
                 }
                 for k in again {
                     owners.insert(k.clone(), owner_of(&c, &k));
-                    items.insert(k.clone(), read_item(&c, &k, &mut memo));
+                    match read_item(&c, &k, &mut memo) {
+                        Ok(i) => {
+                            late.remove(&k);
+                            items.insert(k, i);
+                        }
+                        // (frozen: as last read, or not shown yet)
+                        Err(_) => {
+                            items.entry(k.clone()).or_insert(None);
+                            late.insert(k);
+                            late_at = std::time::Instant::now();
+                        }
+                    }
                 }
                 let tray = Tray { items: keys.iter().filter_map(|k| items.get(k).cloned().flatten()).collect() };
                 if last.as_ref() != Some(&tray) {
@@ -520,9 +545,15 @@ pub fn spawn(tx: Sender<Msg>) {
                     last = Some(tray);
                 }
                 stale = Stale::default();
-                match wake.recv() {
+                let woke = if late.is_empty() {
+                    wake.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                } else {
+                    wake.recv_timeout(ASK_AGAIN.saturating_sub(late_at.elapsed()))
+                };
+                match woke {
                     Ok(d) => stale.note(d),
-                    Err(_) => return Ok(()),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
                 }
                 while let Ok(d) = wake.recv_timeout(Duration::from_millis(60)) {
                     stale.note(d);

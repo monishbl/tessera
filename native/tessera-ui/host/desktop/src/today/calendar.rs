@@ -31,10 +31,15 @@ pub const DAY: i64 = 86_400_000;
 
 #[derive(Default)]
 pub struct Cal {
-    /// alerts already shown this session: "key|start|alert" (a moved event,
-    /// or a changed alert, alerts again)
-    pub alerted: HashSet<String>,
+    /// alerts already shown: "key|start|alert" (a moved event, or a changed
+    /// alert, alerts again); None until read from state.json
+    pub alerted: Option<HashSet<String>>,
 }
+
+/// state.json's key for the alerts shown
+const ALERTED: &str = "calendarAlerted";
+/// How long after its time an alert may still show
+const ALERT_LATE: i64 = 600_000;
 
 pub fn events_path() -> std::path::PathBuf {
     tessera_core::util::state_dir().join("events.json")
@@ -480,9 +485,28 @@ fn alert_key(e: &Event, alert: i64) -> String {
     format!("{}|{}|{alert}", e.key, e.start)
 }
 
+/// Can the alert remembered as `seen` still come due? (the event's key may
+/// hold "|" itself: read from the end)
+fn alert_live(seen: &str, now: i64) -> bool {
+    let mut f = seen.rsplitn(3, '|');
+    let mut n = || f.next().and_then(|x| x.parse::<i64>().ok());
+    let (Some(alert), Some(start)) = (n(), n()) else { return false };
+    now - (start - alert * 60_000) < ALERT_LATE
+}
+
 impl Cal {
     pub fn check_alerts(&mut self, h: &mut Host) {
         let now = now();
+        let mut alerted = self.alerted.take().unwrap_or_else(|| shown_read(ALERTED));
+        let before = alerted.len();
+        self.look(h, now, &mut alerted);
+        if alerted.len() != before {
+            shown_write(ALERTED, &mut alerted, |k| alert_live(k, now));
+        }
+        self.alerted = Some(alerted);
+    }
+
+    fn look(&self, h: &mut Host, now: i64, alerted: &mut HashSet<String>) {
         let Some(c) = h.st.shell.get::<Calendar>().cloned() else { return };
         let def = default_alert();
         let raw = local_raw();
@@ -491,13 +515,13 @@ impl Cal {
         for e in c.between(now - 3_600_000, now + ALERT_AHEAD) {
             let alert = alert_of(&e, &raw, def);
             let seen = alert_key(&e, alert);
-            if alert < 0 || self.alerted.contains(&seen) {
+            if alert < 0 || alerted.contains(&seen) {
                 continue;
             }
             let at = e.start - alert * 60_000;
             // Fire once, within ten minutes of the alert time (not for alerts long past)
-            if now >= at && now - at < 600_000 {
-                self.alerted.insert(seen);
+            if now >= at && now - at < ALERT_LATE {
+                alerted.insert(seen);
                 notify_send("Calendar", Some("x-office-calendar"), Some("normal"), &e.title, &alert_text(&e, alert, now));
             }
         }
@@ -510,6 +534,17 @@ mod tests {
 
     fn ev(key: &str, start: i64) -> Event {
         Event { key: key.into(), title: "Pill".into(), start, end: start + 1, ..Default::default() }
+    }
+
+    #[test]
+    fn an_alert_shown_is_kept_only_while_it_could_show_again() {
+        // (at 9:00, 10 minutes before: due from 8:50 to 9:00)
+        let start = cal::make(2026, 12, 24, 9, 0, 0);
+        let seen = alert_key(&ev("u|uid|1", start), 10);
+        assert!(alert_live(&seen, start - 15 * 60_000));
+        assert!(alert_live(&seen, start - 60_000));
+        assert!(!alert_live(&seen, start + 60_000));
+        assert!(!alert_live("nonsense", start));
     }
 
     #[test]

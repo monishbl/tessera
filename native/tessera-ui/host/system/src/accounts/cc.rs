@@ -49,6 +49,25 @@ enum Do {
     Nop,
 }
 
+/// The join form's choices per field, in the order shown: (value, label).
+/// The surface answers with the segment's number (24 Dec: its label was
+/// looked for here, so no choice did anything)
+fn form_options(field: &str) -> &'static [(&'static str, &'static str)] {
+    match field {
+        "security" => &[("open", "None"), ("psk", "WPA/WPA2"), ("enterprise", "Enterprise")],
+        "eap" => &[("peap", "PEAP"), ("ttls", "TTLS"), ("tls", "TLS"), ("pwd", "PWD")],
+        "phase2" => &[("mschapv2", "MSCHAPv2"), ("pap", "PAP"), ("gtc", "GTC")],
+        "ca" => &[("system", "System CAs"), ("none", "Don't check"), ("file", "CA file")],
+        _ => &[],
+    }
+}
+
+/// The value a click on `field`'s segment ("seg:<number>") picks
+fn form_choice(field: &str, what: &str) -> Option<&'static str> {
+    let i: usize = what.strip_prefix("seg:")?.parse().ok()?;
+    form_options(field).get(i).map(|o| o.0)
+}
+
 /// What the Wi-Fi page shows: its list, the join form, or the share card
 #[derive(Clone, Debug, Default, PartialEq)]
 enum WifiView {
@@ -1182,16 +1201,16 @@ impl ControlCenter {
         let sec = self.fv("security");
         if hidden {
             blocks.push(field("name", self.fv("name"), "Network name", false));
-            blocks.push(seg("security", &[("open", "None"), ("psk", "WPA/WPA2"), ("enterprise", "Enterprise")], &sec));
+            blocks.push(seg("security", form_options("security"), &sec));
         }
         if sec == "psk" {
             blocks.push(field("psk", self.fv("psk"), "Password", true));
         }
         if sec == "enterprise" {
             let eap = self.fv("eap");
-            blocks.push(seg("eap", &[("peap", "PEAP"), ("ttls", "TTLS"), ("tls", "TLS"), ("pwd", "PWD")], &eap));
+            blocks.push(seg("eap", form_options("eap"), &eap));
             if eap == "peap" || eap == "ttls" {
-                blocks.push(seg("phase2", &[("mschapv2", "MSCHAPv2"), ("pap", "PAP"), ("gtc", "GTC")], &self.fv("phase2")));
+                blocks.push(seg("phase2", form_options("phase2"), &self.fv("phase2")));
             }
             blocks.push(field("identity", self.fv("identity"), "Username", false));
             if eap == "tls" {
@@ -1201,7 +1220,7 @@ impl ControlCenter {
             } else {
                 blocks.push(field("password", self.fv("password"), "Password", true));
             }
-            blocks.push(seg("ca", &[("system", "System CAs"), ("none", "Don't check"), ("file", "CA file")], &self.fv("ca")));
+            blocks.push(seg("ca", form_options("ca"), &self.fv("ca")));
             if self.fv("ca") == "file" {
                 blocks.push(field("caFile", self.fv("caFile"), "CA certificate file (path)", false));
             }
@@ -1257,10 +1276,8 @@ impl ControlCenter {
                     } else {
                         self.submit_form(h);
                     }
-                } else if let Some(label) = what.strip_prefix("seg:") {
-                    let map: &[(&str, &str)] = &[("None", "open"), ("WPA/WPA2", "psk"), ("Enterprise", "enterprise"), ("PEAP", "peap"), ("TTLS", "ttls"), ("TLS", "tls"), ("PWD", "pwd"),
-                        ("MSCHAPv2", "mschapv2"), ("PAP", "pap"), ("GTC", "gtc"), ("System CAs", "system"), ("Don't check", "none"), ("CA file", "file")];
-                    if let Some(v) = map.iter().find(|m| m.0 == label).map(|m| m.1) {
+                } else if what.starts_with("seg:") {
+                    if let Some(v) = form_choice(k, what) {
                         self.form.insert(k.into(), v.into());
                     }
                 } else if what == "commit" || what == "enter" {
@@ -1893,6 +1910,17 @@ mod tests {
             let put = [format!("put(\"{name}\""), format!("NAME: &str = \"{name}\""), format!("(\"{name}\", \""), format!("\"{name}\",\n")];
             assert!(put.iter().any(|p| all.contains(p.as_str())), "cc.rs reads {name:?} from the bus, and nothing in host-system puts it");
         }
+    }
+
+    #[test]
+    fn the_join_forms_choices_come_by_number() {
+        assert_eq!(super::form_choice("security", "seg:0"), Some("open"));
+        assert_eq!(super::form_choice("security", "seg:2"), Some("enterprise"));
+        assert_eq!(super::form_choice("eap", "seg:1"), Some("ttls"));
+        assert_eq!(super::form_choice("phase2", "seg:2"), Some("gtc"));
+        assert_eq!(super::form_choice("ca", "seg:2"), Some("file"));
+        assert_eq!(super::form_choice("ca", "seg:3"), None);
+        assert_eq!(super::form_choice("domain", "seg:0"), None);
     }
 
     #[test]

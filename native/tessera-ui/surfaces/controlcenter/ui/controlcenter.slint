@@ -7,7 +7,7 @@
 // sliders) in ListRow.qml's and DetailPage.qml's looks.
 
 import { Theme } from "@tessera/theme.slint";
-import { Squircle } from "@tessera/squircle.slint";
+import { Squircle, MenuPlate } from "@tessera/squircle.slint";
 import { RowRing } from "@tessera/focus.slint";
 import { ScrollIndicator, Switch, IconButton, PillButton } from "@tessera/widgets.slint";
 
@@ -374,14 +374,15 @@ component GlassModule {
         line-width: chip ? 1px : 0;
         line-color: #ffffff.with-alpha(Theme.dark ? 0.06 : 0.3);
     }
-    if kbd-focus: Rectangle {
+    // (on the tile's own curve: a circular one touched a big tile's corners)
+    if kbd-focus: Squircle {
         x: -4px;
         y: -4px;
         width: parent.width + 8px;
         height: parent.height + 8px;
-        border-radius: shape-radius + 4px;
-        border-width: 2px;
-        border-color: Theme.accent;
+        radius: shape-radius + 4px;
+        line-width: 2px;
+        line-color: Theme.accent;
     }
 
     bg := TouchArea {
@@ -1691,7 +1692,9 @@ export component Block inherits VerticalLayout {
                 height: m3 ? 40px : 30px;
                 y: (parent.height - self.height) / 2;
                 border-radius: m3 ? self.height / 2 : Theme.radius-control - 2px;
-                background: ready ? (m3 ? Theme.m3-primary : Theme.accent) : (m3 ? Theme.m3-secondary-container : Theme.fill);
+                // (hover and press as the notice's button)
+                background: ready ? (m3 ? Theme.m3-primary.mix(Theme.m3-on-primary, jt.pressed ? 0.9 : jt.has-hover ? 0.92 : 1) : jt.pressed ? Theme.accent.darker(0.15) : jt.has-hover ? Theme.accent.darker(0.07) : Theme.accent)
+                    : m3 ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, jt.pressed ? 0.9 : jt.has-hover ? 0.92 : 1) : jt.pressed ? Theme.fill-pressed : jt.has-hover ? Theme.fill-hover : Theme.fill;
                 accessible-role: button;
                 accessible-label: "Join";
                 accessible-action-default => { do("commit", pw.text); }
@@ -1701,7 +1704,7 @@ export component Block inherits VerticalLayout {
                     font-size: Theme.body;
                     font-weight: 500;
                 }
-                TouchArea {
+                jt := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { do("commit", pw.text); }
                 }
@@ -2490,15 +2493,23 @@ export component ControlCenter inherits Window {
             height: panel-h;
             opacity: panel-opacity;
             border-radius: Theme.material ? 28px : 36px + pad;
-            // (Glass: the plugin's glass under it, its tint over it; bare: none)
-            background: Theme.material ? Theme.m3-surface-container.with-alpha(Theme.panel-alpha) : bare ? transparent : Theme.panel;
-            border-width: Theme.material || bare ? 0 : 0.5px;
-            border-color: Theme.separator;
+            // (Glass: the Squircle below)
+            background: Theme.material ? Theme.m3-surface-container.with-alpha(Theme.panel-alpha) : transparent;
             drop-shadow-blur: Theme.material ? 24px : 0;
             // (Glass: none; with no blur Slint still draws it, a hard box
             // under the see-through glass that darkened it)
             drop-shadow-color: Theme.material ? #00000040 : transparent;
             drop-shadow-offset-y: Theme.material ? 4px : 0;
+            // (Glass: the plugin's glass under it, its tint over it, on the
+            // glass's own curve: a circular one showed a second rounding,
+            // 24 Dec; bare: none. On the plugin's glass its rim is the edge,
+            // as Notification Center)
+            if !Theme.material && !bare: Squircle {
+                radius: body.border-radius;
+                fill: Theme.panel;
+                line-width: Theme.plugin ? 0 : 0.5px;
+                line-color: Theme.separator;
+            }
             // clicks on the panel's empty parts stay here (Glass: a press
             // there closes the page beside it; on a control the control
             // closes it and still acts: GlassModule.pressed-any)
@@ -2516,13 +2527,13 @@ export component ControlCenter inherits Window {
                 width: content-w;
                 height: glass-h;
                 // the dim while a page is open
-                Rectangle {
+                Squircle {
                     x: -pad;
                     y: -pad;
                     width: parent.width + 2 * pad;
                     height: parent.height + 2 * pad;
-                    border-radius: body.border-radius;
-                    background: #000000.with-alpha(0.14 * dim-shown);
+                    radius: body.border-radius;
+                    fill: #000000.with-alpha(0.14 * dim-shown);
                     visible: !bare && dim-shown > 0.001;
                 }
                 // (without a panel, the gallery gets glass of its own)
@@ -3311,15 +3322,14 @@ export component ControlCenter inherits Window {
             height: mcol.preferred-height;
             border-radius: Theme.radius-menu;
             // (Glass: the plugin's glass under it, lib.rs, plus the menus'
-            // own fill, border and shadow, as the status menus: inside the
-            // panel its glass alone sees only what the panel's sees, and read
-            // as see-through)
-            background: Theme.material ? Theme.m3-surface-container : Theme.menu-bg;
-            border-width: Theme.material ? 0 : 0.5px;
-            border-color: Theme.separator;
+            // own plate, close to solid, and shadow, as the status menus:
+            // the panel's controls are in this surface, under it, and its
+            // glass alone, or a half-clear fill, let them read through)
+            background: transparent;
             drop-shadow-blur: 16px;
             drop-shadow-color: #00000040;
             drop-shadow-offset-y: 4px;
+            MenuPlate { }
             mcol := VerticalLayout {
                 padding: Theme.material ? 8px : 5px;
                 for it[i] in menu: Rectangle {

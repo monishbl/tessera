@@ -55,6 +55,7 @@
 import { Theme, Ease } from "theme.slint";
 import { IconButton, Segmented, Switch, TextField, PillButton, Dropdown } from "widgets.slint";
 import { SymIcon } from "symbols.slint";
+import { Squircle, MenuPlate } from "squircle.slint";
 import { FocusRing } from "focus.slint";
 
 export struct NcItem {
@@ -968,11 +969,14 @@ export component CalendarTab {
     editor := Rectangle {
         width: parent.width;
         height: parent.height;
-        border-radius: root.radius;
-        background: Theme.material ? Theme.m3-scrim.with-alpha(0.32) : #00000059;
         opacity: ed-open ? 1 : 0;
         animate opacity { duration: Theme.hover; }
         visible: self.opacity > 0.01;
+        // (on the card's own curve: a circular one left its corners undimmed)
+        Squircle {
+            radius: root.radius;
+            fill: Theme.material ? Theme.m3-scrim.with-alpha(0.32) : #00000059;
+        }
         // outside the card closes it
         TouchArea {
             clicked => { root.close-editor(); }
@@ -1164,21 +1168,27 @@ export component CalendarTab {
                             }
                         }
                     }
+                    // (a meeting's Join on a row of its own, and one-word labels
+                    // below: in one row they ran past the card, Save out of reach; 24 Dec)
+                    if asking == 0 && ed-key != "" && ed-item.link != "": HorizontalLayout {
+                        alignment: start;
+                        PillButton {
+                            kind: ed-readonly ? 1 : 0;
+                            text: ed-item.service != "" ? "Join " + ed-item.service : "Join";
+                            clicked => { root.join(ed-item.link); }
+                        }
+                    }
                     // Delete (when editing) on the left; Cancel and Save on the right
                     if asking == 0: HorizontalLayout {
                         spacing: 8px;
                         if ed-key != "" && !ed-readonly: PillButton {
                             kind: 2;
-                            text: ed-todo ? "Delete to-do" : "Delete event";
+                            text: "Delete";
+                            label: ed-todo ? "Delete to-do" : "Delete event";
                             clicked => { root.remove(ed-key, -1); }
                         }
                         Rectangle {
                             horizontal-stretch: 1;
-                        }
-                        if ed-key != "" && ed-item.link != "": PillButton {
-                            kind: ed-readonly ? 1 : 0;
-                            text: ed-item.service != "" ? "Join " + ed-item.service : "Join";
-                            clicked => { root.join(ed-item.link); }
                         }
                         PillButton {
                             kind: Theme.material ? 3 : 0;
@@ -1187,7 +1197,7 @@ export component CalendarTab {
                         }
                         if !ed-readonly: PillButton {
                             kind: 1;
-                            text: ed-key != "" ? "Save changes" : ed-todo ? "Add to-do" : "Add event";
+                            text: ed-key != "" ? "Save" : ed-todo ? "Add to-do" : "Add event";
                             clicked => { root.save-now(); }
                         }
                     }
@@ -1215,13 +1225,19 @@ export component CalendarTab {
                 y: menu-y;
                 width: menu-w;
                 height: menu-list-h(options.length);
-                border-radius: Theme.material ? 16px : Theme.menu-radius;
-                background: Theme.material ? Theme.m3-surface-container : Theme.menu-bg;
-                border-width: 1px;
-                border-color: Theme.material ? transparent : Theme.separator;
+                // (it fades and grows in as the shell's menus)
+                property <float> p: 0;
+                init => { self.p = 1; }
+                animate p { duration: Theme.motion(300ms); easing: spring(0.36); }
+                opacity: min(1, self.p);
+                transform-scale: 0.94 + 0.06 * self.p;
+                // (the menus' plate, close to solid: what's under it is in this surface)
+                border-radius: Theme.radius-menu;
+                background: transparent;
                 drop-shadow-blur: 16px;
                 drop-shadow-offset-y: 4px;
                 drop-shadow-color: #00000033;
+                MenuPlate { }
                 TouchArea { }
                 menu-keys := FocusScope {
                     // (a click goes to what's under it: keys only; it covered link rows and choices, which then took two clicks or none)
@@ -1547,13 +1563,19 @@ export component TodoTab {
             y: menu-y;
             width: 160px;
             height: 2 * menu-row-h + 10px;
-            border-radius: Theme.material ? 16px : Theme.menu-radius;
-            background: Theme.material ? Theme.m3-surface-container : Theme.menu-bg;
-            border-width: 1px;
-            border-color: Theme.material ? transparent : Theme.separator;
+            // (it fades and grows in as the shell's menus)
+            property <float> p: 0;
+            init => { self.p = 1; }
+            animate p { duration: Theme.motion(300ms); easing: spring(0.36); }
+            opacity: min(1, self.p);
+            transform-scale: 0.94 + 0.06 * self.p;
+            // (the menus' plate, close to solid: what's under it is in this surface)
+            border-radius: Theme.radius-menu;
+            background: transparent;
             drop-shadow-blur: 16px;
             drop-shadow-offset-y: 4px;
             drop-shadow-color: #00000033;
+            MenuPlate { }
             accessible-role: list;
             accessible-label: "Options for “" + menu-text + "”";
             TouchArea { }

@@ -192,6 +192,8 @@ export component IslandStatus inherits Rectangle {
     // it's shown: its own clock, which runs only while it enters)
     property <duration> t0;
     property <bool> entering;
+    // (made while the island is already open too: it popped in, 24 Dec)
+    init => { if shown { t0 = animation-tick(); entering = true; } }
     changed shown => {
         if shown { t0 = animation-tick(); entering = true; }
     }
@@ -3000,6 +3002,8 @@ component LiveInfo inherits HorizontalLayout {
     // (its waveform while it listens comes as `bars`, as dictation's)
     in property <bool> dots;
     in property <bool> reduce-motion;
+    // false: faded out (it keeps the last activity then): its title holds still
+    in property <bool> active: true;
     // the room it has (IslandView's maxWidth: "beside" the spaces), and the
     // time's width (measured outside this layout): the title gets what's left
     in property <length> room: 100000px;
@@ -3081,7 +3085,7 @@ component LiveInfo inherits HorizontalLayout {
         ink: ink;
         size: Theme.small;
         weight: 500;
-        scroll: live.kind == "music" && live.show-scroll;
+        scroll: root.active && live.kind == "music" && live.show-scroll;
     }
     // (as wide as the time with zeros: it doesn't shift as it counts)
     if live.show-time && live.time != "": Rectangle {
@@ -3165,7 +3169,7 @@ export component Island inherits Rectangle {
     out property <length> below-x: below.x;
     out property <length> below-y: below.y;
     out property <length> below-w: below.width;
-    out property <length> below-h: below.height;
+    out property <length> below-h: below.on ? below.height : 0px; // (for the input region: none while it fades out)
     out property <float> below-o: below.opacity;
     out property <bool> island-hovered: hovering;
     in property <[ActRow]> act-rows;
@@ -3239,6 +3243,8 @@ export component Island inherits Rectangle {
     // (TESSERA_MUSIC_THUMB=1 keeps it, to compare); island.rs music_card_h
     in property <bool> music-thumb-always;
     property <bool> music-art: music-shown && (Theme.material ? card.has-art : (island-art || (card.faded && card.has-bg-art && !card.side)));
+    property <float> art-o: music-art ? 1 : 0; // (the art behind the card, fading)
+    animate art-o { duration: Theme.popover; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
     property <length> art-top: music-art ? 44px : 0px;
     property <bool> music-thumb: !music-art || music-thumb-always;
     property <length> music-h: art-top + (music-thumb ? 56px : 44px) + (card.seekable ? 38px : 10px) + 44px;
@@ -3339,6 +3345,9 @@ export component Island inherits Rectangle {
         if kind-was != "" && shown-kind != "" { swap-t0 = animation-tick(); swapping = true; }
         kind-was = shown-kind;
     }
+    // (`live` keeps the last one after it ended, to fade out with: the next
+    // one is a first again)
+    changed live-count => { if live-count == 0 { kind-was = ""; } }
     Timer {
         interval: 300ms;
         running: swapping;
@@ -3369,7 +3378,7 @@ export component Island inherits Rectangle {
     property <bool> expanded: mode == 2;
     // Material, idle: no pill unless the bar's groups have theirs
     property <bool> bare: Theme.material && !filled && !compact && !pilled;
-    property <color> ink: Theme.material ? (bare ? fg : Theme.m3-on-surface) : filled || hot ? #F5F5F7 : fg;
+    property <color> ink: Theme.material ? (bare ? fg : Theme.m3-on-surface) : filled || hot || shape.fade > 0.5 ? #F5F5F7 : fg; // (closing: light until the black under it has faded, 24 Dec)
     property <color> ink2: Theme.material ? Theme.m3-on-surface-variant : #ffffff99;
     property <length> pad: Theme.material ? 4px : 10px;
     property <length> dots-w: spaces.width;
@@ -3513,8 +3522,11 @@ export component Island inherits Rectangle {
         // Material: the island's tonal surface, its shadow while it floats open
         if Theme.material: Rectangle {
             border-radius: radius;
-            opacity: bare ? 0 : 1;
-            animate opacity { duration: Theme.hover; }
+            // (going away over a fullscreen app: it fades as it shrinks, as
+            // IslandView's; it stayed solid and blinked out empty, 24 Dec)
+            property <float> there: bare ? 0 : 1;
+            animate there { duration: Theme.hover; }
+            opacity: there * (mode == 4 ? shape.fade : 1);
             // (Theme.veil: see-through with Material's transparency)
             property <color> solid: hot && expanded ? Theme.m3-surface-container-high.mix(Theme.m3-error, 0.86) : event-inside ? Theme.m3-surface-container-highest : Theme.m3-surface-container-high;
             background: Theme.blur ? solid.with-alpha(Theme.panel-alpha) : solid;
@@ -3576,9 +3588,14 @@ export component Island inherits Rectangle {
         // inside the island's). Material: blurred, under a wash of the
         // island's surface; Glass, playerArt "faded": its edges faded out,
         // under the same scrim on the island's curve.
-        if Theme.material && music-art: Rectangle {
+        // (both fade as the Glass art above does; made only while the card
+        // showed, they popped in on the still small pill and out of the open
+        // one: 24 Dec)
+        if Theme.material && card.kind == "music" && card.has-art: Rectangle {
             border-radius: radius;
             clip: true;
+            opacity: art-o;
+            visible: art-o > 0.004;
             Image {
                 width: 100%;
                 height: 100%;
@@ -3589,15 +3606,18 @@ export component Island inherits Rectangle {
                 background: @linear-gradient(180deg, Theme.m3-surface-container-highest.with-alpha(0.34) 0%, Theme.m3-surface-container-highest.with-alpha(0.08) 12%, Theme.m3-surface-container-highest.with-alpha(0.14) 22%, Theme.m3-surface-container-highest.with-alpha(0.84) 36%, Theme.m3-surface-container-highest.with-alpha(0.9) 50%, Theme.m3-surface-container-highest.with-alpha(0.95) 100%);
             }
         }
-        if !Theme.material && music-shown && !island-art && card.faded && card.has-bg-art && !card.side: Rectangle {
+        if !Theme.material && card.kind == "music" && !island-art && card.faded && card.has-bg-art && !card.side: Rectangle {
+            visible: art-o > 0.004;
             Image {
                 width: 100%;
                 height: 100%;
                 source: card.bg-art;
                 image-fit: cover;
+                opacity: art-o;
             }
             Squircle {
                 radius: radius;
+                opacity: art-o;
                 fill: @linear-gradient(180deg, #00000047 0%, #00000012 12%, #0000001c 22%, #000000a8 36%, #000000c4 50%, #000000db 100%);
             }
         }
@@ -3609,10 +3629,10 @@ export component Island inherits Rectangle {
         // a faint rim on the same curve (without the plugin: on its glass,
         // the glass's own rim is the outline, and a second, circular one
         // parted from its squircle)
-        if !Theme.material && !Theme.plugin: Rectangle {
-            border-radius: radius;
-            border-width: 1px;
-            border-color: #ffffff24;
+        if !Theme.material && !Theme.plugin: Squircle {
+            radius: radius;
+            line-width: 1px;
+            line-color: #ffffff24;
             opacity: shape.fade;
         }
         // a soft highlight along the glassy lower edge (IslandView)
@@ -3708,6 +3728,7 @@ export component Island inherits Rectangle {
                     property <float> shown: compact ? 1 : 0;
                     animate shown { duration: Theme.move-fast; }
                     opacity: shown * swap;
+                    active: self.shown > 0.01;
                 }
                 trail := HorizontalLayout {
                     x: trail-x + (1 - swap) * 10px * swap-dir;
@@ -4116,9 +4137,9 @@ export component Island inherits Rectangle {
             // The ⋯ sheet (menubar more.rs): over the open card, the card dimmed
             // under it; a press on the island outside the sheet closes it. It
             // rises 10 px and fades in (Reduce motion: at once).
-            if more-k > 0.01: Rectangle {
-                border-radius: radius;
-                background: Theme.material ? Theme.m3-scrim.with-alpha(0.32 * more-k) : #000000.with-alpha(0.45 * more-k);
+            if more-k > 0.01: Squircle {
+                radius: radius;
+                fill: Theme.material ? Theme.m3-scrim.with-alpha(0.32 * more-k) : #000000.with-alpha(0.45 * more-k);
                 TouchArea {
                     clicked => { root.more("outside"); }
                 }
@@ -4302,12 +4323,14 @@ export component Island inherits Rectangle {
     // OutCubic, 8 px) and holds the alerts while pointed at
     below := Rectangle {
         property <bool> on: alerts-below && alerts.length > 0;
+        // (its size and its alert stay while it fades out: it blinked out, 24 Dec)
+        property <bool> kept: on || self.opacity > 0.01;
         x: (root.width - self.width) / 2;
         // (under the assistant's panel while it shows)
         y: shape.y + shape.height + 8px + (on ? 0 : -8px);
         animate y { duration: Theme.motion(300ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
         width: max(392px, alerts-w);
-        height: on ? bl.preferred-height + 28px + (alerts.length > 1 ? 10px : 0) : 0;
+        height: kept ? bl.preferred-height + 28px + (alerts.length > 1 ? 10px : 0) : 0;
         opacity: on ? 1 : 0;
         animate opacity { duration: on ? 300ms : 150ms; }
         visible: self.opacity > 0.01;
@@ -4339,9 +4362,15 @@ export component Island inherits Rectangle {
                     width: parent.width - 36px;
                     height: self.preferred-height;
                     spacing: 6px;
-                    if below.on: AlertView {
+                    if below.kept && alerts.length > 0: AlertView {
                         a: alerts[alerts.length - 1];
                         first: true;
+                        // (its outputs or displays open here too: the arrow did nothing, 24 Dec)
+                        levels: root.levels;
+                        levels-open: root.levels-open;
+                        level-pick(id) => { root.level-pick(id); }
+                        level-set(id, v) => { root.level-set(id, v); }
+                        level-mute(id) => { root.level-mute(id); }
                         hud-level: root.hud-level;
                         ink: Theme.material ? Theme.m3-on-surface : #F5F5F7;
                         ink2: root.ink2;

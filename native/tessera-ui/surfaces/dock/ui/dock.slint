@@ -539,11 +539,14 @@ export component DockMenu inherits Window {
             transform-scale: 0.94 + 0.06 * root.progress;
             border-radius: root.radius;
             background: Theme.material ? Theme.menu-bg : (root.glass-plugin ? transparent : Theme.panel);
-            border-width: Theme.material ? 0 : 0.5px;
+            // (the plugin's glass has its own rim, on its own curve)
+            border-width: Theme.material || root.glass-plugin ? 0 : 0.5px;
             border-color: Theme.separator;
             drop-shadow-blur: Theme.material ? 12px : 0;
             drop-shadow-offset-y: 2px;
-            drop-shadow-color: Theme.dark ? #00000066 : #00000029;
+            // (none on the plugin's glass: Slint's shadow is a filled box, and
+            // darkened the see-through menu, 24 Dec)
+            drop-shadow-color: root.glass-plugin ? transparent : Theme.dark ? #00000066 : #00000029;
             accessible-role: list;
             accessible-label: "Dock menu";
             TouchArea {} // (clicks between rows stay in the menu)

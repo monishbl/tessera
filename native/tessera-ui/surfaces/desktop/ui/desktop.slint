@@ -11,6 +11,7 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { SymIcon, Symbols } from "@tessera/symbols.slint";
+import { Squircle } from "@tessera/squircle.slint";
 import { MenuRow } from "@tessera/widgets.slint";
 
 // Colours Theme doesn't carry: Glass's accents (Theme.accents) and two more
@@ -906,7 +907,9 @@ component PhotosW inherits Rectangle {
         y: (root.height - self.height) / 2;
         width: shaped ? min(root.width, root.height) : root.width;
         height: shaped ? self.width : root.height;
-        clip: !shaped;
+        // (Glass: the pictures come cut to the glass's curve, files.rs
+        // cut_to_glass; a round clip let the glass show past their corners)
+        clip: !shaped && Theme.material;
         border-radius: shaped ? 0 : Desk.tile;
         Image {
             width: 100%;
@@ -949,9 +952,14 @@ component WebClipW inherits Rectangle {
     callback drag-by(length, length, bool);
     callback menu-at(length, length);
     Rectangle {
-        clip: true;
-        border-radius: Theme.material ? 16px : Desk.tile;
-        background: Theme.material ? Theme.m3-surface-container-high : Theme.fill;
+        // (Glass: the picture comes cut to the glass's curve, as a photo)
+        clip: Theme.material;
+        border-radius: Desk.tile; // (the card it fills)
+        background: Theme.material ? Theme.m3-surface-container-high : transparent;
+        if !Theme.material: Squircle {
+            radius: Desk.tile;
+            fill: Theme.fill;
+        }
         if w.has-img: Image {
             width: 100%;
             height: 100%;
@@ -1345,11 +1353,15 @@ component Frame inherits Rectangle {
     transform-scale: lift * grow * fx-s;
     transform-origin: { x: self.width / 2, y: self.height / 2 };
     border-radius: w.pill ? self.height / 2 : Desk.tile;
+    background: Theme.material && w.has-card ? w.card : transparent;
     // (Glass without the plugin: a see-through tint with a rim; Hyprland
-    // blurs it, being over 40% alpha)
-    background: Theme.material ? (w.has-card ? w.card : transparent) : glass-plugin ? transparent : Theme.dark ? #1c1c216b : #f7f7fa80;
-    border-width: Theme.material || glass-plugin ? 0 : 1px;
-    border-color: Theme.dark ? #ffffff24 : #ffffff80;
+    // blurs it, being over 40% alpha. On the glass's curve, as a photo is cut)
+    if !Theme.material && !glass-plugin: Squircle {
+        radius: root.border-radius;
+        fill: Theme.dark ? #1c1c216b : #f7f7fa80;
+        line-width: 1px;
+        line-color: Theme.dark ? #ffffff24 : #ffffff80;
+    }
     accessible-role: groupbox;
     accessible-label: w.t6 != "" && w.kind == "" ? w.t6 : w.kind;
 
@@ -1671,6 +1683,7 @@ export component Desktop inherits Window {
     in property <bool> stepped-back;
     property <float> present: stepped-back ? 0 : 1;
     animate present { duration: Theme.motion(stepped-back ? 140ms : 220ms); easing: ease-out; }
+    out property <float> present-now: present; // (the widgets' glass fades with them)
     callback act(int, string, string); // a widget's control
     callback drag(int, length, length, bool); // a widget dragged (its top left), released
     callback menu(int, length, length); // right-click: a widget's index, or -1 the desktop
@@ -1925,11 +1938,14 @@ export component DeskMenu inherits Window {
             transform-scale: 0.94 + 0.06 * root.progress;
             border-radius: root.radius;
             background: Theme.material ? Theme.menu-bg : (root.glass-plugin ? transparent : Theme.panel);
-            border-width: Theme.material ? 0 : 0.5px;
+            // (the plugin's glass has its own rim, on its own curve)
+            border-width: Theme.material || root.glass-plugin ? 0 : 0.5px;
             border-color: Theme.separator;
             drop-shadow-blur: Theme.material ? 12px : 0;
             drop-shadow-offset-y: 2px;
-            drop-shadow-color: Theme.dark ? #00000066 : #00000029;
+            // (none on the plugin's glass: Slint's shadow is a filled box, and
+            // darkened the see-through menu, 24 Dec)
+            drop-shadow-color: root.glass-plugin ? transparent : Theme.dark ? #00000066 : #00000029;
             accessible-role: list;
             accessible-label: "Desktop menu";
             TouchArea {}
@@ -2042,7 +2058,8 @@ export component Gallery inherits Window {
             border-color: Theme.separator;
             drop-shadow-blur: Theme.material ? 20px : 0px;
             drop-shadow-offset-y: 4px;
-            drop-shadow-color: Theme.m3-shadow.with-alpha(Theme.dark ? 0.45 : 0.2);
+            // (none on the plugin's glass: a filled box under the see-through sheet)
+            drop-shadow-color: on-glass ? transparent : Theme.m3-shadow.with-alpha(Theme.dark ? 0.45 : 0.2);
             // clicks on the sheet stay on it
             TouchArea { }
 

@@ -372,7 +372,7 @@ fn check_locked(path: &Path) -> String {
         Read::Broken(why) => {
             let aside = keep_aside(path, Kind::Config);
             match &aside {
-                Some(a) => tell_broken(path, a, &why),
+                Some(a) => tell_broken(path, a, &why, false),
                 None => return format!("broken ({why}), and it can't be moved aside: left alone"),
             }
             let fresh = config_text(&Value::Object(first_run()));
@@ -504,8 +504,9 @@ fn edit(path: &Path, kind: Kind, f: impl FnOnce(&mut Map<String, Value>) -> bool
             };
             match kind {
                 Kind::Config => {
-                    tell_broken(path, &aside, &why);
-                    last_good(path).unwrap_or_else(first_run)
+                    let good = last_good(path);
+                    tell_broken(path, &aside, &why, good.is_some());
+                    good.unwrap_or_else(first_run)
                 }
                 Kind::State => {
                     eprintln!("tessera-ui: {} couldn't be read ({why}); kept as {}", path.display(), aside.display());
@@ -569,8 +570,9 @@ fn keep_aside(path: &Path, kind: Kind) -> Option<PathBuf> {
 
 /// The person told, once per broken file: a notification a few seconds on
 /// (the shell's own notification server may be starting with it)
-fn tell_broken(path: &Path, aside: &Path, why: &str) {
-    eprintln!("tessera-ui: {} couldn't be read ({why}); kept as {}, defaults used", path.display(), aside.display());
+/// (`restored`: the settings as last read went on, not the defaults)
+fn tell_broken(path: &Path, aside: &Path, why: &str, restored: bool) {
+    eprintln!("tessera-ui: {} couldn't be read ({why}); kept as {}, {} used", path.display(), aside.display(), if restored { "the last good settings" } else { "defaults" });
     static TOLD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     if let Ok(mut t) = TOLD.lock() {
         if t.iter().any(|p| p == aside) {
@@ -582,7 +584,11 @@ fn tell_broken(path: &Path, aside: &Path, why: &str) {
         return;
     }
     let file = aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let body = format!("Tessera is using its default settings. Your old file is kept as {file}: fix it and rename it to config.json to get your settings back.");
+    let body = if restored {
+        format!("Tessera is using your settings as it last read them. The file it couldn't read is kept as {file}.")
+    } else {
+        format!("Tessera is using its default settings. Your old file is kept as {file}: fix it and rename it to config.json to get your settings back.")
+    };
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(4));
         let _ = std::process::Command::new("notify-send")

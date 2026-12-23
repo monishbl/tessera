@@ -103,6 +103,15 @@ impl Service for Audio {
                     audio::send(Cmd::SourceVolume { index: d.index, channels: d.channels, volume: v });
                 }
             }
+            // [muted, quiet?]: "mute" and "unmute" said to the assistant
+            "setMuted" => {
+                if quiet {
+                    self.hush(h, "sound");
+                }
+                if let (Some(d), Some(muted)) = (snd.sink(), a.first().and_then(Value::as_bool)) {
+                    audio::send(Cmd::SinkMute { index: d.index, muted });
+                }
+            }
             "toggleMute" => {
                 if toggle_quiet {
                     self.hush(h, "sound");

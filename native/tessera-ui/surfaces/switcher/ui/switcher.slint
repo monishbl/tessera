@@ -81,6 +81,8 @@ export component SwitcherStrip inherits Window {
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         border-radius: Theme.radius-panel;
         background: Theme.material ? Theme.panel : glass-fill;
+        border-width: Theme.material || Theme.plugin ? 0 : 0.5px; // (without the plugin, the edge the other panels have)
+        border-color: Theme.separator;
         accessible-role: list;
         accessible-label: "Windows";
 

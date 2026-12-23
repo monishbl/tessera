@@ -87,6 +87,8 @@ enum M {
     Thumb(String, Option<SharedPixelBuffer<Rgba8Pixel>>),
     CardGone,
     ZoneGone,
+    /// its screen went: shown again on one that's left
+    ScreenGone,
 }
 
 struct CardWin {
@@ -629,6 +631,7 @@ impl Part for Shelf {
                 }
             }
             M::CardGone => self.card_gone(st),
+            M::ScreenGone => self.follow(st),
             M::ZoneGone => {
                 if !self.zone_on {
                     if let Some(w) = &self.zone {
@@ -655,6 +658,10 @@ impl Part for Shelf {
             w.surface.hide();
             st.drop_surface(&w.surface);
             self.card_on = false;
+            // (nothing says the pointer left a window that's gone)
+            self.pointer_over = false;
+            self.drag_over = false;
+            self.say_hovered();
         }
         if self.zone.as_ref().is_some_and(|w| w.output == name) {
             let w = self.zone.take().unwrap();
@@ -663,6 +670,11 @@ impl Part for Shelf {
             w.surface.hide();
             st.drop_surface(&w.surface);
             self.zone_on = false;
+        }
+        // (once the screen is off the list: the shelf stayed open, and
+        // nowhere to be seen, 24 Dec)
+        if self.feed.opened || self.feed.zone {
+            st.shell.sender(NAME)(Box::new(M::ScreenGone));
         }
     }
 
@@ -674,6 +686,10 @@ impl Part for Shelf {
             w.surface.hide();
             st.drop_surface(&w.surface);
             self.card_on = false;
+            // (nothing says the pointer left a window that's gone)
+            self.pointer_over = false;
+            self.drag_over = false;
+            self.say_hovered();
         }
         if self.zone.as_ref().is_some_and(|w| Rc::ptr_eq(&w.surface, s)) {
             let w = self.zone.take().unwrap();

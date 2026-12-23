@@ -1022,6 +1022,9 @@ pub struct Search {
     rank_latest: Arc<AtomicU64>,
     rank_applied: u64,
     rank_typed: bool,
+    /// rows for new text not shown yet (held a moment): when they are, the
+    /// selection and scroll start over
+    fresh: bool,
     asked: Option<(String, bool)>,
     hold_until: Option<Instant>,
     had_rows: bool,
@@ -1088,6 +1091,7 @@ impl Search {
             rank_latest: Arc::new(AtomicU64::new(0)),
             rank_applied: 0,
             rank_typed: false,
+            fresh: false,
             asked: None,
             hold_until: None,
             had_rows: false,
@@ -1309,6 +1313,8 @@ impl Search {
         self.rank_latest.store(self.rank_gen, Ordering::SeqCst);
         self.rank_applied = self.rank_gen;
         self.rank_typed = false;
+        self.fresh = false;
+        self.hold_until = None;
     }
 
     /// Hidden (the host closed, or the Overview's field emptied): what's
@@ -1416,27 +1422,31 @@ impl Search {
     }
 
     /// A ranking still on the lane, worked out here and applied now: what
-    /// Enter, the arrows and Tab act on is the rows for what's typed
+    /// Enter, the arrows and Tab act on is the rows for what's typed (held
+    /// ones too: they were the text before's, 24 Dec)
     fn rank_now(&mut self, st: &State) {
-        if self.rank_applied >= self.rank_gen {
+        if self.rank_applied >= self.rank_gen && self.hold_until.is_none() {
             return;
         }
         let r = tessera_core::perf::time(|| "spotlight rank now".into(), || self.inputs(st).rank());
-        self.ranked(st, self.rank_gen, r);
+        self.rank_applied = self.rank_gen;
+        let typed = std::mem::take(&mut self.rank_typed);
+        self.apply_ranked(st, typed, true, r);
     }
 
-    /// A ranking back from the lane (or rank_now): applied if it's the
-    /// newest asked for and none as new was applied (never out of order)
+    /// A ranking back from the lane: applied if it's the newest asked for
+    /// and none as new was applied (never out of order)
     fn ranked(&mut self, st: &State, gen: u64, r: Ranked) {
         if gen != self.rank_gen || gen <= self.rank_applied {
             return;
         }
         self.rank_applied = gen;
         let typed = std::mem::take(&mut self.rank_typed);
-        self.apply_ranked(st, typed, r);
+        self.apply_ranked(st, typed, false, r);
     }
 
-    fn apply_ranked(&mut self, st: &State, typed: bool, r: Ranked) {
+    /// (`now`: a key acts on these rows, they aren't held)
+    fn apply_ranked(&mut self, st: &State, typed: bool, now: bool, r: Ranked) {
         let raw = self.text.trim().to_string();
         let Ranked { rows, wants, have_extras, entries, content_h, material } = r;
         // What's still to ask, as Search.qml's debounces
@@ -1486,7 +1496,10 @@ impl Search {
         }
         // (while the shell's rows for new text are on their way, what's shown
         // stays a moment: no flicker of a list without them)
-        if typed {
+        self.fresh |= typed;
+        if now {
+            self.hold_until = None;
+        } else if typed {
             self.hold_until = (!have_extras && self.asked.as_ref().is_some_and(|a| a.0 == raw) && !raw.is_empty()).then(|| Instant::now() + Duration::from_millis(120));
             if self.hold_until.is_some() {
                 self.after(st, T_HOLD, 130, || Msg::Hold);
@@ -1496,9 +1509,10 @@ impl Search {
             return;
         }
         self.hold_until = None;
-        self.sel = if typed { 0 } else { rank::keep_selection(&self.rows, self.sel, &rows) };
+        let fresh = std::mem::take(&mut self.fresh);
+        self.sel = if fresh { 0 } else { rank::keep_selection(&self.rows, self.sel, &rows) };
         self.rows = rows;
-        if typed {
+        if fresh {
             self.scroll = 0.0;
             if let Some(v) = &self.view {
                 v.set_list_y(0.0);
@@ -1819,13 +1833,20 @@ impl Search {
             return;
         }
         let was_shown = self.web.loading || self.web.shot.is_some() || !self.web.hits.is_empty();
+        // (backing off after Google's robot check: the plain row stays, for
+        // the new words; it went and came back with every letter, 24 Dec)
+        let plain = self.web.plain || self.web.blocked;
         self.timers[T_WEB].stop();
         self.web.renderer.stop();
         self.web.gen += 1;
         self.web.query = q;
         self.web.url.clear();
         self.web_clear();
-        self.web.loading = was_shown;
+        self.web.loading = was_shown && !plain;
+        if plain {
+            self.web.plain = true;
+            self.web.url = tessera_core::weblink::search::url_for(self.web.engine, &self.web.query);
+        }
         let gen = self.web.gen;
         self.after(st, T_WEB, web::DEBOUNCE_MS, move || Msg::WebGo(gen));
     }
@@ -1860,6 +1881,7 @@ impl Search {
                 return;
             }
         }
+        self.web.plain = false;
         let to = self.send(st);
         let to2 = to.clone();
         let started = self.web.renderer.start(
@@ -2468,7 +2490,9 @@ impl Search {
                     }
                 }
                 if self.icons.len() > 400 {
-                    self.icons.clear();
+                    // (not the rows' own: they'd go blank)
+                    let shown: HashSet<&IconKey> = self.row_keys.iter().flatten().collect();
+                    self.icons.retain(|k, _| shown.contains(k));
                 }
                 self.update_images();
             }

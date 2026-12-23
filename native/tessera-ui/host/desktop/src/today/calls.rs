@@ -503,7 +503,7 @@ fn sound_allowed(h: &Host) -> bool {
 }
 
 /// Sounds.file("ringtone") for the style playing now
-fn ringtone_file(cfg: &Value) -> String {
+pub(super) fn ringtone_file(cfg: &Value) -> String {
     let packs = ["marimba", "taps", "soft", "keys", "minimal", "glass"];
     let material = cfg["appearance"]["look"] == "material" && cfg["appearance"]["materialSounds"].as_bool().unwrap_or(true);
     let pack = if material { "material" } else { cfg["sounds"]["pack"].as_str().filter(|p| packs.contains(p)).unwrap_or("marimba") };

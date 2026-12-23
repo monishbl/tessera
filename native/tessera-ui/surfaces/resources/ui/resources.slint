@@ -6,6 +6,7 @@
 // Material: its solid surface, the graphs and badges in the scheme's roles.
 
 import { Theme } from "@tessera/theme.slint";
+import { Squircle } from "@tessera/squircle.slint";
 import { Gl, GIcon } from "@tessera/small-icons.slint";
 
 export struct ResRow {
@@ -160,7 +161,7 @@ export component ResourcePopover inherits Window {
         // (on the plugin's glass: GlassPopupBackground's tint over it, its
         // rim the plugin's; deeper than the QML's 55 %: it opens over the
         // island's Recent list, whose light text must not read through)
-        background: on-glass ? (Theme.dark ? #1c1c21c7 : #f7f7fcd1) : Theme.material ? Theme.glass-solid : Theme.panel;
+        background: on-glass ? transparent : Theme.material ? Theme.glass-solid : Theme.panel;
         border-width: Theme.material || on-glass ? 0 : 0.5px;
         border-color: Theme.separator;
         // (none on the glass: Slint's shadow is a filled box under the
@@ -168,6 +169,11 @@ export component ResourcePopover inherits Window {
         drop-shadow-blur: on-glass ? 0 : 20px;
         drop-shadow-offset-y: on-glass ? 0 : 6px;
         drop-shadow-color: on-glass ? transparent : Theme.dark ? #00000040 : #0000001a;
+        // (that tint, on the glass's own curve)
+        if on-glass: Squircle {
+            radius: 18px;
+            fill: Theme.dark ? #1c1c21c7 : #f7f7fcd1;
+        }
         VerticalLayout {
             x: pad;
             y: pad;

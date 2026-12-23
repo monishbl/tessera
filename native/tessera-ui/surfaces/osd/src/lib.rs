@@ -236,7 +236,10 @@ impl Osd {
                 self.after(st, &self.bar_hide, 1200, || Msg::BarHide);
             }
             Place::Hud => {
-                if kind != self.kind {
+                if !self.shown {
+                    self.levels_open = false;
+                }
+                if kind != self.kind || !self.shown {
                     self.page = "list";
                 }
                 self.kind = kind;
@@ -550,9 +553,9 @@ impl Osd {
         self.pointer_on = false;
         self.held_since = None;
         self.hold_check.stop();
+        // (its open list fades out with it, put away when it next shows: the
+        // rows went at once and an empty tall capsule faded, 24 Dec)
         self.shown = false;
-        self.levels_open = false;
-        self.page = "list";
         if let Some(w) = &self.capsule {
             w.ui.set_shown(false);
         }

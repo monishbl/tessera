@@ -35,6 +35,8 @@ use tessera_core::util::now_ms;
 use tessera_core::work::Lane;
 
 static LANE: Lane = Lane::new("screentime");
+/// state.json's key for the night the bedtime reminder was shown for
+const BED_SHOWN: &str = "bedtimeShown";
 
 #[derive(Default)]
 pub struct ScreenTime {
@@ -177,10 +179,12 @@ impl ScreenTime {
             let night = st::night_of(&date, minute, s.bed_from, s.bed_to);
             if self.bed_shown != night {
                 self.bed_shown = night.clone();
-                // (once a night, even across a restart: kept in that night's file when recording)
-                let shown = s.enabled && (st::load(&st::dir(), &night).bedtime || self.pending.get(&night).is_some_and(|d| d.bedtime));
+                // (once a night, even across a restart: in state.json, as that
+                // night's file is only written while recording, 24 Dec)
+                let shown = tessera_core::cfgfile::state_get(BED_SHOWN) == night.as_str() || s.enabled && (st::load(&st::dir(), &night).bedtime || self.pending.get(&night).is_some_and(|d| d.bedtime));
                 if !shown {
                     self.bedtime(h);
+                    tessera_core::cfgfile::set_state(BED_SHOWN, json!(night));
                     if s.enabled {
                         self.pend(&night).bedtime = true;
                     }

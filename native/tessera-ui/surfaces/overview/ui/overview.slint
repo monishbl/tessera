@@ -9,6 +9,7 @@
 // this draws it.
 
 import { Theme } from "@tessera/theme.slint";
+import { Squircle } from "@tessera/squircle.slint";
 import { WGlyph, WIcon, WPreview, WMenu, WMenuRow } from "@tessera/wm.slint";
 import { SearchView } from "@spotlight/search.slint";
 
@@ -616,11 +617,14 @@ export component OverviewPanel inherits Window {
             y: z.y;
             width: z.w;
             height: z.h;
-            border-radius: z.radius;
-            background: Theme.material ? (hot ? Theme.m3-secondary-container : zone-hover == z.name ? Theme.panel.mix(Theme.m3-on-surface, 0.92) : Theme.panel)
-                : hot ? glass-fill.mix(Theme.accent, 0.78) : zone-hover == z.name ? Theme.fill : glass-fill;
-            border-width: hot ? (Theme.material ? 3px : 2px) : 0;
-            border-color: Theme.accent;
+            // (on the glass's own curve: an open zone's corners parted from it)
+            Squircle {
+                radius: z.radius;
+                fill: Theme.material ? (hot ? Theme.m3-secondary-container : zone-hover == z.name ? Theme.panel.mix(Theme.m3-on-surface, 0.92) : Theme.panel)
+                    : hot ? glass-fill.mix(Theme.accent, 0.78) : zone-hover == z.name ? Theme.fill : glass-fill;
+                line-width: hot ? (Theme.material ? 3px : 2px) : 0px;
+                line-color: Theme.accent;
+            }
             accessible-role: button;
             accessible-label: z.label;
             accessible-action-default => { activate-zone(z.name); }
@@ -766,7 +770,6 @@ export component OverviewPanel inherits Window {
         area-h: root.height;
         menu-w: root.menu-w;
         rows-h: root.menu-h;
-        fill: Theme.material ? Theme.panel : glass-fill;
         current <=> menu-current;
         activate(i) => { menu-activate(i); }
         dismissed => { menu-dismissed(); }

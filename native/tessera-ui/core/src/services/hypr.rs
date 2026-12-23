@@ -202,11 +202,6 @@ pub fn spawn_events(tx: Sender<Msg>) {
         l.0 = Some(tx.clone());
     }
     std::thread::spawn(move || loop {
-        if let Some(s) = snapshot() {
-            if tx.send(Msg::Data(Box::new(s))).is_err() {
-                return;
-            }
-        }
         let Some(path) = dir().map(|d| d.join(".socket2.sock")) else { return };
         let Ok(stream) = UnixStream::connect(path) else {
             std::thread::sleep(Duration::from_secs(1));
@@ -214,6 +209,12 @@ pub fn spawn_events(tx: Sender<Msg>) {
         };
         if let Ok(mut l) = LINK.lock() {
             l.1 = stream.try_clone().ok();
+        }
+        // (once connected: a change in between was missed until the next; 24 Dec)
+        if let Some(s) = snapshot() {
+            if tx.send(Msg::Data(Box::new(s))).is_err() {
+                return;
+            }
         }
         let mut r = BufReader::new(stream);
         // (bytes per line, made text lossily: one title that isn't UTF-8

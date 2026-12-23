@@ -256,6 +256,15 @@ impl Wm {
         }
     }
 
+    /// Spaces took other numbers: Stage Manager's groups, kept by space, go
+    /// with them (closing up a gap lost the stages waiting there, 24 Dec)
+    fn stages_follow(&mut self, h: &mut Host, io: &mut Io) {
+        let pairs = std::mem::take(&mut self.spaces.renamed);
+        if !pairs.is_empty() {
+            self.stage.renumbered(h, io, &pairs);
+        }
+    }
+
     fn tick(&mut self, h: &mut Host, key: &'static str) {
         let io = &mut self.io;
         match key {
@@ -354,6 +363,7 @@ impl Wm {
                 let order: Vec<i32> = a.get(2).and_then(|v| v.as_array()).map(|l| l.iter().map(|x| x.as_f64().unwrap_or(0.0) as i32).collect()).unwrap_or_default();
                 let mut io = self.io.take();
                 self.spaces.send_window_new(h, &mut io, &s(0), &s(1), &order, n(3));
+                self.stages_follow(h, &mut io);
                 self.io.restore(io);
             }
             "spaces.moveSpaceTo" | "spaces.moveSpace" => {
@@ -361,11 +371,17 @@ impl Wm {
                 let exists = h.st.shell.get::<tessera_core::services::hypr::Snapshot>().is_some_and(|sn| sn.workspaces.iter().any(|w| w.id == id) || sn.active.values().any(|i| *i == id));
                 if exists {
                     self.spaces.move_space_to(h, id, &s(1));
+                    let mut io = self.io.take();
+                    self.stages_follow(h, &mut io);
+                    self.io.restore(io);
                 }
             }
             "spaces.move" => {
                 let order: Vec<i32> = a.first().and_then(|v| v.as_array()).map(|l| l.iter().map(|x| x.as_f64().unwrap_or(0.0) as i32).collect()).unwrap_or_default();
                 self.spaces.reorder(h, &order, n(1), n(2));
+                let mut io = self.io.take();
+                self.stages_follow(h, &mut io);
+                self.io.restore(io);
             }
             // a display came (back), as its connect effect hands over (DisplayFx)
             "spaces.arrive" => self.spaces.arrive(&mut self.io, &s(0)),
@@ -510,6 +526,8 @@ impl Service for Wm {
         self.spaces.reconcile(&mut io, 250);
         self.apptheme.config_changed(h, &mut io);
         self.findp.config_changed(h);
+        // (the pointer staying put, at login too, not from the next change on)
+        spaceswitch::config_changed(h);
         self.reopen.begin(h, &mut io);
         io.arm("wm.sendall", 800);
         self.io.restore(io);

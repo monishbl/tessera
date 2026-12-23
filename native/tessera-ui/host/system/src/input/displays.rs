@@ -129,11 +129,22 @@ pub fn parse(list: &[Value]) -> Vec<Mon> {
     mons
 }
 
+/// The real displays connected now, on or off, for `keep_one_on`
+pub fn outs_of(list: &[Value]) -> Vec<Out> {
+    parse_raw(list)
+        .into_iter()
+        .map(|m| {
+            let on = !list.iter().any(|v| v["name"] == m.name.as_str() && v["disabled"] == true);
+            Out { on, built_in: m.built_in, name: m.name }
+        })
+        .collect()
+}
+
 fn parse_raw(list: &[Value]) -> Vec<Mon> {
     list.iter()
         .filter(|m| {
             let n = m["name"].as_str().unwrap_or("");
-            !(n.starts_with("HEADLESS") || n.starts_with("TESSERA-"))
+            !(n.starts_with("HEADLESS") || n.starts_with("TESSERA-") || n == "FALLBACK")
         })
         .map(|m| {
             let name = m["name"].as_str().unwrap_or("").to_string();
@@ -245,6 +256,43 @@ pub fn same(a: &St, b: &St) -> bool {
         }
     };
     mode_same && a.x == b.x && a.y == b.y && (a.scale - b.scale).abs() < 0.01 && a.transform == b.transform && a.mirror == b.mirror
+}
+
+/// A connected display for `keep_one_on`: whether Hyprland has it on (its
+/// "disabled" as it is, without `parse`'s guess that one must be)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Out {
+    pub name: String,
+    pub built_in: bool,
+    pub on: bool,
+}
+
+/// Never every display off (24 Dec: the built-in panel turned off beside an
+/// external one, then the external unplugged, or a login without it, left a
+/// black laptop). `todo` is about to be applied; when that would leave no
+/// display on, the one that must be on: the built-in panel, else one that's
+/// on already, else any (`tried`: that many went before it and didn't light)
+pub fn keep_one_on(outs: &[Out], todo: &[(String, St)], tried: usize) -> Option<String> {
+    let after = |o: &Out| todo.iter().rev().find(|(n, _)| *n == o.name).map_or(o.on, |(_, s)| s.enabled);
+    if outs.iter().any(after) {
+        return None;
+    }
+    let mut order: Vec<&Out> = outs.iter().collect();
+    order.sort_by_key(|o| (!o.built_in, !o.on)); // (stable: else as Hyprland lists them)
+    (!order.is_empty()).then(|| order[tried % order.len()].name.clone())
+}
+
+/// How that display comes on: as saved, but on and mirroring nothing (what it
+/// mirrored may be gone); the display's own mode when none is saved, or when
+/// the saved one didn't light it
+pub fn lit(saved: Option<&St>, tried: usize) -> St {
+    let mut s = saved.cloned().unwrap_or(St { mode: String::new(), x: 0, y: 0, scale: 1.0, transform: 0, enabled: true, mirror: String::new() });
+    s.enabled = true;
+    s.mirror.clear();
+    if tried > 0 || s.mode.is_empty() || s.mode.starts_with("0x0") {
+        s.mode = "preferred".into();
+    }
+    s
 }
 
 fn mode_same(a: &str, b: &str) -> bool {
@@ -367,12 +415,18 @@ enum M {
 struct Pending {
     name: String,
     state: St,
+    /// what was on screen (not `state` for a display kept on though saved off)
+    live: St,
     had_saved: bool,
 }
 
 #[derive(Default)]
 pub struct Displays {
     monitors: Vec<Mon>,
+    /// the connected displays as Hyprland has them (keep_one_on)
+    outs: Vec<Out>,
+    /// times in a row a display was turned on because none was, and none came on
+    lit_tries: usize,
     loaded: bool,
     reading: bool,
     read_again: bool,
@@ -419,7 +473,7 @@ impl Displays {
         tessera_core::env::sandboxed()
     }
     fn ignored(name: &str) -> bool {
-        name.is_empty() || name.starts_with("HEADLESS") || (name.starts_with("TESSERA-") && !Self::sandbox())
+        name.is_empty() || name.starts_with("HEADLESS") || name == "FALLBACK" || (name.starts_with("TESSERA-") && !Self::sandbox())
     }
     fn cfg_lines(h: &Host) -> Vec<String> {
         h.cfg()["displays"]["monitors"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
@@ -516,6 +570,18 @@ impl Displays {
     }
 
     fn eval_all(&mut self, h: &mut Host, entries: &[(String, St)]) {
+        let mut entries = entries.to_vec();
+        if let Some(name) = keep_one_on(&self.outs, &entries, self.lit_tries) {
+            // (live only: the saved "off" stays, for when another display is back)
+            entries.retain(|(n, _)| *n != name);
+            if !self.outs.iter().any(|o| o.name == name && o.on) && self.lit_tries < 6 {
+                let saved = self.wanted();
+                let s = lit(saved.iter().find(|(n, _)| *n == name).map(|(_, s)| s), self.lit_tries);
+                eprintln!("tessera-ui: displays: none would be on: turning on {name}");
+                self.lit_tries += 1;
+                entries.push((name, s));
+            }
+        }
         if entries.is_empty() {
             return;
         }
@@ -524,8 +590,15 @@ impl Displays {
         after(h.sender("Displays"), 700, M::Settle(self.settle_gen));
     }
 
+    /// The displays as they should be: a change waiting for Keep counts (24
+    /// Dec: a display just turned back on was plugged in as far as Hyprland
+    /// says, and the older saved "off" was put back half a second later)
+    fn wanted(&self) -> Vec<(String, St)> {
+        self.pending_save.clone().unwrap_or_else(|| saved_map(&self.saved))
+    }
+
     fn restore(&mut self, h: &mut Host) {
-        let saved = saved_map(&self.saved);
+        let saved = self.wanted();
         let mut todo: Vec<(String, St)> = Vec::new();
         for m in &self.monitors {
             let Some((_, s)) = saved.iter().find(|(n, _)| *n == m.name) else { continue };
@@ -546,7 +619,7 @@ impl Displays {
     }
 
     pub fn set_many(&mut self, h: &mut Host, list: &[Value]) {
-        let mut saved = saved_map(&self.saved);
+        let mut saved = self.wanted();
         let mut entries: Vec<(String, St)> = Vec::new();
         let mut before: Vec<Pending> = Vec::new();
         let mut risky = false;
@@ -578,6 +651,12 @@ impl Displays {
             if let Some(v) = changes["mirror"].as_str() {
                 next.mirror = v.into();
             }
+            // (on only because no other display was: it stays on, and its saved
+            // "off" stays saved)
+            let kept_off = changes["enabled"].is_null() && old.enabled && !next.enabled;
+            if kept_off {
+                next.enabled = true;
+            }
             // Positions always come from what's on screen now unless changed
             if changes.get("x").is_none() {
                 next.x = old.x;
@@ -608,15 +687,24 @@ impl Displays {
                     }
                 }
             }
-            before.push(Pending { name: name.clone(), state: had.clone().unwrap_or(old), had_saved: had.is_some() });
+            let live = if kept_off { old.clone() } else { had.clone().unwrap_or_else(|| old.clone()) };
+            before.push(Pending { name: name.clone(), state: had.clone().unwrap_or(old), live, had_saved: had.is_some() });
+            let keep = St { enabled: next.enabled && !kept_off, ..next.clone() };
             if let Some(e) = saved.iter_mut().find(|(n, _)| *n == name) {
-                e.1 = next.clone();
+                e.1 = keep;
             } else {
-                saved.push((name.clone(), next.clone()));
+                saved.push((name.clone(), keep));
             }
             entries.push((name, next));
         }
         if entries.is_empty() {
+            return;
+        }
+        // The last display that's on can't be turned off (Settings doesn't
+        // offer it; its list can be a moment old)
+        if entries.iter().any(|(_, s)| !s.enabled) && keep_one_on(&self.outs, &entries, 0).is_some() {
+            eprintln!("tessera-ui: displays: the only display that's on stays on");
+            self.publish();
             return;
         }
         // A second change while confirming keeps the oldest state to go back to
@@ -675,13 +763,18 @@ impl Displays {
             }
         }
         self.save(h, &saved);
-        let entries: Vec<(String, St)> = back.into_iter().map(|b| (b.name, b.state)).collect();
+        let entries: Vec<(String, St)> = back.into_iter().map(|b| (b.name, b.live)).collect();
         self.eval_all(h, &entries);
         self.publish();
     }
 
     /// Back to what Hyprland picks by itself
     fn reset_all(&mut self, h: &mut Host) {
+        // (a change waiting for Keep goes too: at 0 its "go back" wrote the old
+        // settings again)
+        self.countdown_gen += 1;
+        self.pending_revert = None;
+        self.pending_save = None;
         self.saved.clear();
         crate::util::config_set("displays.monitors", json!([]));
         let file = tessera_core::theme::config_path().with_file_name("monitors.lua");
@@ -691,6 +784,7 @@ impl Displays {
         });
         self.settle_gen += 1;
         after(h.sender("Displays"), 700, M::Settle(self.settle_gen));
+        self.publish();
     }
 
     fn identify(&mut self, h: &mut Host) {
@@ -1019,6 +1113,10 @@ impl Service for Displays {
                 self.reading = false;
                 if let Some(list) = v.as_array() {
                     self.monitors = parse(list);
+                    self.outs = outs_of(list);
+                    if self.outs.iter().any(|o| o.on) {
+                        self.lit_tries = 0;
+                    }
                     let first = !self.loaded;
                     self.loaded = true;
                     if self.restore_pending {
@@ -1026,6 +1124,9 @@ impl Service for Displays {
                         self.restore(h);
                     } else if first {
                         self.restore(h);
+                    } else {
+                        // (nothing to put back, but one display has to be on)
+                        self.eval_all(h, &[]);
                     }
                     self.publish();
                 }
@@ -1147,6 +1248,57 @@ mod tests {
         let n = neighbours(b, &[("A".into(), a)]);
         assert_eq!(n[0].0, "A");
         assert_eq!(lead_for("liquid"), 620);
+    }
+
+    fn st(enabled: bool) -> St {
+        St { mode: "1920x1200@60.00".into(), x: 1920, y: 0, scale: 1.25, transform: 0, enabled, mirror: "DP-1".into() }
+    }
+
+    #[test]
+    fn one_display_always_stays_on() {
+        let o = |name: &str, on: bool| Out { name: name.into(), built_in: is_builtin(name), on };
+        let off = |n: &str| (n.to_string(), st(false));
+        let on = |n: &str| (n.to_string(), st(true));
+        // docked, the panel off: as chosen
+        assert_eq!(keep_one_on(&[o("eDP-1", true), o("DP-1", true)], &[off("eDP-1")], 0), None);
+        assert_eq!(keep_one_on(&[o("eDP-1", false), o("DP-1", true)], &[], 0), None);
+        // the external unplugged, or a login without it: the panel
+        assert_eq!(keep_one_on(&[o("eDP-1", false)], &[], 0), Some("eDP-1".into()));
+        // on again, and the saved "off" about to be put back
+        assert_eq!(keep_one_on(&[o("eDP-1", true)], &[off("eDP-1")], 0), Some("eDP-1".into()));
+        // both off: the panel first, then the other when it doesn't light
+        let both = [o("DP-1", false), o("eDP-1", false)];
+        assert_eq!(keep_one_on(&both, &[], 0), Some("eDP-1".into()));
+        assert_eq!(keep_one_on(&both, &[], 1), Some("DP-1".into()));
+        // no panel (a desktop): the one that's on, else any
+        assert_eq!(keep_one_on(&[o("DP-1", false), o("DP-2", true)], &[off("DP-2")], 0), Some("DP-2".into()));
+        assert_eq!(keep_one_on(&[o("DP-1", false), o("DP-2", false)], &[], 0), Some("DP-1".into()));
+        // one off as another comes on: fine
+        assert_eq!(keep_one_on(&[o("DP-1", true), o("DP-2", false)], &[off("DP-1"), on("DP-2")], 0), None);
+        // nothing connected
+        assert_eq!(keep_one_on(&[], &[], 0), None);
+    }
+
+    #[test]
+    fn a_display_kept_on_uses_its_saved_settings_but_no_mirror() {
+        let s = lit(Some(&st(false)), 0);
+        assert!(s.enabled && s.mirror.is_empty() && s.mode == "1920x1200@60.00" && s.scale == 1.25);
+        assert_eq!(lit(Some(&st(false)), 1).mode, "preferred");
+        assert_eq!(lit(None, 0).mode, "preferred");
+    }
+
+    #[test]
+    fn hyprlands_stand_in_output_is_no_display() {
+        let l = [json!({"name": "eDP-1", "disabled": true, "focused": true}), json!({"name": "FALLBACK", "disabled": false})];
+        assert_eq!(outs_of(&l), vec![Out { name: "eDP-1".into(), built_in: true, on: false }]);
+    }
+
+    #[test]
+    fn a_change_waiting_for_keep_is_what_a_replug_puts_back() {
+        let mut d = Displays { saved: vec![line_of("DP-1", &st(false))], ..Displays::default() };
+        assert!(!d.wanted()[0].1.enabled);
+        d.pending_save = Some(vec![("DP-1".into(), st(true))]);
+        assert!(d.wanted()[0].1.enabled);
     }
 
     #[test]

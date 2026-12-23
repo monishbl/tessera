@@ -536,8 +536,11 @@ impl Menubar {
             let ui = &b.ui;
             let (w, _) = b.surface.logical_size();
             let mut shapes: Vec<tessera_core::theme::GlassShape> = Vec::new();
-            if strip && ui.get_chrome() && ui.get_revealed() {
-                shapes.push(theme::shadow_margin(theme::glass_shape(&look, 0.0, 0.0, w as f32, BAR_H as f32, 0.0, 1.0, 1.0), 0.0));
+            // (auto-hide: it slides and fades with the bar's content; it came
+            // and went whole on the first frame, 24 Dec)
+            let strip_o = ui.get_strip_o();
+            if strip && ui.get_chrome() && strip_o > 0.01 {
+                shapes.push(theme::shadow_margin(theme::glass_shape(&look, 0.0, ui.get_strip_y(), w as f32, BAR_H as f32, 0.0, strip_o, 1.0), 0.0));
             }
             // the island: glass under its lower rim as it opens
             let fade = ui.get_isl_fade();
@@ -585,7 +588,8 @@ impl Menubar {
         }
         let screen_h = crate::surfaces::kit::screen_named(st, &b.output).map_or(1080.0, |s| s.1);
         // (the ⋯ sheet open: the whole screen, as the assistant's, more.rs)
-        let need = if b.ui.get_island_grab() { 100000.0 } else { b.ui.get_asst_need_h() };
+        // (and the level row's list open in the card under the island: past ISLAND_H)
+        let need = if b.ui.get_island_grab() || (b.alerts_below && b.ui.get_levels_open()) { 100000.0 } else { b.ui.get_asst_need_h() };
         assistant::window_h(ISLAND_H, need, screen_h, b.height)
     }
 
@@ -1389,7 +1393,8 @@ impl Menubar {
             ui.set_asst_glow_blur(asst_glow.0);
             ui.set_asst_glow_alpha(if lit { asst_glow.1 } else { 0.0 });
             ui.set_dict(dict_view.clone());
-            ui.set_alerts_below(b.alerts_below && showing);
+            // (gone with its last alert's words, not LEAVE_MS later: an empty card stayed, 24 Dec)
+            ui.set_alerts_below(b.alerts_below && self.island.alerting());
             any_expanded |= view.mode == Mode::Expanded;
             // the ⋯ sheet: closed with the island, an alert over it, its activity gone
             let inside = view.event_inside && view.mode == Mode::Expanded;
@@ -1556,8 +1561,11 @@ impl Menubar {
                 // others as rows under it; 30 Nov: a timer alone was a row with
                 // the status line under it and no ⋯)
                 let card = if dictation.is_some() { dictation } else if all_mode { self.island.activities.iter().find(|a| a.kind == "music").cloned().or(primary.clone()) } else { primary.clone() };
-                let pill = self.live_struct(st, primary.as_ref(), false, &cfg, material, &theme);
-                b.ui.set_live(pill);
+                // (the last one ended: the pill keeps it to fade out with, it emptied at once; 24 Dec)
+                if primary.is_some() {
+                    let pill = self.live_struct(st, primary.as_ref(), false, &cfg, material, &theme);
+                    b.ui.set_live(pill);
+                }
                 let card_live = self.live_struct(st, card.as_ref(), true, &cfg, material, &theme);
                 b.ui.set_card(card_live);
                 // (the assistant here: the others only as a badge beside it, the music first)

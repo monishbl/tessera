@@ -126,6 +126,8 @@ pub struct Overlay {
     /// picture was blanked once, no decode thread per push
     image_missing: Option<String>,
     notes_timer: Option<slint::Timer>,
+    /// typed here and not yet written
+    notes_dirty: bool,
     fps_status: String,
     /// the FPS limit last chosen here (none yet: no chip filled)
     fps_current: Option<i32>,
@@ -226,6 +228,9 @@ impl Overlay {
             ui.show().expect("show overlay");
             let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
             self.win = Some(Win { output: output.clone(), surface, ui, a11y, region: Some(vec![(-1, -1, -1, -1)]), glass_sent: String::new(), settled: false, tools, sliders });
+            // (a new window has no picture yet: it stayed empty after a reopen, 24 Dec)
+            self.image_stamp = None;
+            self.image_missing = None;
         }
         self.load_notes();
         self.push(st);
@@ -422,8 +427,7 @@ impl Overlay {
     fn load_notes(&mut self) {
         let path = self.notes_file();
         let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let pending = self.notes_timer.as_ref().is_some_and(|t| t.running());
-        if self.notes_loaded && (pending || stamp == self.notes_stamp) {
+        if self.notes_loaded && (self.notes_dirty || stamp == self.notes_stamp) {
             return;
         }
         match std::fs::read(&path) {
@@ -448,10 +452,21 @@ impl Overlay {
             Err(_) => self.notes_blocked = true,
         }
         self.notes_stamp = stamp;
+        self.notes_dirty = false;
         self.notes_loaded = true;
     }
 
+    /// What was typed and not yet written, before the shell goes. Only that:
+    /// the timer stays after it fired, and going by it wrote an old copy over
+    /// notes changed elsewhere since (24 Dec)
+    fn flush_notes(&mut self) {
+        if self.notes_dirty {
+            self.save_notes();
+        }
+    }
+
     fn save_notes(&mut self) {
+        self.notes_dirty = false;
         if self.notes_blocked {
             return;
         }
@@ -577,6 +592,7 @@ impl Part for Overlay {
             }
             Msg::Notes(text) => {
                 self.notes_text = text;
+                self.notes_dirty = true;
                 let tx = st.tx.clone();
                 let t = slint::Timer::default();
                 t.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(600), move || {
@@ -683,6 +699,15 @@ impl Part for Overlay {
 
     /// The glass: the toolbar while open, and every widget on screen
     fn after_frame(&mut self, st: &mut State) {
+        // (the window's size is known only once it's up, and changes with the
+        // screen's mode: the widgets are placed again within it, 24 Dec)
+        let size = self.win.as_ref().map(|w| {
+            let sz = w.ui.window().size().to_logical(w.ui.window().scale_factor());
+            (sz.width as f64, sz.height as f64)
+        });
+        if size.is_some_and(|s| s.0 > 0.0 && s.1 > 0.0 && s != self.screen) {
+            self.push(st);
+        }
         let kbd = st.keyboard_surface();
         let g = gaming(st);
         let open = self.open;
@@ -726,9 +751,25 @@ impl Part for Overlay {
         if let Some(w) = &self.win {
             crate::services::hypr::Glass::clear_now(&w.output, NS);
         }
-        if self.notes_timer.is_some() {
-            self.save_notes();
-        }
+        self.flush_notes();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quitting_writes_only_what_is_not_saved_yet() {
+        let p = std::env::temp_dir().join(format!("tessera-ov-notes-{}.md", std::process::id()));
+        let mut o = Overlay { notes_path: p.to_string_lossy().into_owned(), notes_loaded: true, notes_text: "typed".into(), notes_dirty: true, ..Default::default() };
+        o.flush_notes();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "typed");
+        // changed elsewhere since: left alone
+        std::fs::write(&p, "newer").unwrap();
+        o.flush_notes();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "newer");
+        let _ = std::fs::remove_file(&p);
     }
 }
 

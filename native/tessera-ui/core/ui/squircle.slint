@@ -82,3 +82,12 @@ export component Squircle inherits Rectangle {
     }
     @children
 }
+
+// The plate of a menu drawn inside its panel's own surface (a row's menu, the
+// Overview's, Launchpad's): close to solid, on the menu glass's own curve
+export component MenuPlate inherits Squircle {
+    radius: Theme.radius-menu;
+    fill: Theme.menu-solid;
+    line-width: Theme.material ? 0px : 0.5px;
+    line-color: Theme.separator;
+}

@@ -33,6 +33,20 @@ pub fn state_set(key: &str, v: Value) {
     tessera_core::cfgfile::set_state(key, v);
 }
 
+/// Reminders already shown, kept in the state file so a restarted shell
+/// doesn't show them again (24 Dec)
+pub fn shown_read(key: &str) -> std::collections::HashSet<String> {
+    state_get(key).as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
+/// Written with the ones that can't come due again left out (`live`)
+pub fn shown_write(key: &str, shown: &mut std::collections::HashSet<String>, live: impl Fn(&str) -> bool) {
+    shown.retain(|k| live(k));
+    let mut l: Vec<&String> = shown.iter().collect();
+    l.sort();
+    state_set(key, serde_json::json!(l));
+}
+
 // ── Settings (Config.options) ───────────────────────────────────────────
 
 /// A setting by path ("today.mode"), from the file as it is now

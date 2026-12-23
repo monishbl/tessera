@@ -113,22 +113,15 @@ impl Sharing {
     pub fn bluetooth_needed(&self, h: &Host) -> bool {
         self.bluetooth_available(h) && !self.bluetooth_on(h) && (self.level() != "off" || self.quick.looking)
     }
-    /// The user's "Turn on Bluetooth" (Powered = true on the adapter), off the loop
+    /// The user's "Turn on Bluetooth", off the loop: as every other Bluetooth
+    /// switch (whichever adapter there is, rfkill lifted, and a failure said;
+    /// 24 Dec: it asked hci0 alone, and nothing was said when that isn't it)
     pub fn bluetooth_turn_on(&self) {
         // (a test sandbox shares the real system bus: never the laptop's radio)
         if tessera_core::env::sandboxed() {
             return;
         }
-        std::thread::spawn(|| {
-            let Ok(c) = zbus::blocking::Connection::system() else { return };
-            let _ = c.call_method(
-                Some("org.bluez"),
-                "/org/bluez/hci0",
-                Some("org.freedesktop.DBus.Properties"),
-                "Set",
-                &("org.bluez.Adapter1", "Powered", zbus::zvariant::Value::from(true)),
-            );
-        });
+        tessera_core::services::radio::toggle(tessera_core::services::radio::Radio::Bluetooth, true);
     }
 
     pub fn quick_tell(&mut self, obj: Value) {

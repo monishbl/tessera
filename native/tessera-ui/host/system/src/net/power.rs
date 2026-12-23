@@ -636,12 +636,17 @@ impl Power {
                 },
             ));
         } else if !mine && !self.lid.is_empty() {
-            self.lid_stop();
+            self.lid_stop(h);
         }
     }
 
     /// Stop hearing the lid and let logind have it again
-    fn lid_stop(&mut self) {
+    fn lid_stop(&mut self, h: &Host) {
+        // (nobody hears it open from here on: 24 Dec, Caffeine ended with the
+        // lid shut and the panel stayed dark once it was opened)
+        if self.lid_is_closed {
+            Self::built_in_screens(h, true);
+        }
         self.lid_run += 1; // (an answer still on its way is for the old watch)
         self.lid.drain(..).for_each(|w| w.stop());
         self.lid_fd = None;
@@ -721,7 +726,7 @@ impl Power {
                 // down in a bag (17 Nov: 2 hours, 99% → 20%, hot)
                 eprintln!("tessera-ui: the lid is closed, asked to sleep twice and still awake: sleeping without waiting for the lock");
                 h.ask("system.power", json!(["lock"]));
-                tessera_core::services::bridge::run(&["systemctl", "suspend"]);
+                crate::sysinfo::system::run_power(&["systemctl", "suspend"], "sleep");
             }
         }
     }
@@ -1029,7 +1034,7 @@ impl Service for Power {
                         let (quick, wait) = lid_rest(self.lid_started, now_ms(), self.lid_quick);
                         self.lid_quick = quick;
                         self.lid_rest_until = now_ms() + wait as f64;
-                        self.lid_stop();
+                        self.lid_stop(h);
                     } else {
                         self.lid_fd = fd;
                         self.lid_is_closed = closed.unwrap_or(false);
@@ -1048,7 +1053,7 @@ impl Service for Power {
                     let (quick, wait) = lid_rest(self.lid_started, now_ms(), self.lid_quick);
                     self.lid_quick = quick;
                     self.lid_rest_until = now_ms() + wait as f64;
-                    self.lid_stop();
+                    self.lid_stop(h);
                 }
             }
             M::LidOpened => {

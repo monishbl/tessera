@@ -353,6 +353,8 @@ export component ShotThumbnail inherits Window {
         border-radius: Theme.material ? (deleted ? 4px : 16px) : deleted ? 22px : 14px;
         // (Glass on the plugin: only its glass; Theme.panel over it made it darker than the other Glass panels)
         background: Theme.material ? (deleted ? Theme.m3-inverse-surface : Theme.m3-surface-container) : Theme.plugin ? transparent : Theme.panel;
+        border-width: Theme.material || Theme.plugin ? 0 : 0.5px; // (without the plugin, the edge the other panels have)
+        border-color: Theme.separator;
         drop-shadow-blur: Theme.material ? 16px : 0;
         drop-shadow-offset-y: Theme.material ? 4px : 0;
         drop-shadow-color: Theme.material ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.4 : 0.16) : transparent;
@@ -730,6 +732,8 @@ export component ShotEditor inherits Window {
             border-radius: Theme.radius-module;
             // (Glass on the plugin: only its glass; Theme.panel over it made it darker than the other Glass panels)
             background: Theme.material ? Theme.m3-surface-container : Theme.plugin ? transparent : Theme.panel;
+            border-width: Theme.material || Theme.plugin ? 0 : 0.5px; // (without the plugin, the edge the other panels have)
+            border-color: Theme.separator;
             drop-shadow-blur: Theme.material ? 24px : 0;
             drop-shadow-offset-y: Theme.material ? 6px : 0;
             drop-shadow-color: Theme.material ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.4 : 0.16) : transparent;
@@ -1166,7 +1170,7 @@ export component ShotEditor inherits Window {
                         }
                     }
                     if pixel-tool: Text {
-                        text: "Block size";
+                        text: "Drag over what to hide";
                         color: Theme.secondary;
                         font-size: Theme.body;
                         vertical-alignment: center;
@@ -1176,14 +1180,15 @@ export component ShotEditor inherits Window {
                         height: 20px;
                         background: Theme.separator;
                     }
-                    HorizontalLayout {
+                    // (Redact fills its box with one colour: no size to choose)
+                    if !pixel-tool: HorizontalLayout {
                         spacing: 2px;
                         for i in 3: EditorButton {
                             selected: width-index == i;
                             tip-below: false;
                             tooltip: width-tips[i];
                             enabled: status == 1 && !busy-any;
-                            glyph: text-tool ? 1 : pixel-tool ? 3 : 2;
+                            glyph: text-tool ? 1 : 2;
                             glyph-size: i;
                             dot-color: ink;
                             clicked => { root.set-width(i); }

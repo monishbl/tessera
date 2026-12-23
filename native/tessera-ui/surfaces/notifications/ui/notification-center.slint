@@ -51,7 +51,12 @@ component Platter inherits Rectangle {
     // fallback: its tint under the chip's veil
     in property <bool> plugin: true;
     border-radius: 18px;
-    background: !Theme.material && chip && !plugin ? Frost.tint : transparent;
+    // (the tint on the same curve as the veil over it: a circular one showed a
+    // second rounding with the plugin off, as Control Center's tiles did, 24 Dec)
+    if !Theme.material && chip && !plugin: Squircle {
+        radius: root.border-radius;
+        fill: Frost.tint;
+    }
     Squircle {
         radius: parent.border-radius;
         // (Material, see-through: Theme.qml's controlAlpha on its containers)
@@ -876,6 +881,7 @@ export component Center inherits Window {
                                                 z: 1;
                                                 shown: kb;
                                                 radius: 18px;
+                                                squircle: true;
                                             }
                                             Platter {
                                                 chip: bare;
@@ -891,6 +897,7 @@ export component Center inherits Window {
                                                 opacity: r.fan > 0 ? max(0, min(1, (g - 0.3) / 0.7)) : 1;
                                                 gcard := GlassCard {
                                                     badge-inside: true;
+                                                    corner: 18px;
                                                     width: content-w;
                                                     b: r.b;
                                                     hovered: gtouch.has-hover;
@@ -1002,6 +1009,8 @@ export component Center inherits Window {
                                                 opacity: r.fan > 0 ? max(0, min(1, (g - 0.3) / 0.7)) : 1;
                                                 mcard := MaterialCard {
                                                     visible: r.kind != 2;
+                                                    corner: seg.border-top-left-radius;
+                                                    corner-foot: seg.border-bottom-left-radius;
                                                     width: content-w;
                                                     b: r.b;
                                                     hovered: mtouch.has-hover;

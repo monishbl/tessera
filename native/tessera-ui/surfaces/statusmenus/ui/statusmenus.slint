@@ -8,6 +8,7 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { SymIcon } from "@tessera/symbols.slint";
+import { MenuPlate } from "@tessera/squircle.slint";
 import { PillButton } from "@tessera/widgets.slint";
 import { PageView, Block, QsSlider, CcBlock, CcGlyphs, CcMenuItem } from "../../controlcenter/ui/controlcenter.slint";
 
@@ -303,6 +304,10 @@ export component StatusMenus inherits Window {
     out property <length> panel-radius: pnl.border-radius;
     out property <length> menu-w: 220px;
     out property <length> menu-h: mlist.preferred-height + 2 * mpad;
+    // (it fades and grows in as Control Center's menus, its glass with it; away at once)
+    property <float> menu-k: menu-open ? 1 : 0;
+    animate menu-k { duration: menu-open ? Theme.motion(300ms) : 0ms; easing: spring(0.36); }
+    out property <float> menu-go: max(0, min(1, menu-k));
 
     callback key(string, bool) -> bool;
     callback hovered(bool);
@@ -982,15 +987,18 @@ export component StatusMenus inherits Window {
         y: menu-y;
         width: menu-w;
         height: menu-h;
+        opacity: menu-go;
+        transform-scale: 0.94 + 0.06 * menu-k;
+        transform-origin: { x: 0, y: 0 };
         border-radius: Theme.radius-menu;
-        background: Theme.menu-bg;
-        border-width: m3 ? 0 : 0.5px;
-        border-color: Theme.separator;
+        // (close to solid: the panel's rows are in this surface, under it)
+        background: transparent;
         drop-shadow-blur: 16px;
         drop-shadow-offset-y: 4px;
         drop-shadow-color: #00000040;
         accessible-role: AccessibleRole.list;
         accessible-label: "Device menu";
+        MenuPlate { }
         TouchArea { }
         mlist := VerticalLayout {
             x: mpad;

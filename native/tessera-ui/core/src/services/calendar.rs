@@ -85,6 +85,13 @@ pub fn make_utc(y: i32, mo: i32, d: i32, h: i32, mi: i32, s: i32) -> i64 {
     ((days * 86400) + h as i64 * 3600 + mi as i64 * 60 + s as i64) * 1000
 }
 
+/// Midnight `n` days after the day `ms` is in: an all-day event's end (the
+/// day the clocks change isn't 24 hours: its event ran into the next day; 24 Dec)
+fn midnight_after(ms: i64, n: i64) -> i64 {
+    let t = local(ms);
+    make(t.y, t.mo, t.d + n.clamp(0, 100_000) as i32, 0, 0, 0)
+}
+
 // ── Events ───────────────────────────────────────────────────────────────
 
 /// One occurrence, as Calendar.between gives it (times in ms)
@@ -384,8 +391,9 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
             if *started {
                 if !has_end {
                     e.end = match dur {
+                        Some(m) if e.all_day => midnight_after(e.start, m.saturating_add(1439) / 1440),
                         Some(m) => e.start + *m * 60_000,
-                        None if e.all_day => e.start + DAY,
+                        None if e.all_day => midnight_after(e.start, 1),
                         None => e.start,
                     };
                 }
@@ -476,6 +484,8 @@ pub fn expand(ev: &IcsEvent, from: i64, to: i64) -> Vec<(i64, i64)> {
         return Vec::new();
     }
     let len = ev.end - ev.start;
+    let all_days = (len + DAY / 2) / DAY;
+    let end_of = |s: i64| if ev.all_day { midnight_after(s, all_days) } else { s + len };
     let once: Vec<(i64, i64)> = if (ev.start < to && ev.end > from) || (len == 0 && ev.start >= from && ev.start < to) { vec![(ev.start, ev.end)] } else { Vec::new() };
     let Some(rule) = &ev.rrule else { return once };
     let get = |k: &str| rule.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
@@ -668,8 +678,9 @@ pub fn expand(ev: &IcsEvent, from: i64, to: i64) -> Vec<(i64, i64)> {
                 false
             } else {
                 n += 1;
-                if !ev.exdates.contains(&c) && c < to && (c + len > from || (len == 0 && c >= from)) {
-                    out.push((c, c + len));
+                let end = end_of(c);
+                if !ev.exdates.contains(&c) && c < to && (end > from || (len == 0 && c >= from)) {
+                    out.push((c, end));
                 }
                 true
             };
@@ -1063,6 +1074,20 @@ BEGIN:VEVENT\r\nUID:d\r\nSUMMARY:Long\r\n  title\r\nDTSTART:20261105T150000\r\nD
         // (a disabled calendar shows nothing)
         cal.sources[0].enabled = false;
         assert_eq!(cal.between(a, b).len(), 1);
+    }
+
+    #[test]
+    fn an_all_day_event_ends_at_midnight_every_day_of_the_year() {
+        // (a year has both clock changes, where this computer's zone has any)
+        let start = make(2026, 0, 1, 0, 0, 0);
+        let mut e = ev(start, make(2026, 0, 2, 0, 0, 0), "FREQ=DAILY");
+        e.all_day = true;
+        for d in 1..=365 {
+            let (a, b) = day_bounds(make(2026, 0, d, 12, 0, 0));
+            assert_eq!(expand(&e, a, b), vec![(a, b)]);
+        }
+        let one = parse_ics("BEGIN:VEVENT\nUID:a\nDTSTART;VALUE=DATE:20260329\nEND:VEVENT\nBEGIN:VEVENT\nUID:b\nDTSTART;VALUE=DATE:20260329\nDURATION:P2D\nEND:VEVENT\n");
+        assert_eq!((one[0].end, one[1].end), (make(2026, 2, 30, 0, 0, 0), make(2026, 2, 31, 0, 0, 0)));
     }
 
     #[test]

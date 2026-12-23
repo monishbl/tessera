@@ -200,8 +200,25 @@ impl World {
 /// the space they leave isn't on screen; otherwise the rest of that display
 /// waits for the next look.
 pub fn tidy(world: &World) -> (Vec<Step>, World) {
+    let (steps, w, _) = close_up(world);
+    (steps, w)
+}
+
+/// The spaces whose number `steps` (plan's, for this world) change, (from,
+/// to) in order: renamed, or their windows moved into an empty one's place
+pub fn renumbered(world: &World, steps: &[Step]) -> Vec<(i32, i32)> {
+    let (tidied, _, mut out) = close_up(world);
+    out.extend(steps.iter().skip(tidied.len()).filter_map(|s| match s {
+        Step::Rename { from, to } => Some((*from, *to)),
+        _ => None,
+    }));
+    out
+}
+
+fn close_up(world: &World) -> (Vec<Step>, World, Vec<(i32, i32)>) {
     let mut w = world.clone();
     let mut steps = Vec::new();
+    let mut pairs = Vec::new();
     for d in 0..w.displays.len() {
         let base = w.displays[d].base;
         let list = w.spaces(base);
@@ -220,13 +237,15 @@ pub fn tidy(world: &World) -> (Vec<Step>, World) {
                 }
                 // (left empty and not on screen: Hyprland drops it)
                 w.workspaces.retain(|i| *i != id);
+                pairs.push((id, to));
                 continue;
             }
             steps.push(Step::Rename { from: id, to });
             w.rename(id, to);
+            pairs.push((id, to));
         }
     }
-    (steps, w)
+    (steps, w, pairs)
 }
 
 /// What to do for `act`: closing up first, then the action on the tidy world
@@ -415,6 +434,7 @@ mod tests {
         let (_, t) = tidy(&w);
         let t = World { displays: vec![disp("eDP-1", 0, 0, 2)], ..t };
         assert_eq!(plan(&t, &Act::Step(Op::Focus, 1)), vec![Focus(3)]);
+        assert_eq!(renumbered(&w, &plan(&w, &Act::Tidy)), vec![(4, 3), (5, 4)]);
         // a tidy world: nothing to do
         assert_eq!(plan(&t, &Act::Tidy), vec![]);
     }

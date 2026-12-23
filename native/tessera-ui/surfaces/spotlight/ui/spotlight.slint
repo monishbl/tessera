@@ -190,7 +190,7 @@ export component SpotlightPanel inherits Window {
         // (Search's field, exactly: its fill, rim, type and glyph's place)
         fill: Theme.material ? Theme.m3-surface-container-high.with-alpha(1 - 0.4 * (1 - Theme.panel-alpha) / 0.55) : SearchState.glass-fill;
         rim: Theme.material ? transparent : Theme.separator;
-        rim-width: Theme.material ? 0 : 0.5px;
+        rim-width: Theme.material || Theme.plugin ? 0 : 0.5px;
         ink: Theme.material ? Theme.m3-on-surface : Theme.label;
         ink2: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
         placeholder-from: SearchState.placeholder;

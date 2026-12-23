@@ -148,7 +148,7 @@ component AsstButton inherits Rectangle {
     in property <bool> small;
     callback clicked();
     property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
-    property <color> on-accent: Theme.material ? Theme.m3-on-primary : #ffffff;
+    property <color> on-accent: Theme.material ? Theme.m3-on-primary : Theme.on-accent;
     width: row.preferred-width;
     height: small ? 32px : 28px;
     border-radius: self.height / 2;
@@ -1986,7 +1986,7 @@ export component AsstComposer inherits Rectangle {
     property <length> pad-y: size == 0 ? 8px : 10px;
     property <length> pad-x: size == 0 ? 10px : 14px;
     property <color> accent: Theme.material ? Theme.m3-primary : Theme.accent;
-    property <color> on-accent: Theme.material ? Theme.m3-on-primary : #ffffff;
+    property <color> on-accent: Theme.material ? Theme.m3-on-primary : Theme.on-accent;
     property <bool> has-text: field.text != "";
     property <bool> stop: thinking && !has-text;
     property <float> lv: listening && !reduce-motion ? max(0, min(1, level)) : 0;

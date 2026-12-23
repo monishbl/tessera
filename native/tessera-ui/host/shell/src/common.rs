@@ -486,6 +486,13 @@ impl Cool {
     pub fn active(&self, cfg: &Value) -> bool {
         self.manual || (self.automatic(cfg) && !self.snoozed)
     }
+    /// The heat or the battery that turned it on is over: turned off by hand
+    /// was for that spell, not for good (only the charger ended it, 24 Dec)
+    pub fn spell_over(&mut self, cfg: &Value) {
+        if !self.automatic(cfg) {
+            self.snoozed = false;
+        }
+    }
     /// CoolDown.toggle
     pub fn toggle(&mut self, cfg: &Value) {
         if self.active(cfg) {

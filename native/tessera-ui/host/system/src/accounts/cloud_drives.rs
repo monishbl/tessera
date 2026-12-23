@@ -135,12 +135,13 @@ impl Service for CloudDrives {
         match *m {
             M::Start => self.refresh(),
             M::Status(v) => {
-                if v.is_object() {
+                let read = v.is_object();
+                if read {
                     self.info = v;
                 }
                 // At login: connected drives come back (once a status has been
                 // read: a failed first read waits for the next one)
-                if self.first && self.info.is_object() {
+                if self.first && read {
                     self.first = false;
                     for n in ["gdrive", "onedrive"] {
                         let d = self.drive(n);

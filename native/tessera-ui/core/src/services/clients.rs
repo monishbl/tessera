@@ -200,16 +200,17 @@ pub fn spawn(tx: Sender<Msg>) {
     std::thread::spawn(move || {
         let mut urgent = BTreeSet::new();
         loop {
-            if let Some(s) = snapshot(&urgent) {
-                if tx.send(Msg::Data(Box::new(s))).is_err() {
-                    return;
-                }
-            }
             let Some(path) = crate::services::hypr::dir().map(|d| d.join(".socket2.sock")) else { return };
             let Ok(stream) = UnixStream::connect(path) else {
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             };
+            // (once connected: a change in between was missed until the next; 24 Dec)
+            if let Some(s) = snapshot(&urgent) {
+                if tx.send(Msg::Data(Box::new(s))).is_err() {
+                    return;
+                }
+            }
             let mut r = BufReader::new(stream);
             // (bytes per line, made text lossily: audit #193)
             let mut raw: Vec<u8> = Vec::new();

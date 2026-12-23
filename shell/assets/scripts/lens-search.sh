@@ -9,11 +9,17 @@ set -uo pipefail
 for c in grim slurp jq python3; do
     command -v "$c" >/dev/null || { notify-send -a "Screen search" "Can't search the screen" "Install $c first." ; exit 1; }
 done
-area=$(slurp) || exit 0
-umask 077
-img=$(mktemp --suffix=.jpg)
-trap 'rm -f "$img"' EXIT
-grim -t jpeg -q 90 -g "$area" "$img" || { notify-send -a "Screen search" "Couldn't capture the area" "Try again."; exit 1; }
+if [[ -n "${1:-}" ]]; then
+    # (the shell took the picture and looked whose windows are in it: shortcuts.rs)
+    img=$1
+    trap 'rm -f "$img"' EXIT
+else
+    area=$(slurp) || exit 0
+    umask 077
+    img=$(mktemp --suffix=.jpg)
+    trap 'rm -f "$img"' EXIT
+    grim -t jpeg -q 90 -g "$area" "$img" || { notify-send -a "Screen search" "Couldn't capture the area" "Try again."; exit 1; }
+fi
 out=$(python3 -I "$(dirname "$0")/lens-upload.py" "$img")
 url=$(jq -r 'select(.ok) | .url' <<<"$out")
 if [[ -n "$url" ]]; then

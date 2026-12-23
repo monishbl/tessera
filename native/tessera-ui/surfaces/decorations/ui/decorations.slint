@@ -164,7 +164,8 @@ export component WindowControls inherits Window {
             background: Theme.material ? Theme.glass-solid : on-glass ? transparent : Theme.panel;
             drop-shadow-blur: 10px;
             drop-shadow-offset-y: 2px;
-            drop-shadow-color: Theme.dark ? #00000040 : #0000001a;
+            // (none on the plugin's glass: a filled box under the see-through pill)
+            drop-shadow-color: on-glass ? transparent : Theme.dark ? #00000040 : #0000001a;
         }
 
         // Collapsed: a grab-handle hint

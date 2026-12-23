@@ -60,7 +60,8 @@ enum M {
     Tick,
     SettleEnd,
     /// a live wallpaper's frame for a screen
-    Frame(String, video::Frame),
+    /// a video frame: the screen, which start of its player, the frame
+    Frame(String, u64, video::Frame),
     /// a screen's live wallpaper player ended by itself (ffmpeg exited)
     LiveEnded(String, u64),
     /// the pause after that is over: started again
@@ -257,6 +258,8 @@ pub struct Background {
     folder: (String, Vec<String>),
     /// the live wallpaper's video and its poster, once made
     poster: (String, Option<String>),
+    /// the poster is being made
+    poster_due: bool,
     bundled: Option<Bundled>,
     clock: slint::Timer,
     /// the first picture is up (a screen that comes later fades in quickly
@@ -296,6 +299,7 @@ impl Background {
         let live = wallpaper::live(cfg);
         if live != self.poster.0 {
             self.poster = (live.to_string(), None);
+            self.poster_due = !live.is_empty();
             if !live.is_empty() {
                 let (video, tx) = (live.to_string(), st.tx.clone());
                 let out = wallpaper::poster_path(&wallpaper::cache_dir(), &video);
@@ -322,6 +326,11 @@ impl Background {
             return;
         }
         for sc in &mut self.screens {
+            // (a live wallpaper just picked: what's up stays until its poster
+            // is made, not the still wallpaper for a moment)
+            if self.poster_due && sc.win.is_some() {
+                continue;
+            }
             if sc.asked != (want.clone(), sc.px) {
                 sc.asked = (want.clone(), sc.px);
                 sc.pending = true;
@@ -529,6 +538,11 @@ impl Background {
             let why = video::Why { covered: windows.as_ref().is_some_and(|w| video::mostly_covered(w, &sc.output)), locked, away, battery, cooling, saver };
             let size = video::decode_size(sc.px);
             if sc.player.as_ref().is_some_and(|p| p.video != live || p.size != size || p.max_fps != max_fps) {
+                // (another video: its poster and first frame fade in; it cut
+                // to them, and one that can't play never showed its poster)
+                if sc.player.as_ref().is_some_and(|p| p.video != live) {
+                    sc.playing = false;
+                }
                 sc.player = None;
             }
             if sc.live_failed != live {
@@ -544,17 +558,17 @@ impl Background {
                     sc.live_started = Some(std::time::Instant::now());
                     sc.live_gen += 1;
                     let gen = sc.live_gen;
-                    sc.player = Some(video::Player::start(&live, size, max_fps, why.paused(), move |f| to(Box::new(M::Frame(out.clone(), f))), move || end_to(Box::new(M::LiveEnded(end_out, gen)))));
+                    sc.player = Some(video::Player::start(&live, size, max_fps, why.paused(), move |f| to(Box::new(M::Frame(out.clone(), gen, f))), move || end_to(Box::new(M::LiveEnded(end_out, gen)))));
                 }
             }
         }
     }
 
     /// A video frame: the first crossfades in over the poster, the rest replace it
-    fn frame(&mut self, st: &mut State, output: &str, f: video::Frame) {
+    fn frame(&mut self, st: &mut State, output: &str, gen: u64, f: video::Frame) {
         let Some(i) = self.screens.iter().position(|s| s.output == output) else { return };
         // (from a player since stopped or remade at another size)
-        if self.screens[i].player.as_ref().is_none_or(|p| p.size != (f.width(), f.height())) {
+        if self.screens[i].live_gen != gen || self.screens[i].player.as_ref().is_none_or(|p| p.size != (f.width(), f.height())) {
             return;
         }
         let img = slint::Image::from_rgba8(f.clone());
@@ -675,13 +689,14 @@ impl Part for Background {
             M::Decoded(d, stand_in) => self.decoded(st, d, stand_in),
             M::Poster(video, ok) => {
                 if video == self.poster.0 {
+                    self.poster_due = false;
                     self.poster.1 = ok.then(|| wallpaper::poster_path(&wallpaper::cache_dir(), &video).to_string_lossy().into_owned());
                     self.refresh(st);
                 }
             }
             M::Faded(output) => self.faded(&output),
             M::Tick => self.tick(st),
-            M::Frame(output, f) => self.frame(st, &output, f),
+            M::Frame(output, gen, f) => self.frame(st, &output, gen, f),
             M::LiveEnded(output, gen) => {
                 let live = wallpaper::live(&st.shell.cfg).to_string();
                 let Some(sc) = self.screens.iter_mut().find(|s| s.output == output) else { return };

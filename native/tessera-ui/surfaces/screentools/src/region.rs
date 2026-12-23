@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use tessera_core::services::ai::on_screen::{self, Apps};
 
 /// The area `r` (logical px on a screen `size`) of the screen's picture (its
 /// own pixels), saved owner-only in the runtime folder: a JPEG for the AI, a
@@ -116,6 +117,8 @@ pub struct Region {
     // the screen held still: its picture as the selector opened (not while
     // recording: that's of the live screen), and which opening it's for
     shot: Option<std::sync::Arc<image::RgbaImage>>,
+    /// whose windows that picture shows
+    apps: Apps,
     gen: u64,
 }
 
@@ -250,6 +253,7 @@ impl Region {
         self.delay.stop();
         self.gen += 1;
         self.shot = None;
+        self.apps = None;
         if let Some(w) = &self.win {
             w.ui.set_frozen(slint::Image::default());
         }
@@ -280,11 +284,13 @@ impl Region {
             // the picture first, then the selector over it (nothing of ours in it)
             let (to, gen, out) = (st.shell.sender(super::NAME), self.gen, output.clone());
             std::thread::spawn(move || {
+                // (whose windows are in it: before and after, as in circle.rs)
+                let before = on_screen::apps_now(&out);
                 let img = Command::new("grim").args(["-l", "0", "-o", &out, "-"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()
                     .filter(|o| o.status.success())
                     .and_then(|o| image::load_from_memory(&o.stdout).ok())
                     .map(|i| std::sync::Arc::new(i.to_rgba8()));
-                to(Box::new(M::RegionFrozen(gen, img)));
+                to(Box::new(M::RegionFrozen(gen, img, on_screen::both(before, on_screen::apps_now(&out)))));
             });
         } else {
             win.surface.show(0, 0);
@@ -301,7 +307,7 @@ impl Region {
 
     /// The screen's picture is in: show the selector over it (no picture:
     /// over the live screen, captured after as before)
-    pub fn frozen(&mut self, _st: &mut State, gen: u64, img: Option<std::sync::Arc<image::RgbaImage>>) {
+    pub fn frozen(&mut self, _st: &mut State, gen: u64, img: Option<std::sync::Arc<image::RgbaImage>>, apps: Apps) {
         if gen != self.gen || self.mode.is_empty() {
             return;
         }
@@ -310,6 +316,7 @@ impl Region {
             win.ui.set_frozen(slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(i.as_raw(), i.width(), i.height())));
         }
         self.shot = img;
+        self.apps = apps;
         win.surface.show(0, 0);
         win.ui.invoke_focus_keys();
     }
@@ -336,11 +343,15 @@ impl Region {
             // cut from the frozen picture (what was on screen as it opened), in a
             // file only we can read; the shell takes it from there
             let to = st.shell.sender(super::NAME);
+            // (whether it may leave the computer goes along: the host sends it)
+            let kept = on_screen::word(on_screen::kept_here(&st.shell.cfg, &self.apps, (r.x, r.y, r.w, r.h)));
             std::thread::spawn(move || {
                 let file = crop_to_file(&img, (w, h), r, mode == "ask" || mode == "circle");
                 let mut a = serde_json::json!([mode, screen, r.x, r.y, r.w, r.h]);
                 if let Some(f) = file {
-                    a.as_array_mut().unwrap().push(f.into());
+                    let a = a.as_array_mut().unwrap();
+                    a.push(f.into());
+                    a.push(kept.into());
                 }
                 to(Box::new(M::RegionCaptured(a)));
             });

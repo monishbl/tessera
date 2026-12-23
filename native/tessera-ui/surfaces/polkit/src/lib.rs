@@ -943,7 +943,7 @@ impl Part for Polkit {
     }
 
     /// (the only screen went and came back with a request waiting)
-    fn output_added(&mut self, st: &mut State, _output: &crate::shell::WlOutput, _name: &str) {
+    fn output_added(&mut self, st: &mut State, _output: &smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput, _name: &str) {
         if self.win.is_none() && self.shown() {
             self.push(st);
         }

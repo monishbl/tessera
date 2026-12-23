@@ -10,7 +10,10 @@
 //! choice `DEFAULT`, else any vision model pulled), and its answer streams
 //! into the card. Nothing goes to the cloud. The app in
 //! front is checked first: one marked private (`ai.privateApps`, the
-//! password managers) is never looked at, nor the lock screen.
+//! password managers) is never looked at, nor the lock screen; then every
+//! window in the picture (core's on_screen, 24 Dec: one beside the front app
+//! was looked at, and the words can go on to a cloud model with the
+//! conversation, or into the thread).
 //!
 //! The card's thumbnail (EVENTS.md `assistant.image`) is a small copy in
 //! $XDG_RUNTIME_DIR (memory, mode 600), removed when the card closes, at
@@ -20,6 +23,7 @@ use serde_json::{json, Value};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use tessera_core::services::ai::ollama;
+use tessera_core::services::ai::on_screen::Kept;
 
 /// Models that can see, best first (the benchmark's: models.md)
 pub const FAMILIES: &[&str] = &["gemma4", "qwen3.5", "gemma3", "qwen3-vl", "ministral-3", "qwen2.5vl", "llama3.2-vision", "minicpm-v", "llava", "granite3.2-vision", "moondream", "mistral-small3"];
@@ -93,6 +97,8 @@ pub struct Front {
     pub class: String,
     /// its place, "x,y wxh"
     pub geo: String,
+    /// its corner on its display
+    pub corner: (f64, f64),
     pub window_size: (f64, f64),
     /// the display it's on, and that display's logical size
     pub output: String,
@@ -124,10 +130,19 @@ pub fn front() -> Option<Front> {
     Some(Front {
         class,
         geo,
+        corner: (f(&at[0]) - f(&m["x"]), f(&at[1]) - f(&m["y"])),
         window_size: (f(&size[0]), f(&size[1])),
         output: m["name"].as_str().unwrap_or("").to_string(),
         output_size: logical(f(&m["width"]), f(&m["height"]), f(&m["scale"]), m["transform"].as_i64().unwrap_or(0)),
     })
+}
+
+/// Why the picture just taken isn't looked at
+pub fn refusal(k: Kept) -> &'static str {
+    match k {
+        Kept::Private => "I can't look at the screen: an app marked private is showing.",
+        Kept::Unsure => "I can't look at the screen: Tessera can't tell which apps are showing.",
+    }
 }
 
 /// grim's arguments: the display or the window, shrunk by `scale` (of its

@@ -12,6 +12,7 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { SymIcon } from "@tessera/symbols.slint";
+import { MenuPlate } from "@tessera/squircle.slint";
 import { ScrollIndicator, Spinner, Switch } from "@tessera/widgets.slint";
 
 // Phosphor glyphs (SymIcon draws Material Symbols for them in Material)
@@ -521,6 +522,10 @@ export component WifiMenu inherits Window {
     out property <length> panel-radius: panel.border-radius;
     out property <length> menu-w: 200px;
     out property <length> menu-h: mlist.preferred-height + 2 * mpad;
+    // (it fades and grows in as Control Center's menus, its glass with it; away at once)
+    property <float> menu-k: menu-open ? 1 : 0;
+    animate menu-k { duration: menu-open ? Theme.motion(300ms) : 0ms; easing: spring(0.36); }
+    out property <float> menu-go: max(0, min(1, menu-k));
 
     callback key(string, bool) -> bool;
     callback switch-toggled();
@@ -921,7 +926,9 @@ export component WifiMenu inherits Window {
                                                 height: m3 ? 40px : 30px;
                                                 y: (parent.height - self.height) / 2;
                                                 border-radius: m3 ? self.height / 2 : Theme.radius-control - 2px;
-                                                background: ready ? (m3 ? Theme.m3-primary : Theme.accent) : (m3 ? Theme.m3-secondary-container : Theme.fill);
+                                                // (hover and press as the notice's button)
+                                                background: ready ? (m3 ? Theme.m3-primary.mix(Theme.m3-on-primary, jt.pressed ? 0.9 : jt.has-hover ? 0.92 : 1) : jt.pressed ? Theme.accent.darker(0.15) : jt.has-hover ? Theme.accent.darker(0.07) : Theme.accent)
+                                                    : m3 ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, jt.pressed ? 0.9 : jt.has-hover ? 0.92 : 1) : jt.pressed ? Theme.fill-pressed : jt.has-hover ? Theme.fill-hover : Theme.fill;
                                                 accessible-role: button;
                                                 accessible-label: "Join";
                                                 accessible-action-default => { commit(i, pw.text); }
@@ -932,7 +939,7 @@ export component WifiMenu inherits Window {
                                                     font-weight: 500;
                                                     accessible-role: none;
                                                 }
-                                                TouchArea {
+                                                jt := TouchArea {
                                                     mouse-cursor: pointer;
                                                     clicked => { commit(i, pw.text); }
                                                 }
@@ -1032,15 +1039,18 @@ export component WifiMenu inherits Window {
         y: menu-y;
         width: menu-w;
         height: menu-h;
+        opacity: menu-go;
+        transform-scale: 0.94 + 0.06 * menu-k;
+        transform-origin: { x: 0, y: 0 };
         border-radius: Theme.radius-menu;
-        background: Theme.menu-bg;
-        border-width: m3 ? 0 : 0.5px;
-        border-color: Theme.separator;
+        // (close to solid: the panel's rows are in this surface, under it)
+        background: transparent;
         drop-shadow-blur: 16px;
         drop-shadow-offset-y: 4px;
         drop-shadow-color: #00000040;
         accessible-role: AccessibleRole.list;
         accessible-label: "Network menu";
+        MenuPlate { }
         TouchArea { }
         mlist := VerticalLayout {
             x: mpad;

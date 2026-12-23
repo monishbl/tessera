@@ -1,5 +1,5 @@
 //! Bluetooth (BlueZ) over the system bus, read-only for now
-//! (services::bluez::Bluetooth): the first adapter and every known device,
+//! (services::bluez::Bluetooth): the adapters and every known device,
 //! connected or not, with its battery (org.bluez.Battery1) when it reports
 //! one. A thread reads BlueZ's objects (ObjectManager) and reads again
 //! after each burst of its signals (properties, devices added or removed).
@@ -70,14 +70,11 @@ fn real_name(alias: &str, name: &str, address: &str) -> String {
 /// BlueZ's objects as the bar needs them (devices by name)
 pub fn from_objects(objs: &Objects) -> Bluetooth {
     let mut out = Bluetooth::default();
-    let mut adapters: Vec<(&str, bool)> = objs
-        .iter()
-        .filter_map(|(path, ifs)| ifs.get("org.bluez.Adapter1").map(|a| (path.as_str(), b(a, "Powered"))))
-        .collect();
-    adapters.sort();
-    if let Some((_, powered)) = adapters.first() {
+    // (on when any adapter is: a USB one on beside a built-in one that's off
+    // or blocked read as "Bluetooth off"; 24 Dec)
+    for a in objs.values().filter_map(|ifs| ifs.get("org.bluez.Adapter1")) {
         out.present = true;
-        out.powered = *powered;
+        out.powered |= b(a, "Powered");
     }
     for (path, ifs) in objs {
         let Some(d) = ifs.get("org.bluez.Device1") else { continue };
@@ -127,7 +124,7 @@ impl Bluetooth {
         if !self.powered {
             return "Bluetooth off".into();
         }
-        let on: Vec<String> = self.devices.iter().filter(|d| d.connected).map(|d| d.name.clone() + &d.battery.map(|p| format!(" · {p}%")).unwrap_or_default()).collect();
+        let on: Vec<String> = self.devices.iter().filter(|d| d.connected).map(|d| if d.name.is_empty() { d.address.clone() } else { d.name.clone() } + &d.battery.map(|p| format!(" · {p}%")).unwrap_or_default()).collect();
         if on.is_empty() {
             "Bluetooth on · nothing connected".into()
         } else {
@@ -187,6 +184,27 @@ pub fn spawn(tx: Sender<Msg>) {
             // changes many times a second, is one re-read, not one each, which
             // fell minutes behind; audit #192)
             let (sig_tx, sig_rx) = std::sync::mpsc::sync_channel::<()>(1);
+            // (bluetoothd gone: its last reading mustn't stay on screen, and
+            // it isn't asked meanwhile, which would start it again; 24 Dec)
+            let rule = MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .sender("org.freedesktop.DBus")?
+                .interface("org.freedesktop.DBus")?
+                .member("NameOwnerChanged")?
+                .arg(0, "org.bluez")?
+                .build();
+            let owners = MessageIterator::for_match_rule(rule, &conn, Some(8))?;
+            let gone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (gone_now, owner_tx) = (gone.clone(), sig_tx.clone());
+            std::thread::spawn(move || {
+                for m in owners.flatten() {
+                    let Ok((_, _, new)) = m.body().deserialize::<(String, String, String)>() else { continue };
+                    gone_now.store(new.is_empty(), Ordering::Relaxed);
+                    if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = owner_tx.try_send(()) {
+                        return;
+                    }
+                }
+            });
             std::thread::spawn(move || {
                 for m in signals {
                     if m.is_err() {
@@ -200,7 +218,7 @@ pub fn spawn(tx: Sender<Msg>) {
             let mut last: Option<Bluetooth> = None;
             loop {
                 // (no BlueZ at all: an empty reading, and wait for it)
-                let now = read(&conn).unwrap_or_default();
+                let now = if gone.load(Ordering::Relaxed) { Bluetooth::default() } else { read(&conn).unwrap_or_default() };
                 if last.as_ref() != Some(&now) {
                     tx.send(Msg::Data(Box::new(now.clone()))).map_err(|_| zbus::Error::Failure("ui gone".into()))?;
                     last = Some(now);
@@ -296,6 +314,19 @@ mod tests {
         assert!(bt.devices[1].paired && !bt.devices[1].connected);
         assert_eq!(bt.icon(), "bluetooth-connected");
         assert_eq!(bt.summary(), "Maya's earbuds · 80%");
+    }
+
+    #[test]
+    fn any_adapter_on_is_on_and_a_nameless_device_has_its_address() {
+        let mut o = objects();
+        let path = |p: &str| OwnedObjectPath::try_from(p.to_string()).unwrap();
+        o.insert(path("/org/bluez/hci0"), [("org.bluez.Adapter1".to_string(), props(&[("Powered", Value::from(false))]))].into());
+        assert!(from_objects(&o).present && !from_objects(&o).powered);
+        o.insert(path("/org/bluez/hci1"), [("org.bluez.Adapter1".to_string(), props(&[("Powered", Value::from(true))]))].into());
+        let mut bt = from_objects(&o);
+        assert!(bt.powered);
+        bt.devices[0].name.clear();
+        assert_eq!(bt.summary(), "AA · 80%");
     }
 
     #[test]

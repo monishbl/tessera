@@ -6,6 +6,7 @@
 // stagger, frame by frame); this draws it.
 
 import { Theme } from "@tessera/theme.slint";
+import { Squircle } from "@tessera/squircle.slint";
 import { Switch, Segmented, TextField, PillButton, IconButton } from "@tessera/widgets.slint";
 
 export struct TEvent {
@@ -1115,9 +1116,9 @@ component OptionsSheet inherits FocusScope {
         reject
     }
     // The panel's own colour, so the day doesn't show through
-    Rectangle {
-        border-radius: sheet-radius;
-        background: Theme.material ? Theme.m3-surface-container : Theme.dark ? #1C1C1F : #F5F5F7;
+    Squircle {
+        radius: sheet-radius;
+        fill: Theme.material ? Theme.m3-surface-container : Theme.dark ? #1C1C1F : #F5F5F7;
     }
     TouchArea {} // (clicks stay on the sheet)
     // (8 px wider all round than the sheet's 32 px margin, the list put back
@@ -1333,19 +1334,24 @@ export component TodayScreen inherits Window {
             // Material: its solid tonal surface (Settings' transparency
             // shows the frost through); Glass on the plugin's glass: a soft
             // surface and a hairline make it its own layer over the frost
-            if !Theme.material && !root.on-glass: Rectangle {
-                border-radius: root.pr;
-                background: Theme.panel;
+            // (on the glass's own curve: a circular one showed a second
+            // rounding at the corners, 24 Dec)
+            if !Theme.material && !root.on-glass: Squircle {
+                radius: root.pr;
+                fill: Theme.panel;
             }
-            Rectangle {
+            if !Theme.material: Squircle {
+                radius: root.pr;
+                fill: Theme.dark ? #1212146b : #ffffff73;
+                line-width: 1px;
+                line-color: Theme.dark ? #ffffff1a : #00000014;
+            }
+            if Theme.material: Rectangle {
                 border-radius: root.pr;
-                background: Theme.material ? Theme.m3-surface-container.with-alpha(Theme.panel-alpha)
-                    : Theme.dark ? #1212146b : #ffffff73;
-                border-width: Theme.material ? 0 : 1px;
-                border-color: Theme.dark ? #ffffff1a : #00000014;
-                drop-shadow-blur: Theme.material ? 32px : 0;
+                background: Theme.m3-surface-container.with-alpha(Theme.panel-alpha);
+                drop-shadow-blur: 32px;
                 drop-shadow-offset-y: 8px;
-                drop-shadow-color: Theme.material ? #0000002e : transparent;
+                drop-shadow-color: #0000002e;
             }
             Rectangle {
                 clip: true;

@@ -1187,7 +1187,7 @@ impl Part for StatusMenus {
         if o > 0.002 {
             shapes.push(theme::glass_shape(&st.shell.look, ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_w(), ui.get_panel_h(), ui.get_panel_radius(), o, 0.35));
             if menu {
-                shapes.push(theme::glass_shape(&st.shell.look, ui.get_menu_x(), ui.get_menu_y(), ui.get_menu_w(), ui.get_menu_h(), 14.0, o, 0.35));
+                shapes.push(theme::glass_shape(&st.shell.look, ui.get_menu_x(), ui.get_menu_y(), ui.get_menu_w(), ui.get_menu_h(), 14.0, o * ui.get_menu_go(), 0.35));
             }
         }
         let key = theme::glass_key(&shapes);

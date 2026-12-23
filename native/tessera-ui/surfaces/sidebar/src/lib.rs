@@ -224,6 +224,8 @@ pub struct Sidebar {
     drag_files: bool,
     /// the assistant's "Ask in sidebar": words for the chat's box once it's open (not sent)
     draft: Option<String>,
+    /// what was typed and not sent, while its window is made again on another screen
+    unsent: String,
 }
 
 impl Default for Sidebar {
@@ -256,6 +258,7 @@ impl Default for Sidebar {
             picking: false,
             drag_files: false,
             draft: None,
+            unsent: String::new(),
         }
     }
 }
@@ -812,6 +815,8 @@ impl Sidebar {
         ui.set_pictures(pictures.model());
         ui.set_models(models.model());
         ui.set_chats(chats.model());
+        ui.invoke_put_back(std::mem::take(&mut self.unsent).into());
+        ui.invoke_set_translate_input(self.tr.input.as_str().into());
         ui.show().expect("show sidebar");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
         self.win = Some(Win { output: name.to_string(), surface, ui, a11y, rows, glass_sent: String::new(), tabs, pictures, models, chats });
@@ -823,6 +828,8 @@ impl Sidebar {
 
     fn drop_window(&mut self, st: &mut State) {
         if let Some(w) = self.win.take() {
+            // (the message being typed lives in the window: it was lost with it, 24 Dec)
+            self.unsent = w.ui.get_composer_text().into();
             st.shell.glass.set(&w.output, NS, &[]);
             st.drop_surface(&w.surface);
         }
@@ -933,6 +940,11 @@ impl Sidebar {
     fn run_submitted(&mut self, st: &mut State, s: Submitted) {
         match s {
             Submitted::Nothing => {}
+            // (the box was emptied on Enter: the words go back into it)
+            Submitted::Refused(text) => match &self.win {
+                Some(w) => w.ui.invoke_put_back(text.into()),
+                None => self.unsent = text,
+            },
             Submitted::Model(key) => settings::write(&["ai", "model"], json!(key)),
             Submitted::Request(req, proto, gen, cancel) => {
                 let to = Self::thread_sender(st);
@@ -942,8 +954,17 @@ impl Sidebar {
             // its events coming back as {"assist": …} lines: told())
             Submitted::Assist(text) => shell::ask("assistant.ask", json!([text, "sidebar"])),
         }
+        self.note_for_a_while(st);
         self.tell_chats();
         self.sync();
+    }
+
+    /// A note goes after a while (its timer, unless it's running already)
+    fn note_for_a_while(&mut self, st: &State) {
+        if !self.chat.notice.is_empty() && !self.notice_timer.running() {
+            let s = Self::sender(st);
+            self.notice_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(5), move || s(M::NoticeOver));
+        }
     }
 
     /// Pictures from files or the clipboard, made send-ready by the shell's
@@ -1426,8 +1447,10 @@ impl Part for Sidebar {
                     shell::ask("assistant.consent", json!([a != "no", a == "never"]));
                 } else {
                     let (s, back) = self.chat.answer_cloud(a != "no");
-                    if let (Some(t), Some(w)) = (back, &self.win) {
-                        w.ui.invoke_set_composer(t.into());
+                    match (back, &self.win) {
+                        (Some(t), Some(w)) => w.ui.invoke_set_composer(t.into()),
+                        (Some(t), None) => self.unsent = t,
+                        _ => {}
                     }
                     return self.run_submitted(st, s);
                 }
@@ -1614,7 +1637,7 @@ impl Part for Sidebar {
                     let old = std::mem::replace(&mut self.tr.source, settings::translate_target(&st.shell.cfg));
                     settings::write(&["sidebar", "translateTarget"], json!(old));
                     settings::set(&mut st.shell.cfg, &["sidebar", "translateTarget"], json!(old));
-                    self.tr.input = self.tr.result.clone();
+                    self.tr.input = swapped(&self.tr.input, &self.tr.result);
                     if let Some(w) = &self.win {
                         w.ui.invoke_set_translate_input(self.tr.input.as_str().into());
                     }
@@ -1672,10 +1695,7 @@ impl Part for Sidebar {
         }
         self.tr.target = settings::translate_target(&st.shell.cfg);
         // A note to show for a while
-        if !self.chat.notice.is_empty() && !self.notice_timer.running() {
-            let s = Self::sender(st);
-            self.notice_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(5), move || s(M::NoticeOver));
-        }
+        self.note_for_a_while(st);
         self.tell_chats();
         self.booru_follow(st);
         self.sync_state();
@@ -1737,6 +1757,7 @@ impl Part for Sidebar {
                     let room = ai::MAX_IMAGES - self.chat.attachments.len().min(ai::MAX_IMAGES);
                     if room == 0 {
                         self.chat.note_full();
+                        self.note_for_a_while(st);
                         self.sync();
                     } else {
                         let to = Self::thread_sender(st);
@@ -1797,6 +1818,12 @@ impl Part for Sidebar {
             Glass::clear_now(&w.output, NS);
         }
     }
+}
+
+/// Swap's new text: the translation, or while there's none (still
+/// translating, or it failed) what was typed (it was erased, 24 Dec)
+fn swapped(input: &str, result: &str) -> String {
+    if result.trim().is_empty() { input } else { result }.to_string()
 }
 
 #[cfg(test)]
@@ -1878,6 +1905,12 @@ mod tests {
         let other = md_blocks_memo("Hello", &mut memo);
         assert_eq!(other.len(), 1);
         assert_eq!(memo.fixed, 0);
+    }
+
+    #[test]
+    fn swap_keeps_the_text_without_a_translation() {
+        assert_eq!(swapped("hello", "hola"), "hola");
+        assert_eq!(swapped("hello", ""), "hello");
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod cloud_ask;
 pub mod keys;
 pub mod models;
 pub mod ollama;
+pub mod on_screen;
 pub mod private;
 pub mod prompt;
 pub mod registry;
@@ -558,13 +559,13 @@ impl Chat {
                 }
                 None => {
                     self.note(&format!("No model called “{id}”. Add it in Settings → AI or pick one from the model menu."));
-                    Submitted::Nothing
+                    refused(text)
                 }
             };
         }
         if !self.configured() {
             self.note("Add a model and provider in Settings → AI first.");
-            return Submitted::Nothing;
+            return refused(text);
         }
         if let Some(key) = key_command(&t) {
             if key.is_empty() {
@@ -580,12 +581,12 @@ impl Chat {
         if self.needs_key() {
             let note = format!("Add your {} {} in Settings → AI, or type /key followed by the credential.", self.provider_name(), self.credential_label().to_lowercase());
             self.note(&note);
-            return Submitted::Nothing;
+            return refused(text);
         }
         if !self.attachments.is_empty() && (!self.model.vision || !self.ollama.is_empty()) {
             let note = self.cant_see();
             self.note(&note);
-            return Submitted::Nothing;
+            return refused(text);
         }
         // (a cloud model: "Send to <model>?" first, every time: cloud_ask.rs)
         if self.ollama.is_empty() && cloud_ask::needs_ask(&self.cfg, cloud_ask::Feature::Sidebar, &self.model, false) {
@@ -919,9 +920,17 @@ impl Chat {
     }
 }
 
+/// A message that can't be sent now: its words go back (none typed: nothing to)
+fn refused(text: &str) -> Submitted {
+    if text.trim().is_empty() { Submitted::Nothing } else { Submitted::Refused(text.to_string()) }
+}
+
 /// What a submit led to
 pub enum Submitted {
     Nothing,
+    /// it can't be sent as things are (a note says why): the words, for the
+    /// composer to have back
+    Refused(String),
     /// a model was chosen (/model): its key, to save
     Model(String),
     /// a request to run (stream it): the request, its wire format, its number, the cancel switch
@@ -1166,6 +1175,9 @@ mod tests {
         c.attach(Picture { path: "/run/a.jpg".into(), data: "AAA".into(), media_type: "image/jpeg".into(), lens: false });
         assert!(matches!(c.submit(""), Submitted::Nothing));
         assert!(c.rows.last().unwrap().text.starts_with("Text can't read pictures. Switch to Atlas 8B"));
+        // (words that can't go come back: they were lost, 24 Dec)
+        assert!(matches!(c.submit("What is this?"), Submitted::Refused(t) if t == "What is this?"));
+        assert!(matches!(c.submit("/model Txet"), Submitted::Refused(t) if t == "/model Txet"));
         assert_eq!(c.can_see().unwrap().name, "Atlas 8B");
         c.set_model("atlas-8b");
         let Submitted::Request(req, _, _, _) = c.submit("") else { panic!() };

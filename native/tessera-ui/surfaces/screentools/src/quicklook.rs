@@ -151,8 +151,9 @@ enum Q {
     Probed(String, String, u64, String),
     Picture(String, Option<(Px, f32, f32)>),
     Text(String, String),
-    /// a folder's entries (name, its icon's theme name), at once
-    Folder(String, Vec<(String, &'static str)>),
+    /// a folder's entries (name, its icon's theme name), at once, and how
+    /// many it has (the rows stop at FOLDER_ROWS)
+    Folder(String, Vec<(String, &'static str)>, usize),
     /// then their icons, once each
     FolderIcons(String, Vec<(&'static str, Option<Px>)>),
     Icon(String, Option<Px>),
@@ -579,6 +580,7 @@ impl QuickLook {
                     // (the first FOLDER_ROWS: each row is made at once, and a
                     // folder of thousands stalled the shell; audit #142)
                     let all = entries(&p);
+                    let total = all.len();
                     let more = all.len().saturating_sub(FOLDER_ROWS);
                     let mut rows: Vec<(String, &'static str)> = all.into_iter().take(FOLDER_ROWS).map(|(n, dir)| {
                         let i = icon_name(&n, dir);
@@ -590,7 +592,7 @@ impl QuickLook {
                     let mut names: Vec<&'static str> = rows.iter().map(|r| r.1).collect();
                     names.sort_unstable();
                     names.dedup();
-                    send(&tx, Q::Folder(p.clone(), rows));
+                    send(&tx, Q::Folder(p.clone(), rows, total));
                     let icons = names.into_iter().map(|n| (n, icon_px(n, 40))).collect();
                     send(&tx, Q::FolderIcons(p, icons));
                 });
@@ -605,7 +607,7 @@ impl QuickLook {
                 // off the UI thread)
                 std::thread::spawn(move || {
                     let out = std::process::Command::new("ffprobe")
-                        .args(["-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0", "-show_entries", "format=duration:stream=width,height", "-of", "default=nw=1", "--", &p])
+                        .args(["-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0", "-show_entries", "format=duration:stream=width,height:stream_side_data=rotation:stream_tags=rotate", "-of", "default=nw=1", "--", &p])
                         .output()
                         .ok()
                         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -880,19 +882,21 @@ pub fn file_uri(path: &str) -> String {
 
 /// ffprobe's `default=nw=1` lines for a file: its duration (seconds, 0 when
 /// unknown) and its first video stream's width and height (1280×720 when
-/// there's none or it can't be read)
+/// there's none or it can't be read), as shown: a phone's upright video is
+/// stored on its side with a quarter turn noted, which ffmpeg makes
 pub fn probed(out: &str) -> (f32, (u32, u32)) {
-    let (mut d, mut w, mut h) = (0.0f32, 0u32, 0u32);
+    let (mut d, mut w, mut h, mut turned) = (0.0f32, 0u32, 0u32, false);
     for l in out.lines() {
         let Some((k, v)) = l.trim().split_once('=') else { continue };
         match k {
             "duration" => d = v.trim().parse::<f32>().ok().filter(|x| x.is_finite() && *x > 0.0).unwrap_or(d),
             "width" => w = v.trim().parse().unwrap_or(w),
             "height" => h = v.trim().parse().unwrap_or(h),
+            "rotation" | "TAG:rotate" => turned = v.trim().parse::<f32>().is_ok_and(|a| (a.abs() % 180.0 - 90.0).abs() < 45.0),
             _ => {}
         }
     }
-    (d, if w > 0 && h > 0 { (w, h) } else { (1280, 720) })
+    (d, if w == 0 || h == 0 { (1280, 720) } else if turned { (h, w) } else { (w, h) })
 }
 
 /// Trash with Undo (`sh -c TRASH_SCRIPT sh <path> <name>`). Undo puts back
@@ -1046,6 +1050,7 @@ impl Part for QuickLook {
                 if p != self.path {
                     return;
                 }
+                let undecoded = r.is_none();
                 match (&self.win, r) {
                     (Some(w), Some((px, nw, nh))) => {
                         w.ui.set_picture(image_of(&px));
@@ -1062,6 +1067,9 @@ impl Part for QuickLook {
                     }
                     _ => {}
                 }
+                if undecoded && self.kind == "other" {
+                    self.load(st); // (its icon)
+                }
                 self.live_on();
                 self.push();
             }
@@ -1070,9 +1078,9 @@ impl Part for QuickLook {
                     w.ui.set_text_body(t.into());
                 }
             }
-            Q::Folder(p, rows) => {
+            Q::Folder(p, rows, total) => {
                 if p == self.path && self.win.is_some() {
-                    self.count = rows.len();
+                    self.count = total;
                     self.folder = rows;
                     self.folder_rows();
                     self.push();
@@ -1298,6 +1306,10 @@ mod tests {
     #[test]
     fn one_probe_gives_length_and_size() {
         assert_eq!(probed("width=1920\nheight=1080\nduration=12.500000\n"), (12.5, (1920, 1080)));
+        // filmed upright, and upside down
+        assert_eq!(probed("width=1920\nheight=1080\nrotation=-90\nduration=1.0\n").1, (1080, 1920));
+        assert_eq!(probed("width=1920\nheight=1080\nTAG:rotate=270\nduration=1.0\n").1, (1080, 1920));
+        assert_eq!(probed("width=1920\nheight=1080\nrotation=180\nduration=1.0\n").1, (1920, 1080));
         // audio: no video stream
         assert_eq!(probed("duration=3.2\n"), (3.2, (1280, 720)));
         assert_eq!(probed("width=N/A\nheight=N/A\nduration=N/A\n"), (0.0, (1280, 720)));

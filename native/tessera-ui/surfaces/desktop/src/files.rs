@@ -104,13 +104,22 @@ pub fn trash(path: &str) {
 
 /// A picture decoded with a ceiling on its memory (128 MB; image's own is
 /// 512 MB a decode, and a desktop of photos decoded them all at once;
-/// audit #44). One that's larger is skipped: its icon shows instead
+/// audit #44). One that's larger is skipped: its icon shows instead. Turned
+/// the way its EXIF says (a phone's photos lay on their side, 24 Dec)
 pub fn open_limited(path: &str) -> Option<image::DynamicImage> {
+    use image::ImageDecoder;
     let mut r = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(128 * 1024 * 1024);
-    r.limits(limits);
-    r.decode().ok()
+    r.limits(limits.clone());
+    // (ImageReader::decode's own steps, with the orientation read between)
+    let mut d = r.into_decoder().ok()?;
+    limits.reserve(d.total_bytes()).ok()?;
+    d.set_limits(limits).ok()?;
+    let turn = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(d).ok()?;
+    img.apply_orientation(turn);
+    Some(img)
 }
 
 /// A thumbnail for a picture on the desktop, `px` device pixels at most
@@ -144,6 +153,39 @@ pub fn cut_to_shape(px: &mut slint::SharedPixelBuffer<slint::Rgba8Pixel>, name: 
     }
     let out = tessera_core::surfaces::polar::cut(px.as_bytes(), side, name);
     *px = slint::SharedPixelBuffer::clone_from_slice(&out, side, side);
+}
+
+/// A picture cut to the corners of the glass under it (core's squircle.slint
+/// and the plugin: a superellipse, n = 4, reaching 1.28 × the radius), its
+/// edge smoothed over a pixel. `radius` in the picture's own pixels
+pub fn cut_to_glass(px: &mut slint::SharedPixelBuffer<slint::Rgba8Pixel>, radius: f32) {
+    let (w, h) = (px.width() as usize, px.height() as usize);
+    let re = (radius * 1.28).min(w.min(h) as f32 / 2.0);
+    if re < 1.0 {
+        return;
+    }
+    let n = re.ceil() as usize;
+    let out = px.make_mut_slice();
+    for y in 0..n.min(h) {
+        for x in 0..n.min(w) {
+            // (from the corner's centre, 0 at the straight sides)
+            let (dx, dy) = ((re - x as f32 - 0.5).max(0.0) / re, (re - y as f32 - 0.5).max(0.0) / re);
+            let f = (dx.powi(4) + dy.powi(4)).powf(0.25);
+            if f <= 0.5 {
+                continue;
+            }
+            // (the distance to the edge: the curve's value over its slope)
+            let slope = (dx.powi(6) + dy.powi(6)).sqrt() / f.powi(3);
+            let keep = (0.5 - (f - 1.0) * re / slope).clamp(0.0, 1.0);
+            if keep >= 1.0 {
+                continue;
+            }
+            for (cx, cy) in [(x, y), (w - 1 - x, y), (x, h - 1 - y), (w - 1 - x, h - 1 - y)] {
+                let p = &mut out[cy * w + cx];
+                p.a = (p.a as f32 * keep).round() as u8;
+            }
+        }
+    }
 }
 
 /// Pictures in the Photos widget's folder
@@ -200,6 +242,36 @@ mod tests {
         // (a pinch between two leaves is inside the box but outside the clover)
         assert_eq!(px.as_slice()[12 * 100 + 66].a, 0);
         assert_eq!(px.as_slice()[50 * 100 + 50].a, 255);
+    }
+
+    #[test]
+    fn a_picture_cut_to_the_glass() {
+        let mut px = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(200, 120);
+        px.make_mut_slice().fill(slint::Rgba8Pixel { r: 9, g: 9, b: 9, a: 255 });
+        cut_to_glass(&mut px, 36.0);
+        let a = |x: usize, y: usize| px.as_slice()[y * 200 + x].a;
+        // the four corners alike
+        for (x, y) in [(0, 0), (199, 0), (0, 119), (199, 119), (4, 4), (195, 115)] {
+            assert_eq!(a(x, y), 0, "{x},{y}");
+        }
+        // inside the glass's curve, outside a round corner's (r 36: 10.5 px in)
+        assert_eq!(a(9, 9), 255);
+        // the sides are whole past the corner, and the middle
+        assert_eq!((a(100, 0), a(0, 60), a(100, 60)), (255, 255, 255));
+    }
+
+    #[test]
+    fn a_photo_is_turned_as_its_exif_says() {
+        let mut jpg = Vec::new();
+        image::DynamicImage::new_rgb8(40, 20).write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+        // (an APP1 after the start marker: one TIFF entry, orientation 6)
+        let app1 = b"\xff\xe1\x00\x22Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        jpg.splice(2..2, app1.iter().copied());
+        let f = std::env::temp_dir().join(format!("tessera-exif-{}.jpg", std::process::id()));
+        std::fs::write(&f, &jpg).unwrap();
+        let img = open_limited(&f.to_string_lossy()).unwrap();
+        let _ = std::fs::remove_file(&f);
+        assert_eq!((img.width(), img.height()), (20, 40));
     }
 
     #[test]

@@ -427,6 +427,9 @@ export component Bar inherits Window {
     // right
     in property <[Entry]> entries;
     // for Rust: where the island is (glass, input region) and the tip
+    // the bar's strip as it slides and fades (auto-hide): its glass goes with it
+    out property <length> strip-y: content.y;
+    out property <float> strip-o: content.opacity;
     out property <length> isl-x: island.x + island.shape-x;
     out property <length> isl-y: island.y + island.shape-y;
     out property <length> isl-w: island.shape-w;
@@ -939,7 +942,8 @@ export component Bar inherits Window {
         visible: self.opacity > 0.01;
         animate opacity, y { duration: Theme.motion(tip-open ? Theme.popover : 0ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
         border-radius: Theme.material ? 4px : Theme.radius-control;
-        background: Theme.material ? Theme.m3-inverse-surface : Theme.panel;
+        // (on the plugin's glass, only its glass, as the bar's menus)
+        background: Theme.material ? Theme.m3-inverse-surface : Theme.plugin ? transparent : Theme.panel;
         tip-label := Text {
             x: parent.pad-x;
             width: parent.width - 2 * parent.pad-x;

@@ -144,6 +144,11 @@ pub struct Dock {
     urgent: BTreeSet<String>,
     bounces: HashMap<String, i32>,
     icons: HashMap<IconKey, slint::Image>,
+    /// each icon file's last render, shown while it's made again for another
+    /// size or look (every icon blinked out meanwhile, 24 Dec)
+    last_icons: HashMap<PathBuf, slint::Image>,
+    /// the reserved space and height the windows were last given
+    shaped: Option<(i32, u32)>,
     pending: HashSet<IconKey>,
     /// per item key: the icon file and whether it's the theme's own app grid
     paths: HashMap<String, (Option<PathBuf>, bool)>,
@@ -398,6 +403,8 @@ impl Dock {
         // (forget renders nothing shows any more)
         let used: HashSet<&IconKey> = wanted.iter().collect();
         self.icons.retain(|k, _| used.contains(k));
+        let paths: HashSet<&PathBuf> = wanted.iter().map(|k| &k.path).collect();
+        self.last_icons.retain(|p, _| paths.contains(p));
         let missing: Vec<IconKey> = wanted.iter().filter(|k| !self.icons.contains_key(*k) && !self.pending.contains(*k)).cloned().collect::<HashSet<_>>().into_iter().collect();
         if missing.is_empty() {
             return;
@@ -415,7 +422,7 @@ impl Dock {
 
     fn slot_for(&self, st: &State, it: &Item, style: &Style) -> (slint::Image, bool, bool) {
         let themed = self.paths.get(&it.key()).is_some_and(|p| p.1);
-        match self.key_for(st, it, style).and_then(|k| self.icons.get(&k).cloned()) {
+        match self.key_for(st, it, style).and_then(|k| self.icons.get(&k).or_else(|| self.last_icons.get(&k.path)).cloned()) {
             Some(img) => (img, true, themed),
             None => (slint::Image::default(), false, themed),
         }
@@ -425,6 +432,12 @@ impl Dock {
     fn update(&mut self, st: &mut State) {
         let s = Self::settings(st);
         let m = self.metrics(st);
+        // (shrunk to fit its items, or grown back: the space windows keep
+        // clear of follows)
+        let shape = (m.exclusive(s.auto_hide), m.window_height());
+        if self.shaped.replace(shape).is_some_and(|was| was != shape) {
+            self.reshape(st);
+        }
         let dividers: Vec<bool> = self.items.iter().map(|i| i.divider).collect();
         let popup = self.menu.as_ref().is_some_and(|mw| mw.open) || self.stack_open;
         let windows = st.shell.get::<Windows>().cloned().unwrap_or_default();
@@ -1084,7 +1097,9 @@ impl Part for Dock {
                 for (k, buf) in list {
                     self.pending.remove(&k);
                     if let Some(buf) = buf {
-                        self.icons.insert(k, slint::Image::from_rgba8(buf));
+                        let img = slint::Image::from_rgba8(buf);
+                        self.last_icons.insert(k.path.clone(), img.clone());
+                        self.icons.insert(k, img);
                     }
                 }
                 self.update(st);

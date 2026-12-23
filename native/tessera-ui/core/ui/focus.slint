@@ -6,6 +6,7 @@
 // (#226, #932).
 
 import { Theme } from "theme.slint";
+import { Squircle } from "squircle.slint";
 
 // It fills what it's in (lay it last, so it's drawn over the content); the
 // ring sits `out` outside that
@@ -68,8 +69,15 @@ export component KeyStop inherits FocusScope {
 export component RowRing inherits Rectangle {
     in property <bool> shown;
     in property <length> radius: 8px;
+    // on a card drawn as a Squircle (Glass): the ring on the same curve
+    in property <bool> squircle;
     background: transparent;
     border-radius: radius;
-    border-width: shown ? (Theme.material ? 3px : 2px) : 0;
+    border-width: shown && !squircle ? (Theme.material ? 3px : 2px) : 0;
     border-color: Theme.material ? Theme.m3-secondary : Theme.accent;
+    if shown && squircle: Squircle {
+        radius: root.radius;
+        line-width: Theme.material ? 3px : 2px;
+        line-color: Theme.material ? Theme.m3-secondary : Theme.accent;
+    }
 }

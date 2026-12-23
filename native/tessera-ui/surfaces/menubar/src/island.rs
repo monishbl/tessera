@@ -204,6 +204,10 @@ impl Island {
     pub fn event(&self) -> Option<&Alert> {
         self.alerts.last()
     }
+    /// An alert still has something to say (a leaving one's words are gone in 140 ms)
+    pub fn alerting(&self) -> bool {
+        self.alerts.iter().any(|a| !a.leaving)
+    }
     /// A card or a ringing call: the island opens wider
     pub fn has_card(&self) -> bool {
         self.alerts.iter().any(|a| a.is_card() || a.kind() == "ringing")
@@ -429,7 +433,7 @@ pub fn view(i: &Island, hover_open: bool, pinned: bool, over_fs: bool, fs_mode: 
     // (alerts that are leaving don't hold it open: their content is gone in
     // 140 ms, and the island stayed open and empty for the rest of
     // LEAVE_MS and the sweep's 250 ms, a dark pill with nothing in it)
-    let showing = i.alerts.iter().any(|a| !a.leaving);
+    let showing = i.alerting();
     // (a centred panel open: neither the pin nor a hover opens it, and an
     // alert shows as the small pill; a call still opens it)
     let hover_open = hover_open && !panel_open;
@@ -646,8 +650,10 @@ mod tests {
         let mut i = Island::default();
         i.post(ev("custom", "a"), 3000.0, 1, 0.0);
         assert!(!i.sweep(2900.0));
+        assert!(i.alerting());
         assert!(i.sweep(3000.0));
         assert!(i.alerts[0].leaving);
+        assert!(!i.alerting()); // (its card goes now, not when it's swept away)
         assert!(i.sweep(3700.0));
         assert!(i.alerts.is_empty());
         // held at 1 s for 5 s: it gets those 5 s back, and a second

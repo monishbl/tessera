@@ -8,6 +8,7 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { SymIcon } from "@tessera/symbols.slint";
+import { Squircle } from "@tessera/squircle.slint";
 import { IconButton } from "@tessera/widgets.slint";
 
 // One row: a picture or a glyph, a name and where it is
@@ -183,15 +184,20 @@ export component ShelfCard inherits Window {
         height: card-h;
         opacity: fade;
         border-radius: Theme.radius-card;
-        // (Glass: the panel's tint over the plugin's glass; Material: its own surface)
-        background: Theme.material ? Theme.m3-surface-container.with-alpha(Theme.panel-alpha) : Theme.panel;
-        border-width: Theme.material ? 0 : 0.5px;
-        border-color: Theme.separator;
+        background: transparent;
         drop-shadow-blur: Theme.material ? 24px : 0;
         drop-shadow-offset-y: Theme.material ? 6px : 0;
-        drop-shadow-color: Theme.material ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.3 : 0.12) : transparent;
+        drop-shadow-color: Theme.material && Theme.panel-alpha >= 1 ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.3 : 0.12) : transparent;
         accessible-role: groupbox;
         accessible-label: "Shelf";
+        // (Glass: the panel's tint over the plugin's glass, on its curve: a
+        // circular one parted from it at the corners; Material: its own surface)
+        Squircle {
+            radius: Theme.radius-card;
+            fill: Theme.material ? Theme.m3-surface-container.with-alpha(Theme.panel-alpha) : Theme.panel;
+            line-width: Theme.material ? 0px : 0.5px;
+            line-color: Theme.separator;
+        }
 
         // The pointer over it (the QML's HoverHandler: Shelf.hovered); the
         // card's content is inside it, so it stays hovered over a row

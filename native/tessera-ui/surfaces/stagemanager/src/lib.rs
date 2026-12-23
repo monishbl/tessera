@@ -80,6 +80,11 @@ pub fn tops<'a>(s: &Stage, clients: &'a [Client]) -> Vec<&'a Client> {
     s.wins[start..].iter().filter_map(|a| clients.iter().find(|c| key(&c.address) == key(a))).collect()
 }
 
+/// Whether a window is in a stage waiting on any space
+pub fn is_waiting(waiting: &BTreeMap<i32, Vec<Stage>>, address: &str) -> bool {
+    waiting.values().flatten().any(|s| s.wins.iter().any(|a| key(a) == key(address)))
+}
+
 struct Win {
     output: String,
     surface: Rc<Surface>,
@@ -163,6 +168,12 @@ impl StageManager {
         let wins = st.shell.get::<Windows>().cloned().unwrap_or_default();
         let live_on = OverviewCfg::read(&st.shell.cfg).previews == "live" && !self.locked;
         let mut live = HashMap::new();
+        // (a window brought forward or closed loses its picture: parked
+        // again, it's taken again, as it now looks; the first one stayed all
+        // session, 24 Dec)
+        let waiting = &self.waiting;
+        self.thumbs.images.retain(|a, _| is_waiting(waiting, a));
+        self.thumbs.failed.retain(|a| is_waiting(waiting, a));
         for i in 0..self.wins.len() {
             let out = self.wins[i].output.clone();
             let ws = wins.monitor(&out).map(|m| m.active.id).unwrap_or(-1);
@@ -335,6 +346,7 @@ mod tests {
         assert_eq!(w.get(&1).unwrap()[0], Stage { id: 3, wins: vec!["5f1".into(), "5f2".into()] });
         assert!(w.get(&2).unwrap().is_empty());
         assert_eq!(w.len(), 2);
+        assert!(is_waiting(&w, "0x5f2") && !is_waiting(&w, "0x5f3"));
     }
 
     #[test]

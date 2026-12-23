@@ -213,6 +213,27 @@ struct Photo {
     /// pictures come and deleted ones go (audit #46)
     folder: String,
     listed_at: i64,
+    /// pictures of it that wouldn't decode (too large, broken)
+    bad: HashSet<String>,
+}
+
+impl Photo {
+    /// A picture wouldn't decode: another takes its place. True if it was
+    /// one of the two shown
+    fn failed(&mut self, path: &str, key: &str) -> bool {
+        if self.a != path && self.b != path {
+            return false;
+        }
+        self.bad.insert(path.to_string());
+        self.list.retain(|p| p != path);
+        let next = self.list.get(pick(key, self.list.len())).cloned().unwrap_or_default();
+        for slot in [&mut self.a, &mut self.b] {
+            if slot.as_str() == path {
+                *slot = next.clone();
+            }
+        }
+        true
+    }
 }
 
 #[derive(Default)]
@@ -1058,6 +1079,10 @@ impl Desktop {
                 if (p.list.is_empty() && now - p.listed_at > 60_000) || p.folder != c.photos || now - p.listed_at > 15 * 60_000 {
                     let moved = p.folder != c.photos;
                     p.list = files::pictures(&c.photos);
+                    if moved {
+                        p.bad.clear();
+                    }
+                    p.list.retain(|x| !p.bad.contains(x));
                     p.folder = c.photos.clone();
                     p.listed_at = now;
                     // (another folder, or the shown picture gone: start again from this list)
@@ -1073,6 +1098,7 @@ impl Desktop {
                 let (a, b, front_a, n) = (p.a.clone(), p.b.clone(), p.front_a, p.list.len());
                 // Material, small: cut to a clover (MaterialShape "clover4")
                 let shaped = material && size == "s";
+                let corner = 36.0 * self.scale(); // (Desk.tile, as its glass)
                 let (w, h) = ((cw * self.scale()) as u32, (ch * self.scale()) as u32);
                 let (w, h) = if shaped { (w.min(h), w.min(h)) } else { (w, h) };
                 let load = |me: &mut Self, path: &str| -> Option<slint::Image> {
@@ -1080,10 +1106,12 @@ impl Desktop {
                         return None;
                     }
                     let p = path.to_string();
-                    me.image(st, format!("photo:{p}@{w}x{h}{}", if shaped { "#clover4" } else { "" }), move || {
+                    me.image(st, format!("photo:{p}@{w}x{h}{}", if shaped { "#clover4" } else if material { "" } else { "#glass" }), move || {
                         let mut px = files::cover(&p, w.max(1), h.max(1))?;
                         if shaped {
                             files::cut_to_shape(&mut px, "clover4");
+                        } else if !material {
+                            files::cut_to_glass(&mut px, corner);
                         }
                         Some(px)
                     })
@@ -1116,8 +1144,15 @@ impl Desktop {
                 if let Some(shot) = shot {
                     let (w, h) = ((cw * self.scale()).round().max(1.0) as u32, (ch * self.scale()).round().max(1.0) as u32);
                     let p = shot.png.clone();
+                    let corner = 36.0 * self.scale(); // (Desk.tile, as its glass)
                     let keep = format!("clip:{id}");
-                    let img = match self.image(st, format!("clip:{id}#{}@{w}x{h}", shot.seq), move || clip::picture(&p, w, h)) {
+                    let img = match self.image(st, format!("clip:{id}#{}@{w}x{h}{}", shot.seq, if material { "" } else { "#glass" }), move || {
+                        let mut px = clip::picture(&p, w, h)?;
+                        if !material {
+                            files::cut_to_glass(&mut px, corner);
+                        }
+                        Some(px)
+                    }) {
                         Some(i) => {
                             self.last_icon.insert(keep, i.clone());
                             Some(i)
@@ -1333,6 +1368,10 @@ impl Desktop {
         if quarter && !first {
             let keys: Vec<String> = self.photos.keys().cloned().collect();
             for key in keys {
+                // (one that wouldn't decode may have been replaced since)
+                if let Some(p) = self.photos.get_mut(&key) {
+                    p.bad.clear();
+                }
                 self.next_photo(&key);
             }
         }
@@ -2135,7 +2174,7 @@ impl Part for Desktop {
         }
         let before = (self.stocks_for.clone(), Self::cfg(st).cities);
         self.read_layout(st);
-        self.photos.retain(|_, p| !p.list.is_empty());
+        self.photos.retain(|_, p| !p.list.is_empty() || !p.bad.is_empty());
         let c = Self::cfg(st);
         if c.stocks != before.0 && self.kinds_shown().contains("stocks") {
             self.refresh_stocks(st);
@@ -2314,8 +2353,20 @@ impl Part for Desktop {
                         self.update(st);
                     }
                 } else {
+                    // (a Photos widget's: another picture, not an empty widget
+                    // until the next one's turn, 24 Dec)
+                    let photo = k.strip_prefix("photo:").and_then(|r| r.rsplit_once('@')).map(|r| r.0.to_string());
                     // (remembered: not decoded again on every update)
                     self.failed.insert(k, crate::util::now_ms());
+                    if let Some(path) = photo {
+                        let mut shown = false;
+                        for (key, p) in &mut self.photos {
+                            shown |= p.failed(&path, key);
+                        }
+                        if shown {
+                            self.update(st);
+                        }
+                    }
                 }
             }
             M::IconsArrived => {
@@ -2441,6 +2492,8 @@ impl Part for Desktop {
         // (while LockFx runs, each widget's glass zooms and fades with it)
         let fx = w.ui.get_fx_now();
         let zoom = w.ui.get_fx_zoom();
+        // (stepped back under Overview: the glass goes with what's on it)
+        let present = w.ui.get_present_now().clamp(0.0, 1.0);
         let (sw, sh) = w.surface.logical_size();
         let (sw, sh) = (sw as f32, sh as f32);
         for (i, p) in self.placed.iter().enumerate() {
@@ -2463,7 +2516,7 @@ impl Part for Desktop {
                 y = ncy - ph * s / 2.0;
             }
             // (on the wallpaper: the QML's WidgetFrame glass, mode 0, bevel 20, margin 20)
-            shapes.push(theme::wallpaper_glass_shape(&look, x, y, pw * s, ph * s, 36.0 * s, a, 20.0 * s, 20.0 * s));
+            shapes.push(theme::wallpaper_glass_shape(&look, x, y, pw * s, ph * s, 36.0 * s, a * present, 20.0 * s, 20.0 * s));
         }
         if w.ui.get_stack_open() {
             let rows = (w.ui.get_stack_files().row_count().min(16).div_ceil(4)) as f32;
@@ -2571,6 +2624,16 @@ mod tests {
         assert_eq!(elide_middle("short.txt", 14), "short.txt");
         assert_eq!(elide_middle("a-very-long-file-name.pdf", 14), "a-very…ame.pdf");
         assert_eq!(elide_middle("a-very-long-file-name.pdf", 14).chars().count(), 14);
+    }
+
+    #[test]
+    fn a_photo_that_wont_decode_gives_way() {
+        let mut p = Photo { list: vec!["/a".into(), "/b".into()], a: "/a".into(), front_a: true, ..Default::default() };
+        assert!(!p.failed("/b", "k"), "not shown");
+        assert!(p.failed("/a", "k"));
+        assert_eq!((p.a.as_str(), p.b.as_str(), p.list.len()), ("/b", "", 1));
+        assert!(p.failed("/b", "k"));
+        assert!(p.a.is_empty() && p.list.is_empty() && p.bad.len() == 2);
     }
 
     #[test]

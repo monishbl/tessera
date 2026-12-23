@@ -240,10 +240,14 @@ fn note(key: &str, title: &str, body: &str, actions: &[(&str, &str)], resolved: 
     });
 }
 
-/// The first start in this session (Sounds makes the mark just after)
-fn first_start() -> bool {
-    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_else(|_| "none".into());
-    !runtime_dir().join(format!("tessera-session-started-{sig}")).exists()
+/// The first start in this session (Sounds makes the mark just after; the
+/// answer is kept, so Automations, which starts after Sounds, hears the same)
+pub(crate) fn first_start() -> bool {
+    static FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FIRST.get_or_init(|| {
+        let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_else(|_| "none".into());
+        !runtime_dir().join(format!("tessera-session-started-{sig}")).exists()
+    })
 }
 
 impl Tour {
@@ -415,6 +419,9 @@ impl Tour {
 
     fn start(&mut self, h: &mut Host) {
         self.steps.start();
+        // (begun by hand: stopped again, it waits for the next login, not the
+        // offer still on its way for this one, 24 Dec)
+        self.offer_pending = false;
         self.output.clear();
         self.finale_sent = false;
         self.opened.clear();

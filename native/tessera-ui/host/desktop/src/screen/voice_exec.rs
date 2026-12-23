@@ -80,7 +80,7 @@ pub fn run(h: &mut Host, a: &Action) -> Result<(), String> {
         Action::Dnd { on: true, minutes } => h.ask("focus.activate", json!(["dnd", *minutes as i64 * 60_000, false])),
         Action::Dnd { on: false, .. } => h.ask("focus.deactivate", json!([])),
         Action::Wifi { on } => h.ask("network.setWifi", json!([on])),
-        Action::Bluetooth { on } => h.ask("devices.setBluetooth", json!([on])),
+        Action::Bluetooth { on } => h.ask("devices.btEnable", json!([on])),
         Action::Volume { level } => h.ask("audio.setVolume", json!([*level as f64 / 100.0])),
         Action::VolumeStep { up } => shortcut(h, if *up { "volumeUp" } else { "volumeDown" }),
         Action::Mute { on } => h.ask("audio.setMuted", json!([on])),

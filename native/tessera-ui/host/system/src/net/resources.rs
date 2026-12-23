@@ -56,6 +56,14 @@ pub fn parse_nvidia(text: &str) -> Option<(f64, f64, bool)> {
     Some((u.min(100.0) / 100.0, t, false))
 }
 
+/// Is the device behind `gpu_busy_percent` runtime-suspended? (24 Dec: read
+/// each sample, a laptop's second AMD card was woken by it, or refused it and
+/// was searched for again and again; NVIDIA's says so above)
+fn gpu_sleeps(busy_file: &str) -> bool {
+    let status = std::path::Path::new(busy_file).parent().and_then(|d| std::fs::read_to_string(d.join("power/runtime_status")).ok());
+    status.is_some_and(|s| matches!(s.trim(), "suspended" | "suspending"))
+}
+
 enum M {
     GpuFound(String),
     Nvidia(i32, String),
@@ -143,7 +151,12 @@ impl Resources {
                 let send = h.sender(NAME);
                 capture_then_within(sh_cmd(NVIDIA, &[]), None, Some(Duration::from_secs(10)), move |c, t| send(Box::new(M::Nvidia(c, t))));
             }
+        } else if self.gpu_kind == "busy" && gpu_sleeps(&self.gpu_path) {
+            self.gpu_asleep = true;
+            self.gpu = 0.0;
+            self.push_gpu();
         } else if !self.gpu_path.is_empty() {
+            self.gpu_asleep = false;
             match std::fs::read_to_string(&self.gpu_path).ok().map(|t| t.trim().parse::<f64>().unwrap_or(0.0)) {
                 Some(n) if self.gpu_kind == "busy" => {
                     self.gpu = n.min(100.0) / 100.0;
@@ -157,6 +170,8 @@ impl Resources {
                         self.push_gpu();
                     }
                 }
+                // (refused as it falls asleep: the next sample asks again)
+                None if std::path::Path::new(&self.gpu_path).exists() => {}
                 None => {
                     self.gpu_path.clear();
                     self.gpu_searched = false;
@@ -325,6 +340,19 @@ impl Service for Resources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sleeping_card_is_left_alone() {
+        let d = std::env::temp_dir().join(format!("tessera-gpu-sleeps-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("power")).unwrap();
+        let busy = d.join("gpu_busy_percent").to_string_lossy().into_owned();
+        assert!(!gpu_sleeps(&busy)); // (no runtime_status: awake)
+        std::fs::write(d.join("power/runtime_status"), "suspended\n").unwrap();
+        assert!(gpu_sleeps(&busy));
+        std::fs::write(d.join("power/runtime_status"), "active\n").unwrap();
+        assert!(!gpu_sleeps(&busy));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn memory_sizes_and_nvidia() {

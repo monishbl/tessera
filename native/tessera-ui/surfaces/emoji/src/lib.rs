@@ -919,6 +919,9 @@ impl Emoji {
         }
         self.sel = i;
         self.tone = Some(c.i);
+        // (opened by key with its cell wheeled out of view: it was off the panel, 24 Dec)
+        self.reveal();
+        let Some(d) = &self.data else { return };
         let (row, col) = self.view.pos[i];
         let r = &self.view.rows[row];
         let cols = match &r.kind {
@@ -1001,7 +1004,12 @@ impl Emoji {
             }
         } else if is(Key::Return) {
             let action =self.win.as_ref().is_some_and(|w| !w.ui.get_state_action().is_empty() && !w.ui.get_state_kind().is_empty());
-            if action {
+            if gif && self.field != self.query {
+                // (typed and not searched yet: Enter searches now; it pasted
+                // a GIF of the list before, 24 Dec)
+                self.search_timer.stop();
+                Self::send(st)(Box::new(M::Search));
+            } else if action {
                 self.state_act(st, false);
             } else if gif {
                 self.gif_activate(self.gifs.sel, shift);
@@ -1460,7 +1468,7 @@ impl Part for Emoji {
         // the skin-tone popup: glass of its own, over the panel's
         if ui.get_tone_open() {
             let r = ui.global::<ui::Theme>().get_menu_radius();
-            shapes.push(theme::shadow_margin(theme::glass_shape(&st.shell.look, ui.get_tone_gx(), ui.get_tone_gy(), 6.0 * 40.0 + 8.0, 48.0, r, o, 0.35), 16.0));
+            shapes.push(theme::shadow_margin(theme::glass_shape(&st.shell.look, ui.get_tone_gx(), ui.get_tone_gy(), 6.0 * 40.0 + 8.0, 48.0, r, o * ui.get_tone_go(), 0.35), 16.0));
         }
         let key = tessera_core::theme::glass_key(&shapes);
         if key != w.glass_sent {

@@ -111,10 +111,24 @@ fn proxy<'a>(conn: &Connection, dest: &'a str, iface: &'a str) -> zbus::Result<P
     Builder::new(conn).destination(dest)?.path(PATH)?.interface(iface)?.cache_properties(CacheProperties::No).build()
 }
 
+/// How soon an app that didn't answer is asked again
+pub(super) const ASK_AGAIN: Duration = Duration::from_secs(30);
+
+/// The app didn't answer in time (the connection's method_timeout), not an
+/// error it gave
+pub(super) fn timed_out(e: &zbus::Error) -> bool {
+    matches!(e, zbus::Error::InputOutput(e) if e.kind() == std::io::ErrorKind::TimedOut)
+}
+
+/// (an error that `timed_out`: a frozen player, given up at its first call;
+/// each of the six waited its 2 s, 12 s for every player's news; 24 Dec)
 fn read_player(conn: &Connection, bus: &str) -> zbus::Result<Player> {
     let p = proxy(conn, bus, IFACE)?;
+    let status: String = match p.get_property("PlaybackStatus") {
+        Err(e) if timed_out(&e) => return Err(e),
+        s => s.unwrap_or_default(),
+    };
     let meta: HashMap<String, OwnedValue> = p.get_property("Metadata").unwrap_or_default();
-    let status: String = p.get_property("PlaybackStatus").unwrap_or_default();
     let identity: String = proxy(conn, bus, "org.mpris.MediaPlayer2").and_then(|r| r.get_property("Identity")).unwrap_or_default();
     Ok(Player {
         bus: bus.to_string(),
@@ -178,14 +192,27 @@ pub fn spawn(tx: Sender<Msg>) {
             loop {
                 let now = names(&conn)?;
                 keep_order(&mut order, &now);
-                let list = order.iter().filter_map(|b| read_player(&conn, b).ok()).collect();
+                let mut late = false;
+                let list = order
+                    .iter()
+                    .filter_map(|b| match read_player(&conn, b) {
+                        Ok(p) => Some(p),
+                        // (frozen: as last read, and asked again in a while)
+                        Err(e) if timed_out(&e) => {
+                            late = true;
+                            last.as_ref().and_then(|l| l.list.iter().find(|p| p.bus == *b).cloned())
+                        }
+                        Err(_) => None,
+                    })
+                    .collect();
                 let players = Players { list };
                 if last.as_ref() != Some(&players) {
                     tx.send(Msg::Data(Box::new(players.clone()))).map_err(|_| zbus::Error::Failure("ui gone".into()))?;
                     last = Some(players);
                 }
                 // a burst of changes (a new track: title, art, length…) as one reading
-                if wake.recv().is_err() {
+                let woke = if late { wake.recv_timeout(ASK_AGAIN) } else { wake.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected) };
+                if woke == Err(mpsc::RecvTimeoutError::Disconnected) {
                     return Ok(());
                 }
                 while wake.recv_timeout(Duration::from_millis(40)).is_ok() {}

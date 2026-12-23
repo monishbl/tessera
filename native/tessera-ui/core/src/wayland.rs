@@ -310,8 +310,10 @@ impl Surface {
             // (and the frame draws only that, with the back buffer's age: egl.rs)
             self.gl_frame.set(true);
         }
+        let mut refused = false;
         match crate::perf::time(|| format!("femtovg draw {}", self.namespace), || self.renderer.draw()) {
             Err(e) => {
+                refused = true;
                 eprintln!("tessera-ui: render failed: {e}");
                 // (a lost GL context fails every draw for good while the
                 // shell looks alive: past DRAW_FAILS in a row with none
@@ -380,6 +382,12 @@ impl Surface {
         self.frame_pending.set(true);
         self.frame_asked.set(Some(Instant::now()));
         self.mapped.set(true);
+        // (refused by the driver: its changes are on no screen, and nothing
+        // asked for them again; drawn whole once its callback counts as lost,
+        // LOST_FRAME's back-off between tries; 24 Dec)
+        if refused {
+            self.redraw_all();
+        }
         // (a window's first frame can come out unpainted, garbage or nothing;
         // one that never animates would keep it: so the first after each
         // `show` is drawn twice)
@@ -1196,6 +1204,13 @@ impl State {
             && self.surfaces.first().is_some_and(|s| s.window.has_active_animations())
     }
 
+    /// A press's serial, the pointer's or a finger's: what a drag out of
+    /// `s` or a popup's grab starts from
+    pub(crate) fn note_press(&mut self, serial: u32, s: &Rc<Surface>) {
+        self.dnd.pressed(serial, s);
+        INPUT_SERIAL.set(serial);
+    }
+
     fn set_cursor(&self, serial: u32, shape: Option<Shape>) {
         match shape {
             Some(shape) => {
@@ -1450,20 +1465,21 @@ enum KeyKind {
 /// xkb keysym -> Slint's key text (special keys are private-use characters)
 fn key_text(e: &KeyEvent, release: bool, mods: [bool; 4]) -> Option<slint::SharedString> {
     let k = match e.keysym {
-        Keysym::Up => Key::UpArrow,
-        Keysym::Down => Key::DownArrow,
-        Keysym::Left => Key::LeftArrow,
-        Keysym::Right => Key::RightArrow,
+        // (KP_…: the keypad's, with Num Lock off)
+        Keysym::Up | Keysym::KP_Up => Key::UpArrow,
+        Keysym::Down | Keysym::KP_Down => Key::DownArrow,
+        Keysym::Left | Keysym::KP_Left => Key::LeftArrow,
+        Keysym::Right | Keysym::KP_Right => Key::RightArrow,
         Keysym::Return | Keysym::KP_Enter => Key::Return,
         Keysym::Escape => Key::Escape,
         Keysym::BackSpace => Key::Backspace,
         Keysym::Tab => Key::Tab,
         Keysym::ISO_Left_Tab => Key::Backtab,
-        Keysym::Delete => Key::Delete,
-        Keysym::Home => Key::Home,
-        Keysym::End => Key::End,
-        Keysym::Page_Up => Key::PageUp,
-        Keysym::Page_Down => Key::PageDown,
+        Keysym::Delete | Keysym::KP_Delete => Key::Delete,
+        Keysym::Home | Keysym::KP_Home => Key::Home,
+        Keysym::End | Keysym::KP_End => Key::End,
+        Keysym::Page_Up | Keysym::KP_Page_Up => Key::PageUp,
+        Keysym::Page_Down | Keysym::KP_Page_Down => Key::PageDown,
         // (function keys: the text login screen's F1 shut down, F2 restart, F3 sleep)
         Keysym::F1 => Key::F1,
         Keysym::F2 => Key::F2,
@@ -1679,8 +1695,7 @@ impl State {
                         eprintln!("debug: button {:?} on {} at {:?}", e.kind, s.namespace, e.position);
                     }
                     if let PointerEventKind::Press { serial, .. } = e.kind {
-                        self.dnd.pressed(serial, &s);
-                        INPUT_SERIAL.set(serial);
+                        self.note_press(serial, &s);
                     }
                     if matches!(e.kind, PointerEventKind::Press { .. }) {
                         if wakes_on() {

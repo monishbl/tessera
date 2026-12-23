@@ -162,6 +162,7 @@ impl Appearance {
 
     fn changed(&mut self, h: &mut Host) {
         self.glass_plugin(h);
+        self.cool.spell_over(h.cfg());
         let active = self.cool.active(h.cfg());
         if !active && self.last_active {
             // coming back
@@ -337,9 +338,6 @@ impl Service for Appearance {
             }
             "battery" => {
                 self.cool.on_battery = args[0].as_bool().unwrap_or(false);
-                if !self.cool.automatic(h.cfg()) {
-                    self.cool.snoozed = false;
-                }
             }
             "answer" => {
                 if args[0].as_bool().unwrap_or(false) {
@@ -428,6 +426,21 @@ mod tests {
         assert_eq!(saver_glass("solid", true), "solid");
         assert_eq!(saver_glass("frosted", true), "frosted");
         assert_eq!(saver_glass("keep", false), "keep");
+    }
+
+    #[test]
+    fn turned_off_by_hand_lasts_the_hot_spell() {
+        let cfg = json!({});
+        let mut c = Cool { hot: true, ..Default::default() };
+        assert!(c.active(&cfg));
+        c.toggle(&cfg);
+        c.spell_over(&cfg);
+        assert!(c.snoozed && !c.active(&cfg), "still hot: stays off");
+        // cooled, then hot again: on by itself
+        c.hot = false;
+        c.spell_over(&cfg);
+        c.hot = true;
+        assert!(c.active(&cfg));
     }
 
     #[test]

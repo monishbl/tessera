@@ -51,6 +51,9 @@ pub(crate) enum Sm {
     Flattened(&'static str, Option<String>, String),
     Copied(bool),
     SaidGone,
+    ToastGone,
+    /// a screen showing one of the windows went (sent on, so it's off the list)
+    ScreenGone,
     LiveSaidGone,
     /// (the part follows: windows, sizes)
     Named,
@@ -311,6 +314,19 @@ impl Core {
         self.t_leaving = false;
         self.t_offset = 0.0;
         self.t_mode = 0;
+        self.load_thumb();
+        self.push_thumb();
+        if let Some(ui) = self.tui() {
+            ui.set_swiping(false);
+            ui.set_offset(0.0);
+            ui.set_fade(false);
+            ui.set_shown(true);
+        }
+        self.life_check();
+    }
+
+    /// The thumbnail's picture, unless it's loaded
+    fn load_thumb(&mut self) {
         let file = self.s.thumb_file.clone();
         let serial = self.s.serial;
         if self.s.thumb == Thumb::Shot && self.t_loaded != (file.clone(), serial) {
@@ -329,14 +345,25 @@ impl Core {
                 });
             }
         }
-        self.push_thumb();
-        if let Some(ui) = self.tui() {
-            ui.set_swiping(false);
-            ui.set_offset(0.0);
-            ui.set_fade(false);
-            ui.set_shown(true);
+    }
+
+    /// The thumbnail's window went: a new one is under no pointer and has no picture yet
+    fn thumb_lost(&mut self) {
+        self.t_hovered = false;
+        self.t_mode = 0;
+        self.t_offset = 0.0;
+        self.t_loaded = (String::new(), 0);
+        if self.t_visible {
+            self.load_thumb();
         }
         self.life_check();
+    }
+
+    /// A message to the part (it comes back in once this turn is over)
+    fn tell(&self, m: Sm) {
+        if let Some(tx) = &self.tx {
+            to_msg(tx, m);
+        }
     }
 
     fn thumb_leave(&mut self, fade: bool) {
@@ -348,6 +375,8 @@ impl Core {
         if let Some(ui) = self.tui() {
             ui.set_fade(fade);
             ui.set_shown(false);
+        } else {
+            self.tell(Sm::ThumbGone); // (no window to play it out)
         }
     }
 
@@ -539,6 +568,8 @@ impl Core {
         if let Some(ui) = self.eui() {
             ui.set_menu_open(false);
             ui.set_shown(false);
+        } else {
+            self.tell(Sm::EdClosed);
         }
     }
 
@@ -620,10 +651,12 @@ impl Core {
     fn show_toast(&mut self, t: &str) {
         self.toast = t.to_string();
         self.push_editor();
-        let weak = self.ed.clone();
+        // (through the part: cleared only in the window, it came back with
+        // the next change, 24 Dec)
+        let tx = self.tx.clone();
         self.toast_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(2000), move || {
-            if let Some(ui) = weak.as_ref().and_then(|w| w.upgrade()) {
-                ui.set_toast("".into());
+            if let Some(tx) = &tx {
+                to_msg(tx, Sm::ToastGone);
             }
         });
     }
@@ -1368,7 +1401,6 @@ impl Core {
         ui.set_ink(slint::Color::from_rgb_u8(ink.0, ink.1, ink.2));
         let tips: [&str; 3] = match t {
             "text" => ["Small text", "Medium text", "Large text"],
-            "pixelate" => ["Fine blocks", "Medium blocks", "Coarse blocks"],
             _ => ["Thin", "Medium", "Thick"],
         };
         self.width_tips.set(tips.iter().map(|x| SharedString::from(*x)).collect());
@@ -1526,12 +1558,19 @@ impl Shots {
         super::focused_output(st, b).unwrap_or_default()
     }
 
+    /// The screen the open editor is on: it stays there (a screenshot taken
+    /// on another one pulled it over, 24 Dec)
+    fn editor_screen(&self, st: &State) -> Option<String> {
+        self.editor.as_ref().filter(|w| w.mapped && st.output_named(&w.output).is_some()).map(|w| w.output.clone())
+    }
+
     pub fn command(&mut self, st: &mut State, cmd: &Command, b: &Bridge) {
         let file = cmd.args["file"].as_str().unwrap_or("").to_string();
         let screen = cmd.args["screen"].as_str().map(str::to_string).filter(|s| !s.is_empty()).or_else(|| super::focused_output(st, b)).unwrap_or_default();
+        let ed_screen = self.editor_screen(st).unwrap_or_else(|| screen.clone());
         {
             let mut c = self.core.borrow_mut();
-            c.screen_size = super::output_size(st, &screen);
+            c.screen_size = super::output_size(st, &ed_screen);
             c.screen_scale = super::output_scale(st, &screen);
         }
         match cmd.cmd.as_str() {
@@ -1726,6 +1765,15 @@ impl Shots {
                     c.push_thumb();
                     c.life_check();
                 }
+                Sm::ToastGone => {
+                    c.toast.clear();
+                    c.push_editor();
+                }
+                Sm::ScreenGone => {
+                    c.s.screen = screen.clone();
+                    c.screen_scale = super::output_scale(st, &screen);
+                    c.thumb_lost();
+                }
                 Sm::LiveSaidGone => {
                     c.live.said.clear();
                     c.push_live();
@@ -1738,11 +1786,21 @@ impl Shots {
 
     /// The windows match the session: made, mapped, sized, hidden
     fn reconcile(&mut self, st: &mut State, b: &Bridge) {
+        let screen = self.screen_of(st, b);
+        let ed_screen = self.editor_screen(st).unwrap_or_else(|| screen.clone());
         let (tv, ev, card) = {
-            let c = self.core.borrow();
+            let mut c = self.core.borrow_mut();
+            // (the editor is sized for the screen it's on)
+            let size = super::output_size(st, &ed_screen);
+            if c.e_visible && c.screen_size != size && st.output_named(&ed_screen).is_some() {
+                c.screen_size = size;
+                c.recompute();
+                c.push_anns();
+                c.push_editor();
+                c.push_live();
+            }
             (c.t_visible, c.e_visible, (c.geo.card_w, c.geo.card_h))
         };
-        let screen = self.screen_of(st, b);
         // ── the thumbnail
         if tv {
             if self.thumb.as_ref().is_some_and(|w| w.output != screen) {
@@ -1771,13 +1829,13 @@ impl Shots {
         }
         // ── the editor
         if ev {
-            if self.editor.as_ref().is_some_and(|w| w.output != screen) {
+            if self.editor.as_ref().is_some_and(|w| w.output != ed_screen) {
                 let w = self.editor.take().unwrap();
                 Glass::clear_now(&w.output, NS_EDITOR);
                 st.drop_surface(&w.surface);
             }
             if self.editor.is_none() {
-                self.make_editor(st, &screen);
+                self.make_editor(st, &ed_screen);
             }
             let share = self.share_open;
             if let Some(w) = &mut self.editor {
@@ -2098,21 +2156,62 @@ impl Shots {
             c.material = m;
             c.th = None;
             c.ed = None;
-            c.t_loaded = (String::new(), 0); // (the new window loads its picture again)
             c.recompute();
+            c.thumb_lost();
+            // (one was playing out: done)
+            if c.t_leaving {
+                c.tell(Sm::ThumbGone);
+            }
+            if c.e_leaving {
+                c.tell(Sm::EdClosed);
+            }
         }
         let b = Bridge::default();
         self.reconcile(st, &b);
     }
 
+    /// The windows on it go on to a screen that's left (24 Dec: the editor
+    /// vanished with its unsaved markup, the thumbnail came back blank for good)
     pub fn output_removed(&mut self, st: &mut State, name: &str) {
+        let mut moved = false;
         if self.thumb.as_ref().is_some_and(|w| w.output == name) {
             let w = self.thumb.take().unwrap();
+            Glass::clear_now(&w.output, NS_THUMB);
             st.drop_surface(&w.surface);
+            moved = true;
+            let mut c = self.core.borrow_mut();
+            c.th = None;
+            if c.t_leaving {
+                c.tell(Sm::ThumbGone); // (it was playing out)
+            }
         }
         if self.editor.as_ref().is_some_and(|w| w.output == name) {
+            // (a label being typed is only in the window: kept as it is so far)
+            {
+                let mut c = self.core.borrow_mut();
+                c.commit_text();
+                c.draft = None;
+                c.pressed = false;
+                c.ed = None;
+                if c.e_leaving {
+                    c.tell(Sm::EdClosed);
+                }
+            }
             let w = self.editor.take().unwrap();
+            Glass::clear_now(&w.output, NS_EDITOR);
             st.drop_surface(&w.surface);
+            moved = true;
+        }
+        if moved {
+            self.core.borrow().tell(Sm::ScreenGone);
+        }
+    }
+
+    /// A screen is back after there was none: the editor waiting shows on it
+    pub fn output_added(&mut self, st: &mut State, b: &Bridge) {
+        let waits = self.editor.is_none() && self.core.borrow().e_visible;
+        if waits {
+            self.reconcile(st, b);
         }
     }
 

@@ -143,7 +143,8 @@ export component WidgetOptions inherits Window {
                 border-color: Theme.separator;
                 drop-shadow-blur: 24px;
                 drop-shadow-offset-y: 6px;
-                drop-shadow-color: Theme.dark ? #0000003d : #0000001a;
+                // (none on the plugin's glass: a filled box under the see-through card)
+                drop-shadow-color: on-glass ? transparent : Theme.dark ? #0000003d : #0000001a;
                 // (clicks on the dialog stay here)
                 TouchArea { }
             }

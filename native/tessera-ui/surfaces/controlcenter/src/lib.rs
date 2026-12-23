@@ -1809,6 +1809,10 @@ impl Part for ControlCenter {
         if self.open && size != w.region && size.0 > 0 {
             st.set_input_region(&w.surface, Some(&[(0, 30, size.0 as i32, size.1 as i32 - 30)]));
             w.region = size;
+        } else if !self.open && w.region != (0, 0) {
+            // (input passes through while it fades, as the QML's mask; 24 Dec)
+            st.set_input_region(&w.surface, Some(&[]));
+            w.region = (0, 0);
         }
         if !st.shell.plugin || material {
             return;

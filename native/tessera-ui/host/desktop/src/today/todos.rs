@@ -295,11 +295,20 @@ pub fn sorted(mut items: Vec<Item>) -> Vec<Item> {
     items
 }
 
-/// The accounts' timed tasks that said "Due now" this session (theirs
-/// can't carry `notified` the way state.json's do)
+/// state.json's key for the accounts' tasks that said "Due now"
+const NOTIFIED: &str = "tasksNotified";
+/// How long after its time a task may still say so
+const DUE_LATE: i64 = 3_600_000;
+
+/// The accounts' timed tasks that said "Due now", "key|due" (theirs can't
+/// carry `notified` the way state.json's do; a new time says it again)
 fn notified() -> std::sync::MutexGuard<'static, HashSet<String>> {
     static N: std::sync::OnceLock<Mutex<HashSet<String>>> = std::sync::OnceLock::new();
-    N.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+    N.get_or_init(|| Mutex::new(shown_read(NOTIFIED))).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn due_live(seen: &str, now: i64) -> bool {
+    seen.rsplit('|').next().and_then(|d| d.parse::<i64>().ok()).is_some_and(|due| now - due < DUE_LATE)
 }
 
 /// The 30 s timer: timed to-dos notify once when they come due
@@ -327,7 +336,12 @@ pub fn check_due() {
     }
     // (iCloud Reminders can have a time too)
     for t in accounts::current().tasks.iter().map(|t| &t.todo) {
-        if t.due != 0 && !t.done && !t.all_day && t.due <= now && notified().insert(t.key.clone()) && now - t.due < 3_600_000 {
+        if t.due == 0 || t.done || t.all_day || t.due > now || now - t.due >= DUE_LATE {
+            continue;
+        }
+        let mut told = notified();
+        if told.insert(format!("{}|{}", t.key, t.due)) {
+            shown_write(NOTIFIED, &mut told, |k| due_live(k, now));
             notify_send("Reminders", Some("checkbox"), None, &t.text, "Due now");
         }
     }

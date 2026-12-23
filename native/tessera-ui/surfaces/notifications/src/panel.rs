@@ -105,6 +105,8 @@ struct Win {
     targets: Rows<ui::NcTarget>,
     a11y: Option<crate::a11y::A11y>,
     glass_sent: String,
+    /// the window's size its input region was set for ((0, 0): closed, none)
+    region: (u32, u32),
     /// the week start the header letters were set for (u32::MAX: not yet)
     letters_for: std::cell::Cell<u32>,
 }
@@ -403,7 +405,7 @@ impl Notifications {
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
         // (a new window's rows say their places as they're made)
         self.nc.cards.clear();
-        self.nc.win = Some(Win { output: output.into(), surface, ui, rows, days, day_items, todos, laps, targets, a11y, glass_sent: String::new(), letters_for: std::cell::Cell::new(u32::MAX) });
+        self.nc.win = Some(Win { output: output.into(), surface, ui, rows, days, day_items, todos, laps, targets, a11y, glass_sent: String::new(), region: (0, 0), letters_for: std::cell::Cell::new(u32::MAX) });
         true
     }
 
@@ -476,6 +478,7 @@ impl Notifications {
             w.surface.hide();
             st.shell.glass.set(&w.output, NS, &[]);
             w.glass_sent.clear();
+            w.region = (0, 0);
         }
     }
 
@@ -1054,7 +1057,21 @@ impl Notifications {
         if let Some(a) = w.a11y.as_mut() {
             a.update(false, f);
         }
-        if !w.surface.mapped.get() || !st.shell.plugin || st.shell.look.material {
+        if !w.surface.mapped.get() {
+            return;
+        }
+        // (all but the menu bar's strip, as Control Center: a click on another
+        // item there opens it, where it only closed this; nothing while it
+        // fades out: 24 Dec)
+        let size = w.surface.logical_size();
+        if self.nc_open && size != w.region && size.0 > 0 {
+            st.set_input_region(&w.surface, Some(&[(0, 30, size.0 as i32, size.1 as i32 - 30)]));
+            w.region = size;
+        } else if !self.nc_open && w.region != (0, 0) {
+            st.set_input_region(&w.surface, Some(&[]));
+            w.region = (0, 0);
+        }
+        if !st.shell.plugin || st.shell.look.material {
             return;
         }
         let ui = &w.ui;
@@ -1107,8 +1124,14 @@ impl Notifications {
                     shapes.push(theme::glass_shape(look, x, by + pad + 28.0 + 10.0, bw - 2.0 * pad, 84.0, 18.0, o, 1.0));
                 }
                 // the digest's card, and Summarise's chip beside Clear all
+                // (cut to the panel's own clip, as the rows: on a short screen
+                // the column scrolls, and empty glass stuck out of it; 24 Dec)
+                let (lo, hi) = (by + pad, by + bh - pad);
                 if ui.get_digest_shown() && ui.get_digest_h() > 0.0 {
-                    shapes.push(theme::glass_shape(look, x, ui.get_col_top() + ui.get_digest_y(), bw - 2.0 * pad, ui.get_digest_h(), 18.0, o, 1.0));
+                    let card = stack::RBox::new(x, ui.get_col_top() + ui.get_digest_y(), bw - 2.0 * pad, ui.get_digest_h(), 18.0);
+                    if let Some((b, fade)) = card.clipped(lo, hi) {
+                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade, 1.0));
+                    }
                 }
                 if ui.get_anything() && ui.get_digest_offer() {
                     let (cy, sw) = (ui.get_clear_top(), ui.get_summ_w());
@@ -1127,7 +1150,9 @@ impl Notifications {
                 }
                 let (wy, ww, wh) = (ui.get_widgets_y(), bw - 2.0 * pad, ui.get_widgets_h());
                 if wh > 0.0 {
-                    shapes.push(theme::glass_shape(look, x, by + wy, ww, wh, 36f32.min(ww.min(wh) / 2.0), o, 1.0));
+                    if let Some((b, fade)) = stack::RBox::new(x, by + wy, ww, wh, 36f32.min(ww.min(wh) / 2.0)).clipped(lo, hi) {
+                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade, 1.0));
+                    }
                 }
             }
         }

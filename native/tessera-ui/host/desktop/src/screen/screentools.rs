@@ -10,6 +10,7 @@ use super::{files, ocr, util};
 use serde_json::{json, Value};
 use std::process::{Command, Stdio};
 use tessera_core::host::Host;
+use tessera_core::services::ai::on_screen::{self, Area, Kept};
 
 /// ScreenGeometry.clip: a rect inside the screen
 pub fn clip(r: (f64, f64, f64, f64), w: f64, h: f64) -> (f64, f64, f64, f64) {
@@ -49,6 +50,11 @@ pub fn geometry(s: &Screen, r: (f64, f64, f64, f64)) -> String {
     format!("{},{} {}x{}", (s.x + r.0).round() as i64, (s.y + r.1).round() as i64, r.2.round() as i64, r.3.round() as i64)
 }
 
+/// The translation's card as it opens, over the area
+fn translation_card(scr: &Screen, r: (f64, f64, f64, f64)) -> Value {
+    json!({"x": r.0, "y": r.1, "w": r.2, "h": r.3, "screen": scr.name, "source": "", "text": "", "busy": true, "error": ""})
+}
+
 impl ScreenSvc {
     pub(super) fn shots_dir() -> String {
         // (Pictures in your language: user-dirs.dirs, ~/Bilder…)
@@ -85,8 +91,9 @@ impl ScreenSvc {
     /// The overlay is hidden and a region was chosen. `frozen`: the area as
     /// it was when the selector opened (the screen held still), already cut
     /// out; else the live screen is captured now
-    pub(super) fn captured(&mut self, h: &mut Host, mode: &str, scr: Option<Screen>, rect: (f64, f64, f64, f64), frozen: Option<String>) {
+    pub(super) fn captured(&mut self, h: &mut Host, mode: &str, scr: Option<Screen>, rect: (f64, f64, f64, f64), frozen: Option<(String, Option<Kept>)>) {
         self.selecting.clear();
+        let (frozen, kept) = frozen.map_or((None, None), |(f, k)| (Some(f), k));
         let Some(scr) = scr else { return };
         let rect = clip(rect, scr.w, scr.h);
         if rect.2 < 1.0 || rect.3 < 1.0 {
@@ -95,6 +102,19 @@ impl ScreenSvc {
             }
             return;
         }
+        // Translate (translate-shell sends the text to Google) and Ask AI (the
+        // chat's next message can go to a cloud model, picture and all): never
+        // with a private app in the area, as Circle to Search (24 Dec; neither
+        // asked). A frozen picture's windows were looked at with it; the live
+        // screen's are around its capture (run_watched)
+        if let (Some(f), Some(k), "translate" | "ask" | "circle") = (&frozen, kept, mode) {
+            let _ = std::fs::remove_file(f);
+            if mode == "translate" {
+                self.translation = Some(translation_card(&scr, rect));
+            }
+            return self.kept_here(mode, k);
+        }
+        let area = (rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32);
         let geo = geometry(&scr, rect);
         let ocr = |s: &Self| match &frozen {
             Some(f) => format!("tesseract {f} stdout -l '{}' 2>/dev/null; s=$?; rm -f {f}; exit $s", s.ocr_lang_arg(), f = util::q(f)),
@@ -110,14 +130,18 @@ impl ScreenSvc {
                 self.run(h, "ocr", c)
             }
             "translate" => {
-                self.translation = Some(json!({"x": rect.0, "y": rect.1, "w": rect.2, "h": rect.3, "screen": scr.name, "source": "", "text": "", "busy": true, "error": ""}));
+                self.translation = Some(translation_card(&scr, rect));
                 let c = ocr(self);
-                self.run(h, "translate", c);
+                if frozen.is_some() {
+                    self.run(h, "translate", c);
+                } else {
+                    self.run_watched(h, "translate", c, scr.name.clone(), area);
+                }
             }
             "record" | "record-window" => self.start_recording(h, geo),
             "ask" | "circle" => match &frozen {
                 Some(f) => self.ask_from(h, f, mode),
-                None => self.ask_about(h, &["-g".into(), geo], mode),
+                None => self.ask_about(h, &["-g".into(), geo], mode, scr.name.clone(), area),
             },
             _ => {}
         }
@@ -151,7 +175,7 @@ impl ScreenSvc {
     /// Ask AI about the screen: capture as JPEG, attach to the next chat
     /// message. The pictures stay owner-only in the runtime folder; ones over
     /// a day old go.
-    fn ask_about(&mut self, h: &mut Host, args: &[String], kind: &str) {
+    fn ask_about(&mut self, h: &mut Host, args: &[String], kind: &str, output: String, area: Area) {
         let dir = format!("{}/tessera-ai", util::runtime());
         let file = format!("{}/shot-{}.jpg", dir, tessera_core::util::now_ms());
         let a: Vec<String> = args.iter().map(|x| util::q(x)).collect();
@@ -159,7 +183,7 @@ impl ScreenSvc {
             "umask 077; mkdir -p {d} && find {d} -name 'shot-*.jpg' -mmin +1440 -delete; grim -t jpeg -q 85 {a} {f} && echo {f} && base64 -w0 {f}",
             d = util::q(&dir), a = a.join(" "), f = util::q(&file)
         );
-        self.run(h, kind, script);
+        self.run_watched(h, kind, script, output, area);
     }
 
     pub(super) fn ask_screen(&mut self, h: &mut Host) {
@@ -200,8 +224,38 @@ impl ScreenSvc {
         });
     }
 
+    /// A job that pictures `area` of `output` for something that leaves the
+    /// computer: the windows there looked at before and after it, its result
+    /// only when none is private (on_screen)
+    fn run_watched(&mut self, h: &mut Host, kind: &str, script: String, output: String, area: Area) {
+        let (send, kind, cfg) = (h.sender("ScreenTools"), kind.to_string(), h.cfg().clone());
+        std::thread::spawn(move || {
+            let before = on_screen::apps_now(&output);
+            let out = Command::new("sh").args(["-c", &script]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+            let apps = on_screen::both(before, on_screen::apps_now(&output));
+            let (ok, text) = match out {
+                Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()),
+                Err(_) => (false, String::new()),
+            };
+            match on_screen::kept_here(&cfg, &apps, area).filter(|_| ok) {
+                Some(k) => send(Box::new(KeptHere(kind, text, k))),
+                None => send(Box::new(JobDone(kind, ok, text))),
+            }
+        });
+    }
+
+    /// Nothing is sent, and why is said: on the translation's card, else a notification
+    fn kept_here(&mut self, kind: &str, k: Kept) {
+        if kind == "translate" {
+            self.set_translation(json!({"busy": false, "error": k.why()}));
+        } else {
+            util::notify("Ask AI", "Nothing was sent", k.why());
+        }
+    }
+
     fn set_translation(&mut self, patch: Value) {
-        let mut t = self.translation.clone().unwrap_or_else(|| json!({}));
+        // (the card closed while this was being made: it stays closed, 24 Dec)
+        let Some(mut t) = self.translation.clone() else { return };
         if let (Some(o), Some(p)) = (t.as_object_mut(), patch.as_object()) {
             for (k, v) in p {
                 o.insert(k.clone(), v.clone());
@@ -383,8 +437,21 @@ impl ScreenSvc {
                 self.failed(h, &j.0);
             }
         });
+        let msg = take!(KeptHere, msg, |k: KeptHere| {
+            // (the picture made for the chat goes: its path is the first line)
+            if k.0 != "translate" {
+                if let Some(f) = k.1.lines().next().filter(|f| f.starts_with(&format!("{}/tessera-ai/shot-", util::runtime()))) {
+                    let _ = std::fs::remove_file(f);
+                }
+            }
+            self.kept_here(&k.0, k.2)
+        });
         let msg = take!(Shoot, msg, |s: Shoot| self.shoot(h, &s.0, false));
-        let msg = take!(AskShoot, msg, |s: AskShoot| self.ask_about(h, &s.0, "ask"));
+        let msg = take!(AskShoot, msg, |s: AskShoot| {
+            // (["-o", display]: all of it; none known: can't tell whose windows)
+            let output = s.0.get(1).cloned().unwrap_or_default();
+            self.ask_about(h, &s.0, "ask", output, (0.0, 0.0, 1e6, 1e6))
+        });
         let msg = take!(LangList, msg, |l: LangList| self.languages_listed(l.0, l.1));
         let msg = take!(NotifyAction, msg, |n: NotifyAction| {
             if n.1 == "edit" {

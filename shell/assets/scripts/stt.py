@@ -499,6 +499,9 @@ def serve():
     speech = False
     # (a listening stopped while its final words were being made: (session, when))
     finishing = None
+    # (the recorder ended while the wake word listens, as when the sound
+    # server restarts: when to open it again, and how long to wait next time)
+    again, wait = 0.0, 2.0
 
     def reader():
         for line in sys.stdin:
@@ -529,8 +532,15 @@ def serve():
 
     threading.Thread(target=reader, daemon=True).start()
     while True:
+        if again and time.time() >= again:
+            again = 0.0
+            if spot_on and mic is None:
+                try:
+                    mic = Mic(q)
+                except OSError:
+                    again, wait = time.time() + wait, min(wait * 2, 60.0)
         try:
-            kind, m = q.get(timeout=5)
+            kind, m = q.get(timeout=min(5, max(0.05, again - time.time())) if again else 5)
         except queue.Empty:
             if not want_mic() and time.time() - state["at"] > IDLE_S:
                 return
@@ -566,6 +576,8 @@ def serve():
                 if sess is not None:
                     out({"id": sess.id, "error": "The microphone stopped"})
                     sess = None
+                if spot_on:
+                    again, wait = time.time() + wait, min(wait * 2, 60.0)
             continue
         if kind == "cmd":
             state["at"] = time.time()
@@ -617,6 +629,7 @@ def serve():
             continue
         # a frame of the microphone
         frame = m
+        wait = 2.0
         if vad is not None:
             vad_buf.extend(frame)
             w = vad.window_size()

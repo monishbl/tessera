@@ -85,7 +85,8 @@ export component StackGlass inherits Window {
                 border-color: Theme.separator;
                 drop-shadow-blur: 24px;
                 drop-shadow-offset-y: 6px;
-                drop-shadow-color: Theme.dark ? #0000003d : #0000001a;
+                // (none on the plugin's glass: a filled box under the see-through card)
+                drop-shadow-color: on-glass ? transparent : Theme.dark ? #0000003d : #0000001a;
                 // (clicks on the card don't close it)
                 TouchArea { }
             }
@@ -120,7 +121,7 @@ export component StackGlass inherits Window {
                 ft := TouchArea {
                     mouse-cursor: pointer;
                     pointer-event(e) => {
-                        if e.kind == PointerEventKind.up && (e.button == PointerEventButton.left || e.button == PointerEventButton.right) {
+                        if e.kind == PointerEventKind.up && self.has-hover && (e.button == PointerEventButton.left || e.button == PointerEventButton.right) {
                             root.open(i, e.button == PointerEventButton.right);
                         }
                     }
@@ -323,7 +324,7 @@ export component StackMaterial inherits Window {
                 ft := TouchArea {
                     mouse-cursor: pointer;
                     pointer-event(e) => {
-                        if e.kind == PointerEventKind.up && (e.button == PointerEventButton.left || e.button == PointerEventButton.right) {
+                        if e.kind == PointerEventKind.up && self.has-hover && (e.button == PointerEventButton.left || e.button == PointerEventButton.right) {
                             root.open(i, e.button == PointerEventButton.right);
                         }
                     }

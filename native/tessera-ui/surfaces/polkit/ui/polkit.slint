@@ -111,9 +111,11 @@ export component PolkitDialog inherits Window {
         transform-scale: body-scale;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         border-radius: 28px;
-        background: Theme.material ? Theme.m3-surface-container-high : Theme.panel;
-        border-width: Theme.material ? 0px : 1px;
-        border-color: #ffffff1a;
+        background: Theme.material ? Theme.m3-surface-container-high : Theme.plugin ? transparent : Theme.panel;
+        // (with the plugin, only its glass and rim, as the session dialog;
+        // the separator's ink: white was lost on a light panel)
+        border-width: Theme.material || Theme.plugin ? 0px : 1px;
+        border-color: Theme.separator;
         accessible-role: none;
         accessible-label: pair ? "Bluetooth pairing" : "Authentication required";
         TouchArea { }

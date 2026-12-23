@@ -85,7 +85,7 @@ use crate::screen::voice_intent::{site, web_link, Action};
 use tools::{Decision, Tool};
 use tessera_core::services::ai::{prompt, stream, Event};
 use tessera_core::services::ai::assist::{self, AssistEvent, Source};
-use tessera_core::services::ai::{cloud_ask, registry, thread};
+use tessera_core::services::ai::{cloud_ask, on_screen, registry, thread};
 
 const NAME: &str = "Assistant";
 /// A request is at most this long
@@ -1265,10 +1265,17 @@ impl Assistant {
             let (w, hh) = if whole { f.output_size } else { f.window_size };
             let scale = look::scale_for(w, hh, look::max_side());
             let t0 = std::time::Instant::now();
+            // (every window in it, before and after: look.rs)
+            let corner = if whole { (0.0, 0.0) } else { f.corner };
+            let before = on_screen::apps_now(&f.output);
             let jpeg = match look::capture(&look::grim_args((!whole).then_some(f.geo.as_str()), &f.output, scale)) {
                 Ok(j) => j,
                 Err(e) => return done(exec::Got::fail(e)),
             };
+            let apps = on_screen::both(before, on_screen::apps_now(&f.output));
+            if let Some(k) = on_screen::kept_here(&cfg, &apps, (corner.0 as f32, corner.1 as f32, w as f32, hh as f32)) {
+                return done(exec::Got::fail(look::refusal(k)));
+            }
             if let Some(p) = look::thumbnail(&jpeg, run) {
                 send(Box::new(Inner::LookImage { gen, path: p }));
             }
@@ -1396,6 +1403,7 @@ impl Assistant {
         if self.answer.is_empty() {
             self.answer = "Stopped.".into();
         }
+        self.stay_quiet();
         self.stage = Stage::Answer;
         self.publish(h);
     }

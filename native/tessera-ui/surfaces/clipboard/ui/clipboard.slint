@@ -121,12 +121,12 @@ export component ClipboardPanel inherits Window {
         border-radius: 28px;
         // (with the plugin, only its glass, its tint and rim: the glass/Dialog.qml
         // draws nothing over it; Theme.panel and a hairline made it darker, edged twice)
-        background: Theme.material ? Theme.m3-surface-container : Theme.plugin ? transparent : Theme.panel;
+        background: Theme.material ? Theme.m3-surface-container.with-alpha(Theme.panel-alpha) : Theme.plugin ? transparent : Theme.panel;
         border-width: Theme.material || Theme.plugin ? 0 : 0.5px;
         border-color: Theme.separator;
         drop-shadow-blur: Theme.material ? 32px : 0;
         drop-shadow-offset-y: Theme.material ? 8px : 0;
-        drop-shadow-color: Theme.material ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.32 : 0.14) : transparent;
+        drop-shadow-color: Theme.material && Theme.panel-alpha >= 1 ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.32 : 0.14) : transparent;
         accessible-role: groupbox;
         accessible-label: "Clipboard history";
 

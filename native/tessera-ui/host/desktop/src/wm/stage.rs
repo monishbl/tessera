@@ -109,6 +109,38 @@ fn group(saved: Option<&Saved>, wins: &[W], active: &str, focused_ws: i32, next_
     (next, act)
 }
 
+/// Spaces took other numbers, (from, to) in order: their stages, and the one
+/// shown, go along (a number left behind by a gone space may still have an
+/// empty list; stages really there are kept)
+fn renumber(stages: &mut BTreeMap<i32, Vec<St>>, active: &mut BTreeMap<i32, Option<i32>>, pairs: &[(i32, i32)]) {
+    for (from, to) in pairs.iter().filter(|(f, t)| f != t) {
+        let shown = active.remove(from).flatten();
+        let mut list = stages.remove(from).unwrap_or_default();
+        if list.is_empty() {
+            continue;
+        }
+        list.extend(stages.remove(to).unwrap_or_default());
+        stages.insert(*to, list);
+        if shown.is_some() {
+            active.insert(*to, shown);
+        }
+    }
+}
+
+/// Where the shown stage is gone, the space's next one is shown instead:
+/// (space, stage), for its windows to come back
+fn replace_gone(stages: &BTreeMap<i32, Vec<St>>, active: &mut BTreeMap<i32, Option<i32>>) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    for (ws, cur) in active.iter_mut() {
+        let list = stages.get(ws).map(Vec::as_slice).unwrap_or_default();
+        if !list.iter().any(|s| Some(s.id) == *cur) {
+            *cur = list.first().map(|s| s.id);
+            out.extend(cur.map(|id| (*ws, id)));
+        }
+    }
+    out
+}
+
 #[derive(Default)]
 pub struct Stage {
     enabled: bool,
@@ -328,14 +360,7 @@ impl Stage {
             }
             known.insert(k, wid);
         }
-        let keys: Vec<i32> = act.keys().copied().collect();
-        for ws in keys {
-            let cur = act[&ws];
-            let l = next.get(&ws);
-            if !l.is_some_and(|l| l.iter().any(|s| Some(s.id) == cur)) {
-                act.insert(ws, l.and_then(|l| l.first()).map(|s| s.id));
-            }
-        }
+        let forward = replace_gone(&next, &mut act);
         // A new app took over the space: park the stage it replaced
         let to_park: Vec<String> = switch_to.and_then(|(ws, id)| next.get(&ws).and_then(|l| l.iter().find(|s| s.id == id)).map(|s| s.wins.clone())).unwrap_or_default();
         self.stages = next;
@@ -343,7 +368,32 @@ impl Stage {
         for a in to_park {
             self.move_win(&a, To::Park);
         }
+        // The shown stage's last window closed: the next one's windows come
+        // back (they stayed parked, the space empty and the strip without
+        // them, 24 Dec); focused only when it's the space you're on
+        let here = win.focused_monitor().map(|m| m.active.id);
+        for (ws, id) in forward {
+            let wins = self.stages.get(&ws).and_then(|l| l.iter().find(|s| s.id == id)).map(|s| s.wins.clone()).unwrap_or_default();
+            let parked: Vec<String> = wins.into_iter().filter(|a| tops.iter().any(|t| t.workspace.name == PARK && hx::key(&t.address) == *a)).collect();
+            for a in &parked {
+                self.move_win(a, To::Space(ws));
+            }
+            if let Some(a) = parked.last().filter(|_| here == Some(ws)) {
+                hx::focus_window(a);
+            }
+        }
         self.publish(h);
+    }
+
+    /// Spaces took other numbers (dynamic spaces closing up, a space moved)
+    pub fn renumbered(&mut self, h: &mut Host, io: &mut Io, pairs: &[(i32, i32)]) {
+        if !self.enabled || !self.started {
+            return;
+        }
+        renumber(&mut self.stages, &mut self.active, pairs);
+        self.publish(h);
+        // (a look already due waits for the windows' list with the new numbers)
+        io.arm("stage.refresh", 150);
     }
 
     /// Turning it on groups each space's windows by app and keeps the focused
@@ -505,6 +555,28 @@ mod tests {
         let (g, act) = group(None, &wins, "a", 1, &mut 1);
         assert_eq!(g[&1], vec![st(1, &["a"]), st(2, &["p"])]);
         assert_eq!(act[&1], 1);
+    }
+
+    #[test]
+    fn stages_go_along_when_their_space_is_renumbered() {
+        // space 3 emptied (its list too): 4 and 5 close up
+        let mut stages: BTreeMap<i32, Vec<St>> = [(3, vec![]), (4, vec![st(1, &["a"]), st(2, &["b"])]), (5, vec![st(3, &["c"])])].into();
+        let mut active: BTreeMap<i32, Option<i32>> = [(3, None), (4, Some(1)), (5, Some(3))].into();
+        renumber(&mut stages, &mut active, &[(4, 3), (5, 4)]);
+        assert_eq!(stages, BTreeMap::from([(3, vec![st(1, &["a"]), st(2, &["b"])]), (4, vec![st(3, &["c"])])]));
+        assert_eq!(active, BTreeMap::from([(3, Some(1)), (4, Some(3))]));
+        // two swapped, through a number no space has
+        renumber(&mut stages, &mut active, &[(4, -1000), (3, -1001), (-1000, 3), (-1001, 4)]);
+        assert_eq!((stages[&3][0].id, stages[&4][0].id), (3, 1));
+        assert_eq!((active[&3], active[&4]), (Some(3), Some(1)));
+    }
+
+    #[test]
+    fn the_next_stage_shows_when_the_shown_one_is_gone() {
+        let stages: BTreeMap<i32, Vec<St>> = [(1, vec![st(2, &["b"]), st(3, &["c"])]), (2, vec![st(4, &["d"])]), (3, vec![])].into();
+        let mut active: BTreeMap<i32, Option<i32>> = [(1, Some(1)), (2, Some(4)), (3, Some(9))].into();
+        assert_eq!(replace_gone(&stages, &mut active), vec![(1, 2)]);
+        assert_eq!(active, BTreeMap::from([(1, Some(2)), (2, Some(4)), (3, None)]));
     }
 
     #[test]

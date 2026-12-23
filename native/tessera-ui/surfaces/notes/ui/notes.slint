@@ -98,7 +98,7 @@ export component QuickNote inherits Window {
         border-color: Theme.separator;
         drop-shadow-blur: Theme.material ? 32px : 0;
         drop-shadow-offset-y: Theme.material ? 8px : 0;
-        drop-shadow-color: Theme.material ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.32 : 0.14) : transparent;
+        drop-shadow-color: Theme.material && Theme.panel-alpha >= 1 ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.32 : 0.14) : transparent;
         accessible-role: groupbox;
         accessible-label: "Quick note";
 
@@ -289,7 +289,7 @@ export component QuickNote inherits Window {
                 accessible-action-default => { if can-save { save(); } }
                 save-label := Text {
                     text: saving ? "Saving…" : "Save note  " + Theme.key-ctrl-enter;
-                    color: Theme.material ? (can-save ? Theme.m3-on-primary : Theme.m3-on-surface.with-alpha(0.38)) : can-save ? #ffffff : Theme.tertiary;
+                    color: Theme.material ? (can-save ? Theme.m3-on-primary : Theme.m3-on-surface.with-alpha(0.38)) : can-save ? Theme.on-accent : Theme.tertiary;
                     font-size: Theme.material ? 14px : Theme.small;
                     font-weight: Theme.material ? 500 : 600;
                     accessible-role: none;

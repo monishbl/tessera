@@ -193,6 +193,12 @@ impl Island {
         if self.res_asked != Some(on) {
             self.res_asked = Some(on);
             h.ask("resources.use", json!([{"kind": "island", "on": on}]));
+            if !on {
+                // (no reading comes any more to say it has cooled: Low Power
+                // and Cool-down stayed on for good, 24 Dec)
+                self.set_hot(h, false);
+                self.temps.clear();
+            }
         }
     }
 

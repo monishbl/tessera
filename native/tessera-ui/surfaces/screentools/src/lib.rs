@@ -134,7 +134,8 @@ pub(crate) enum M {
     RegionCancel,
     RegionWindows(String, Vec<geometry::Rect>),
     /// the screen's picture for the selector (gen, it)
-    RegionFrozen(u64, Option<std::sync::Arc<image::RgbaImage>>),
+    /// (and the apps' windows in it)
+    RegionFrozen(u64, Option<std::sync::Arc<image::RgbaImage>>, tessera_core::services::ai::on_screen::Apps),
     /// cut from the frozen picture: screen.captured's arguments
     RegionCaptured(serde_json::Value),
     Tool(i32),
@@ -301,7 +302,7 @@ impl Part for ScreenTools {
             M::RegionFinish(r) => self.region.finish(st, r),
             M::RegionCancel => crate::shell::ask("screen.cancel", serde_json::json!([])),
             M::RegionWindows(screen, w) => self.region.windows(&screen, w),
-            M::RegionFrozen(gen, img) => self.region.frozen(st, gen, img),
+            M::RegionFrozen(gen, img, apps) => self.region.frozen(st, gen, img, apps),
             M::RegionCaptured(a) => crate::shell::ask("screen.captured", a),
             M::Tool(i) => self.toolbar.tool(st, i),
             M::Record => self.toolbar.record(st),
@@ -336,6 +337,10 @@ impl Part for ScreenTools {
 
     // (the toolbar keeps its place when another window takes the keyboard,
     // as the QML's: no keyboard_left)
+
+    fn output_added(&mut self, st: &mut State, _: &smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput, _: &str) {
+        self.shots.output_added(st, &self.bridge);
+    }
 
     fn output_removed(&mut self, st: &mut State, name: &str) {
         self.region.output_removed(st, name);

@@ -1720,7 +1720,8 @@ export component SearchView inherits Rectangle {
             opacity: body-o;
             border-radius: 24px;
             background: glass-fill;
-            border-width: 0.5px;
+            // (the plugin's glass has its own rim, on its own curve)
+            border-width: Theme.plugin ? 0 : 0.5px;
             border-color: Theme.separator;
             TouchArea { }
             if !Theme.material: sb-list766 := Flickable {
@@ -1783,7 +1784,8 @@ export component SearchView inherits Rectangle {
             opacity: body-o;
             border-radius: 24px;
             background: glass-fill;
-            border-width: 0.5px;
+            // (the plugin's glass has its own rim, on its own curve)
+            border-width: Theme.plugin ? 0 : 0.5px;
             border-color: Theme.separator;
             TouchArea { }
             g-body := VerticalLayout {
@@ -1840,7 +1842,8 @@ export component SearchView inherits Rectangle {
             opacity: body-o;
             border-radius: 24px;
             background: glass-fill;
-            border-width: 0.5px;
+            // (the plugin's glass has its own rim, on its own curve)
+            border-width: Theme.plugin ? 0 : 0.5px;
             border-color: Theme.separator;
             TouchArea { }
             WebResults {
@@ -2072,7 +2075,7 @@ export component SearchView inherits Rectangle {
             height: 56px;
             border-radius: 28px;
             background: Theme.material ? Theme.m3-surface-container-high.with-alpha(SLook.ca) : glass-fill;
-            border-width: Theme.material ? 0 : 0.5px;
+            border-width: Theme.material || Theme.plugin ? 0 : 0.5px;
             border-color: Theme.separator;
             TouchArea { }
             if !(Theme.material && answering): SIcon {

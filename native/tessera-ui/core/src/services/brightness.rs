@@ -102,6 +102,18 @@ fn gone(dir: &Path) -> bool {
     true
 }
 
+/// The level read again, said when it changed; false when the interface is gone
+fn say(dir: &Path) -> bool {
+    let now = reading(dir);
+    let mut shared = SHARED.lock().unwrap();
+    let Some(s) = shared.as_mut() else { return false };
+    if (now.value - s.now.value).abs() > 1e-6 || now.present != s.now.present {
+        s.now = now.clone();
+        return s.tx.send(Msg::Data(Box::new(now))).is_ok();
+    }
+    true
+}
+
 pub fn spawn(tx: Sender<Msg>) {
     let Some(dir) = find() else {
         let _ = tx.send(Msg::Data(Box::new(Backlight::default())));
@@ -144,6 +156,10 @@ fn start(tx: Sender<Msg>, dir: PathBuf) {
                 std::thread::sleep(Duration::from_secs(5));
                 continue;
             };
+            // (back after it went: said now, not at its next change; 24 Dec)
+            if !say(&dir) {
+                return;
+            }
             loop {
                 use std::io::Read;
                 let mut buf = [0u8; 32];
@@ -163,16 +179,9 @@ fn start(tx: Sender<Msg>, dir: PathBuf) {
                 } else {
                     std::thread::sleep(Duration::from_millis(500));
                 }
-                let now = reading(&dir);
-                let mut shared = SHARED.lock().unwrap();
-                let Some(s) = shared.as_mut() else { return };
-                if (now.value - s.now.value).abs() > 1e-6 || now.present != s.now.present {
-                    s.now = now.clone();
-                    if s.tx.send(Msg::Data(Box::new(now))).is_err() {
-                        return;
-                    }
+                if !say(&dir) {
+                    return;
                 }
-                drop(shared);
                 if std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(0)).is_err() {
                     break;
                 }

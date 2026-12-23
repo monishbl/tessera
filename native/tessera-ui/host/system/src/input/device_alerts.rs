@@ -451,12 +451,14 @@ impl Service for DeviceAlerts {
         // udev: one block of KEY=value lines per event
         let send = h.sender("DeviceAlerts");
         std::thread::spawn(move || loop {
-            let child = Command::new("udevadm")
-                .args(["monitor", "--udev", "--property", "--subsystem-match=usb", "--subsystem-match=block"])
+            let mut cmd = Command::new("udevadm");
+            cmd.args(["monitor", "--udev", "--property", "--subsystem-match=usb", "--subsystem-match=block"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn();
+                .stderr(Stdio::null());
+            // (ends with the shell, as mouse.rs's: one was left per restart)
+            tessera_core::util::dies_with_us(&mut cmd);
+            let child = cmd.spawn();
             if let Ok(mut c) = child {
                 if let Some(out) = c.stdout.take() {
                     let mut cur: HashMap<String, String> = HashMap::new();

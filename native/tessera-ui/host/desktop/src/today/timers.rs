@@ -218,7 +218,9 @@ pub fn check(h: &mut Host) {
             hm(at(&a))
         };
         // (even with interface sounds off: it's an alarm)
-        detached(&["sh", "-c", "f=/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga; pw-play \"$f\" 2>/dev/null || paplay \"$f\""]);
+        // (no freedesktop sound theme here: the ringtone, not silence, 24 Dec)
+        let ring = super::calls::ringtone_file(h.cfg());
+        detached(&["sh", "-c", "f=/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga; [ -r \"$f\" ] || f=$1; pw-play \"$f\" 2>/dev/null || paplay \"$f\"", "sh", &ring]);
         notify_send("Clock", Some("alarm-clock"), Some("critical"), title, &body);
         let color = accent(h, "orange");
         island_post(h, json!({"kind": "custom", "important": true, "icon": "alarm", "title": title, "subtitle": body, "color": color}), 3000);

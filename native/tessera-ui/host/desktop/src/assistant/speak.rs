@@ -71,6 +71,12 @@ impl Assistant {
         h.ask("tts.stream", json!(["assistant", aid, self.answer, done, self.source, ""]));
     }
 
+    /// Stopped: what's on the card stays unread (its new id read the part
+    /// answer from its start again, or said "Stopped.", 24 Dec)
+    pub(super) fn stay_quiet(&self) {
+        *self.spoken.last.borrow_mut() = (format!("{}.{}", self.session, self.gen), 0, true);
+    }
+
     /// A question asked by voice: its speech begins now (tts.rs decides)
     pub(super) fn expect_speech(&mut self, h: &mut Host, source: &str) {
         if tts::by_voice(source) {

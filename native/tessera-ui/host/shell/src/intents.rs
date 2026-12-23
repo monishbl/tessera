@@ -327,7 +327,7 @@ fn system(t: &str, out: &mut Vec<Value>) {
             return;
         }
     }
-    for (what, call, glyph_on, glyph_off) in [("wifi", "network.setWifi", "wifi-high", "wifi-slash"), ("wi-fi", "network.setWifi", "wifi-high", "wifi-slash"), ("bluetooth", "devices.setBluetooth", "bluetooth", "bluetooth")] {
+    for (what, call, glyph_on, glyph_off) in [("wifi", "network.setWifi", "wifi-high", "wifi-slash"), ("wi-fi", "network.setWifi", "wifi-high", "wifi-slash"), ("bluetooth", "devices.btEnable", "bluetooth", "bluetooth")] {
         let on = if let Some(Some(v)) = onoff(&low, &[&format!("{what} "), &format!("turn {what} ")]) {
             Some(v)
         } else if low == format!("turn on {what}") {

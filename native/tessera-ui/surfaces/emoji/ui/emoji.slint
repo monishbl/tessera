@@ -7,6 +7,7 @@
 // keys; this draws it.
 
 import { Theme, Icon } from "@tessera/theme.slint";
+import { MenuPlate } from "@tessera/squircle.slint";
 import { SearchField, IconButton, KeyHint, Busy, StateShape, ScrollIndicator, TextButton } from "@tessera/widgets.slint";
 
 export struct ECell {
@@ -80,6 +81,7 @@ export component EmojiPicker inherits Window {
     // the skin-tone popup on screen, for its glass (lib.rs)
     out property <length> tone-gx;
     out property <length> tone-gy;
+    out property <float> tone-go; // (and how far it has faded in)
     in property <[string]> tone-forms;
     in-out property <int> tone-choice;
     // GIFs
@@ -645,16 +647,22 @@ export component EmojiPicker inherits Window {
             if tone-open: Rectangle {
                 x: tone-x;
                 y: tone-y;
-                init => { root.tone-gx = self.absolute-position.x; root.tone-gy = self.absolute-position.y; }
+                // (it fades and grows in as the shell's menus)
+                property <float> p: 0;
+                init => { root.tone-go = 0; self.p = 1; root.tone-gx = self.absolute-position.x; root.tone-gy = self.absolute-position.y; }
+                changed p => { root.tone-go = min(1, self.p); }
+                animate p { duration: Theme.motion(300ms); easing: spring(0.36); }
+                opacity: min(1, p);
                 changed x => { root.tone-gx = self.absolute-position.x; }
                 changed y => { root.tone-gy = self.absolute-position.y; }
                 width: 6 * 40px + 8px;
                 height: 48px;
                 border-radius: Theme.material ? self.height / 2 : Theme.menu-radius;
-                // (Glass: the plugin's glass under it, lib.rs)
-                background: Theme.material ? Theme.m3-surface-container-highest : Theme.plugin ? transparent : Theme.glass-solid;
-                border-width: Theme.material || Theme.plugin ? 0 : 1px;
-                border-color: Theme.separator;
+                // (Glass: the plugin's glass under it, lib.rs, and the menus'
+                // plate, close to solid: the emoji are in this surface, over
+                // that glass, and showed between the tones)
+                background: Theme.material ? Theme.m3-surface-container-highest : transparent;
+                if !Theme.material: MenuPlate { radius: Theme.menu-radius; }
                 accessible-role: AccessibleRole.list;
                 accessible-label: "Skin tone";
                 HorizontalLayout {

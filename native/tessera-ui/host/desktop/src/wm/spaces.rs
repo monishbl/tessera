@@ -44,6 +44,9 @@ pub struct Spaces {
     /// planned and done one at a time, each on a fresh look at Hyprland
     queue: VecDeque<Act>,
     busy: Option<Instant>,
+    /// numbers spaces were given anew, (from, to), for Stage Manager's
+    /// groups to follow (Wm::stages_follow takes them)
+    pub renamed: Vec<(i32, i32)>,
     /// Hyprland's keybinds.lua looked at (once a run: KEYS_CURRENT)
     keys_checked: bool,
     /// the displays connected at the first look (layouts.rs: a set restored
@@ -291,8 +294,11 @@ impl Spaces {
         let post = io.post.clone();
         tessera_core::services::hypr::IN_ORDER.run(move || {
             let f = hx::fetch();
+            let mut renamed = Vec::new();
             if !f.monitors.is_empty() {
-                let steps = dynamic::plan(&world_of(&f, &bases, sequential), &act);
+                let world = world_of(&f, &bases, sequential);
+                let steps = dynamic::plan(&world, &act);
+                renamed = dynamic::renumbered(&world, &steps);
                 if !steps.is_empty() {
                     let lua = dynamic::lua(&steps, hx::q);
                     tessera_core::services::hypr::eval_logged(&if keep { keep_wrap(&lua) } else { lua });
@@ -301,8 +307,10 @@ impl Spaces {
             }
             post(Msg::Run(
                 "spaces::Spaces::pump",
-                Box::new(|wm: &mut super::Wm, _h: &mut Host, io: &mut Io| {
+                Box::new(move |wm: &mut super::Wm, h: &mut Host, io: &mut Io| {
                     wm.spaces.busy = None;
+                    wm.spaces.renamed.extend(renamed);
+                    wm.stages_follow(h, io);
                     wm.spaces.pump(io);
                 }),
             ));
@@ -364,6 +372,10 @@ impl Spaces {
         if moves.iter().any(|(_, ws)| *ws == new_id) {
             lua += &format!("hl.dispatch(hl.dsp.workspace.move({{ workspace = {new_id}, monitor = {} }}))\n", q(name));
         }
+        // (from the end: each onto a number just left)
+        for k in (pos..list.len()).rev() {
+            self.renamed.push((list[k], list.get(k + 1).copied().unwrap_or(new_id)));
+        }
         // the space you were on moved along: go with it
         let here = win.monitor(name).map(|m| m.active.id).unwrap_or(0);
         if let Some(k) = list.iter().position(|x| *x == here).filter(|k| *k >= pos) {
@@ -416,6 +428,7 @@ impl Spaces {
             return;
         }
         let to = self.next_free_on(h, name);
+        self.renamed.push((id, to));
         let lua = self.keeping(&format!("hl.dispatch(hl.dsp.workspace.change_id({{ workspace = {id}, id = {to} }}))\nhl.dispatch(hl.dsp.workspace.move({{ workspace = {to}, monitor = {} }}))\n", q(name)));
         hx::eval(lua);
     }
@@ -443,6 +456,10 @@ impl Spaces {
             return;
         }
         self.hush(1200);
+        // (they swap numbers among themselves: through ones no space has)
+        let held = |i: usize| -1000 - i as i32;
+        self.renamed.extend((lo..=hi).map(|i| (next[i], held(i))));
+        self.renamed.extend((lo..=hi).map(|i| (held(i), list[i])));
         let step = |addr: &str, ws: &str| format!("hl.dispatch(hl.dsp.window.move({{ workspace = {ws}, follow = false, window = \"address:{addr}\" }}))\n");
         let mut lua = String::new();
         for (a, _) in &moves {
@@ -481,6 +498,7 @@ impl Spaces {
         io.fetch_then(|wm, h, io, f| {
             wm.spaces.reading = false;
             wm.spaces.apply(h, io, f);
+            wm.stages_follow(h, io);
         });
     }
 
@@ -542,6 +560,7 @@ impl Spaces {
             match op {
                 Op::Renumber { from, to } => {
                     lua += &format!("hl.dispatch(hl.dsp.workspace.change_id({{ workspace = {from}, id = {to} }}))\n");
+                    self.renamed.push((*from, *to));
                     ids.retain(|i| i != from);
                     ids.push(*to);
                 }

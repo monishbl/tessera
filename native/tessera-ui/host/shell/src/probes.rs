@@ -306,6 +306,8 @@ pub struct Probes {
     checked_at: i64,
     fixing: String,
     health_error: String,
+    /// a fix just failed: the check that follows it keeps saying why
+    keep_error: bool,
     polkit: String,
     // priority
     priority: (bool, bool, bool, String),
@@ -465,7 +467,10 @@ impl Probes {
         }
         h.ask("tools.recheck", json!([])); // (something may have been installed since)
         self.checking = true;
-        self.health_error.clear();
+        // (the check after a failed fix wiped its reason at once, 24 Dec)
+        if !std::mem::take(&mut self.keep_error) {
+            self.health_error.clear();
+        }
         self.recheck(h);
         self.check_conflicts(h);
         let mut cmd = vec!["python3".to_string(), "-I".into(), script("health-check.py").to_string_lossy().into_owned()];
@@ -620,6 +625,7 @@ impl Service for Probes {
                 // (no usable answer, the helper missing or crashed, is a failure too)
                 if let Some(r) = r.map_or(Some(Value::Null), |r| (r["ok"] != true).then_some(r)) {
                     self.health_error = r["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("That didn't work. Try the command shown instead.").to_string();
+                    self.keep_error = true;
                 }
                 self.fixing.clear();
                 self.checking = false;

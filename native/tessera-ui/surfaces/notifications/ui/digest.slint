@@ -32,7 +32,7 @@ export component DigestButton inherits Rectangle {
     accessible-action-default => { clicked(); }
     l := Text {
         text: root.text;
-        color: m ? (primary ? Theme.m3-on-primary : Theme.m3-on-secondary-container) : primary ? #ffffff : Theme.label;
+        color: m ? (primary ? Theme.m3-on-primary : Theme.m3-on-secondary-container) : primary ? Theme.on-accent : Theme.label;
         font-size: m ? 14px : Theme.small;
         font-weight: 500;
         horizontal-alignment: center;

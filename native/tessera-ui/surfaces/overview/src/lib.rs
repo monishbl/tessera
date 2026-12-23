@@ -542,10 +542,20 @@ impl Overview {
         if cfg.wallpapers {
             self.wall.want(st, NAME, (400, 250));
         }
-        // (other screens' windows from an earlier "each" close)
-        for w in &self.wins {
-            if !outs.contains(&w.output) {
+        // (other screens' windows: an earlier "each" close, or the Overview
+        // moved here from there. Gone at once, as Mission Control's: the
+        // move comes with no close, and one left fading kept its clicks and
+        // the keyboard, and stayed mapped for good, 24 Dec)
+        for w in &mut self.wins {
+            if !outs.contains(&w.output) && w.surface.mapped.get() {
+                w.menu = None;
+                w.ui.set_menu_shown(false);
                 w.ui.set_shown(false);
+                w.ui.set_searching(false);
+                w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                w.surface.hide();
+                st.shell.glass.set(&w.output, NS, &[]);
+                w.glass_sent.clear();
             }
         }
         for o in &outs {

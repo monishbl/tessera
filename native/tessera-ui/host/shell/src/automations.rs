@@ -508,12 +508,12 @@ impl Service for Automations {
             }
         }
         self.reload(h);
-        // Login: the first start of this session (a restarted shell isn't a login)
-        if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR").filter(|r| !r.is_empty()) {
-            let mark = std::path::Path::new(&run).join("tessera-automations-login");
-            if !mark.exists() && std::fs::write(&mark, b"").is_ok() {
-                self.login_at = Some(LOGIN_AFTER_S);
-            }
+        // Login: the first start of this session (a restarted shell isn't a
+        // login). By the session's own mark, which carries Hyprland's instance:
+        // a mark of its own in the runtime dir outlived the session when
+        // something kept that dir, and the next login ran nothing (24 Dec)
+        if crate::tour::first_start() {
+            self.login_at = Some(LOGIN_AFTER_S);
         }
     }
     fn config_changed(&mut self, h: &mut Host) {

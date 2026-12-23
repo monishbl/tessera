@@ -465,6 +465,10 @@ export component OverlayUi inherits Window {
     public function focus-keys() {
         keys.focus();
     }
+    // the toolbar's tip: whose, and the middle of its button
+    property <string> tip-name;
+    property <length> tip-x;
+    property <length> tip-y;
 
 
     background: transparent;
@@ -569,21 +573,16 @@ export component OverlayUi inherits Window {
                         radius: parent.border-radius;
                         activated => { root.toggle(tool.id); }
                     }
-                    // Its name, under it while pointed at or keyed (the bar's tips)
-                    if tt.has-hover || ks.keyed-focus: Rectangle {
-                        y: parent.height + 8px;
-                        x: (parent.width - self.width) / 2;
-                        width: tip.preferred-width + 16px;
-                        height: 22px;
-                        border-radius: Theme.material ? 4px : 6px;
-                        background: Theme.material ? Theme.m3-inverse-surface : Theme.menu-bg;
-                        accessible-role: none;
-                        tip := Text {
-                            text: tool.name;
-                            color: Theme.material ? Theme.m3-inverse-on-surface : Theme.menu-fg;
-                            font-size: Theme.caption;
-                            vertical-alignment: center;
-                            horizontal-alignment: center;
+                    // Its name, under it while pointed at or keyed (the bar's
+                    // tips; drawn last, below: the widgets covered it, 24 Dec)
+                    property <bool> tipped: tt.has-hover || ks.keyed-focus;
+                    changed tipped => {
+                        if self.tipped {
+                            root.tip-name = tool.name;
+                            root.tip-x = self.absolute-position.x + self.width / 2;
+                            root.tip-y = self.absolute-position.y + self.height + 8px;
+                        } else if root.tip-name == tool.name {
+                            root.tip-name = "";
                         }
                     }
                 }
@@ -955,6 +954,24 @@ export component OverlayUi inherits Window {
                     color: Theme.secondary;
                     font-size: Theme.caption;
                 }
+            }
+        }
+
+        // The toolbar's tip, over the widgets
+        if open && root.tip-name != "": Rectangle {
+            x: root.tip-x - self.width / 2;
+            y: root.tip-y;
+            width: tip.preferred-width + 16px;
+            height: 22px;
+            border-radius: Theme.material ? 4px : 6px;
+            background: Theme.material ? Theme.m3-inverse-surface : Theme.menu-solid;
+            accessible-role: none;
+            tip := Text {
+                text: root.tip-name;
+                color: Theme.material ? Theme.m3-inverse-on-surface : Theme.menu-fg;
+                font-size: Theme.caption;
+                vertical-alignment: center;
+                horizontal-alignment: center;
             }
         }
     }

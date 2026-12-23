@@ -534,6 +534,9 @@ impl Service for CloudAccounts {
                 self.pump();
             }
             M::Poll => {
+                // (once a second: published only if it started something, as
+                // google.rs; every event and task was made again each second)
+                let was = (self.running, self.deleting.len(), self.queue.len());
                 let now = now_ms();
                 let (due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deleting).into_iter().partition(|d| now - d.at >= 8000);
                 self.deleting = keep;
@@ -553,6 +556,9 @@ impl Service for CloudAccounts {
                 // (15 minutes; an hour while battery saver is on)
                 if self.ticks % 60 == 0 && !self.arr("accounts").is_empty() && !lk && !idle_long() {
                     self.freshen(tessera_core::saver::stretch_ticks(15 * 60_000) as i64);
+                }
+                if was == (self.running, self.deleting.len(), self.queue.len()) {
+                    return;
                 }
             }
         }
