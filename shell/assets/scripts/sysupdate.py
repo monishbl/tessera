@@ -1270,21 +1270,35 @@ def aur_command(helper, plan):
     return cmd
 
 
-def boot_animation_busy():
+def boot_animation_lock():
     """Is pacman's lock the boot animation's (tessera-root.py
-    no_package_change), with that still at work? (24 Dec)"""
+    no_package_change)? "busy": it's still at work, "left": it was cut off
+    (killed, or the computer went off; another program may have its process
+    number since the restart), "": it's not its lock. (24 Dec)"""
     try:
         with open(DBLOCK) as f:
             said = f.read(200)
     except (OSError, UnicodeDecodeError):
-        return False
-    m = re.match(r"tessera boot animation (\d+) ", said)
-    return bool(m) and os.path.exists("/proc/" + m.group(1))
+        return ""
+    m = re.match(r"tessera boot animation (\d+) (\S*)", said)
+    if not m:
+        return ""
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            boot = f.read().strip()
+    except OSError:
+        boot = m.group(2)
+    return "busy" if m.group(2) == boot and os.path.exists("/proc/" + m.group(1)) else "left"
 
 
 def real_run(plan):
     if os.path.exists(DBLOCK):
-        if boot_animation_busy():
+        splash = boot_animation_lock()
+        if splash == "left":
+            return finish("error", "Setting the boot animation was cut off",
+                          "The computer went off or it was stopped before it was done, and its lock is still there. Choose the boot animation again "
+                          f"(Settings → Lock & Login Screen), or remove the lock with: sudo rm {DBLOCK}, then try again.")
+        if splash:
             return finish("error", "The boot animation is being set", "Your computer's boot image is being rebuilt for it. Wait until it's done, then try again.")
         busy = subprocess.run(["pgrep", "-x", "pacman|yay|paru|pamac|octopi"], capture_output=True).returncode == 0
         # (said as what it is: another package manager now, or a lock file left

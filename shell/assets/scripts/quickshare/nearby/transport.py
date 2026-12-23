@@ -8,7 +8,9 @@ StreamTransport is TCP (the local network, or a Wi-Fi Direct group or
 hotspot after an upgrade), weave.BleSocketTransport is Bluetooth LE.
 """
 import asyncio
+import fcntl
 import struct
+import termios
 
 # Frames are protobufs of a chunk at most (Nearby sends files in chunks of
 # up to 512 KiB, plus encryption); anything far bigger is garbage or abuse
@@ -43,6 +45,13 @@ class Transport:
     """One connection's byte stream. Subclasses provide the medium."""
 
     medium = "unknown"
+    written = 0  # bytes handed over so far (a medium that counts them)
+
+    def unsent(self, mark=None):
+        """How many of the first `mark` bytes written (None: of all) the
+        other side's system hasn't acknowledged yet. 0: a medium that can't
+        tell, or a closed connection."""
+        return 0
 
     async def read_frame(self, timeout=None):
         raise NotImplementedError
@@ -106,12 +115,24 @@ class StreamTransport(Transport):
         except (ConnectionError, OSError) as e:
             raise TransportClosed(str(e) or "connection closed") from e
 
+    def unsent(self, mark=None):
+        out = self._writer.transport
+        left = out.get_write_buffer_size()
+        try:
+            # (and what the kernel holds: SIOCOUTQ. It can be megabytes, and
+            # asyncio's own buffer stands still until a third of it is free)
+            left += struct.unpack("i", fcntl.ioctl(out.get_extra_info("socket").fileno(), termios.TIOCOUTQ, bytes(4)))[0]
+        except (AttributeError, OSError, ValueError):
+            pass  # (closed, or a socket that doesn't say)
+        return left if mark is None else max(0, mark - (self.written - left))
+
     async def write_frame(self, data):
         if len(data) > MAX_FRAME:
             raise ValueError("frame too big")
         async with self._write_lock:
             try:
                 self._writer.write(struct.pack(">I", len(data)) + data)
+                self.written += 4 + len(data)
                 await self._drain()
             except (ConnectionError, OSError) as e:
                 raise TransportClosed(str(e) or "connection closed") from e
@@ -121,12 +142,12 @@ class StreamTransport(Transport):
         that takes nothing for WRITE_STALL seconds is dropped (24 Dec: a phone
         that walked away mid-transfer held the sender, and Cancel, for ever)."""
         out = self._writer.transport
-        left = out.get_write_buffer_size()
+        left = self.unsent()
         while True:
             try:
                 return await asyncio.wait_for(self._writer.drain(), WRITE_STALL)
             except asyncio.TimeoutError:
-                now = out.get_write_buffer_size()
+                now = self.unsent()
                 if now >= left:
                     out.abort()
                     raise TransportClosed("the other device stopped responding") from None

@@ -35,69 +35,125 @@ on_ac() {
     [[ $usb == 1 ]] && return 0
     [[ $battery == 0 || $discharging == 0 ]]
 }
-# The lock, through the shell. No shell answering (crashed, restarting
-# after an update, hung) must never mean sleeping unlocked (audit #60):
-# the mark a shell started again while locked finds is set first (so
-# keep-shell starts one at once, and it starts locked), the shell is asked
-# again for up to 8 s, then hyprlock locks if it's installed.
-# Exit 3 from the lock command: the shell answered but has no such command
-# (a typo or a renamed verb in it; shell-ipc.sh has said so in a
-# notification). Asking again can't help, and the shell isn't restarting:
-# no mark, no retries, straight to hyprlock (audit #563: it used to look
-# like success, and the screen never locked).
-# (24 Dec, now that sleep comes this way too: hyprlock never starts over a
-# shell's lock or one on its way. A shell that runs or is starting is asked
-# for longer; it gets hyprlock only if it still says nothing and Hyprland
-# says the session isn't locked: hung. A shell that comes later takes the
-# session over with its own lock, so a password always opens it.)
+# The lock, through the shell. When no shell answers (crashed, restarting
+# after an update, hung; audit #60) the mark a shell started again while
+# locked finds is set, so keep-shell starts one at once and it starts
+# locked; the shell is asked again for a while, then hyprlock locks, if it's
+# installed. Exit 3 from the lock command: the shell answered but has no such
+# command (a typo or a renamed verb in it; shell-ipc.sh has said so in a
+# notification). Asking again can't help: no mark, no retries, straight to
+# hyprlock (audit #563).
+#   lock         the idle lock: asks for 8 s with no shell, up to 25 s with one
+#   lock sleep   before a sleep, which logind holds up for 5 s at most
+#                (InhibitDelayMaxSec): 1.5 s with no shell, else until 2 s
+#                before that limit. 1 when nothing locked it.
+# hyprlock and a shell's lock (24 Dec, from Hyprland 0.57's SessionLockManager):
+# - hyprlock never starts while Hyprland says the session is locked and a
+#   shell runs (its lock), nor when Hyprland says nothing and a shell runs.
+# - A shell that locks while hyprlock shows (it started, or hangs no more)
+#   takes the session over (misc:allow_session_lock_restore, look.lua): its
+#   own password field shows and opens it. hyprlock stays behind, unseen.
+# - A lock asked for before the first one has drawn on every screen (5 s at
+#   most) is ignored by Hyprland: the first one shows, and its password
+#   opens the session. If hyprlock was first, that shell goes on believing
+#   it is locked: its next idle locks do nothing until it starts again.
+# - hyprlock dying leaves the session locked with nothing to type into: it is
+#   started once more, unless a shell has had the time to take over.
+# Not covered, it can sleep unlocked: no hyprlock (or one that won't start)
+# and no shell that locks in time (it's asked on after the wake); a shell
+# that hangs while Hyprland doesn't answer either; a computer so busy that
+# hyprlock needs over 1 to 2 s to come up.
+now_ms() {
+    local t=${EPOCHREALTIME/[.,]/}
+    echo $((t / 1000))
+}
+# How long to ask a shell before a sleep: logind's limit less 2 s (ms)
+sleep_patience() {
+    local d
+    d=$(timeout 0.5 busctl --system get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager InhibitDelayMaxUSec 2>/dev/null)
+    d=${d#t }
+    [[ $d =~ ^[0-9]+$ ]] || d=5000000
+    (( ${#d} > 8 )) && d=10000000 # (or "infinity", past what bash counts)
+    d=$((d / 1000 - 2000))
+    echo $((d < 500 ? 500 : d > 8000 ? 8000 : d))
+}
 lock() {
     [[ -n $dir && -r $dir/lock-command ]] || return 0
-    local cmd sig mark="" i rc until locked
+    local cmd sig mark="" i=0 rc left most=25000 alone=8000 start
+    start=$(now_ms)
     cmd=$(cat "$dir/lock-command")
-    # (5 s an ask: a hung shell holds each one for 15)
-    timeout 5 sh -c "$cmd" 2>/dev/null && return 0
-    rc=$?
-    if [[ $rc != 3 ]]; then
-        sig=${HYPRLAND_INSTANCE_SIGNATURE:-}
-        if [[ -n $sig ]]; then
-            mark="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tessera-locked-$sig"
-            : >"$mark" 2>/dev/null
-        fi
-        until=$((SECONDS + 25))
-        for i in $(seq 40); do
-            (( i > 16 )) && ! shell_here && break
-            (( SECONDS >= until )) && break
-            sleep 0.5
-            timeout 5 sh -c "$cmd" 2>/dev/null && return 0
-            rc=$?
-            [[ $rc == 3 ]] && break
-        done
+    if [[ ${1:-} == sleep ]]; then
+        most=$(sleep_patience) alone=1500
+        (( alone > most )) && alone=$most
     fi
-    (
-        # (one at a time: the idle lock and the one before sleep can both be here)
-        [[ -d $dir ]] && exec 8>"$dir/locking" && flock -w 5 8
-        locked=$(timeout 2 hyprctl locked 2>/dev/null)
-        # A shell's lock is there, or may be (no answer from Hyprland)
-        if shell_here && [[ $locked == true || ( $locked != false && $rc != 3 ) ]]; then
+    while :; do
+        left=$alone
+        shell_here && left=$most
+        left=$((start + left - $(now_ms)))
+        # (always asked once; the counts: the idle lock's 8 s and 20 s of rests)
+        if (( i > 0 )); then
+            (( left <= 0 || i > 40 )) && break
+            [[ ${1:-} != sleep ]] && (( i > 16 )) && ! shell_here && break
+        fi
+        # (at most 5 s an ask: a hung shell holds each one for 15)
+        left=$((left < 300 ? 300 : left > 5000 ? 5000 : left))
+        timeout "$((left / 1000)).$(printf %03d $((left % 1000)))" sh -c "$cmd" 2>/dev/null && return 0
+        rc=$?
+        [[ $rc == 3 ]] && break
+        if (( i == 0 )); then
+            sig=${HYPRLAND_INSTANCE_SIGNATURE:-}
+            if [[ -n $sig ]]; then
+                mark="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tessera-locked-$sig"
+                : >"$mark" 2>/dev/null
+            fi
+        fi
+        i=$((i + 1))
+        sleep 0.5
+    done
+    hyprlock_over "$rc" "$mark" "${1:-}"
+}
+# hyprlock, when it may (above). 0: something locks it
+hyprlock_over() (
+    rc=$1 mark=$2
+    # (one at a time: the idle lock and the one before sleep can both be here)
+    [[ -d $dir ]] && exec 8>"$dir/locking" && flock -w 0.5 8
+    locked=$(timeout 1 hyprctl locked 2>/dev/null)
+    if shell_here; then
+        [[ $locked == true ]] && exit 0
+        if [[ $locked != false && $rc != 3 ]]; then
+            # (nobody knows: before a sleep it's asked on)
+            [[ $3 == sleep ]] && exit 1
             exit 0
         fi
-        # (a hyprlock without a lock is a leftover a shell took over from)
-        if pgrep -x hyprlock >/dev/null && [[ $locked != false ]]; then
-            exit 0
-        fi
-        if command -v hyprlock >/dev/null; then
-            (
-                # Unlocked there: the next shell mustn't lock again for this
-                # mark. Not when a shell runs: the mark is that shell's.
-                hyprlock --immediate >/dev/null 2>&1 && [[ -n $mark ]] && ! shell_here && rm -f "$mark"
-            ) 8>&- &
-            sleep 1
-            exit 0
-        fi
+    fi
+    # (a hyprlock without a lock is a leftover a shell took over from)
+    if pgrep -x hyprlock >/dev/null && [[ $locked != false ]]; then
+        exit 0
+    fi
+    if ! command -v hyprlock >/dev/null; then
         echo "idle-action.sh: no shell answered the lock, and hyprlock isn't installed" >&2
         exit 1
-    )
-}
+    fi
+    (
+        for _ in 1 2; do
+            t=$SECONDS
+            if hyprlock --immediate >/dev/null 2>&1; then
+                # Unlocked there: the next shell mustn't lock again for this
+                # mark. Not when a shell runs: the mark is that shell's.
+                [[ -n $mark ]] && ! shell_here && rm -f "$mark"
+                exit 0
+            fi
+            [[ $(timeout 1 hyprctl locked 2>/dev/null) == true ]] || exit 1
+            shell_here && (( SECONDS - t > 6 )) && exit 1
+        done
+        exit 1
+    ) 8>&- &
+    sleep 1
+    kill -0 $! 2>/dev/null || wait $! || {
+        echo "idle-action.sh: no shell answered the lock, and hyprlock didn't start" >&2
+        exit 1
+    }
+)
 # A Tessera shell of this session, running or being started (as keep-shell.sh
 # counts them)
 shell_here() {
@@ -143,7 +199,8 @@ case "${1:-}" in
     before-sleep)
         # Always locked before it sleeps (audit #97: a grace that waited for
         # the wake showed the desktop unlocked until the lock came)
-        lock
+        # (not locked inside logind's limit: asked on, so it locks after the wake)
+        lock sleep || lock
         exit 0 ;;
     after-sleep)
         screens_on

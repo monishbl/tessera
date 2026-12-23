@@ -16,6 +16,10 @@ asking logind, a minute apart, until it's plugged in: after a wake too,
 whatever the percent (22 Dec: it asked once per percent, woke by itself at the
 last one, and stayed awake until the battery was dead).
 
+With a charger that can't keep up (plugged in, still draining) it says so,
+and sleeps only when the level has fallen further since: once a percent, never
+every minute (24 Dec).
+
 A program that blocks sleep (an inhibitor in block mode) refuses this too:
 only an administrator may sleep past one (logind's suspend-ignore-inhibit).
 So the warning names the program, and it's asked again every minute. UPower's
@@ -37,6 +41,7 @@ EMPTY = 3  # (5 is "pending charge": plugged in, never a reason to sleep)
 WARN_S = 30  # the countdown you see before a sleep
 AGAIN_S = 60  # between two tries (a clock that stands still while asleep)
 TICK_S = 5
+SETTLE_S = 20  # a charger just plugged in may take this long to show as charging
 
 
 def should_sleep(percent, state, sleep_at):
@@ -59,6 +64,44 @@ def decide(percent, state, sleep_at, now, due, woke=False):
     if now >= due:
         return "sleep", now + AGAIN_S
     return ("warn" if due - now <= WARN_S else "wait"), due
+
+
+class WeakCharger:
+    """What to do while a charger is in and the battery drains all the same,
+    at or under the level: "wait" (just plugged in), "weak" (said, no sleep),
+    "warn" (the countdown) or "sleep". It sleeps only once the level has
+    really fallen since it was plugged in, or since its last sleep."""
+
+    def __init__(self):
+        self.since = self.level = self.due = None
+
+    def look(self, percent, now, woke=False):
+        if self.since is None:
+            self.since, self.level = now, percent
+        if now - self.since < SETTLE_S:
+            return "wait"
+        fell = self.level - percent
+        # (a percent; under two, half of what was left)
+        if fell <= 0 or fell < min(1, self.level / 2):
+            self.due = None
+            return "weak"
+        if self.due is None or woke:
+            self.due = now + WARN_S
+        if now < self.due:
+            return "warn"
+        self.level, self.due = percent, None
+        return "sleep"
+
+
+def plugged_in(folder="/sys/class/power_supply"):
+    """A charger is in, whatever the battery does (as idle-action.sh on_ac)"""
+    for d in Path(folder).glob("*"):
+        try:
+            if (d / "type").read_text().strip().startswith(("Mains", "USB", "Wireless")) and (d / "online").read_text().strip() == "1":
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def charging(folder="/sys/class/power_supply"):
@@ -86,8 +129,15 @@ def blockers(inhibitors):
     return list(dict.fromkeys(n or "a program" for n in names))
 
 
-def words(percent, left, held_by):
-    """The countdown's line (left: seconds; held_by: who refused the last try)"""
+def words(percent, left, held_by, weak=False):
+    """The countdown's line (left: seconds, 0: no sleep coming; held_by: who
+    refused the last try; weak: a charger is in, but it can't keep up)"""
+    if weak:
+        if left:
+            return f"{percent:.0f}% left · the charger is too weak to keep up. Sleeping in {left} seconds"
+        if held_by:
+            return f"{percent:.0f}% left · the charger is too weak, and {', '.join(held_by[:2])} keeps it awake. Quit it or use a stronger charger"
+        return f"{percent:.0f}% left and falling · the charger is too weak to keep up. Use a stronger one, or close what you don't need"
     if held_by:
         return f"{percent:.0f}% left · {', '.join(held_by[:2])} keeps it awake. Quit it or plug in now"
     return f"{percent:.0f}% left · sleeping in {left} seconds. Plug in to stay awake"
@@ -117,7 +167,7 @@ def main():
 
     bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
     device = Gio.DBusProxy.new_sync(bus, Gio.DBusProxyFlags.NONE, None, UPOWER, DISPLAY, DEVICE)
-    st = {"due": None, "asleep": slept_for(), "timer": 0, "shown": None, "id": 0, "held_by": []}
+    st = {"due": None, "asleep": slept_for(), "timer": 0, "shown": None, "id": 0, "held_by": [], "weak": None}
     try:
         session = Gio.bus_get_sync(Gio.BusType.SESSION)
     except GLib.Error:
@@ -183,7 +233,28 @@ def main():
             s = 1
         asleep = slept_for()
         woke, st["asleep"] = asleep - st["asleep"] > 1, asleep
-        was, now = st["due"], time.monotonic()
+        now = time.monotonic()
+        if should_sleep(p, s, args.sleep_at) and plugged_in():
+            if st["weak"] is None:
+                st["weak"], st["due"], st["held_by"] = WeakCharger(), None, []
+                unsay()  # (you plugged it in: no countdown)
+            weak = st["weak"]
+            what = weak.look(p, now, woke)
+            if what == "sleep":
+                suspend()
+                unsay()
+            elif what == "warn":
+                say(words(p, (round(weak.due - now) + 9) // 10 * 10, [], weak=True))
+            elif what == "weak":
+                if st["held_by"] and blocked_by() == []:
+                    st["held_by"] = []
+                say(words(p, 0, st["held_by"], weak=True))
+            return True
+        if st["weak"] is not None:
+            # (unplugged, or it charges after all)
+            st["weak"], st["held_by"] = None, []
+            unsay()
+        was = st["due"]
         what, st["due"] = decide(p, s, args.sleep_at, now, was, woke)
         if what == "idle":
             if was is not None:

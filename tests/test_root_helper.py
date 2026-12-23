@@ -1606,6 +1606,34 @@ class BootSplash(unittest.TestCase):
         self.assertEqual((self.root / "boot/initramfs-linux.img").read_text(), "half a boot image")
         self.assertEqual(len(list((self.root / "var/lib/tessera/initramfs-backup").iterdir())), 2)
 
+    def test_the_same_kernel_under_a_new_inode_is_the_same(self):
+        # (24 Dec: FAT makes inode numbers up at each lookup, so an unchanged
+        # kernel looked like another one and the broken images stayed)
+        self.put("boot/vmlinuz-linux", "kernel 1")
+        self.fail = True
+        real = self.run_
+
+        def run(cmd, **kw):
+            if cmd[0] == "mkinitcpio":
+                self.put("boot/vmlinuz.new", "kernel 1")
+                os.utime(self.root / "boot/vmlinuz.new", (1, 1))
+                os.replace(self.root / "boot/vmlinuz.new", self.root / "boot/vmlinuz-linux")
+            return real(cmd, **kw)
+        self.run_ = run
+        with self.assertRaises(self.r.Refused) as e:
+            self.splash("orbit")
+        self.assertIn("nothing changed", str(e.exception))
+        self.assertEqual((self.root / "boot/initramfs-linux.img").read_text(), "built with cachyos-bootanimation")
+
+    def test_another_kernel_of_the_same_size_and_time_is_another(self):
+        self.put("boot/vmlinuz-linux", "kernel 1")
+        os.utime(self.root / "boot/vmlinuz-linux", (1, 1))
+        before = self.r.kernels(str(self.root))
+        with open(self.root / "boot/vmlinuz-linux", "r+") as f:
+            f.write("kernel 2")
+        os.utime(self.root / "boot/vmlinuz-linux", (1, 1))
+        self.assertNotEqual(self.r.kernels(str(self.root)), before)
+
     def test_an_empty_image_isnt_a_rebuilt_one(self):
         real = self.run_
 

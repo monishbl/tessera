@@ -133,7 +133,10 @@ def mount(name):
         # the folder empty until the next login; 24 Dec), but not forever (a
         # sign-in that has expired)
         state = unit_state(name)
-        if state not in ("active", "activating", "reloading"):
+        if state == "activating":
+            # (between two tries, up to 5 minutes apart: now, as you asked)
+            run(["systemctl", "--user", "restart", unit(name)])
+        elif state not in ("active", "reloading"):
             run(["systemctl", "--user", "reset-failed", unit(name)])
             r = run(["systemd-run", "--user", "--quiet", "--collect", "--unit=" + unit(name), "-p", "Restart=on-failure",
                      "-p", "RestartSec=10", "-p", "RestartSteps=5", "-p", "RestartMaxDelaySec=300",

@@ -2,9 +2,12 @@
 agent yet, an update started just after login) is tried once more, not
 reported as "Not allowed" (30 Nov, server1)"""
 import importlib.util
+import os
 import pathlib
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -18,6 +21,33 @@ def load():
 
 
 S = load()
+
+
+class BootAnimationLock(unittest.TestCase):
+    """pacman's lock as tessera-root.py no_package_change writes it"""
+
+    def said(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            lock = pathlib.Path(d, "db.lck")
+            lock.write_text(text)
+            told = []
+            with mock.patch.object(S, "DBLOCK", str(lock)), \
+                    mock.patch.object(S, "finish", lambda *a, **k: told.append(a)), \
+                    mock.patch.object(S.subprocess, "run", return_value=mock.Mock(returncode=1)):
+                S.real_run({"steps": []})
+            return " ".join(told[0])
+
+    def test_one_from_before_a_restart_is_left_over(self):
+        # (24 Dec: only its process number was looked at, and another program
+        # had it after the restart: "wait until it's done", for ever)
+        boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        self.assertIn("is being set", self.said(f"tessera boot animation {os.getpid()} {boot}\n"))
+        for gone in (f"{os.getpid()} another-boot", f"999999999 {boot}"):
+            said = self.said(f"tessera boot animation {gone}\n")
+            self.assertIn("cut off", said)
+            self.assertIn("boot animation", said)
+            self.assertIn("sudo rm", said)
+        self.assertNotIn("boot animation", self.said(""))  # (pacman's own)
 
 
 class NoAgentYet(unittest.TestCase):

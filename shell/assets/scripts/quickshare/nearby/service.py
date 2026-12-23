@@ -995,19 +995,25 @@ class QuickShareService:
         if not entry:
             return
         entry["cancelled"] = True
+
+        def end():
+            # (not one already ending: it's putting this computer's own Wi-Fi
+            # back, and a cancel there left it off; 24 Dec)
+            if self.sessions.get(sid) is entry:
+                entry["task"].cancel()
         if entry.get("answer") is not None and not entry["answer"].done():
             entry["answer"].set_result(False)
             return
         if entry.get("session") is not None:
             await entry["session"].cancel()
             if entry["dir"] == "in" and entry.get("task"):
-                entry["task"].cancel()  # stop waiting for payloads; partial files go
+                end()  # stop waiting for payloads; partial files go
             elif entry.get("task"):
                 # (a send ends by itself between two chunks; one stuck on a
                 # phone that's gone, or waiting for its answer, is ended)
-                asyncio.get_running_loop().call_later(2, entry["task"].cancel)
+                asyncio.get_running_loop().call_later(2, end)
         elif entry.get("task"):
-            entry["task"].cancel()
+            end()
 
     async def close(self):
         self._closing = True

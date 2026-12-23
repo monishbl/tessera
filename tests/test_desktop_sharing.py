@@ -211,8 +211,13 @@ class DesktopSharingTests(unittest.TestCase):
 
         class Sock:
             fail = None
+            member = ''  # (the kernel's: the address it's joined from)
 
             def setsockopt(self, level, option, value):
+                at = ls.socket.inet_ntoa(value[4:8])
+                if option == ls.socket.IP_ADD_MEMBERSHIP and at == self.member:
+                    raise OSError(ls.errno.EADDRINUSE, 'x')
+                self.member = at if option == ls.socket.IP_ADD_MEMBERSHIP else ''
                 calls.append(('join' if option == ls.socket.IP_ADD_MEMBERSHIP else 'leave', ls.socket.inet_ntoa(value[4:8])))
                 if self.fail and option == ls.socket.IP_ADD_MEMBERSHIP:
                     raise OSError(self.fail, 'x')
@@ -225,11 +230,35 @@ class DesktopSharingTests(unittest.TestCase):
             self.assertEqual((at, calls), ('10.0.0.2', [('join', '10.0.0.2')]))
             at = ls.join_group(s, at)
             self.assertEqual((at, calls[1:]), ('192.168.1.5', [('leave', '10.0.0.2'), ('join', '192.168.1.5')]))
-            self.assertEqual(ls.join_group(s, at), at)  # (no network: as it was)
+            self.assertEqual(ls.join_group(s, at), '')  # (no network: joined again when it's back)
             s.fail = ls.errno.ENODEV
             self.assertEqual(ls.join_group(s, at), '')  # (tried again next time)
             s.fail = ls.errno.EADDRINUSE
             self.assertEqual(ls.join_group(s, ''), '10.9.0.2')
+
+    def test_localsend_joins_again_after_the_adapter_was_unplugged(self):
+        # (24 Dec: the same address again counted as still joined, though the
+        # membership went with the adapter)
+        ls = load('localsend')
+        joined = []
+
+        class Sock:
+            def setsockopt(self, level, option, value):
+                at = ls.socket.inet_ntoa(value[4:8])
+                if at in joined:
+                    raise OSError(ls.errno.EADDRINUSE, 'x')
+                joined.append(at)
+        s = Sock()
+        with patch.object(ls, 'group_address', side_effect=['10.0.0.2', '', '10.0.0.2', '10.0.0.2']):
+            at = ls.join_group(s, '')
+            joined.clear()
+            at = ls.join_group(s, at)
+            self.assertEqual(at, '')
+            at = ls.join_group(s, at)
+            self.assertEqual((at, joined), ('10.0.0.2', ['10.0.0.2']))
+            joined.clear()  # (unplugged and back between two looks)
+            ls.join_group(s, at)
+            self.assertEqual(joined, ['10.0.0.2'])
 
     def test_localsend_sends_multiple_files_and_respects_decline(self):
         sender, receiver = load('localsend'), load('localsend')

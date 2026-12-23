@@ -64,6 +64,17 @@ class Drive(unittest.TestCase):
                            env=dict(self.env, **env), timeout=30)
         return json.loads(r.stdout)
 
+    def test_mount_doesnt_wait_for_the_next_try(self):
+        # (24 Dec: a unit between two tries, up to 5 minutes apart, was left to it)
+        path = str(self.t / "home/Google Drive").replace(" ", "\\040")
+        (self.t / "line").write_text(f"36 35 0:41 / {path} rw - fuse.rclone x rw\n")
+        (self.t / "bin/systemctl").write_text(
+            '#!/bin/sh\necho "$*" >> "$FAKE_DIR/systemctl"\n'
+            'case "$*" in *is-active*) echo activating ;; *restart*) cat "$FAKE_DIR/line" > "$FAKE_DIR/mountinfo" ;; esac\n')
+        self.assertTrue(self.run_("mount", "gdrive")["ok"])
+        self.assertIn("restart tessera-drive-gdrive", (self.t / "systemctl").read_text())
+        self.assertFalse((self.t / "units").exists())  # (no second one)
+
     def test_connect_mounts_a_unit(self):
         r = self.run_("connect", "gdrive")
         self.assertTrue(r["ok"], r)

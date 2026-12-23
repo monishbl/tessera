@@ -42,6 +42,11 @@ class Cancelled(Exception):
     """The other side cancelled, or we did."""
 
 
+# How long the receiver may take to hang up once it has every byte, and how
+# long none of the last bytes may move before it counts as gone
+CONFIRM_WAIT = 30
+
+
 class Unconfirmed(Exception):
     """Everything went out, but the receiver vanished before hanging up."""
 
@@ -364,6 +369,39 @@ class Send(Session):
         self.progress = progress or (lambda done, total: None)
         self.before_files = None  # awaited after the receiver accepts (a Bluetooth link waits to move)
 
+    async def _arrived(self):
+        """Returns once the receiver has everything. It hangs up then. One
+        that vanished instead (nothing heard since the last byte reached it)
+        may not have it: said, not shown as sent. On a slow link the end of a
+        file is still on its way out here: waited for as long as any of it
+        moves (24 Dec: megabytes of it were dropped after 30 s, as "sent")."""
+        out, loop = self.conn.transport, asyncio.get_running_loop()
+        mark = out.written
+        left, moved, reached = out.unsent(mark), loop.time(), None
+        while True:
+            now, still = loop.time(), out.unsent(mark)
+            if still < left:
+                left, moved = still, now
+            if not still and reached is None:
+                reached = now
+            if still and now - moved >= CONFIRM_WAIT:
+                raise TransportClosed("the other device stopped responding")
+            if reached is not None and now - reached >= CONFIRM_WAIT:
+                if self.conn.heard <= reached:
+                    raise Unconfirmed()
+                return
+            try:
+                await self.next_frame(0.1)
+            except asyncio.TimeoutError:
+                continue
+            except (TransportClosed, ProtocolError, OSError, ValueError) as e:
+                hung_up = getattr(e, "hung_up", False)
+                if out.unsent(mark) or (not hung_up and reached is None and left):
+                    raise TransportClosed("the connection ended before everything arrived") from e
+                if not hung_up and (reached is None or self.conn.heard <= reached):
+                    raise Unconfirmed() from e
+                return
+
     async def run(self):
         items = []
         for p in self.paths:
@@ -423,19 +461,7 @@ class Send(Session):
             sent += len(t["body"])
             self.progress(sent, total)
         self.timeline.mark("last")
-        # The receiver hangs up once it has everything. One that vanished
-        # instead (nothing heard since the last byte went out) may not have
-        # it: said, not shown as sent (24 Dec)
-        last = asyncio.get_running_loop().time()
-        try:
-            while True:
-                await self.next_frame(30)
-        except TransportClosed as e:
-            if not e.hung_up and self.conn.heard <= last:
-                raise Unconfirmed() from e
-        except (asyncio.TimeoutError, ProtocolError, OSError, ValueError) as e:
-            if self.conn.heard <= last:
-                raise Unconfirmed() from e
+        await self._arrived()
         self.timeline.mark("done")
         return {"paths": self.paths, "texts": [{"kind": t.get("kind") or "text", "text": t["text"]} for t in self.texts],
                 "total": total}

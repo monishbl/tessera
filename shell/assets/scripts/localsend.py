@@ -224,10 +224,10 @@ def join_group(s, was):
     (24 Dec: joined once, as the helper started: after a cable was plugged
     in, or with no network yet, nobody was heard again)"""
     now = group_address()
-    if not now or now == was:
-        return was
+    if not now:
+        return ""  # (an adapter unplugged takes the membership with it, and may come back with the same address)
     group = socket.inet_aton(GROUP)
-    if was:
+    if was and was != now:
         try:
             s.setsockopt(socket.IPPROTO_IP, socket.IP_DROP_MEMBERSHIP, group + socket.inet_aton(was))
         except OSError:
@@ -235,7 +235,7 @@ def join_group(s, was):
     try:
         s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, group + socket.inet_aton(now))
     except OSError as e:
-        if e.errno != errno.EADDRINUSE:  # (the same interface with a new address: still joined)
+        if e.errno != errno.EADDRINUSE:  # (still joined: nothing changed, or only the interface's address)
             return ""
     return now
 

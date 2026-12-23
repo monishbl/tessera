@@ -24,6 +24,36 @@ SF = sharing_pb.V1Frame
 FILE = qp.PT.PayloadHeader.FILE
 
 
+SLOW_END = 1536 * 1024  # (under WRITE_HIGH: all of it handed over at once)
+
+
+class SlowWrite(unittest.IsolatedAsyncioTestCase):
+    async def test_a_write_whose_bytes_arrive_isnt_given_up(self):
+        # (24 Dec: only asyncio's buffer was looked at. It stands still until
+        # a third of the kernel's, megabytes, is free again)
+        import socket
+        from nearby import transport
+        end = asyncio.Event()
+
+        async def phone(r, w):
+            for _ in range(40):
+                await r.read(16 * 1024)
+                await asyncio.sleep(0.1)
+            while not end.is_set() and await r.read(1 << 20):
+                pass
+            w.close()
+        server = await asyncio.start_server(phone, "127.0.0.1", 0, limit=1024)
+        server.sockets[0].setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32 * 1024)
+        t = await transport.StreamTransport.connect("127.0.0.1", server.sockets[0].getsockname()[1])
+        t._writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024 * 1024)
+        with mock.patch.object(transport, "WRITE_STALL", 0.5):
+            for _ in range(12):
+                await t.write_frame(bytes(512 * 1024))
+        end.set()
+        await t.close()
+        server.close()
+
+
 class Events:
     def __init__(self):
         self.items = []
@@ -403,6 +433,90 @@ class Sending(unittest.IsolatedAsyncioTestCase):
             ev = await self.events.wait("failed", timeout=8, dir="out")
         self.assertIn("didn't confirm", ev["message"])
         self.assertFalse([e for e in self.events.items if e.get("ev") == "finished"])
+
+    async def slow_end(self, read):
+        """A send whose last megabytes are still on their way when it's
+        handed over; `read`(reader, writer, total) is the phone's side"""
+        import socket
+        from nearby import sharing
+
+        async def phone(p, r, w):
+            await read(p, r, w)
+        port = await self.deaf_phone(phone)
+        for s in self.server.sockets:  # (little fits in the phone's own buffer)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32 * 1024)
+        f = Path(self.dir.name, "end.bin")
+        f.write_bytes(bytes(SLOW_END))
+        return mock.patch.object(sharing, "CONFIRM_WAIT", 0.7), port, str(f)
+
+    async def test_a_slow_end_is_waited_for(self):
+        # (24 Dec: after 30 s it said "sent" and dropped what was left)
+        got = 0
+
+        async def slowly(p, r, w):
+            nonlocal got
+            while data := await r.read(16 * 1024):
+                got += len(data)
+                if got >= SLOW_END:
+                    break
+                await asyncio.sleep(0.02)
+            w.close()
+        patched, port, f = await self.slow_end(slowly)
+        with patched:
+            await self.svc.send("phone", [f], host="127.0.0.1", port=port)
+            await self.events.wait("finished", timeout=20, dir="out")
+        self.assertGreaterEqual(got, SLOW_END)
+
+    async def test_a_phone_that_stops_reading_the_end_isnt_shown_as_sent(self):
+        gone = asyncio.Event()
+
+        async def stop_but_talk(p, r, w):
+            w.transport.pause_reading()
+            while not gone.is_set():  # (its app is alive: heard all along)
+                await p.send_sharing(SF.PAIRED_KEY_RESULT)
+                await asyncio.sleep(0.1)
+        patched, port, f = await self.slow_end(stop_but_talk)
+        with patched:
+            await self.svc.send("phone", [f], host="127.0.0.1", port=port)
+            ev = await self.events.wait("failed", timeout=8, dir="out")
+        self.assertIn("stopped responding", ev["message"])
+        gone.set()
+
+    async def test_a_phone_that_hangs_up_before_the_end_isnt_shown_as_sent(self):
+        async def leave(p, r, w):
+            w.transport.pause_reading()
+            await asyncio.sleep(0.6)
+            await p.disconnect()
+            await asyncio.sleep(1)
+        patched, port, f = await self.slow_end(leave)
+        with patched:
+            await self.svc.send("phone", [f], host="127.0.0.1", port=port)
+            ev = await self.events.wait("failed", timeout=8, dir="out")
+        self.assertIn("before everything arrived", ev["message"])
+
+    async def test_a_cancel_never_cuts_off_the_clean_up(self):
+        # (24 Dec: 2 s after Cancel the send was ended even while it was
+        # putting the computer's own Wi-Fi back)
+        restored = asyncio.Event()
+
+        class Paused:
+            async def restore(self):
+                await asyncio.sleep(2.6)
+                restored.set()
+
+        async def read_all(p, r, w):
+            while await r.read(1 << 20):
+                await asyncio.sleep(0.01)
+            w.close()
+        port = await self.deaf_phone(read_all)
+        f = Path(self.dir.name, "huge.bin")
+        f.write_bytes(bytes(200 * 1024 * 1024))
+        sid = await self.svc.send("phone", [str(f)], host="127.0.0.1", port=port)
+        self.svc.sessions[sid]["nm"] = Paused()
+        await self.events.wait("connected")
+        await asyncio.sleep(0.3)
+        await self.svc.cancel(sid)
+        await asyncio.wait_for(restored.wait(), 10)
 
     async def test_a_decline_is_reported(self):
         port = await self.phone_receiver(sharing_pb.ConnectionResponseFrame.REJECT)

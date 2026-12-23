@@ -2243,19 +2243,23 @@ def kernels(prefix):
     found = {}
     for p in glob.glob(os.path.join(prefix, "boot/vmlinuz*")) + glob.glob(os.path.join(prefix, "usr/lib/modules/*")) \
             + glob.glob(os.path.join(prefix, "usr/lib/modules/*/vmlinuz")):
-        with contextlib.suppress(OSError):
-            st = os.stat(p)
-            found[p] = None if stat.S_ISDIR(st.st_mode) else (st.st_ino, st.st_size, st.st_mtime_ns)
+        found[p] = None if os.path.isdir(p) else file_mark(p)
     return found
 
 
 def file_mark(path):
-    """What tells this file from the same one rewritten (None: it's gone)"""
+    """What tells this file's content from another's: size and hash (None:
+    it's gone, or can't be read). Never its inode or time: FAT, the usual
+    /boot, makes up a new inode each time a file is looked up (24 Dec)"""
+    whole, size = hashlib.sha256(), 0
     try:
-        st = os.stat(path)
+        with open(path, "rb") as f:
+            while part := f.read(1024 * 1024):
+                whole.update(part)
+                size += len(part)
     except OSError:
         return None
-    return st.st_ino, st.st_size, st.st_mtime_ns
+    return size, whole.hexdigest()
 
 
 def on_disk(path):

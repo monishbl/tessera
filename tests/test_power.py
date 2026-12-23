@@ -189,6 +189,40 @@ class BatteryGuard(unittest.TestCase):
             supply("BAT0", type="Battery", status="Charging")
             self.assertTrue(guard.charging(t))
 
+    def test_a_charger_that_cant_keep_up(self):
+        # (24 Dec: it slept again a minute after every wake, and said "Plug in")
+        with tempfile.TemporaryDirectory() as t:
+            for kind, online, there in (("Mains", "0", False), ("Mains", "1", True), ("USB", "1", True), ("Battery", "1", False)):
+                (Path(t) / "x").mkdir(exist_ok=True)
+                (Path(t) / "x/type").write_text(kind + "\n")
+                (Path(t) / "x/online").write_text(online + "\n")
+                self.assertEqual(guard.plugged_in(t), there)
+
+        def run(level):
+            weak, did = guard.WeakCharger(), []
+            for now in range(0, 3600, guard.TICK_S):
+                what = weak.look(level(now), now)
+                if not did or did[-1][1] != what:
+                    did.append((now, what))
+            return did
+        # just plugged in, it may not show as charging yet; then said, no sleep
+        self.assertEqual(run(lambda now: 3), [(0, "wait"), (guard.SETTLE_S, "weak")])
+        # a percent every 20 minutes: one sleep for each, a countdown first
+        self.assertEqual(run(lambda now: 3 - now // 1200), [
+            (0, "wait"), (20, "weak"), (1200, "warn"), (1230, "sleep"), (1235, "weak"), (2400, "warn"), (2430, "sleep"), (2435, "weak")])
+        # hovering between two levels isn't falling
+        self.assertEqual([w for _, w in run(lambda now: 3 - now // 600 % 2)].count("sleep"), 1)
+        # it wakes in the countdown (the lid): a whole one again
+        weak = guard.WeakCharger()
+        weak.look(3, 0), weak.look(2, 100)
+        self.assertEqual(weak.look(2, 200, woke=True), "warn")
+        self.assertEqual(weak.look(2, 230), "sleep")
+        for left, held in ((30, []), (0, []), (0, ["Backup"])):
+            said = guard.words(2, left, held, weak=True)
+            self.assertIn("too weak", said)
+            self.assertNotIn("lug in", said)
+            self.assertEqual("leeping" in said, left > 0)
+
     def test_who_blocks_sleep(self):
         rows = [("sleep", "NetworkManager", "x", "delay", 0, 1), ("idle", "Tessera", "Caffeine", "block", 1000, 2),
                 ("shutdown:sleep", "Backup", "x", "block", 1000, 3), ("sleep", "Backup", "y", "block", 1000, 3)]
@@ -285,6 +319,62 @@ class IdleConfig(unittest.TestCase):
     def test_sleep_with_no_shell_locks_with_hyprlock(self):
         ran, _ = self.fallback("false", action=("before-sleep",))
         self.assertEqual(ran.count("hyprlock"), 1)
+
+    def before_sleep(self, locked, shell, delay="t 5000000", ask="exec sleep 30"):
+        """Seconds until hyprlock came up before a sleep, with real waits and
+        logind's `delay`; None when it didn't (looked at for 6 s)"""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        (d / "bin").mkdir()
+        for name, body in {"hyprctl": f"echo {locked}", "pgrep": "exit 1", "busctl": f"echo {delay}",
+                           "hyprlock": f"touch {d}/up; exec sleep 8"}.items():
+            (d / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+            (d / "bin" / name).chmod(0o755)
+        (d / "idle").mkdir()
+        (d / "idle/lock-command").write_text(ask + "\n")
+        env = dict(os.environ, PATH=f"{d}/bin:{os.environ['PATH']}", TESSERA_IDLE_DIR=str(d / "idle"),
+                   XDG_RUNTIME_DIR=str(d), HYPRLAND_INSTANCE_SIGNATURE="sig1")
+        if shell:
+            p = subprocess.Popen(["bash", "-c", "read -r x", "tessera-ui", "--standalone"], env=env, stdin=subprocess.PIPE)
+            self.addCleanup(p.wait)
+            self.addCleanup(p.stdin.close)
+            (d / "bin/pgrep").write_text(f'#!/bin/sh\n[ "$2" = tessera-ui ] && echo {p.pid} && exit 0\nexit 1\n')
+        t = time.monotonic()
+        run = subprocess.Popen(["bash", str(SCRIPTS / "idle-action.sh"), "before-sleep"], env=env, start_new_session=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            while time.monotonic() - t < 6:
+                if (d / "up").exists():
+                    return time.monotonic() - t
+                time.sleep(0.05)
+            return None
+        finally:
+            try:
+                os.killpg(run.pid, 9)
+            except ProcessLookupError:
+                pass
+            run.wait()
+
+    def test_hyprlock_is_up_before_logind_stops_waiting(self):
+        # (24 Dec: logind holds a sleep up for 5 s; hyprlock came after 8 s
+        # with no shell and 25 s with a hung one, so it slept unlocked)
+        none = self.before_sleep("false", shell=False, ask="exit 1")
+        self.assertIsNotNone(none)
+        self.assertLess(none, 3)
+        hung = self.before_sleep("false", shell=True)
+        self.assertIsNotNone(hung)
+        self.assertLess(hung, 4.5)
+        self.assertGreater(hung, 2)  # (a shell gets its chance first)
+        # a shorter limit set in logind.conf is read
+        self.assertLess(self.before_sleep("false", shell=True, delay="t 3000000") or 99, 2.5)
+
+    def test_before_sleep_a_lock_a_shell_holds_gets_no_second_locker(self):
+        self.assertIsNone(self.before_sleep("true", shell=True))
+        self.assertIsNone(self.before_sleep("", shell=True))  # (Hyprland says nothing: it may hold one)
+
+    def test_a_hyprlock_that_dies_while_locked_is_started_once_more(self):
+        # (or nothing is left to type the password into)
+        self.assertEqual(self.fallback("true", hyprlock="exit 1")[0].count("hyprlock"), 2)
 
     def test_a_lock_a_shell_holds_never_gets_a_second_locker(self):
         ran, mark = self.fallback("true", shell=True)
