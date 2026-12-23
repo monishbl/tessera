@@ -538,7 +538,7 @@ impl i_slint_core::window::WindowAdapterInternal for Surface {
         crate::a11y::FOCUS_DIRTY.set(true);
     }
     // (a TouchArea's mouse-cursor: applied after the pointer event that changed it)
-    fn set_mouse_cursor(&self, cursor: i_slint_core::cursor::MouseCursorInner) {
+    fn set_mouse_cursor(&self, cursor: i_slint_core::cursor::MouseCursorInner) -> i_slint_core::cursor::MouseCursorHandling {
         let shape = match cursor {
             i_slint_core::cursor::MouseCursorInner::BuiltIn(i_slint_core::items::BuiltInMouseCursor::None) => None,
             i_slint_core::cursor::MouseCursorInner::BuiltIn(c) => Some(cursor_shape(c)),
@@ -547,6 +547,8 @@ impl i_slint_core::window::WindowAdapterInternal for Surface {
         if self.cursor.replace(shape) != shape {
             CURSOR_DIRTY.set(true);
         }
+        // (the compositor draws it: cursor-shape-v1)
+        i_slint_core::cursor::MouseCursorHandling::Platform
     }
 }
 

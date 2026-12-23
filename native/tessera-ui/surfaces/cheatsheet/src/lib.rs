@@ -24,7 +24,7 @@ use tessera_core::shell::{self, Command, Part};
 use tessera_core::surfaces::kit::hex;
 use tessera_core::theme;
 use tessera_core::wayland::{Spec, State, Surface};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::any::Any;
 use std::rc::Rc;

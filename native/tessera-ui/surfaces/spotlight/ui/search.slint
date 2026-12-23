@@ -1123,7 +1123,7 @@ component WebResults inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 scroll-event(e) => {
-                    chip-row.viewport-x = max(min(0px, chip-row.width - chip-row.viewport-width), min(0px, chip-row.viewport-x + e.delta-x + e.delta-y));
+                    chip-row.content-x = max(min(0px, chip-row.width - chip-row.content-width), min(0px, chip-row.content-x + e.delta-x + e.delta-y));
                     accept
                 }
                 chip-row := Flickable {
@@ -1132,18 +1132,18 @@ component WebResults inherits Rectangle {
                     width: parent.width;
                     height: parent.height;
                     interactive: false;
-                    viewport-width: chip-list.preferred-width;
-                    viewport-height: self.height;
+                    content-width: chip-list.preferred-width;
+                    content-height: self.height;
                     property <int> follow: root.chip;
                     changed follow => {
                         if follow >= 0 && follow < chips.length {
                             // (the chip the keys are on, in sight: about where it is)
-                            self.viewport-x = max(min(0px, self.width - self.viewport-width), min(0px, -(follow * 120px) + self.width / 3));
+                            self.content-x = max(min(0px, self.width - self.content-width), min(0px, -(follow * 120px) + self.width / 3));
                         } else if follow < 0 {
-                            self.viewport-x = 0;
+                            self.content-x = 0;
                         }
                     }
-                    animate viewport-x { duration: Theme.move-fast; }
+                    animate content-x { duration: Theme.move-fast; }
                     chip-list := HorizontalLayout {
                         x: 0;
                         y: 0;
@@ -1207,7 +1207,7 @@ component WebResults inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 scroll-event(e) => {
-                    shelf.viewport-x = max(min(0px, shelf.width - shelf.viewport-width), min(0px, shelf.viewport-x + e.delta-x + e.delta-y));
+                    shelf.content-x = max(min(0px, shelf.width - shelf.content-width), min(0px, shelf.content-x + e.delta-x + e.delta-y));
                     accept
                 }
                 shelf := Flickable {
@@ -1216,22 +1216,22 @@ component WebResults inherits Rectangle {
                     width: parent.width;
                     height: parent.height;
                     interactive: false;
-                    viewport-width: 2 * side + cards.length * (card-w + gap) - gap;
-                    viewport-height: self.height;
+                    content-width: 2 * side + cards.length * (card-w + gap) - gap;
+                    content-height: self.height;
                     property <int> follow: root.sel;
                     changed follow => {
                         if follow >= 0 {
                             // (the focused card whole in sight)
-                            if side + follow * (card-w + gap) + self.viewport-x < side {
-                                self.viewport-x = -(follow * (card-w + gap));
-                            } else if side + follow * (card-w + gap) + card-w + self.viewport-x > self.width - side {
-                                self.viewport-x = self.width - 2 * side - follow * (card-w + gap) - card-w;
+                            if side + follow * (card-w + gap) + self.content-x < side {
+                                self.content-x = -(follow * (card-w + gap));
+                            } else if side + follow * (card-w + gap) + card-w + self.content-x > self.width - side {
+                                self.content-x = self.width - 2 * side - follow * (card-w + gap) - card-w;
                             }
                         } else {
-                            self.viewport-x = 0;
+                            self.content-x = 0;
                         }
                     }
-                    animate viewport-x { duration: Theme.move-spatial; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); }
+                    animate content-x { duration: Theme.move-spatial; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); }
                     accessible-role: list;
                     accessible-label: name + " results";
                     for card[i] in cards: WebCard {

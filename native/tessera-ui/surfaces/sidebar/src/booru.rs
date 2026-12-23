@@ -113,6 +113,7 @@ pub fn error_text(status: u16, provider: &str) -> String {
 
 fn agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
+    tessera_core::tls::init();
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(20)))

@@ -984,6 +984,7 @@ fn short(s: &str) -> String {
 
 fn agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
+    crate::tls::init();
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(20)))

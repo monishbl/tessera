@@ -59,7 +59,7 @@ use tessera_core::util::{desktop_entry, desktop_name, now};
 use tessera_core::wayland::{Spec, State, Surface};
 use island::{Activity, Island, Mode};
 use menus::{Action, Row};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString};
 use tessera_core::rows::Rows;
 use smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};

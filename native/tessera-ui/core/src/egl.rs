@@ -192,7 +192,7 @@ impl GlSurface {
             self.history.borrow_mut().clear();
         }
         let now = self.damage.borrow().as_ref().map(|(rects, h)| bbox(&egl_rects(rects, *h)));
-        let mut hist = self.history.borrow_mut();
+        let hist = self.history.borrow_mut();
         let clip = if self.egl.buffer_age {
             let t = std::time::Instant::now();
             let age = self.egl.api.query_surface(self.egl.display, self.surface, BUFFER_AGE).unwrap_or(0).max(0) as usize;

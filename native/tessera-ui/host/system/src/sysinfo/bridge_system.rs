@@ -37,7 +37,7 @@
 //! bus "fingerprint".scanned.seq, and the firewall's ports' busy ending as
 //! state "sharing".ports.busy, in the 400 ms feed tick (`watch`).
 
-use super::helpers::{self, Ticker, Tx};
+use super::helpers::{Ticker, Tx};
 use crate::util;
 use serde_json::{json, Value};
 use std::any::Any;

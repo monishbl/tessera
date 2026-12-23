@@ -176,6 +176,7 @@ fn main() {
     let started = Instant::now();
     // (malloc: two arenas, a fixed mmap threshold; before any thread: tessera_core::memory)
     tessera_core::memory::tune_allocator();
+    tessera_core::tls::init();
     // (the environment as given, before anything here changes it: a restart
     // on another GPU runs with exactly this; core/src/gpu.rs)
     tessera_core::gpu::remember_env();

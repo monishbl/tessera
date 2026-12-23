@@ -130,8 +130,8 @@ pub fn sandboxed() -> bool {
 pub fn clock_fonts() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        use slint::fontique_011::fontique;
-        let mut collection = slint::fontique_011::shared_collection();
+        use slint::fontique_012::fontique;
+        let mut collection = slint::fontique_012::shared_collection();
         for w in [25, 50, 75, 100, 125, 151] {
             for round in ["", "-Round"] {
                 let rel = format!("material/assets/fonts/clock/TesseraClock-{w}{round}.ttf");

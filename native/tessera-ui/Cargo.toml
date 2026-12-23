@@ -18,17 +18,17 @@ publish = false
 # Every crate's versions, in one place (a crate names what it uses: `slint.workspace = true`)
 [workspace.dependencies]
 tessera-core = { path = "core" }
-slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-2", "renderer-femtovg", "unstable-fontique-011"] }
-slint-build = "=1.18.1"
-i-slint-core = "=1.18.1"
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-femtovg", "unstable-fontique-012"] }
+slint-build = "=1.19.1"
+i-slint-core = "=1.19.1"
 # (--features skia: Slint's Skia renderer instead of FemtoVG, on our own EGL: core/src/skia.rs)
-i-slint-renderer-skia = { version = "=1.18.1", default-features = false, features = ["opengl"] }
+i-slint-renderer-skia = { version = "=1.19.1", default-features = false, features = ["opengl"] }
 # (Slint's FemtoVG, vendored with a screen clip so a frame redraws only what
 # changed: core/src/egl.rs; the [patch] below makes Slint use the same copy)
-femtovg = { version = "=0.27.0", default-features = false }
+femtovg = { version = "=0.28.0", default-features = false }
 # (Slint's FemtoVG renderer, vendored: items outside a frame's damage are
 # skipped and cached layers redraw only their changed part; the [patch] below)
-i-slint-renderer-femtovg = { version = "=1.18.1", default-features = false, features = ["opengl"] }
+i-slint-renderer-femtovg = { version = "=1.19.1", default-features = false, features = ["opengl"] }
 smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop", "xkbcommon"] }
 wayland-egl = "0.32"
 khronos-egl = { version = "6", features = ["dynamic"] }
@@ -49,10 +49,13 @@ calloop = { version = "0.14", features = ["signals"] }
 wayland-client = "0.31"
 # App icons as the shell draws them (core/src/appicon.rs): SVG decoding (resvg,
 # already built for Slint; PNG through `image` above): no new crates
-resvg = { version = "0.48", default-features = false }
+resvg = { version = "0.49", default-features = false }
 # HTTP for the AI chat: blocking, small, no async runtime; rustls, certificates
 # checked against the system's trust store (core/src/services/ai/mod.rs)
-ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+# (ring for the crypto, as before ureq 3.6 made aws-lc its default: that needs
+# CMake and minutes of C in every update built here; core/src/tls.rs sets it)
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] } # (src/bin/fake-ime.rs only)
 # Window pictures: Hyprland's toplevel export protocol, generated from
 # core/protocols/ (core/src/services/capture.rs; already built for the protocols above)
@@ -138,10 +141,10 @@ tessera-screenfx = { path = "surfaces/screenfx" }
 tessera-textactions = { path = "surfaces/textactions" }
 
 [patch.crates-io]
-# (vendor/femtovg: femtovg 0.27.0 with one change, SCREEN_CLIP in
+# (vendor/femtovg: femtovg 0.28.0 with one change, SCREEN_CLIP in
 # src/renderer/opengl.rs; MIT or Apache-2.0, its licences beside it)
 femtovg = { path = "vendor/femtovg" }
-# (vendor/i-slint-renderer-femtovg: Slint 1.18.1's, with item culling and
+# (vendor/i-slint-renderer-femtovg: Slint 1.19.1's, with item culling and
 # partial layers, its lib.rs "tessera-ui's changes"; its licences beside it)
 i-slint-renderer-femtovg = { path = "vendor/i-slint-renderer-femtovg" }
 

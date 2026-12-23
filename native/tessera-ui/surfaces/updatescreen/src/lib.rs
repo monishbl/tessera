@@ -563,14 +563,14 @@ impl Part for UpdateScreen {
 
 /// A font file from the screen's copy, for Slint's text; false: not there
 pub fn register_font(path: &Path) -> bool {
-    use slint::fontique_011::fontique;
+    use slint::fontique_012::fontique;
     let Ok(file) = std::fs::File::open(path) else { return false };
     // (read, not mapped: the copy is removed while the screen may still run)
     let mut data = Vec::new();
     if std::io::Read::read_to_end(&mut &file, &mut data).is_err() || data.is_empty() {
         return false;
     }
-    let mut collection = slint::fontique_011::shared_collection();
+    let mut collection = slint::fontique_012::shared_collection();
     !collection.register_fonts(fontique::Blob::new(std::sync::Arc::new(data)), None).is_empty()
 }
 

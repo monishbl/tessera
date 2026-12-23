@@ -829,7 +829,6 @@ impl Service for Input {
                 h.ask("keybinds.refresh", json!([]));
                 self.push_feed(h, false);
             }
-            M::RefreshBinds => {}
             M::Feed => {
                 if self.live {
                     self.push_feed(h, false);

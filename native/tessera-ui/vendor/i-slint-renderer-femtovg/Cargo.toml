@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.95"
 name = "i-slint-renderer-femtovg"
-version = "1.18.1"
+version = "1.19.1"
 authors = ["Slint Developers <info@slint.dev>"]
 build = false
 autolib = false
@@ -24,6 +24,18 @@ autobenches = false
 description = "FemtoVG based renderer for Slint"
 homepage = "https://slint.dev"
 readme = "README.md"
+keywords = [
+    "femtovg",
+    "opengl",
+    "wgpu",
+    "gui",
+    "ui",
+]
+categories = [
+    "gui",
+    "rendering",
+    "wasm",
+]
 license = "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
 repository = "https://github.com/slint-ui/slint"
 
@@ -32,6 +44,8 @@ rustdoc-args = ["--generate-link-to-definition"]
 
 [features]
 default = []
+image-pixel-format-gray8 = ["i-slint-core/image-pixel-format-gray8"]
+image-pixel-format-rgb565 = ["i-slint-core/image-pixel-format-rgb565"]
 opengl = []
 unstable-wgpu-30 = [
     "wgpu-30",
@@ -48,14 +62,15 @@ wgpu-30 = [
 name = "i_slint_renderer_femtovg"
 path = "lib.rs"
 
-[dependencies.cfg-if]
-version = "1"
+[[test]]
+name = "image_source"
+path = "tests/image_source.rs"
 
 [dependencies.const-field-offset]
 version = "0.2.1"
 
 [dependencies.femtovg]
-version = "0.27"
+version = "0.28"
 features = ["swash"]
 default-features = false
 
@@ -63,7 +78,7 @@ default-features = false
 version = "0.18"
 
 [dependencies.i-slint-common]
-version = "=1.18.1"
+version = "=1.19.1"
 features = [
     "default",
     "shared-fontique",
@@ -71,7 +86,7 @@ features = [
 default-features = false
 
 [dependencies.i-slint-core]
-version = "=1.18.1"
+version = "=1.19.1"
 features = [
     "default",
     "box-shadow-cache",
@@ -81,7 +96,7 @@ features = [
 default-features = false
 
 [dependencies.i-slint-core-macros]
-version = "=1.18.1"
+version = "=1.19.1"
 features = ["default"]
 default-features = false
 
@@ -104,36 +119,42 @@ optional = true
 default-features = true
 package = "wgpu"
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies.i-slint-core]
-version = "=1.18.1"
-features = [
-    "image-decoders",
-    "svg",
-]
-default-features = false
+[dev-dependencies]
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.wasm-bindgen]
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.wasm-bindgen]
 version = "0.2"
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.web-sys]
 version = "0.3.72"
 features = [
     "console",
     "WebGlContextAttributes",
+    "WebGlTexture",
     "CanvasRenderingContext2d",
     "HtmlInputElement",
     "HtmlCanvasElement",
     "Window",
     "Document",
+    "Element",
+    "WebGl2RenderingContext",
+    "WebglLoseContext",
 ]
 default-features = false
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.wgpu-30]
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.wgpu-30]
 version = "30"
 features = ["webgl"]
 optional = true
 default-features = false
 package = "wgpu"
+
+[target.'cfg(any(not(target_arch = "wasm32"), target_os = "emscripten"))'.dependencies.i-slint-core]
+version = "=1.19.1"
+features = [
+    "image-decoders",
+    "svg",
+]
+default-features = false
 
 [lints.rust.unexpected_cfgs]
 level = "warn"

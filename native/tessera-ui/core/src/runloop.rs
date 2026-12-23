@@ -145,10 +145,10 @@ pub fn drain_deferred(state: &mut State, budget: std::time::Duration) {
 /// Flex", textflex.rs), mapped from the repo, registered with
 /// Slint's font collection at run time (not compiled in)
 pub fn register_fonts() {
-    use slint::fontique_011::fontique;
+    use slint::fontique_012::fontique;
     // (the checkout the shell runs from first: crate::env::root, 17 Nov)
     let roots: Vec<std::path::PathBuf> = std::iter::once(crate::env::root()).chain(crate::env::built_root()).collect();
-    let mut collection = slint::fontique_011::shared_collection();
+    let mut collection = slint::fontique_012::shared_collection();
     for f in ["shell/assets/fonts/Phosphor.ttf", "shell/assets/fonts/Phosphor-Fill.ttf", "shell/assets/fonts/Phosphor-Bold.ttf", "material/assets/fonts/GoogleSansFlex.ttf", "material/assets/fonts/MaterialSymbolsRounded.ttf", "material/assets/fonts/MaterialSymbolsRounded-Fill.ttf"] {
         // (read into memory, not mapped: a font file rewritten in place under
         // a map would turn glyphs to garbage, or end the shell with SIGBUS)

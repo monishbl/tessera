@@ -286,10 +286,6 @@ impl Session {
         let look = &st.shell.look;
         let roles: std::collections::HashMap<String, String> = if look.material { theme::look_roles(&look).into_iter().collect() } else { Default::default() };
         let r = |k: &str| roles.get(k).map(|v| hex(v)).unwrap_or(slint::Color::from_rgb_u8(128, 128, 128));
-        let cap = |s: &str| {
-            let mut c = s.chars();
-            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-        };
         // Only the chosen option stands out. The others share one quiet
         // tonal shape (each keeps its own outline); Restart's and Shut Down's
         // icons carry a faint blue and red, duller than any chosen colour.
