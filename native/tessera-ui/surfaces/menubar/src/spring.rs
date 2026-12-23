@@ -19,6 +19,30 @@ pub fn still(cfg: &serde_json::Value, saver: bool) -> bool {
 /// Qt's step, ms
 pub const STEP_MS: f64 = 16.0;
 
+/// The least damping that never passes the target, for Qt's 16 ms step
+/// (the double root of z² - (2 - d - k·h)z + (1 - d))
+pub fn critical(spring: f64) -> f64 {
+    let u = 1.0 - (spring * STEP_MS / 1000.0).sqrt();
+    1.0 - u * u
+}
+
+/// The longest frame the island's size moves by: after a stall (its content
+/// just made) it goes on from where it was, not from where it would be
+pub const FRAME_MAX_MS: f64 = 34.0;
+
+/// The island's spring and its damping while it grows, by the motion setting
+/// (QML's Subtle 5.0/0.36, Expressive 4.2/0.26 and Snappy 7.28/0.54 passed
+/// their size by 5 %, 13 % and nothing; now 2 % at most)
+pub fn island(snappy: bool, expressive: bool) -> (f64, f64) {
+    if snappy {
+        (7.28, 0.54)
+    } else if expressive {
+        (4.2, 0.40)
+    } else {
+        (5.0, 0.47)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spring {
     pub spring: f64,
@@ -33,13 +57,15 @@ pub struct Spring {
     /// ms into the next step
     acc: f64,
     moving: bool,
+    /// stops at its target rather than pass it (`aim`, shrinking)
+    stop_at: bool,
 }
 
 impl Spring {
     /// At rest at `x`. Units are the caller's (Qt's are pixels: its epsilon
     /// 0.5 px is given in the same unit)
     pub fn at(x: f64, spring: f64, damping: f64, epsilon: f64) -> Self {
-        Self { spring, damping, epsilon, x, prev: x, v: 0.0, target: x, acc: 0.0, moving: false }
+        Self { spring, damping, epsilon, x, prev: x, v: 0.0, target: x, acc: 0.0, moving: false, stop_at: false }
     }
 
     /// A new target: from where it is, with the speed it has
@@ -48,6 +74,20 @@ impl Spring {
             self.target = to;
             self.moving = true;
         }
+    }
+
+    /// The island's size: growing, on `damping` (a slight overshoot at most);
+    /// shrinking, with none at all. The spring that gave a lively opening
+    /// (4.2/0.26, 16 % past its size) took a closing island from 300 px to
+    /// -11 and back up to 31 of its 26: it vanished, came back and went again
+    /// (24 Dec). The speed it has is kept either way.
+    pub fn aim(&mut self, to: f64, damping: f64) {
+        if (to - self.target).abs() <= f64::EPSILON {
+            return;
+        }
+        self.stop_at = to < self.value();
+        self.damping = if self.stop_at { critical(self.spring) } else { damping };
+        self.retarget(to);
     }
 
     /// Straight there, at rest (Material's slider, Reduce motion)
@@ -76,6 +116,10 @@ impl Spring {
             let diff = self.target - self.x;
             self.v += self.spring * diff - self.damping * self.v;
             self.x += self.v * STEP_MS / 1000.0;
+            if self.stop_at && self.x <= self.target {
+                self.jump(self.target);
+                return;
+            }
             if (self.target - self.x).abs() < self.epsilon && self.v.abs() < self.epsilon {
                 self.jump(self.target);
                 return;
@@ -222,6 +266,44 @@ mod tests {
         assert!(still(&json!({}), true));
         assert!(still(&json!({"appearance": {"reduceMotion": true}}), false));
         assert!(!still(&json!({"appearance": {"reduceMotion": false}}), false));
+    }
+
+    #[test]
+    fn the_island_never_bounces() {
+        for (snappy, expressive) in [(false, false), (false, true), (true, true)] {
+            let (k, d) = island(snappy, expressive);
+            for frame_ms in [1000.0 / 60.0, 1000.0 / 120.0, FRAME_MAX_MS] {
+                // opening: past its size by 2 % of the way at most
+                let mut s = Spring::at(26.0, k, d, 0.5);
+                s.aim(300.0, d);
+                let (mut top, mut ms) = (0.0_f64, 0.0);
+                while s.moving() {
+                    s.advance(frame_ms);
+                    ms += frame_ms;
+                    top = top.max(s.value());
+                }
+                assert!(top <= 300.0 + 0.02 * 274.0, "{k}/{d}: up to {top}");
+                assert!(ms < 700.0, "{k}/{d}: opened in {ms} ms");
+                // closing, at rest or caught still opening: down, never under
+                // its size, and never up again (it blinked out and back)
+                for caught in [1000.0, 80.0] {
+                    let mut s = Spring::at(26.0, k, d, 0.5);
+                    s.aim(300.0, d);
+                    s.advance(caught);
+                    s.aim(26.0, d);
+                    let (mut last, mut down) = (s.value(), false);
+                    while s.moving() {
+                        s.advance(frame_ms);
+                        let v = s.value();
+                        assert!(v >= 26.0, "{k}/{d}: under its size, {v}");
+                        down |= v < last;
+                        assert!(!down || v <= last + 1e-9, "{k}/{d}: back up, {last} to {v}");
+                        last = v;
+                    }
+                    assert_eq!(s.value(), 26.0);
+                }
+            }
+        }
     }
 
     #[test]

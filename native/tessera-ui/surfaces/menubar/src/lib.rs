@@ -2289,8 +2289,7 @@ impl Menubar {
             let want = (b.ui.get_isl_want_w() as f64, b.ui.get_isl_want_h() as f64);
             let Some(sz) = b.size.clone() else {
                 let t = b.ui.global::<ui::Theme>();
-                // (Theme.motion.spring + 1.2, damping + 0.04; QML's epsilon 0.01)
-                let (k, d) = if t.get_material() || t.get_snappy() { (7.28, 0.54) } else if t.get_expressive() { (4.2, 0.26) } else { (5.0, 0.36) };
+                let (k, d) = spring::island(t.get_material() || t.get_snappy(), t.get_expressive());
                 // (epsilon half a pixel, as the HUD's: Qt's 0.01 kept a whole bar
                 // redrawing for a second of sub-pixel tail after each change)
                 b.size = Some(Rc::new(std::cell::RefCell::new((spring::Spring::at(want.0, k, d, ISLAND_EPSILON), spring::Spring::at(want.1, k, d, ISLAND_EPSILON)))));
@@ -2317,8 +2316,10 @@ impl Menubar {
                     b.ui.set_isl_spring_h(want.1 as f32);
                     continue;
                 }
-                s.0.retarget(want.0);
-                s.1.retarget(want.1);
+                let t = b.ui.global::<ui::Theme>();
+                let (_, d) = spring::island(t.get_material() || t.get_snappy(), t.get_expressive());
+                s.0.aim(want.0, d);
+                s.1.aim(want.1, d);
             }
             if b.size_tick.running() {
                 continue; // (the running tick carries it to the new size)
@@ -2332,8 +2333,9 @@ impl Menubar {
                 let ms = now.duration_since(last).as_secs_f64() * 1000.0;
                 last = now;
                 let mut s = sz.borrow_mut();
-                s.0.advance(ms);
-                s.1.advance(ms);
+                // (a frame that took long, its content just made: on from here, no leap)
+                s.0.advance(ms.min(spring::FRAME_MAX_MS));
+                s.1.advance(ms.min(spring::FRAME_MAX_MS));
                 // (only a change that shows: a tenth of a pixel or more, or the end)
                 let (w, h) = (s.0.value() as f32, s.1.value() as f32);
                 let done = !s.0.moving() && !s.1.moving();

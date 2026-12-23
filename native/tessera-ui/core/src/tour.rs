@@ -22,7 +22,9 @@
 //! tour.rs): never a timer. Plain logic here, every transition tested.
 //! Settings:
 //!   tour.state  "off" | "running" (a restart carries on, at the task's card)
-//!               | "paused" (offered at the next login, at tour.step)
+//!               | "later" (offered at the next login, at tour.step, once:
+//!                 the offer itself saves "off")
+//!               | "paused" (before 24 Dec: offered at EVERY login; now off)
 //!   tour.step   the task it's on (TASKS' index)
 //!   tour.done   finished once
 
@@ -257,7 +259,7 @@ impl End {
         match self {
             End::Done => "You're ready. Enjoy your new desktop.",
             End::Stopped => "We'll continue next time.",
-            End::Later => "Take the tour any time. We'll remind you next time.",
+            End::Later => "Take the tour any time from Settings, in About.",
         }
     }
 }
@@ -316,17 +318,22 @@ fn clamp_task(i: usize) -> usize {
 }
 
 impl Tour {
-    /// At the shell's start: running carries on at the task's card; paused
-    /// is offered (Resume, only at a login: the service decides)
-    pub fn from_settings(cfg: &Value) -> Tour {
+    /// At the shell's start: running carries on at the task's card (a restart
+    /// mid-session). At a login a tour left halfway is offered, once: the
+    /// offer saves "off", so whatever happens to it (Not now, ignored, a
+    /// power cut) it's not back at the next one. A tour never begun isn't
+    /// offered at all (24 Dec: "some laptops trigger onboarding on every
+    /// boot": Start using, Not now and an interrupted tour all came back at
+    /// every login, for good).
+    pub fn from_settings(cfg: &Value, login: bool) -> Tour {
         let t = &cfg["tour"];
         let state = t["state"].as_str().unwrap_or("off");
         let task = clamp_task(t["step"].as_u64().unwrap_or(1) as usize);
         let done = t["done"].as_bool().unwrap_or(false);
-        let mut tour = Tour { task, done, paused: state == "paused", ..Tour::default() };
+        let mut tour = Tour { task, done, paused: !done && (state == "later" || (state == "running" && login)), ..Tour::default() };
         tour.stage = match state {
+            _ if tour.paused => Stage::Resume,
             "running" => Stage::Intro,
-            "paused" if !done => Stage::Resume,
             _ => Stage::Off,
         };
         tour
@@ -480,9 +487,11 @@ impl Tour {
                 return;
             }
         }
+        // (Not now, on the offer: that was the once)
+        let offered = self.stage == Stage::Resume;
         self.got = 0;
-        self.paused = true;
-        self.stage = Stage::Ending(End::Stopped);
+        self.paused = !offered;
+        self.stage = Stage::Ending(if offered { End::Later } else { End::Stopped });
     }
 
     pub fn resume(&mut self) {
@@ -496,7 +505,7 @@ impl Tour {
     /// Start using, at the card's choice
     pub fn start_using(&mut self) {
         let done = self.done;
-        *self = Tour { stage: Stage::Ending(End::Later), task: Task::Apps.index(), done, paused: !done, ..Tour::default() };
+        *self = Tour { stage: Stage::Ending(End::Later), task: Task::Apps.index(), done, ..Tour::default() };
     }
 
     /// Done now, from anywhere (`ipc call tour finish`): the end card
@@ -518,8 +527,8 @@ impl Tour {
         let state = match self.stage {
             Stage::Intro | Stage::Task | Stage::Cheer | Stage::Tip => "running",
             _ if self.done => "off",
-            Stage::Resume => "paused",
-            _ if self.paused => "paused",
+            Stage::Resume => "off", // (offered: once)
+            _ if self.paused => "later",
             _ => "off",
         };
         // (celebrating or on the tip: what comes next is where a restart picks up)
@@ -721,8 +730,8 @@ mod tests {
 
     #[test]
     fn off_by_default_and_once_done() {
-        assert_eq!(Tour::from_settings(&json!({})).stage, Stage::Off);
-        assert_eq!(Tour::from_settings(&cfg("paused", 2, true)).stage, Stage::Off);
+        assert_eq!(Tour::from_settings(&json!({}), true).stage, Stage::Off);
+        assert_eq!(Tour::from_settings(&cfg("later", 2, true), true).stage, Stage::Off);
         assert!(!Tour::default().card() && !Tour::default().guiding());
     }
 
@@ -813,8 +822,8 @@ mod tests {
         let mut t = Tour { stage: Stage::Task, task: Task::Spaces.index(), got: 1, ..Tour::default() };
         t.stop();
         assert_eq!(t.stage, Stage::Ending(End::Stopped));
-        assert_eq!(t.saved(), Saved { state: "paused", step: Task::Spaces.index(), done: false });
-        let mut t = Tour::from_settings(&cfg("paused", Task::Spaces.index(), false));
+        assert_eq!(t.saved(), Saved { state: "later", step: Task::Spaces.index(), done: false });
+        let mut t = Tour::from_settings(&cfg("later", Task::Spaces.index(), false), true);
         assert_eq!(t.stage, Stage::Resume);
         assert!(t.card());
         assert_eq!(t.view()["cardText"], "Pick up where you left off: Windows and spaces.");
@@ -834,18 +843,50 @@ mod tests {
 
     #[test]
     fn a_restart_carries_on_at_the_tasks_card() {
-        let t = Tour::from_settings(&cfg("running", Task::Desk.index(), false));
+        let t = Tour::from_settings(&cfg("running", Task::Desk.index(), false), false);
         assert_eq!((t.stage, t.task_now()), (Stage::Intro, Task::Desk));
-        assert_eq!(Tour::from_settings(&cfg("running", 99, false)).task_now(), Task::Sidebar, "out of range: the last");
-        assert_eq!(Tour::from_settings(&cfg("running", 0, false)).task_now(), Task::Apps, "the look is the card's");
+        assert_eq!(Tour::from_settings(&cfg("running", 99, false), false).task_now(), Task::Sidebar, "out of range: the last");
+        assert_eq!(Tour::from_settings(&cfg("running", 0, false), false).task_now(), Task::Apps, "the look is the card's");
     }
 
     #[test]
-    fn start_using_offers_it_next_time() {
+    fn nothing_brings_onboarding_back_at_every_login() {
+        // a login: the tour as saved, offered or not, then what's saved while
+        // the offer is up (the machine may go off right there)
+        let login = |s: &Saved| {
+            let t = Tour::from_settings(&cfg(s.state, s.step, s.done), true);
+            (t.stage == Stage::Resume, t)
+        };
+        // left at any stage of any task: offered at one login at most
+        for task in Task::Apps.index()..=Task::Desk.index() {
+            for stage in [Stage::Intro, Stage::Task, Stage::Cheer, Stage::Tip] {
+                for stopped in [false, true] {
+                    let mut t = Tour { stage, task, ..Tour::default() };
+                    if stopped {
+                        t.stop();
+                    }
+                    let (_, first) = login(&t.saved());
+                    let mut not_now = first.clone();
+                    not_now.stop();
+                    for after in [first.saved(), not_now.saved()] {
+                        assert!(!login(&after).0, "{stage:?} of {task}, stopped {stopped}: offered again");
+                    }
+                }
+            }
+        }
+        // installs that were asked at every login: not once more
+        assert!(!login(&Saved { state: "paused", step: 1, done: false }).0);
+        // a restart in the session, waiting for the next login: still waiting
+        let t = Tour::from_settings(&cfg("later", 2, false), false);
+        assert!(t.paused);
+    }
+
+    #[test]
+    fn start_using_is_a_no() {
         let mut t = Tour::default();
         t.start_using();
         assert_eq!(t.stage, Stage::Ending(End::Later));
-        assert_eq!(t.saved(), Saved { state: "paused", step: Task::Apps.index(), done: false });
+        assert_eq!(t.saved(), Saved { state: "off", step: Task::Apps.index(), done: false });
     }
 
     fn keymap() -> Value {

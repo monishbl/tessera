@@ -491,17 +491,19 @@ impl Service for Tour {
         (self.keymap, self.keybinds) = read_keys();
         // (a tour that died with its key watch on: off again, whatever it left)
         std::thread::spawn(|| tessera_core::services::hypr::eval_logged("TESSERA_TOUR_KEYS = nil"));
-        self.steps = Steps::from_settings(h.cfg());
-        self.saved = Some(self.steps.saved());
+        let login = first_start();
+        self.steps = Steps::from_settings(h.cfg(), login);
         if self.steps.stage == Stage::Resume {
-            // paused: offered at a login only, once the desktop is up
+            // left halfway: offered at a login only, once the desktop is up
+            // (and once: showing it saves "off")
             self.steps.stage = Stage::Off;
-            if first_start() {
+            if login {
                 self.offer_pending = true;
                 let send = h.sender("Tour");
                 slint::Timer::single_shot(std::time::Duration::from_millis(OFFER_MS), move || send(Box::new(Tick::Offer)));
             }
         }
+        self.saved = Some(self.steps.saved());
         self.publish(h);
     }
     fn call(&mut self, h: &mut Host, call: &str, args: &Value) {
@@ -608,6 +610,9 @@ impl Service for Tour {
                     return;
                 }
                 self.offer_pending = false;
+                if !self.steps.paused {
+                    return; // (begun or finished meanwhile)
+                }
                 self.steps.stage = Stage::Resume;
                 self.publish(h);
             }

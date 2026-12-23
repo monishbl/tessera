@@ -357,9 +357,11 @@ component GlassModule {
     // (Glass draws the chip's glass under it: the part's shapes, with the
     // glass's own tint and rim. Without the plugin, a tint stands in for it.
     // Sliders draw their own track: nothing under them, as ModuleView.qml)
-    if chip && !Theme.plugin && m.kind != 2: Rectangle {
-        border-radius: shape-radius;
-        background: Theme.panel;
+    // (on the same curve as the fill over it: a circular one showed a second
+    // rounding at a big tile's corners whenever the plugin was off, 24 Dec)
+    if chip && !Theme.plugin && m.kind != 2: Squircle {
+        radius: shape-radius;
+        fill: Theme.panel;
     }
     property <color> tile-fill: is-round ? (m.on ? #ffffff : bg.has-hover ? Theme.fill-hover : idle) : idle;
     animate tile-fill { duration: Theme.hover; }

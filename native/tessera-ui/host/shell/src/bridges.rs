@@ -292,12 +292,13 @@ pub enum WelcomeDue {
     /// someone who had Tessera before, at their first login on a new
     /// release (welcome.seenRelease older): the intro, What's new, the choice
     Update,
-    /// that one was shown twice and never finished: marked seen, not again
+    /// shown at two logins and never finished: marked seen, not again
     GiveUp,
 }
 
-/// Shown at most this many times to someone updating (an interrupted one
-/// comes back at the next login, once more, then it's marked seen)
+/// Shown at this many logins at most, to a new person too (an interrupted
+/// one comes back at the next login, once more, then it's marked seen: a
+/// welcome shut down on came back at every boot, for good, 24 Dec)
 pub const RELEASE_TRIES: i64 = 2;
 
 /// The welcome due now. `release`: this build's (build_info::RELEASE);
@@ -305,21 +306,41 @@ pub const RELEASE_TRIES: i64 = 2;
 /// right after the update restarted it)
 pub fn welcome_due(cfg: &Value, release: &str, first_login: bool) -> WelcomeDue {
     let w = &cfg["welcome"];
+    let enough = first_login && w["releaseTries"].as_i64().unwrap_or(0) >= RELEASE_TRIES;
     if w["step"].as_f64().unwrap_or(-1.0) >= 0.0 {
-        return WelcomeDue::Resume;
+        return if enough { WelcomeDue::GiveUp } else { WelcomeDue::Resume };
     }
     if !w["done"].as_bool().unwrap_or(false) {
-        return WelcomeDue::New;
+        return if enough { WelcomeDue::GiveUp } else { WelcomeDue::New };
     }
     let seen = w["seenRelease"].as_str().unwrap_or("");
     // (releases are "YYYY.MM": in order as text)
     if !first_login || seen >= release {
         return WelcomeDue::No;
     }
-    if w["releaseTries"].as_i64().unwrap_or(0) >= RELEASE_TRIES {
-        return WelcomeDue::GiveUp;
+    if enough { WelcomeDue::GiveUp } else { WelcomeDue::Update }
+}
+
+/// The release whose welcome was seen, kept beside the settings as well (a
+/// settings file that can't be written, was broken and made anew, or is put
+/// back by a dotfiles tool at login forgets it, and the welcome came back at
+/// every boot)
+fn seen_marker() -> std::path::PathBuf {
+    state_dir().join("welcome-seen")
+}
+
+/// The settings with what `marker` says about the welcome laid over them:
+/// seen there is seen, whatever the settings say
+pub fn with_marker(cfg: &Value, marker: &str) -> Value {
+    let mut w = json!({"welcome": cfg["welcome"].as_object().cloned().unwrap_or_default()});
+    let marker = marker.trim();
+    if !marker.is_empty() {
+        w["welcome"]["done"] = json!(true);
+        if cfg["welcome"]["seenRelease"].as_str().unwrap_or("") < marker {
+            w["welcome"]["seenRelease"] = json!(marker);
+        }
     }
-    WelcomeDue::Update
+    w
 }
 
 /// The welcome's variant of the intro: TESSERA_INTRO (a debug override),
@@ -341,6 +362,8 @@ pub fn intro_variant(env: Option<&str>, kept: &str, seed: u64) -> (String, bool)
 pub struct Bridges {
     gens: BTreeMap<&'static str, u64>,
     // welcome
+    /// the one opening now counts as a login's (welcome.releaseTries)
+    w_count: bool,
     w_shown: bool,
     w_step: i64,
     /// someone updating: the intro, What's new, the choice
@@ -621,8 +644,10 @@ impl Bridges {
             set_config("welcome.intro", json!(v));
         }
         self.w_intro = v;
-        // (someone updating: counted, so an interrupted one comes back once more at most)
-        if self.w_update {
+        // (counted at a login, so an interrupted one comes back once more at
+        // most; not each look switch in the card, which restarts the shell)
+        if self.w_count {
+            self.w_count = false;
             set_config("welcome.releaseTries", json!(cfg_num(h.cfg(), "welcome.releaseTries", 0.0) as i64 + 1));
         }
         let f = focused(h);
@@ -647,6 +672,7 @@ impl Bridges {
     fn welcome_seen(&mut self) {
         set_config("welcome.seenRelease", json!(tessera_core::build_info::RELEASE));
         set_config("welcome.releaseTries", json!(0));
+        tessera_core::cfgfile::write_later(seen_marker(), format!("{}\n", tessera_core::build_info::RELEASE).into_bytes());
         self.w_update = false;
     }
 
@@ -922,17 +948,28 @@ impl Bridges {
             "welcome" => {
                 // a new setup, the card mid-way after a look switch it made,
                 // or the first login on a new release (welcome_due)
-                let due = welcome_due(h.cfg(), tessera_core::build_info::RELEASE, self.first_login);
+                let seen = std::fs::read_to_string(seen_marker()).unwrap_or_default();
+                let due = welcome_due(&with_marker(h.cfg(), &seen), tessera_core::build_info::RELEASE, self.first_login);
                 if due == WelcomeDue::GiveUp {
-                    eprintln!("tessera-ui: welcome: What's new was shown {RELEASE_TRIES} times and never finished: marked seen");
+                    eprintln!("tessera-ui: welcome: shown at {RELEASE_TRIES} logins and never finished: marked seen");
+                    set_config("welcome.done", json!(true));
+                    set_config("welcome.step", json!(-1));
                     self.welcome_seen();
                     return;
+                }
+                if due == WelcomeDue::No && seen.trim().is_empty() && cfg_bool(h.cfg(), "welcome.done", false) {
+                    // (seen before the marker was kept: kept from now on)
+                    let r = cfg_str(h.cfg(), "welcome.seenRelease", "").to_string();
+                    if !r.is_empty() {
+                        tessera_core::cfgfile::write_later(seen_marker(), format!("{r}\n").into_bytes());
+                    }
                 }
                 if due == WelcomeDue::No || self.w_shown {
                     return;
                 }
                 if !self.lk.locked && drawing(h, "welcome") {
                     self.w_update = due == WelcomeDue::Update;
+                    self.w_count = self.first_login;
                     eprintln!("tessera-ui: welcome: opens ({due:?})");
                     self.welcome_open(h);
                 } else if due == WelcomeDue::Update && self.w_waits >= 24 {
@@ -1366,12 +1403,30 @@ mod welcome_tests {
     }
 
     #[test]
+    fn seen_stays_seen_when_the_settings_forget() {
+        let due = |c: &Value, m: &str| welcome_due(&with_marker(c, m), "2026.12", true);
+        // made anew, or put back as it was before the welcome
+        assert_eq!(due(&json!({"defaultsVersion": 3, "welcome": {"done": false}}), "2026.12\n"), WelcomeDue::No);
+        assert_eq!(due(&json!({}), "2026.12\n"), WelcomeDue::No);
+        assert_eq!(due(&Value::Null, "2026.12\n"), WelcomeDue::No);
+        // the next release has its own; no marker changes nothing
+        assert_eq!(due(&json!({}), "2026.09\n"), WelcomeDue::Update);
+        assert_eq!(due(&json!({}), ""), WelcomeDue::New);
+        assert_eq!(due(&cfg(true, "2026.12", 0), "2026.09"), WelcomeDue::No);
+    }
+
+    #[test]
     fn an_interrupted_one_comes_back_once_more_then_is_marked_seen() {
         // opened once (tries 1) and never finished: the next login shows it again
         assert_eq!(welcome_due(&cfg(true, "", 1), "2026.12", true), WelcomeDue::Update);
         // twice: given up (marked seen by the caller), never again
         assert_eq!(welcome_due(&cfg(true, "", 2), "2026.12", true), WelcomeDue::GiveUp);
         assert_eq!(welcome_due(&cfg(true, "", 9), "2026.12", true), WelcomeDue::GiveUp);
+        // a new person's too, begun or midway through a look switch
+        assert_eq!(welcome_due(&cfg(false, "", 1), "2026.12", true), WelcomeDue::New);
+        assert_eq!(welcome_due(&cfg(false, "", 2), "2026.12", true), WelcomeDue::GiveUp);
+        assert_eq!(welcome_due(&json!({"welcome": {"done": false, "step": 1, "releaseTries": 2}}), "2026.12", true), WelcomeDue::GiveUp);
+        assert_eq!(welcome_due(&json!({"welcome": {"done": false, "step": 1, "releaseTries": 2}}), "2026.12", false), WelcomeDue::Resume, "a restart in the session");
         // a look switch mid-way (a new person's card): back at its step
         assert_eq!(welcome_due(&json!({"welcome": {"done": false, "step": 1}}), "2026.12", false), WelcomeDue::Resume);
     }

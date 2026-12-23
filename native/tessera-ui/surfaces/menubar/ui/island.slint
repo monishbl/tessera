@@ -3496,9 +3496,9 @@ export component Island inherits Rectangle {
         animate tour-shift { duration: Theme.motion(tour-mode && tour.beside ? 380ms : 200ms); easing: cubic-bezier(0.32, 0.72, 0, 1); }
         x: round(((root.width - self.width) / 2 + tour-shift) / 1px) * 1px;
         y: 3px;
-        // (IslandView.qml: SpringAnimation spring Theme.motion.spring + 1.2,
-        // damping + 0.04: Subtle 5.0/0.36, Expressive 4.2/0.26, Material and
-        // Snappy 7.28/0.54. Stepped in Rust (menubar spring.rs) from want-w
+        // (IslandView.qml's SpringAnimation, damped so it settles instead of
+        // rubber-banding, and never past its size as it closes: spring.rs
+        // `island` and `aim`, 24 Dec. Stepped in Rust (menubar spring.rs) from want-w
         // and want-h: a new size while it moves keeps its speed, as Qt's
         // spring does. A Slint `animate` started over from rest each time
         // the size changed under it (an alert, the music card's height
