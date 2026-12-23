@@ -468,7 +468,7 @@ class BleSocketTransport(Transport):
                     continue
                 if c["type"] == DISCONNECTION:
                     self._log("ble: the other side disconnected")
-                    raise TransportClosed("the other device disconnected")
+                    raise TransportClosed("the other device disconnected", hung_up=True)
                 if c["service_hash"] and c["service_hash"] != SERVICE_HASH:
                     raise TransportClosed("a Bluetooth connection for another Nearby service")
                 continue  # INTRODUCTION, PACKET_ACKNOWLEDGEMENT

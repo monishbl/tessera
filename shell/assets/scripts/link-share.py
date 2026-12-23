@@ -442,6 +442,27 @@ def web_link(url):
     return u
 
 
+def wait_out(stop, address=None):
+    """Up until stopped ("closed"), LIFETIME is over ("expired") or, with
+    `address`, this computer has had another one for 15 s ("moved": the code
+    leads nowhere). By a clock that goes on during sleep: Event.wait's
+    doesn't, so a code came back up after a night's sleep (24 Dec)."""
+    clock = lambda: time.clock_gettime(time.CLOCK_BOOTTIME)
+    end, gone = clock() + LIFETIME, 0
+    while True:
+        left = end - clock()
+        if left <= 0:
+            return "expired"
+        if stop.wait(min(5, left)):
+            return "closed"
+        if address:
+            now = addresses()  # ([]: `ip` didn't answer; the loopback is always there)
+            here = not now or any(a.get("local") == address for l in now for a in l.get("addr_info", []))
+            gone = 0 if here else gone + 1
+            if gone >= 3:
+                return "moved"
+
+
 def show_url(url):
     """url mode: the code is the link itself, for a phone without Quick
     Share (an iPhone's camera opens it). Nothing is served, so no port opens;
@@ -466,7 +487,7 @@ def show_url(url):
         stop.set()
     threading.Thread(target=watch_stdin, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
-    why = "closed" if stop.wait(LIFETIME) else "expired"
+    why = wait_out(stop)
     try:
         os.unlink(qr)
     except OSError:
@@ -546,7 +567,7 @@ def main(argv):
         share.stop.set()
     threading.Thread(target=watch_stdin, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: share.stop.set())  # (the shell ends it: still tidy up)
-    why = "closed" if share.stop.wait(LIFETIME) else "expired"
+    why = wait_out(share.stop, host)
     # (an upload under way when the time runs out finishes first, an hour at
     # most; it was cut, with only "expired" said; audit #129)
     if why == "expired":

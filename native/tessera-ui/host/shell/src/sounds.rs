@@ -218,7 +218,7 @@ impl Sounds {
 
 /// An app's `sound-file` hint is fit to play: an absolute path to a regular file of at most 2 MB
 pub fn own_sound_ok(path: &str) -> bool {
-    path.starts_with('/') && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 2 * 1024 * 1024)
+    path.starts_with('/') && tessera_core::away::stat(std::path::Path::new(path)).is_some_and(|s| s.file && s.len <= 2 * 1024 * 1024)
 }
 
 impl Service for Sounds {

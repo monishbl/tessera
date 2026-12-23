@@ -73,8 +73,10 @@ FIXES = {
     # on their own (setsid), and only when none runs: never a second one)
     "hypridle": ["sh", "-c", 'pgrep -u "$(id -u)" -x hypridle >/dev/null || setsid -f "$0" "$1" </dev/null >/dev/null 2>&1',
                  os.path.join(HERE, "start-idle.sh"), QS_BIN],
-    "clipboard": ["sh", "-c", 'pgrep -u "$(id -u)" -f "wl-paste --watch cliphist" >/dev/null || '
-                  'setsid -f wl-paste --watch cliphist store </dev/null >/dev/null 2>&1'],
+    # (this sh's own command line holds these words too: written so that the
+    # pattern doesn't find it, or it never started anything; 24 Dec)
+    "clipboard": ["sh", "-c", 'pgrep -u "$(id -u)" -f "[w]l-paste --watch cliphist" >/dev/null || '
+                  'setsid -f wl-paste --watch "cliphist" store </dev/null >/dev/null 2>&1'],
     # (what the shell does as it starts: only groups whose wrapper is gone, by their records)
     "watchers": [sys.executable, "-I", os.path.join(HERE, "process-identity.py"), "reap"],
     # (the native helpers' own build, in the folder the check looks in)

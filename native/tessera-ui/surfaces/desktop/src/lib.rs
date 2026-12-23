@@ -1078,7 +1078,7 @@ impl Desktop {
                 // (an empty folder is listed again once a minute, not on every update)
                 if (p.list.is_empty() && now - p.listed_at > 60_000) || p.folder != c.photos || now - p.listed_at > 15 * 60_000 {
                     let moved = p.folder != c.photos;
-                    p.list = files::pictures(&c.photos);
+                    p.list = tessera_core::away::known("photos", std::path::Path::new(&c.photos), |d| files::pictures(&d.to_string_lossy())).unwrap_or_default();
                     if moved {
                         p.bad.clear();
                     }
@@ -1285,9 +1285,9 @@ impl Desktop {
     /// An app's icon for Screen Time (Apps.iconFor: a file, or a theme name)
     fn app_icon(&mut self, st: &State, src: &str) -> Option<slint::Image> {
         let path = if let Some(p) = src.strip_prefix("file://") {
-            Some(std::path::PathBuf::from(p))
+            tessera_core::away::file(std::path::Path::new(p))
         } else if src.starts_with('/') {
-            Some(std::path::PathBuf::from(src))
+            tessera_core::away::file(std::path::Path::new(src))
         } else {
             let name = src.trim_start_matches("image://icon/");
             st.shell.get::<Icons>().and_then(|i| i.path(&[name], &["application-x-executable"]))
@@ -1351,8 +1351,18 @@ impl Desktop {
     }
 
     fn refresh_folder(&self, st: &State) {
+        // (one listing at a time: a folder on a drive that doesn't answer got
+        // another waiting thread every 3 s)
+        static LISTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if LISTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let to = st.shell.sender(NAME);
-        std::thread::spawn(move || to(Box::new(M::Folder(files::list(&files::desktop_dir())))));
+        std::thread::spawn(move || {
+            let list = files::list(&files::desktop_dir());
+            LISTING.store(false, std::sync::atomic::Ordering::SeqCst);
+            to(Box::new(M::Folder(list)));
+        });
     }
 
     /// Every 5 minutes / 15 minutes: the slow readings, Smart Rotate, photos

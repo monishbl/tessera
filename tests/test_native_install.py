@@ -588,6 +588,33 @@ class Install(Fixture):
         self.assertEqual(r["kind"], "busy")
         self.assertEqual(calls, [])
 
+    def test_a_busy_install_leaves_the_others_staged_programs(self):
+        # (24 Dec: both threw away what the other run had made ready)
+        staged = Path(ni.staged_dir(str(self.dest)))
+        staged.mkdir(parents=True)
+        (staged / "staged.json").write_text(json.dumps({"tree": self.tree, "files": {}}))
+        with ni.Lock(str(self.dest)):
+            self.assertEqual(ni.stage("HEAD", "auto", repo=str(self.repo), dest=str(self.dest), say=lambda s: None, config={})["kind"], "busy")
+            self.assertEqual(ni.install_staged(str(self.dest), repo=str(self.repo))["kind"], "busy")
+        self.assertTrue((staged / "staged.json").exists())
+
+    def test_a_full_disk_is_an_answer_not_a_crash(self):
+        def full(*a, **k):
+            raise OSError(28, "No space left on device")
+        r = ni.install("auto", ui=True, dest=str(self.dest), repo=str(self.repo), say=lambda s: None, fetcher=full, config={})
+        self.assertFalse(r["ok"])
+        self.assertIn("disk is full", r["why"])
+        self.assertEqual([n for n in os.listdir(self.dest) if n.startswith((".incoming", ".built"))], [])
+
+    def test_the_cache_isnt_deleted_under_a_build(self):
+        with ni.CacheLock(), self.assertRaises(ni.Failed) as e:
+            ni.cache_delete(str(self.dest), str(self.repo))
+        self.assertEqual(e.exception.kind, "busy")
+
+    def test_no_git_is_no_checkout(self):
+        with mock.patch.object(ni.subprocess, "run", side_effect=FileNotFoundError("git")):
+            self.assertEqual(ni.native_tree("HEAD", str(self.repo)), (None, None, False))
+
     @unittest.skipUnless(os.environ.get("TESSERA_UI_TEST_BINARY") or (ROOT / "native/tessera-ui/target/release/tessera-ui").exists()
                          or (ROOT / "native/tessera-ui/target/fast/tessera-ui").exists(),
                          "no built tessera-ui here")

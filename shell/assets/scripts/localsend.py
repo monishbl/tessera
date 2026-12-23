@@ -19,6 +19,7 @@ Talks to the shell over stdin/stdout, one JSON object per line.
        {"ev":"failed","session","message"} | {"ev":"error","message"}
 Exits when stdin closes (the shell quit). Standard library only.
 """
+import errno
 import hashlib
 import http.client
 import http.server
@@ -33,7 +34,6 @@ import tempfile
 import secrets
 import socket
 import ssl
-import struct
 import sys
 import threading
 import time
@@ -41,6 +41,7 @@ import urllib.parse
 import unicodedata
 
 GROUP, DISCOVERY = "224.0.0.167", 53317
+REJOIN = 30  # (s) how often the listener looks whether the network changed
 PORT = int(os.environ.get("TESSERA_LOCALSEND_PORT", DISCOVERY))  # (another port only for testing two on one machine)
 API = "/api/localsend/v2"
 FINGERPRINT = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
@@ -202,9 +203,41 @@ def multicast_socket():
     if hasattr(socket, "SO_REUSEPORT"):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
     s.bind(("", DISCOVERY))
-    s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, struct.pack("4sl", socket.inet_aton(GROUP), socket.INADDR_ANY))
     s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
     return s
+
+
+def group_address():
+    """Our address on the network the discovery group is reached over ("":
+    no network). Nothing is sent."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((GROUP, DISCOVERY))
+            return s.getsockname()[0]
+    except OSError:
+        return ""
+
+
+def join_group(s, was):
+    """The discovery group joined on the network we're on now; `was`: the
+    address it was joined from last ("": not yet). Returns that address.
+    (24 Dec: joined once, as the helper started: after a cable was plugged
+    in, or with no network yet, nobody was heard again)"""
+    now = group_address()
+    if not now or now == was:
+        return was
+    group = socket.inet_aton(GROUP)
+    if was:
+        try:
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_DROP_MEMBERSHIP, group + socket.inet_aton(was))
+        except OSError:
+            pass  # (that network is gone, and the membership with it)
+    try:
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, group + socket.inet_aton(now))
+    except OSError as e:
+        if e.errno != errno.EADDRINUSE:  # (the same interface with a new address: still joined)
+            return ""
+    return now
 
 
 def announce():
@@ -262,10 +295,20 @@ def listen():
         emit("error", message="Couldn't listen for nearby devices: %s" % e.strerror)
         return
     logged = set()
+    joined, look = join_group(s, ""), time.monotonic() + REJOIN
+    s.settimeout(REJOIN)
     while True:
+        if time.monotonic() >= look:
+            was, joined = joined, join_group(s, joined)
+            look = time.monotonic() + REJOIN
+            if joined and joined != was and state["mode"] != "off":
+                announce()  # (the devices on this network don't know us yet)
         try:
             data, (ip, _) = s.recvfrom(65536)
+        except TimeoutError:
+            continue
         except OSError:
+            time.sleep(1)
             continue
         # A bad packet is dropped, never the listener (noted once per kind)
         try:
@@ -565,9 +608,15 @@ def expire_sessions():
 
 
 def serve():
-    try:
-        srv = Server(("", PORT), Handler)
-    except OSError:
+    srv = None
+    for n in range(6):  # (½ s apart: a helper from before a restart lets go of the port)
+        try:
+            srv = Server(("", PORT), Handler)
+            break
+        except OSError:
+            if n < 5:
+                time.sleep(0.5)
+    if srv is None:
         emit("error", message="Port %d is in use (is the LocalSend app open?). You can still send." % PORT)
         return
     state["server"] = True

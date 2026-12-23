@@ -58,24 +58,22 @@ pub fn in_theme(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+/// A name's file in an app's own icon folder
+fn in_own(dir: &Path, name: &str) -> Option<PathBuf> {
+    let flat = ["svg", "png"].iter().map(|ext| dir.join(format!("{name}.{ext}"))).find(|p| p.is_file());
+    flat.or_else(|| in_theme(dir, name)).or_else(|| in_theme(&dir.join("hicolor"), name))
+}
+
 fn lookup(name: &str, extra: Option<&Path>) -> Option<PathBuf> {
     if name.is_empty() {
         return None;
     }
     if name.starts_with('/') {
-        return Path::new(name).is_file().then(|| PathBuf::from(name));
+        return crate::away::file(Path::new(name));
     }
     // an app's own folder (the tray's IconThemePath): flat, or a theme
-    if let Some(e) = extra {
-        for ext in ["svg", "png"] {
-            let p = e.join(format!("{name}.{ext}"));
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        if let Some(p) = in_theme(e, name).or_else(|| in_theme(&e.join("hicolor"), name)) {
-            return Some(p);
-        }
+    if let Some(p) = extra.and_then(|e| crate::away::file_in(e, name, in_own)) {
+        return Some(p);
     }
     // The shell's own index (services/icons.rs: the theme Settings chose,
     // e.g. Colloid, the themes it inherits, hicolor, the pixmaps; the QML's
@@ -134,7 +132,10 @@ fn still_good(hit: &(Option<PathBuf>, std::time::Instant), now: std::time::Insta
 
 /// The file for an icon name (`extra`: a folder of the app's own icons)
 pub fn find(name: &str, extra: Option<&Path>) -> Option<PathBuf> {
-    let key = format!("{name}\n{}", extra.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+    // (a file by its path, or in the app's own folder: on the UI thread that may
+    // be a copy of one on another drive, so it's kept apart; away.rs)
+    let own = (extra.is_some() || name.starts_with('/')) && crate::work::on_ui_thread();
+    let key = format!("{name}\n{}{}", extra.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), if own { "\nui" } else { "" });
     let now = std::time::Instant::now();
     if let Some(hit) = CACHE.lock().ok().and_then(|c| c.as_ref().and_then(|m| m.get(&key).cloned())) {
         if still_good(&hit, now) {

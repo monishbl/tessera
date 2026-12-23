@@ -271,6 +271,7 @@ impl Service for Hub {
         self.digest.start(h, &self.notif);
         notes::send_folder(h);
         self.morning.start(h);
+        self.timers.restore(now());
         self.timers.publish(h, now());
         timers::publish_alarms(h);
     }

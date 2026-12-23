@@ -77,6 +77,7 @@ display (WAYLAND_DISPLAY, WAYLAND_SOCKET and DISPLAY unset).
 """
 import argparse
 import base64
+import errno
 import fcntl
 import hashlib
 import json
@@ -230,7 +231,10 @@ def detect_cpu():
 # ── The checkout ─────────────────────────────────────────────────────────
 
 def git(*args, repo=None):
-    r = subprocess.run(["git", "-C", repo or REPO, *args], capture_output=True, text=True, timeout=60)
+    try:
+        r = subprocess.run(["git", "-C", repo or REPO, *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None  # (no git here, or a disk that doesn't answer: as outside a checkout; 24 Dec)
     return r.stdout.strip() if r.returncode == 0 else None
 
 
@@ -408,7 +412,9 @@ def fetch_resumable(url, work, name, size, sha256):
     if os.path.exists(part) and os.path.getsize(part) > (size or 0):
         _remove(part)
     if not (os.path.exists(part) and os.path.getsize(part) == size):
-        download(url, part, MAX_DOWNLOAD, resume=True)
+        # (as long as it takes while it keeps coming: at 5 minutes a slow
+        # connection's download was given up on, and built here instead; 24 Dec)
+        download(url, part, MAX_DOWNLOAD, timeout=3600, resume=True)
     if os.path.getsize(part) != size or sha256_of(part) != sha256:
         _remove(part)
         raise Failed("the download doesn't match its signed checksum (damaged, or not what was published)")
@@ -426,6 +432,7 @@ def download(url, path, max_bytes, timeout=300, retries=3, connect=10, resume=Fa
     cmd = ["curl", "--fail", "--silent", "--show-error", "--location",
            "--proto", "=file" if local else "=https", "--proto-redir", "=https",
            "--connect-timeout", str(connect), "--max-time", str(timeout),
+           "--speed-limit", "1000", "--speed-time", "60",
            "--retry", str(retries), "--retry-delay", "2", "--max-filesize", str(max_bytes),
            "--user-agent", "Tessera", "--write-out", "%{http_code}", "--output", path, url]
     if resume and not local:
@@ -488,7 +495,10 @@ def unpack(tarball, into, expect):
     import tempfile
     with tempfile.TemporaryDirectory(dir=into, prefix=".unpack-") as tmp:
         plain = os.path.join(tmp, "tar")
-        r = subprocess.run(["zstd", "-q", "-d", "-f", "-o", plain, tarball], capture_output=True, text=True, timeout=300)
+        try:
+            r = subprocess.run(["zstd", "-q", "-d", "-f", "-o", plain, tarball], capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise Failed("the download couldn't be unpacked (zstd: " + str(e) + ")") from None
         if r.returncode != 0:
             raise Failed("the download isn't a zstd archive")
         out = {}
@@ -729,13 +739,24 @@ def make_patch(old, new, out, level=19):
 
 def _read(path):
     try:
-        with open(path) as f:
+        with open(path, errors="replace") as f:
             return f.read()
     except OSError:
         return ""
 
 
 # ── Installing: atomic, keeping .prev ────────────────────────────────────
+
+def as_failed(e):
+    """Any error of an install as Failed: a full disk, a program that didn't
+    answer (24 Dec: they ended the helper without an answer, and the
+    updater could only say so)"""
+    if isinstance(e, Failed):
+        return e
+    if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+        return Failed("the disk is full. Free some space, then try again")
+    return Failed(str(e) or e.__class__.__name__)
+
 
 class Lock:
     def __init__(self, dest):
@@ -997,7 +1018,12 @@ def can_build(packages_coming=False, meminfo=None, free_disk=None, cargo=None):
         reasons.append("needs about 4 GB of free memory ({:.1f} GB now)".format(int(m[1]) * 1024 / GIB))
     if free_disk is None:
         try:
-            free_disk = shutil.disk_usage(os.path.join(REPO, "native")).free
+            # (where it's built: the cache. A copy without native/ always had
+            # "0.0 GB"; 24 Dec)
+            at = cache_root()
+            while not os.path.isdir(at):
+                at = os.path.dirname(at)
+            free_disk = shutil.disk_usage(at).free
         except OSError:
             free_disk = 0
     if free_disk < NEED_DISK * 0.95:
@@ -1078,6 +1104,12 @@ def _build_once(cmd, env):
 
 
 def run_build(stage, tuned, ui, say, root=None):
+    """_run_build, with the build cache held"""
+    with CacheLock():
+        return _run_build(stage, tuned, ui, say, root)
+
+
+def _run_build(stage, tuned, ui, say, root=None):
     """tools/build-native.sh --stage: builds and copies the programs into
     STAGE (TESSERA_NATIVE_BUILDER: another command, for tests). ROOT: the
     checkout to build from (this one by default; the updater's staging
@@ -1274,9 +1306,29 @@ def cache_info(repo=None):
     return {"path": cache_root(), "bytes": sum(dir_size(d) for d in dirs if os.path.isdir(d)), "dirs": [d for d in dirs if os.path.isdir(d)]}
 
 
+class CacheLock:
+    """The build cache, held while a build uses it (24 Dec: a bundle's
+    build here holds no install lock, and Settings' Delete took the cache
+    away under it)"""
+
+    def __enter__(self):
+        d = os.path.dirname(cache_root())
+        os.makedirs(d, exist_ok=True)
+        self.f = open(os.path.join(d, "cargo.lock"), "w")
+        try:
+            fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.f.close()
+            raise Failed("another build of Tessera is running", "busy") from None
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+
+
 def cache_delete(dest=None, repo=None):
     """Deletes the build cache (never while a build or install runs)"""
-    with Lock(dest or dest_dir()):
+    with Lock(dest or dest_dir()), CacheLock():
         info = cache_info(repo)
         for d in info["dirs"]:
             shutil.rmtree(d, ignore_errors=True)
@@ -1455,7 +1507,8 @@ def install(mode=None, ui=False, offline=False, only_prev=False, dest=None, repo
         with Lock(dest):
             sweep(dest)
             return _install(out, mode, tree, commit, edited, build_ui, names, offline, only_prev, dest, repo, say, builder, fetcher)
-    except Failed as e:
+    except (Failed, OSError, subprocess.SubprocessError) as e:
+        e = as_failed(e)
         cur = read_info(dest, "tessera-ui") or read_info(dest, "tessera-events")
         return dict(out, why=e.why, kind=e.kind, label=label(cur) if cur else "",
                     message="Kept the installed " + ("build" if cur else "programs (none yet)") + ": " + e.why)
@@ -1711,8 +1764,10 @@ def stage(ref, mode=None, ui=False, source=None, dest=None, repo=None, say=None,
             return dict(out, ok=True, staged=todo, kept=record["keep"], how=how, bytes=got, label=label(info) if info else "",
                         message=("Nothing to change: " + ", ".join(names) + " stay as they are") if not todo and not record.get("prev") else
                         "Ready: " + ", ".join(todo or names))
-    except Failed as e:
-        discard_staged(dest)
+    except (Failed, OSError, subprocess.SubprocessError) as e:
+        e = as_failed(e)
+        if e.kind != "busy":  # (what's there is the other run's, at work on it; 24 Dec)
+            discard_staged(dest)
         return dict(out, why=e.why, kind=e.kind, message="Couldn't get the new programs ready: " + e.why)
 
 
@@ -1723,6 +1778,7 @@ def install_staged(dest=None, repo=None):
     dest = dest or dest_dir()
     tree, commit, edited = native_tree("HEAD", repo)
     out = {"ok": False, "changed": False, "tree": tree, "commit": commit, "why": ""}
+    busy = False
     try:
         with Lock(dest):
             s = read_staged(dest)
@@ -1746,11 +1802,13 @@ def install_staged(dest=None, repo=None):
             info = read_info(dest, names[0])
             return dict(out, ok=True, changed=bool(files), installed=sorted(files), kept=s.get("keep") or [], label=label(info),
                         message="Installed " + (", ".join(sorted(files)) or "nothing new"))
-    except Failed as e:
+    except (Failed, OSError, subprocess.SubprocessError) as e:
+        e = as_failed(e)
+        busy = e.kind == "busy"
         return dict(out, why=e.why, kind=e.kind, message="Kept the installed programs: " + e.why)
     finally:
         s = read_staged(dest)
-        if not s or s.get("tree") == tree:
+        if not busy and (not s or s.get("tree") == tree):
             discard_staged(dest)
 
 
@@ -1852,7 +1910,11 @@ def main(argv=None):
         emit(p, p["label"])
         return 0
     if a.command == "restore":
-        done = restore()
+        try:
+            done = restore()
+        except Failed as e:
+            emit({"ok": False, "restored": [], "why": e.why, "kind": e.kind}, "No: " + e.why)
+            return 1
         emit({"restored": done}, ("Back to the previous build: " + ", ".join(done)) if done else "There's no previous build to go back to")
         return 0 if done else 1
     if a.command == "fetch":

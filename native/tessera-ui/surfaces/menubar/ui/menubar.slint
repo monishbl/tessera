@@ -555,11 +555,15 @@ export component Bar inherits Window {
     // the dancing bars' clock (12 frames a second, only while music plays)
     property <int> tick;
     in property <bool> bars-hold;
+    // (24 Dec: half as often on battery, and none while nobody sees the bar:
+    // locked, or its screen off or covered, when no frame of it is shown)
+    in property <bool> bars-slow;
+    in property <bool> unseen;
     Timer {
-        interval: 83ms;
+        interval: bars-slow ? 166ms : 83ms;
         // (held on battery under 30 %: IslandLive's barClock)
-        running: !bars-hold && ((playing && island-on && island-mode == 1 && live.kind == "music" && live.show-bars) || (island-on && island-mode == 1 && live.kind == "recording"));
-        triggered => { tick += 1; }
+        running: !bars-hold && !unseen && ((playing && island-on && island-mode == 1 && live.kind == "music" && live.show-bars) || (island-on && island-mode == 1 && live.kind == "recording"));
+        triggered => { tick += bars-slow ? 2 : 1; }
     }
 
     // the hover tip (HoverTip): after half a second on an item, under it
@@ -895,6 +899,7 @@ export component Bar inherits Window {
         stats: root.stats;
         act-n: root.live-count;
         tick: root.tick;
+        hold: root.unseen;
         go(id) => { root.go(id); }
         space-menu(id, x) => { root.space-menu(id, x); }
         arrow(d) => { root.arrow(d); }

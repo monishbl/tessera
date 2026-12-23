@@ -118,7 +118,42 @@ if want terminals; then
         if [[ ! -f "$f" ]]; then
             printf '[general]\nimport = ["%s"]\n' "$CFG/alacritty/tessera-colors.toml" >"$f"
         elif ! grep -qF "tessera-colors" "$f" && ! grep -q '^\[general\]' "$f"; then
-            printf '[general]\nimport = ["%s"]\n\n%s' "$CFG/alacritty/tessera-colors.toml" "$(cat "$f")" >"$f"
+            # (an import of their own, before any table, gets one more entry:
+            # a second one is an error, and Alacritty then ignored the whole
+            # file; 24 Dec. Kept only when it reads back as what they had
+            # plus ours, else their file stays as it is)
+            python3 -I - "$f" "$CFG/alacritty/tessera-colors.toml" <<'PY'
+import json, os, re, shutil, sys, tempfile, tomllib
+path, ours = os.path.realpath(sys.argv[1]), sys.argv[2]
+try:
+    with open(path, encoding="utf-8", newline="") as f:
+        text = f.read()
+    had = tomllib.loads(text)
+except (OSError, ValueError):
+    sys.exit(0)
+entry = json.dumps(ours, ensure_ascii=False)
+theirs = had.get("import")
+tries = [("[general]\nimport = [%s]\n\n" % entry + text, dict(had, general={"import": [ours]})),
+         ("import = [%s]\n" % entry + text, dict(had, **{"import": [ours]}))]
+if theirs is not None:
+    more = re.sub(r"(?m)^(import\s*=\s*\[[^\]#]*?),?(\s*\])", lambda m: m[1] + (", " if theirs else "") + entry + m[2], text, count=1)
+    tries = [(more, dict(had, **{"import": list(theirs) + [ours]}))]
+for new, want in tries:
+    try:
+        if tomllib.loads(new) != want:
+            continue
+    except ValueError:
+        continue
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".alacritty.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(new)
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except OSError:
+        os.unlink(tmp)
+    break
+PY
         fi
     fi
     command -v pkill >/dev/null && pkill -USR1 -x kitty 2>/dev/null # kitty reloads its config

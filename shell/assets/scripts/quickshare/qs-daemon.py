@@ -40,6 +40,10 @@ except ImportError as e:
     sys.exit(1)
 
 
+# The longest command line read (a send's file list is one line)
+COMMAND_LIMIT = 16 * 1024 * 1024
+
+
 def emit(obj):
     try:
         sys.stdout.write(json.dumps(obj) + "\n")
@@ -96,20 +100,35 @@ async def main():
                                renew=identity.renew)
     service.emit_bluetooth()
 
-    reader = asyncio.StreamReader()
+    # (a command is one line: thousands of files make a long one, and past
+    # asyncio's own 64 KiB readline raised and no command was read again; 24 Dec)
+    reader = asyncio.StreamReader(limit=COMMAND_LIMIT)
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
 
     async def commands():
+        # (however this ends, the helper does too: the shell starts it again)
+        try:
+            await read_commands()
+        finally:
+            stop.set()
+
+    async def read_commands():
         while True:
-            line = await reader.readline()
+            try:
+                line = await reader.readline()
+            except ValueError:
+                emit({"ev": "error", "message": "Quick Share: that's too many files at once. Send fewer at a time."})
+                continue
             if not line:
                 break
             try:
                 c = json.loads(line)
             except ValueError:
+                continue
+            if not isinstance(c, dict):
                 continue
             kind = c.get("cmd")
             try:
@@ -128,7 +147,6 @@ async def main():
                     await service.bluetooth_on()
             except Exception as e:  # noqa: BLE001 (one bad command mustn't end the helper)
                 emit({"ev": "error", "message": f"Quick Share: {e}"})
-        stop.set()
 
     task = asyncio.ensure_future(commands())
     await stop.wait()

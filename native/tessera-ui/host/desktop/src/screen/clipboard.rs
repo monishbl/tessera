@@ -63,8 +63,11 @@ pub fn stamp_rows(stamps: &mut HashMap<String, i64>, existed: &mut bool, ids: &[
     false
 }
 
-/// The watcher thread: lists when the database's time changes (or asked)
-fn watch(ask: mpsc::Receiver<()>) {
+/// The watcher thread: lists when the database was written (told `false`, by
+/// core's watch on it) or when asked (`true`). It looked at the file's time
+/// every 600 ms for as long as the shell ran, until 24 Dec; the slow look
+/// left is for a session with no inotify watch to be had.
+fn watch(ask: mpsc::Receiver<bool>) {
     let db = db();
     let (mut stamps, mut existed): (HashMap<String, i64>, bool) = match std::fs::read_to_string(stamps_path()) {
         Ok(t) => match serde_json::from_str::<Value>(&t) {
@@ -76,11 +79,19 @@ fn watch(ask: mpsc::Receiver<()>) {
     let mut seen = None;
     let mut first = true;
     loop {
-        let asked = match ask.recv_timeout(Duration::from_millis(600)) {
-            Ok(()) => true,
-            Err(mpsc::RecvTimeoutError::Timeout) => false,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-        };
+        // (the first listing at once)
+        let mut asked = false;
+        if !first {
+            match ask.recv_timeout(Duration::from_secs(60)) {
+                Ok(a) => asked = a,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        // (a copy is a burst of writes: one look for them all)
+        while let Ok(a) = ask.try_recv() {
+            asked |= a;
+        }
         let m = std::fs::metadata(&db).and_then(|m| m.modified()).ok();
         if !(asked || first || m != seen) {
             continue;
@@ -226,8 +237,19 @@ fn copy_private(dir: &std::path::Path, src: &str, dest: &str) -> std::io::Result
     std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600))
 }
 
+/// A history entry decoded into `dest` (its folder there already), 0600
+fn decode_private(db: &str, id: &str, dest: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let out = Command::new("cliphist").args(["-db-path", db, "decode", id]).stdin(Stdio::null()).stderr(Stdio::null()).output()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(dest)?.write_all(&out.stdout)
+}
+
 pub struct ClipboardSvc {
-    ask: Option<mpsc::Sender<()>>,
+    ask: Option<mpsc::Sender<bool>>,
 }
 
 impl ClipboardSvc {
@@ -253,8 +275,10 @@ impl ClipboardSvc {
             let dir = pin_dir();
             // (the copy first, off the loop: the pin points at it once it's there)
             let send = h.sender("Clipboard");
+            let db = db();
             std::thread::spawn(move || {
-                if copy_private(&dir, &image, &dest).is_ok() {
+                // (its preview's file may be gone, over their limit: decoded again)
+                if copy_private(&dir, &image, &dest).is_ok() || decode_private(&db, &id, &dest).is_ok() {
                     send(Box::new(PinImage(dest, id)));
                 }
             });
@@ -292,6 +316,8 @@ impl Service for ClipboardSvc {
         h.st.shell.want("clipboard");
         h.st.shell.want("clients");
         let (tx, rx) = mpsc::channel();
+        let written = tx.clone();
+        cb::watch_db(&db(), move || written.send(false).is_ok());
         self.ask = Some(tx);
         std::thread::spawn(move || watch(rx));
     }
@@ -301,7 +327,7 @@ impl Service for ClipboardSvc {
                 // (it stamps new entries with when they came)
                 cb::refresh();
                 if let Some(a) = &self.ask {
-                    let _ = a.send(());
+                    let _ = a.send(true);
                 }
             }
             "clipboard.pin" if args[0]["id"].is_string() || args[0]["id"].is_number() => self.pin(h, &args[0]),

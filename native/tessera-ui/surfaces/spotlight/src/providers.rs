@@ -151,7 +151,22 @@ pub fn fetch_icon(url: &str) -> Option<PathBuf> {
     std::fs::create_dir_all(&dir).ok()?;
     let part = path.with_extension("part");
     let ok = Command::new("curl").args(["-sfL", "--max-time", "8", "--max-filesize", "2000000", "-o"]).arg(&part).arg(url).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    // (a new one came: the ones fetched long ago go, as the App Store's do)
+    prune_old(&dir, ICON_MAX_AGE);
     (ok && std::fs::rename(&part, &path).is_ok()).then_some(path)
+}
+
+/// Logos not fetched again for this long go
+const ICON_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
+
+/// The folder without the files older than `max_age` (fetched again when shown)
+fn prune_old(dir: &std::path::Path, max_age: std::time::Duration) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = e.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > max_age);
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Its cached file's name: a hash of the address, its picture's extension
@@ -287,6 +302,19 @@ mod tests {
         assert!(!c[2].contains("rm -rf"));
         assert!(names_command("a", false)[2].starts_with("find "));
         assert!(contents_command("a")[2].contains("rg -l -i -F"));
+    }
+
+    #[test]
+    fn old_logos_go() {
+        let d = std::env::temp_dir().join(format!("tessera-search-icons-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.png"), "x").unwrap();
+        prune_old(&d, ICON_MAX_AGE);
+        assert!(d.join("a.png").exists());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        prune_old(&d, std::time::Duration::from_millis(1));
+        assert!(!d.join("a.png").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

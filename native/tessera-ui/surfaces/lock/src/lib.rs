@@ -1668,9 +1668,11 @@ impl Lock {
     // ── Rules: what's wanted now (Lock.qml's bindings) ─────────────────────
 
     /// A scan should run: the lock shows, the reader's on, fewer than 6
-    /// misses, something happened in the last 2 minutes (reader.rs)
+    /// misses, something happened in the last 2 minutes (reader.rs). Not with
+    /// the lid shut and no other display (typing_counts): nobody can reach
+    /// it, and fprintd crashed twice 90 s after such a close (journal, 24 Dec)
     fn finger_wanted(&self) -> bool {
-        self.real && self.held && !self.leaving && !self.sleeping && self.finger_on && reader::listening(self.finger.tries, crate::util::now_ms(), self.finger.activity_at)
+        self.real && self.held && !self.leaving && !self.sleeping && self.finger_on && self.typing_counts() && reader::listening(self.finger.tries, crate::util::now_ms(), self.finger.activity_at)
     }
 
     /// End the running scan off the UI thread (SIGTERM: fprintd lets the
@@ -2666,6 +2668,7 @@ impl Part for Lock {
                 if p != reader::Probe::Ready {
                     eprintln!("tessera-ui: lock: fingerprint reader ({why:?}): {p:?}");
                 }
+                self.finger.busy = reader::fails_after_probe(&p, why, self.finger.busy);
                 match reader::after_probe(&p, why, self.finger.busy) {
                     reader::Next::Start => {
                         if std::mem::take(&mut self.finger.stuck) {
@@ -2710,6 +2713,9 @@ impl Part for Lock {
                 }
                 if !closed && self.held && self.real {
                     self.reader_activity(st, true);
+                } else if closed && !was {
+                    // (shut: the scan ends now: finger_wanted)
+                    self.rules(st);
                 }
             }
             M::FingerMissOver => {
@@ -2770,6 +2776,15 @@ impl Part for Lock {
                 } else {
                     eprintln!("tessera-ui: lock: awake: a fresh scan once the reader is back");
                     self.sleeping = false;
+                    // (the lid as it is now: an "opened" missed around the
+                    // sleep would keep the finger, and the keys, off. Only
+                    // that way round: a late "closed" must never do it)
+                    let to = Self::send(st);
+                    tessera_core::inhibit::lid_closed_then(move |closed| {
+                        if closed == Some(false) {
+                            to(Box::new(M::Lid(false)));
+                        }
+                    });
                     self.finger.tries = 0;
                     self.finger.busy = 0;
                     let now = crate::util::now_ms();

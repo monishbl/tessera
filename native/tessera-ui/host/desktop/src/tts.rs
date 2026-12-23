@@ -699,7 +699,8 @@ impl Service for Tts {
             return;
         }
         let open = !h.state("assistant.stage").as_str().unwrap_or("").is_empty() || h.state("open").as_str() == Some("sidebar");
-        if open {
+        // (not for one left open behind the lock, all night)
+        if open && !h.state("locked").as_bool().unwrap_or(false) {
             self.to_worker(h, json!({"ping": 1}));
         }
     }

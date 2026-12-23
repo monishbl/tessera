@@ -94,6 +94,8 @@ enum M {
     LidHeld(u64, Option<zbus::zvariant::OwnedFd>, Option<bool>),
     /// the lid as logind has it now (after a wake), for that watch
     LidRead(u64, Option<bool>),
+    /// the lid as logind has it after a "closed", for that watch
+    LidShut(u64, Option<bool>),
     /// the lid watch of that number (gdbus monitor) ended by itself
     LidWatchEnded(u64),
     Report(String),
@@ -1021,7 +1023,34 @@ impl Service for Power {
             // lid itself, and acting too would sleep twice)
             M::LidClosed => {
                 if self.lid_fd.is_some() {
-                    self.lid_closed(h);
+                    // (asked again before it acts: a "closed" that comes with
+                    // a wake can be over already: LidGuard::settle_ms)
+                    let now = tessera_core::util::now_ms() as f64;
+                    let wait = self.lid_guard.settle_ms(now);
+                    self.lid_is_closed = true;
+                    self.lid_guard.closed(now);
+                    let (send, run) = (h.sender(NAME), self.lid_run);
+                    let look = move || tessera_core::inhibit::lid_closed_then(move |closed| send(Box::new(M::LidShut(run, closed))));
+                    if wait == 0 {
+                        look();
+                    } else {
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(wait));
+                            look();
+                        });
+                    }
+                }
+            }
+            // (an "opened" that came meanwhile has cleared lid_is_closed; no
+            // answer from logind: the "closed" it sent stands)
+            M::LidShut(run, closed) => {
+                if run == self.lid_run && self.lid_fd.is_some() && self.lid_is_closed {
+                    if closed == Some(false) {
+                        eprintln!("tessera-ui: the lid is open after all: nothing done");
+                        self.lid_is_closed = false;
+                    } else {
+                        self.lid_closed(h);
+                    }
                 }
             }
             M::LidHeld(run, fd, closed) => {
@@ -1038,6 +1067,11 @@ impl Service for Power {
                     } else {
                         self.lid_fd = fd;
                         self.lid_is_closed = closed.unwrap_or(false);
+                        // (docked with the lid shut, and the watch started
+                        // again: lid_stop had lit the panel under it)
+                        if self.lid_is_closed && h.st.outputs_now().iter().any(|(_, n)| !is_built_in(n)) {
+                            Self::built_in_screens(h, false);
+                        }
                     }
                 }
             }

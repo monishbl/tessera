@@ -210,19 +210,18 @@ function TESSERA_OVERLAY_HAS_KEYS()
     end
     return false
 end
--- Once per press: Hyprland 0.57 runs a Lua function bind twice for one
--- press (down and up). The second call came after the panel had closed, so
--- it found no overlay and closed the app under it (1 Dec). A second call
--- within 400 ms is the same press. (No timer: no guard, never a dead key.)
-local closeGuard, closeTimer = false, nil
+-- Once per press: Hyprland 0.57 runs a Lua function bind again when the key
+-- goes up if it dispatched a global shortcut (to say it was let go; a
+-- function that dispatches none runs once). That second call came after the
+-- panel had closed, so it found no overlay and closed the app under it
+-- (1 Dec; a 400 ms guard, until a key held longer got past it, 24 Dec). So
+-- the shortcut is sent from a timer, just after the bind: no second call.
+local closeTimer = nil
 function TESSERA_CLOSE()
-    if closeGuard then return end
-    local ok, t = pcall(hl.timer, function() closeGuard = false end, { timeout = 400, type = "oneshot" })
-    if ok and t ~= nil then
-        closeGuard, closeTimer = true, t
-    end
     if TESSERA_OVERLAY_HAS_KEYS() then
-        hl.dispatch(hl.dsp.global("tessera:dismiss"))
+        local function dismiss() hl.dispatch(hl.dsp.global("tessera:dismiss")) end
+        local ok, t = pcall(hl.timer, dismiss, { timeout = 1, type = "oneshot" })
+        if ok and t ~= nil then closeTimer = t else dismiss() end
     else
         hl.dispatch(hl.dsp.window.close())
     end

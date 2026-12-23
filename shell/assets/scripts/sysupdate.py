@@ -1270,8 +1270,22 @@ def aur_command(helper, plan):
     return cmd
 
 
+def boot_animation_busy():
+    """Is pacman's lock the boot animation's (tessera-root.py
+    no_package_change), with that still at work? (24 Dec)"""
+    try:
+        with open(DBLOCK) as f:
+            said = f.read(200)
+    except (OSError, UnicodeDecodeError):
+        return False
+    m = re.match(r"tessera boot animation (\d+) ", said)
+    return bool(m) and os.path.exists("/proc/" + m.group(1))
+
+
 def real_run(plan):
     if os.path.exists(DBLOCK):
+        if boot_animation_busy():
+            return finish("error", "The boot animation is being set", "Your computer's boot image is being rebuilt for it. Wait until it's done, then try again.")
         busy = subprocess.run(["pgrep", "-x", "pacman|yay|paru|pamac|octopi"], capture_output=True).returncode == 0
         # (said as what it is: another package manager now, or a lock file left
         # over from one that was cut off, with how to clear it)

@@ -293,7 +293,8 @@ pub fn run(r: &Route, texts: &[String], target: &str, cfg: &Value) -> Result<Vec
         Route::Web => {
             let mut out = Vec::new();
             for t in texts {
-                let o = std::process::Command::new("trans").args(["-brief", "-no-ansi", "-t", trans_code(target), "--", t]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+                // (no time limit of its own: a dead connection held this thread for good)
+                let o = std::process::Command::new("timeout").args(["30", "trans", "-brief", "-no-ansi", "-t", trans_code(target), "--", t]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
                 match o {
                     Ok(o) if o.status.success() && !o.stdout.is_empty() => out.push(Some(String::from_utf8_lossy(&o.stdout).trim().to_string())),
                     _ => return Err("Couldn't translate. Check your internet connection, then try again.".into()),

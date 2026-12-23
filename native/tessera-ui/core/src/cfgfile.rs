@@ -27,7 +27,8 @@ use std::time::Duration;
 pub enum Read {
     /// not there
     Missing,
-    /// a JSON object (an empty file counts as an empty one: nothing to lose)
+    /// a JSON object (an empty file counts as an empty one; the settings'
+    /// own readers don't take that for their settings: `settled_config`)
     Fine(Map<String, Value>),
     /// there, but not a JSON object (bad JSON, a list, a number…), or not text
     Broken(String),
@@ -201,6 +202,32 @@ fn last_good(path: &Path) -> Option<Map<String, Value>> {
     LAST_GOOD.lock().ok()?.iter().find(|(p, _)| p == path).map(|(_, m)| m.clone())
 }
 
+/// Nothing in the file (a disk that was full, a power cut, a script that
+/// empties it before it writes), unlike a `{}` someone wrote
+fn blank(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|t| t.trim_start_matches('\u{feff}').trim().is_empty())
+}
+
+/// The settings to go on from when the file has none: as this process last
+/// read them, else the newest copy of their history (settings_history.rs)
+fn known_good(path: &Path) -> Option<Map<String, Value>> {
+    last_good(path).filter(|m| !m.is_empty()).or_else(|| if crate::settings_history::follows(path) { crate::settings_history::newest() } else { None })
+}
+
+/// `read_settled` for the settings: an emptied file is a broken one when
+/// there were settings (24 Dec, the soak test: the next change wrote itself
+/// over everything, with nothing kept and nothing said)
+fn settled_config(path: &Path) -> Read {
+    for _ in 0..4 {
+        match read_settled(path) {
+            Read::Fine(m) if m.is_empty() && blank(path) && known_good(path).is_some() => {}
+            r => return r,
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    Read::Broken("it was empty".into())
+}
+
 /// The settings as JSON: the file's object; while it's broken, the last good
 /// copy this process read; Null when there's none
 pub fn config_value() -> Value {
@@ -209,6 +236,8 @@ pub fn config_value() -> Value {
 
 pub fn config_value_at(path: &Path) -> Value {
     let v = match read_kept(path) {
+        // (emptied: never remembered as the settings)
+        Read::Fine(m) if m.is_empty() && blank(path) => Value::Object(last_good(path).unwrap_or(m)),
         Read::Fine(m) => {
             remember(path, &m);
             Value::Object(m)
@@ -360,7 +389,7 @@ fn make_private(path: &Path) {
 }
 
 fn check_locked(path: &Path) -> String {
-    match read_settled(path) {
+    match settled_config(path) {
         Read::Fine(m) => {
             remember(path, &m);
             "fine".into()
@@ -370,12 +399,14 @@ fn check_locked(path: &Path) -> String {
             Err(e) => format!("can't make it: {e}"),
         },
         Read::Broken(why) => {
+            // (the newest copy of the settings' history, before the defaults)
+            let good = known_good(path);
             let aside = keep_aside(path, Kind::Config);
             match &aside {
-                Some(a) => tell_broken(path, a, &why, false),
+                Some(a) => tell_broken(path, a, &why, good.is_some()),
                 None => return format!("broken ({why}), and it can't be moved aside: left alone"),
             }
-            let fresh = config_text(&Value::Object(first_run()));
+            let fresh = config_text(&Value::Object(good.unwrap_or_else(first_run)));
             match write_whole(path, &fresh) {
                 Ok(()) => format!("broken ({why}): kept as {}", aside.map(|a| a.display().to_string()).unwrap_or_default()),
                 Err(e) => format!("broken ({why}), kept aside, but can't write a new one: {e}"),
@@ -488,7 +519,10 @@ fn edit(path: &Path, kind: Kind, f: impl FnOnce(&mut Map<String, Value>) -> bool
     let _g = PROCESS_LOCK.lock();
     let _dir = DirLock::new(path, kind);
     let mut was_fine = false;
-    let mut m = match read_settled(path) {
+    // (the broken file was moved aside: a new one is written in any case; a
+    // change to what it already was left no file at all)
+    let mut gone = false;
+    let mut m = match if kind == Kind::Config { settled_config(path) } else { read_settled(path) } {
         Read::Fine(m) => {
             was_fine = true;
             m
@@ -502,9 +536,10 @@ fn edit(path: &Path, kind: Kind, f: impl FnOnce(&mut Map<String, Value>) -> bool
             let Some(aside) = keep_aside(path, kind) else {
                 return Err(std::io::Error::other(format!("{} can't be read ({why}) nor moved aside", path.display())));
             };
+            gone = true;
             match kind {
                 Kind::Config => {
-                    let good = last_good(path);
+                    let good = known_good(path);
                     tell_broken(path, &aside, &why, good.is_some());
                     good.unwrap_or_else(first_run)
                 }
@@ -518,7 +553,7 @@ fn edit(path: &Path, kind: Kind, f: impl FnOnce(&mut Map<String, Value>) -> bool
     };
     // (the settings as they were, for their history: settings_history.rs)
     let before = (kind == Kind::Config && was_fine && crate::settings_history::follows(path)).then(|| m.clone());
-    if !f(&mut m) {
+    if !f(&mut m) && !gone {
         return Ok(false);
     }
     let v = Value::Object(m);
@@ -705,6 +740,27 @@ mod tests {
     }
 
     #[test]
+    fn an_emptied_file_never_costs_the_settings() {
+        let d = tmp("emptied");
+        let p = d.join("config.json");
+        let full = r#"{"appearance": {"accent": "pink"}, "welcome": {"done": true}}"#;
+        std::fs::write(&p, full).unwrap();
+        assert_eq!(config_value_at(&p)["appearance"]["accent"], json!("pink"));
+        for blank in ["", " \n"] {
+            std::fs::write(&p, blank).unwrap();
+            assert_eq!(config_value_at(&p)["welcome"]["done"], json!(true), "read meanwhile");
+            edit_config_at(&p, |m| put_path(m, "island.pinned", json!(true))).unwrap();
+            let v = Value::Object(read_object(&p));
+            assert_eq!((v["appearance"]["accent"].clone(), v["welcome"]["done"].clone(), v["island"]["pinned"].clone()), (json!("pink"), json!(true), json!(true)));
+        }
+        // a {} someone wrote is their choice: every setting at its default
+        std::fs::write(&p, "{}").unwrap();
+        assert_eq!(config_value_at(&p), json!({}));
+        edit_config_at(&p, |m| put_path(m, "a", json!(1))).unwrap();
+        assert_eq!(Value::Object(read_object(&p)), json!({"a": 1}));
+    }
+
+    #[test]
     fn an_unreadable_file_is_left_alone() {
         let d = tmp("unreadable");
         let p = d.join("config.json");
@@ -728,10 +784,16 @@ mod tests {
         assert!(check_config_at(&p).starts_with("broken"));
         assert_eq!(asides(&d.join("tessera"), "broken").len(), 1);
         assert_eq!(check_config_at(&p), "fine");
-        // (an empty file is nothing to keep)
+        // emptied: the settings as last read go on
         std::fs::write(&p, "").unwrap();
-        assert_eq!(check_config_at(&p), "fine");
-        assert_eq!(asides(&d.join("tessera"), "broken").len(), 1);
+        assert!(check_config_at(&p).starts_with("broken (it was empty)"));
+        assert_eq!(Value::Object(read_object(&p))["defaultsVersion"], json!(3));
+        // (an empty file and no settings known: nothing to keep)
+        let q = d.join("other/config.json");
+        std::fs::create_dir_all(q.parent().unwrap()).unwrap();
+        std::fs::write(&q, "").unwrap();
+        assert_eq!(check_config_at(&q), "fine");
+        assert!(asides(&d.join("other"), "broken").is_empty());
     }
 
     #[test]

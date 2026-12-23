@@ -249,6 +249,9 @@ pub struct TesseraUpdate {
     /// the restart didn't happen within a minute: its words wait for what's
     /// staged now (still ready, or discarded by update-run.sh)
     restart_timed_out: bool,
+    /// the last run's "ready to restart" was looked at (or a notice of this
+    /// run took its place in the list)
+    notice_settled: bool,
     t_job: Ticker,
 }
 
@@ -285,6 +288,7 @@ impl Default for TesseraUpdate {
             t_lock: Ticker::new("tuLock"),
             restart_at: 0.0,
             restart_timed_out: false,
+            notice_settled: false,
             t_job: Ticker::new("tuJob"),
         }
     }
@@ -584,6 +588,7 @@ impl TesseraUpdate {
         if was != "running" || now == "running" {
             return;
         }
+        self.notice_settled = true;
         let job = self.job.clone().unwrap_or(Value::Null);
         let (title, detail) = job_words(&job);
         match now.as_str() {
@@ -790,6 +795,13 @@ impl TesseraUpdate {
             }
             Ev::Staged(s) => {
                 self.staged = s;
+                // The last run's "Tessera is ready to restart" is over once
+                // nothing is staged: the restart (or a login) has happened,
+                // and its button answers a shell that's gone (22 Dec). (No
+                // answer from the helper: nothing known, it stays)
+                if self.staged.is_some() && !std::mem::replace(&mut self.notice_settled, true) && !self.ready() {
+                    tessera_core::util::notify_live("Tessera", "", "low", &tessera_core::util::Live::resolved("tessera-update", "remove"), "Tessera", "");
+                }
                 if std::mem::take(&mut self.restart_timed_out) {
                     self.error = restart_failed_words(self.ready()).into();
                 }
@@ -809,6 +821,7 @@ impl TesseraUpdate {
                 self.read_cache(tx);
             }
             Ev::RolledBack(v) => {
+                self.notice_settled = true;
                 let back = v["to"].as_str().unwrap_or("").split(" (").next().unwrap_or("").to_string();
                 let body = format!("Back on {}. That version isn't offered again; a newer one is when it's out.", if back.is_empty() { "the version you had" } else { &back });
                 helpers::notify_send(&["-a", "Tessera", "-h", "string:x-tessera-key:tessera-update", "-i", "dialog-warning", "The new version didn't start", &body]);

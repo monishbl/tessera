@@ -472,8 +472,14 @@ impl Service for Wm {
     /// The desktop's feed (and the screen time in it) every 2 s, on the
     /// host's shared second (a timer of its own before 17 Nov)
     fn every_second(&mut self, h: &mut Host, n: u64) {
+        // (locked, nobody sees the desktop and no window changes hands; one
+        // without widgets shows nothing of its feed: the calendar was worked
+        // out every 2 s and every window's process read every 5, all night, 24 Dec)
+        let locked = h.state("locked").as_bool().unwrap_or(false);
         if n % 2 == 0 {
-            tessera_core::perf::time(|| "tick feed.send".to_string(),|| self.tick(h, "feed.send"));
+            if !locked && self.feed.wanted(h) {
+                tessera_core::perf::time(|| "tick feed.send".to_string(),|| self.tick(h, "feed.send"));
+            }
             // Focus modes that turn on by themselves (full screen, Game Mode,
             // a Wi-Fi network): looked at only when a mode has one
             if self.modes.wants_auto() {
@@ -490,7 +496,7 @@ impl Service for Wm {
         }
         // (the windows as last seen, for what closes: a floating window
         // moved or resized says nothing to Hyprland's events)
-        if n % 5 == 0 {
+        if !locked && n % if tessera_core::saver::on() { 15 } else { 5 } == 0 {
             self.reopen.look(&mut self.io);
             // (names and icons once the apps are known; sent only when changed)
             self.reopen.publish(h);
@@ -622,6 +628,16 @@ impl Service for Wm {
         self.io.restore(io);
         self.spaces.resend(h); // (the always-shown count may have changed)
         self.settings_feed(h);
+    }
+
+    /// The glass plugin was loaded, loaded again or taken out: a fresh one has
+    /// neither the window controls nor their style (24 Dec)
+    fn plugin_changed(&mut self, h: &mut Host) {
+        self.plugin_seen = h.st.shell.plugin;
+        if self.plugin_seen {
+            self.apptheme.plugin_ready(&self.io);
+            self.deco.apply_controls(h);
+        }
     }
 
     fn outputs_changed(&mut self, _h: &mut Host) {

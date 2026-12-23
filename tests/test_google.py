@@ -853,5 +853,105 @@ class Accounts(unittest.TestCase):
         self.assertEqual([t['title'] for t in made], ['one', 'two', 'three'])
 
 
+    # (24 Dec: HttpError is a RuntimeError, and the branch for that one came
+    # first: a refused change stayed at the head of the outbox for ever)
+    def refuse(self, api, title, error):
+        write = api.write
+
+        def picky(parts, data, method, headers, q):
+            if (data or {}).get('title') == title:
+                raise error
+            return write(parts, data, method, headers, q)
+        api.write = picky
+
+    def queue(self, api, aid, *titles):
+        api.offline = True
+        for text in titles:
+            with self.assertRaises(google.Offline):
+                self.hub().run({'cmd': 'taskAdd', 'account': aid, 'listId': 'inbox', 'patch': {'text': text}})
+        api.offline = False
+
+    def test_a_change_refused_for_good_is_set_aside_and_the_others_go(self):
+        api = self.add('/goa/me', 'me@example.com')
+        aid = self.connect('/goa/me')['accounts'][0]['id']
+        for code in (400, 403):
+            with self.subTest(code=code):
+                bad = 'bad %d' % code
+                self.refuse(api, bad, google.HttpError('No.', code))
+                self.queue(api, aid, bad, 'good %d' % code)
+                self.notes.clear()
+                self.assertEqual(self.hub().run({'cmd': 'flush'})['outbox'], 0)
+                self.assertIn('good %d' % code, [t['title'] for t in api.tasks['inbox'].values()])
+                self.assertEqual([n['conflict']['what'] for n in self.notes if 'conflict' in n], [bad])
+                kept = google.read(self.hub().refused)['ops']
+                self.assertEqual((kept[-1]['patch']['text'], kept[-1]['refused']), (bad, 'No.'))
+                self.notes.clear()
+                self.hub().run({'cmd': 'flush'})
+                self.assertFalse([n for n in self.notes if 'conflict' in n])  # (said once)
+        self.assertEqual(self.hub().refused.stat().st_mode & 0o777, 0o600)
+        # Disconnecting takes the account's kept changes too
+        self.hub().run({'cmd': 'forget', 'account': aid})
+        self.assertEqual(google.read(self.hub().refused)['ops'], [])
+
+    def test_a_change_that_cant_go_now_waits(self):
+        api = self.add('/goa/me', 'me@example.com')
+        aid = self.connect('/goa/me')['accounts'][0]['id']
+        self.queue(api, aid, 'one')
+        plain = api.write
+        for error in (google.HttpError('Expired.', 401), google.HttpError('Slow down.', 429), google.HttpError('API off.', 403, wait=True)):
+            self.notes.clear()
+            self.refuse(api, 'one', error)
+            with self.assertRaises(RuntimeError):
+                self.hub().run({'cmd': 'flush'})
+            self.assertFalse([n for n in self.notes if 'conflict' in n])
+            self.assertEqual(len(self.hub().ops()), 1)
+        api.write = plain
+        self.assertEqual(self.hub().run({'cmd': 'flush'})['outbox'], 0)
+
+    def test_a_change_whose_account_is_gone_is_kept(self):
+        hub = self.hub()
+        hub.save([{'op': 'a1', 'cmd': 'taskAdd', 'account': 'gone', 'listId': 'inbox', 'patch': {'text': 'Mine'}}])
+        hub.flush()
+        self.assertEqual(hub.ops(), [])
+        self.assertEqual(google.read(hub.refused)['ops'][0]['patch']['text'], 'Mine')
+        self.assertEqual(len([n for n in self.notes if 'conflict' in n]), 1)
+
+
+class Refusals(unittest.TestCase):
+    """What a 403 is about: this change, the account, or a limit."""
+
+    def code(self, body):
+        error = urllib.error.HTTPError('https://x', 403, 'Forbidden', {}, io.BytesIO(body))
+        with patch.object(urllib.request, 'urlopen', side_effect=error), self.assertRaises(google.HttpError) as e:
+            google.request('https://x')
+        return e.exception
+
+    def test_reasons(self):
+        def body(reason):
+            return json.dumps({'error': {'errors': [{'reason': reason}]}}).encode()
+        self.assertEqual(self.code(body('userRateLimitExceeded')).code, 429)
+        self.assertTrue(self.code(body('accessNotConfigured')).wait)
+        self.assertTrue(self.code(json.dumps({'error': {'details': [{'reason': 'SERVICE_DISABLED'}]}}).encode()).wait)
+        for other in (body('forbiddenForNonOrganizer'), b'', b'<html>', b'[]', b'{"error": "x"}'):
+            self.assertFalse(self.code(other).wait, other)
+
+
+class DamagedFiles(unittest.TestCase):
+    def test_a_damaged_file_is_kept_aside(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(google, 'DAMAGED', []):
+            p = Path(d) / 'outbox.json'
+            for text in ('', '{"ops": [{"cm', '\0\0\0'):
+                p.write_text(text)
+                self.assertEqual(google.read(p), {})
+                self.assertFalse(p.exists())
+            self.assertEqual(google.DAMAGED, ['outbox.json'] * 3)
+            self.assertTrue(any(x.name.startswith('outbox.json.bad-') for x in Path(d).iterdir()))
+            theirs = Path(d) / 'client.json'
+            theirs.write_text('{')
+            with self.assertRaises(ValueError):
+                google.read_theirs(theirs)
+            self.assertTrue(theirs.exists())
+
+
 if __name__ == '__main__':
     unittest.main()

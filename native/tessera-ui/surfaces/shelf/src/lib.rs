@@ -316,9 +316,10 @@ impl Shelf {
                 .map(|path| {
                     let (path, tx) = (path.clone(), st.tx.clone());
                     Box::new(move || {
-                        let thumb = image::open(&path).ok().map(|img| {
+                        let thumb = tessera_core::picture::caught(|| {
+                            let img = image::open(&path).ok()?;
                             let t = img.resize_to_fill(64, 64, image::imageops::FilterType::Triangle).to_rgba8();
-                            SharedPixelBuffer::clone_from_slice(t.as_raw(), t.width(), t.height())
+                            Some(SharedPixelBuffer::clone_from_slice(t.as_raw(), t.width(), t.height()))
                         });
                         let _ = tx.send(crate::Msg::Part(NAME, Box::new(M::Thumb(path, thumb))));
                     }) as Box<dyn FnOnce() + Send>

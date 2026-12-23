@@ -143,18 +143,58 @@ class BatteryGuard(unittest.TestCase):
         self.assertTrue(guard.should_sleep(1, guard.EMPTY, 3))
         self.assertFalse(guard.should_sleep(4, guard.DISCHARGING, 3))
         self.assertFalse(guard.should_sleep(2, 1, 3))  # charging
+        self.assertFalse(guard.should_sleep(2, 5, 3))  # pending charge: plugged in
 
-    def test_guard_acts_again_after_a_wake_on_an_empty_battery(self):
+    def test_a_countdown_comes_before_every_sleep(self):
         D = guard.DISCHARGING
-        now, at = guard.decide(3, D, 3, None)
-        self.assertTrue(now)
-        self.assertEqual(guard.decide(3, D, 3, None), (True, None))  # (the sleep failed: tried again)
-        at = 3  # (it slept at 3%)
-        self.assertEqual(guard.decide(3, D, 3, at), (False, 3))  # (same level: once)
-        now, at = guard.decide(2, D, 3, at)  # (woken, still draining)
-        self.assertTrue(now)
-        self.assertEqual(guard.decide(5, 1, 3, 2), (False, None))  # (charging resets)
-        self.assertEqual(guard.decide(4, D, 3, None), (False, None))
+        what, due = guard.decide(3, D, 3, 100, None)
+        self.assertEqual((what, due), ("warn", 100 + guard.WARN_S))
+        self.assertEqual(guard.decide(3, D, 3, due - 1, due), ("warn", due))
+        self.assertEqual(guard.decide(3, D, 3, due, due), ("sleep", due + guard.AGAIN_S))
+        self.assertEqual(guard.decide(4, D, 3, 100, None), ("idle", None))
+
+    def test_it_keeps_asking_at_the_same_percent(self):
+        # (22 Dec: once per percent, so at 1% it stayed awake until it was dead)
+        D, now, due, slept = guard.DISCHARGING, 0, None, []
+        while now <= 300:
+            what, due = guard.decide(1, D, 3, now, due)
+            if what == "sleep":
+                slept.append(now)
+            now += guard.TICK_S
+        self.assertEqual(slept, [30, 90, 150, 210, 270])
+
+    def test_a_wake_starts_the_countdown_over(self):
+        D = guard.DISCHARGING
+        # (slept by the lid 2 s before the end: not 2 s after the wake)
+        self.assertEqual(guard.decide(2, D, 3, 100, 102, woke=True), ("warn", 130))
+        self.assertEqual(guard.decide(2, D, 3, 100, 90, woke=True), ("warn", 130))
+        # (after its own sleep: the later time stands)
+        self.assertEqual(guard.decide(2, D, 3, 100, 155, woke=True), ("wait", 155))
+
+    def test_plugging_in_ends_it(self):
+        self.assertEqual(guard.decide(1, 1, 3, 100, 90), ("idle", None))
+        self.assertEqual(guard.decide(1, 5, 3, 100, 90), ("idle", None))
+
+    def test_the_kernel_knows_it_charges_first(self):
+        with tempfile.TemporaryDirectory() as t:
+            def supply(name, **files):
+                (Path(t) / name).mkdir(exist_ok=True)
+                for k, v in files.items():
+                    (Path(t) / name / k).write_text(v + "\n")
+            self.assertFalse(guard.charging(t))
+            supply("AC", type="Mains", online="1")
+            supply("BAT0", type="Battery", status="Discharging")
+            supply("hid-mouse", type="Battery", scope="Device", status="Charging")
+            self.assertFalse(guard.charging(t))  # (a weak charger, a mouse: still draining)
+            supply("BAT0", type="Battery", status="Charging")
+            self.assertTrue(guard.charging(t))
+
+    def test_who_blocks_sleep(self):
+        rows = [("sleep", "NetworkManager", "x", "delay", 0, 1), ("idle", "Tessera", "Caffeine", "block", 1000, 2),
+                ("shutdown:sleep", "Backup", "x", "block", 1000, 3), ("sleep", "Backup", "y", "block", 1000, 3)]
+        self.assertEqual(guard.blockers(rows), ["Backup"])
+        self.assertIn("Backup keeps it awake", guard.words(2, 30, ["Backup"]))
+        self.assertIn("sleeping in 30 seconds", guard.words(2, 30, []))
 
 
 SHIPPED_HYPRIDLE = """# @OLD@ idle behaviour: lock at 5 min, screen off at 10, sleep at 30.
@@ -214,15 +254,94 @@ class IdleConfig(unittest.TestCase):
         self.assertIn("battery sleep", conf)
         self.assertNotIn("nonsense", conf)
         self.assertNotIn("ac lock x", conf)
-        self.assertIn("before_sleep_cmd = QS=qs " + str(SCRIPTS / "shell-ipc.sh") + " call lock lock", conf)  # no grace: locked before sleeping
+        # (24 Dec: through idle-action.sh, no longer the bare lock call: with the
+        # shell down or restarting the bare call failed and it slept unlocked)
+        self.assertIn("before_sleep_cmd = " + str(SCRIPTS / "idle-action.sh") + " before-sleep\n", conf)
         self.assertEqual(grace, "0")
+
+    def fallback(self, locked, shell=False, action=("any", "lock"), hyprlock="exit 0"):
+        """idle-action.sh with a lock command that never works, a Hyprland
+        that says `locked`, and a shell of this session running or not: what
+        ran, and whether the mark is there"""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        (d / "bin").mkdir()
+        for name, body in {"hyprctl": f"echo {locked}", "sleep": "exit 0", "pgrep": "exit 1", "hyprlock": f"echo hyprlock >> {d}/ran; {hyprlock}"}.items():
+            (d / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+            (d / "bin" / name).chmod(0o755)
+        (d / "idle").mkdir()
+        (d / "idle/lock-command").write_text(f"echo asked >> {d}/ran; exit 1\n")
+        env = dict(os.environ, PATH=f"{d}/bin:{os.environ['PATH']}", TESSERA_IDLE_DIR=str(d / "idle"),
+                   XDG_RUNTIME_DIR=str(d), HYPRLAND_INSTANCE_SIGNATURE="sig1")
+        if shell:
+            p = subprocess.Popen(["bash", "-c", "read -r x", "tessera-ui", "--standalone"], env=env, stdin=subprocess.PIPE)
+            self.addCleanup(p.wait)
+            self.addCleanup(p.stdin.close)
+            (d / "bin/pgrep").write_text(f'#!/bin/sh\n[ "$2" = tessera-ui ] && echo {p.pid} && exit 0\nexit 1\n')
+        subprocess.run(["bash", str(SCRIPTS / "idle-action.sh"), *action], env=env, timeout=40)
+        time.sleep(0.5)  # (hyprlock runs in the background)
+        return (d / "ran").read_text().split(), (d / "tessera-locked-sig1").exists()
+
+    def test_sleep_with_no_shell_locks_with_hyprlock(self):
+        ran, _ = self.fallback("false", action=("before-sleep",))
+        self.assertEqual(ran.count("hyprlock"), 1)
+
+    def test_a_lock_a_shell_holds_never_gets_a_second_locker(self):
+        ran, mark = self.fallback("true", shell=True)
+        self.assertNotIn("hyprlock", ran)
+        self.assertGreater(ran.count("asked"), 17)  # (a shell that runs or starts is asked for longer)
+        self.assertTrue(mark)
+        # Hyprland says nothing: it may hold one
+        self.assertNotIn("hyprlock", self.fallback("", shell=True)[0])
+
+    def test_a_hung_shell_without_a_lock_gets_hyprlock(self):
+        self.assertIn("hyprlock", self.fallback("false", shell=True)[0])
+
+    def test_unlocking_hyprlock_takes_the_mark_back(self):
+        # (or the next shell to start locked again, for nothing)
+        self.assertFalse(self.fallback("false")[1])
+        # it crashed: still locked, and the next shell takes it over
+        self.assertTrue(self.fallback("false", hyprlock="exit 1")[1])
+
+    def screens(self, lid, steps):
+        """What hyprctl was asked by `steps`, with a laptop's own screen dark
+        and an external one on"""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "bin").mkdir()
+        (d / "idle").mkdir()
+        (d / "lid/LID0").mkdir(parents=True)
+        (d / "lid/LID0/state").write_text(f"state:      {lid}\n")
+        (d / "bin/hyprctl").write_text(f"""#!/bin/sh
+if [ "$1" = monitors ]; then
+    printf 'Monitor eDP-1 (ID 0):\\n\\tdpmsStatus: 0\\nMonitor DP-2 (ID 1):\\n\\tdpmsStatus: 1\\n'
+else
+    echo "$2" >> {d}/ran
+fi
+""")
+        (d / "bin/hyprctl").chmod(0o755)
+        env = dict(os.environ, PATH=f"{d}/bin:{os.environ['PATH']}", TESSERA_IDLE_DIR=str(d / "idle"), TESSERA_LID_DIR=str(d / "lid"),
+                   XDG_RUNTIME_DIR=str(d), HYPRLAND_INSTANCE_SIGNATURE="sig1")
+        for s in steps:
+            subprocess.run(["bash", str(SCRIPTS / "idle-action.sh"), *s], env=env, check=True, timeout=10)
+        self.assertFalse((d / "idle/lid-dark").exists())
+        return (d / "ran").read_text().splitlines()
+
+    def test_a_wake_leaves_the_screen_under_a_shut_lid_dark(self):
+        every, off = 'hl.dsp.dpms({ action = "enable" })', 'hl.dsp.dpms({ action = "disable" })'
+        one = 'hl.dsp.dpms({ action = "enable", monitor = "DP-2" })'
+        self.assertEqual(self.screens("closed", [("any", "off"), ("any", "on")]), [off, one])
+        self.assertEqual(self.screens("closed", [("after-sleep",)]), [one])
+        self.assertEqual(self.screens("open", [("any", "off"), ("any", "on")]), [off, every])
+        self.assertEqual(self.screens("open", [("after-sleep",)]), [every])
 
     def test_no_shell_to_lock_still_locks(self):
         # (audit #60: no shell answering meant sleeping unlocked)
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         (d / "bin").mkdir()
-        (d / "bin/hyprlock").write_text("#!/bin/sh\necho hyprlock \"$@\" >> %s/ran\n" % d)
+        # (24 Dec: the mark is looked at while hyprlock runs; unlocking it takes the mark back)
+        (d / "bin/hyprlock").write_text("#!/bin/sh\nls %s/tessera-locked-sig1 > %s/mark\necho hyprlock \"$@\" >> %s/ran\n" % (d, d, d))
         (d / "bin/hyprlock").chmod(0o755)
         (d / "bin/sleep").write_text("#!/bin/sh\nexit 0\n")  # (no real waits)
         (d / "bin/sleep").chmod(0o755)
@@ -232,7 +351,11 @@ class IdleConfig(unittest.TestCase):
         env = dict(os.environ, PATH=f"{d}/bin:{os.environ['PATH']}", TESSERA_IDLE_DIR=str(idle),
                    XDG_RUNTIME_DIR=str(d), HYPRLAND_INSTANCE_SIGNATURE="sig1")
         subprocess.run(["bash", str(SCRIPTS / "idle-action.sh"), "any", "lock"], env=env, timeout=30)
-        self.assertTrue((d / "tessera-locked-sig1").exists(), "the mark a restarted shell locks with")
+        for _ in range(50):
+            if (d / "ran").exists():
+                break
+            time.sleep(0.1)
+        self.assertIn("tessera-locked-sig1", (d / "mark").read_text(), "the mark a restarted shell locks with")
         self.assertIn("hyprlock --immediate", (d / "ran").read_text())
 
     def test_a_lock_command_the_shell_doesnt_know_still_locks_at_once(self):
@@ -251,6 +374,7 @@ class IdleConfig(unittest.TestCase):
         env = dict(os.environ, PATH=f"{d}/bin:{os.environ['PATH']}", TESSERA_IDLE_DIR=str(idle),
                    XDG_RUNTIME_DIR=str(d), HYPRLAND_INSTANCE_SIGNATURE="sig1")
         subprocess.run(["bash", str(SCRIPTS / "idle-action.sh"), "any", "lock"], env=env, timeout=30)
+        time.sleep(0.5)  # (hyprlock runs in the background)
         ran = (d / "ran").read_text().split("\n")
         self.assertEqual(ran.count("asked"), 1)
         self.assertIn("hyprlock --immediate", ran)
@@ -285,11 +409,13 @@ class IdleConfig(unittest.TestCase):
         self.assertFalse((d / "qs").exists())
 
     def test_a_grace_no_longer_skips_the_lock_before_sleep(self):
-        # (audit #97: an older shell's grace line; the lock still comes first)
+        # (audit #97: an older shell's grace line; the lock still comes first.
+        # 24 Dec: this wanted the bare lock call and no "before-sleep", which
+        # was the way a grace used to skip the lock. before-sleep has always
+        # locked since, and only it locks when no shell answers: now it's wanted)
         conf, grace = self.run_idle("ac lock 300\ngrace 60\n")
         self.assertEqual(grace, "60")
-        self.assertIn("before_sleep_cmd = QS=qs " + str(SCRIPTS / "shell-ipc.sh") + " call lock lock", conf)
-        self.assertNotIn("before-sleep", conf)
+        self.assertIn("before_sleep_cmd = " + str(SCRIPTS / "idle-action.sh") + " before-sleep\n", conf)
         self.assertIn("after_sleep_cmd = " + str(SCRIPTS / "idle-action.sh") + " after-sleep", conf)
 
     def test_before_sleep_from_an_older_config_locks(self):

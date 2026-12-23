@@ -1952,7 +1952,7 @@ component ActivityRow inherits Rectangle {
             // (Material: the wavy line, in primary or error)
             if r.progress >= 0 && Theme.material: WavySeek {
                 value: r.progress;
-                paused: false;
+                paused: Theme.still;
                 wave: red ? Theme.m3-error : Theme.m3-primary;
             }
             if r.progress >= 0 && !Theme.material: Rectangle {
@@ -2251,14 +2251,26 @@ component Marquee inherits Rectangle {
     property <length> span: probe.preferred-width - root.width;
     property <float> out: max(0.6, span / 1px * 0.033);
     property <float> back: max(0.4, span / 1px * 0.012);
+    // 0 resting at its start, 1 gliding out, 2 resting at its end, 3 gliding back
+    // (24 Dec: a timer from one to the next. It all came from the animation
+    // clock, which redrew the bar at every refresh, through the rests too, for
+    // as long as the song played)
+    property <int> leg;
+    leg-timer := Timer {
+        interval: leg == 0 ? 1800ms : leg == 1 ? out * 1s : leg == 2 ? 1400ms : back * 1s;
+        running: moving;
+        triggered => { leg = leg == 3 ? 0 : leg + 1; }
+    }
+    property <float> at: leg == 1 || leg == 2 ? 1 : 0;
+    animate at { duration: leg == 1 ? out * 1s : leg == 3 ? back * 1s : 0ms; easing: ease-in-out-sine; }
+    // (nothing drawn reads `at`: a frame only when the words move a whole pixel)
+    property <length> off;
+    changed at => { off = moving ? round(span * at / 1px) * 1px : 0px; }
+    changed moving => { leg = 0; off = 0px; }
     // (a new title starts over from its rest)
-    property <duration> t0;
-    changed text => { t0 = animation-tick(); }
-    property <float> t: moving ? Math.mod((animation-tick() - t0) / 1s, 1.8 + out + 1.4 + back) : 0;
-    property <float> k: t < 1.8 ? 0 : t < 1.8 + out ? 0.5 - 0.5 * cos((t - 1.8) / out * 180deg) : t < 3.2 + out ? 1 : 1 - (0.5 - 0.5 * cos((t - 3.2 - out) / back * 180deg));
+    changed text => { leg = 0; off = 0px; leg-timer.restart(); }
     // (30 Nov: scrolling, its words fade out at the edges of its room, not a
     // hard cut: the left edge once it has moved, the right while more follows)
-    property <length> off: moving ? round(span * k / 1px) * 1px : 0px;
     property <length> tw: max(1px, probe.preferred-width);
     property <float> l0: off / tw;
     property <float> r0: min(1, (off + root.width) / tw);
@@ -2607,7 +2619,7 @@ component MusicMain inherits VerticalLayout {
                     size: 16px;
                     weight: 600;
                     max-w: 300px;
-                    scroll: card.show-scroll;
+                    scroll: card.show-scroll && card.playing;
                 }
             }
             if card.artist != "": Text {
@@ -3004,6 +3016,8 @@ component LiveInfo inherits HorizontalLayout {
     in property <bool> reduce-motion;
     // false: faded out (it keeps the last activity then): its title holds still
     in property <bool> active: true;
+    // nobody sees the bar (menubar.slint `unseen`): the title holds still too
+    in property <bool> hold;
     // the room it has (IslandView's maxWidth: "beside" the spaces), and the
     // time's width (measured outside this layout): the title gets what's left
     in property <length> room: 100000px;
@@ -3085,7 +3099,8 @@ component LiveInfo inherits HorizontalLayout {
         ink: ink;
         size: Theme.small;
         weight: 500;
-        scroll: root.active && live.kind == "music" && live.show-scroll;
+        // (paused, locked or the screen off: cut short, nothing moves; 24 Dec)
+        scroll: root.active && !root.hold && live.kind == "music" && live.playing && live.show-scroll;
     }
     // (as wide as the time with zeros: it doesn't shift as it counts)
     if live.show-time && live.time != "": Rectangle {
@@ -3195,6 +3210,7 @@ export component Island inherits Rectangle {
     in property <IslandStats> stats; // the open island's last line
     in property <int> act-n; // live activities (the status line's stagger)
     in property <int> tick; // the bars' clock
+    in property <bool> hold; // nobody sees the bar: its title doesn't glide
     callback go(int);
     callback space-menu(int, length);
     callback arrow(int);
@@ -3342,12 +3358,14 @@ export component Island inherits Rectangle {
         if live-index != idx-was { swap-dir = live-index > idx-was ? 1 : -1; }
         idx-was = live-index;
         // (the first one, or the last one ending: no swap)
-        if kind-was != "" && shown-kind != "" { swap-t0 = animation-tick(); swapping = true; }
+        if kind-was != "" && kind-was != shown-kind && shown-kind != "" { swap-t0 = animation-tick(); swapping = true; }
         kind-was = shown-kind;
     }
     // (`live` keeps the last one after it ended, to fade out with: the next
-    // one is a first again)
-    changed live-count => { if live-count == 0 { kind-was = ""; } }
+    // one is a first again; the same kind come back changes no shown-kind)
+    changed live-count => {
+        if live-count == 0 { kind-was = ""; } else if kind-was == "" { kind-was = shown-kind; }
+    }
     Timer {
         interval: 300ms;
         running: swapping;
@@ -3673,7 +3691,10 @@ export component Island inherits Rectangle {
             }
             Rectangle {
                 clip: true;
-                border-radius: radius;
+                // (the closed pill's own things keep clear of its round ends: a
+                // straight clip. A round one is drawn through a texture of the
+                // whole island, made again at every step of the dancing bars; 24 Dec)
+                border-radius: compact && shape.height <= 27px ? 0px : radius;
 
                 // Top row: the spaces
                 spaces := Spaces {
@@ -3719,6 +3740,7 @@ export component Island inherits Rectangle {
                     live: root.live;
                     ink: root.ink;
                     tick: root.tick;
+                    hold: root.hold;
                     bars: live.kind == "assistant" ? root.asst-pill-bars : root.dict-bars; // (empty unless listening: menubar lib.rs)
                     warn: root.dict.warn;
                     dots: live.kind == "assistant" && asst.stage == "thinking";
@@ -3738,6 +3760,8 @@ export component Island inherits Rectangle {
                     property <float> shown: compact ? 1 : 0;
                     animate shown { duration: Theme.move-fast; }
                     opacity: shown * swap;
+                    // (faded out: its buttons take no clicks over the dots)
+                    visible: self.shown > 0.01;
                     for c[i] in live.controls: IconButton {
                         icon-size: 13px;
                         inked: true;

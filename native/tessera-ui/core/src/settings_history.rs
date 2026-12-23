@@ -180,6 +180,12 @@ pub fn read_at(dir: &Path, id: &str) -> Option<Map<String, Value>> {
     }
 }
 
+/// The newest copy with settings in it (cfgfile: the file was lost)
+pub fn newest() -> Option<Map<String, Value>> {
+    let d = dir();
+    list_at(&d).iter().find_map(|k| read_at(&d, &k.id).filter(|m| !m.is_empty()))
+}
+
 /// Only the newest KEEP
 fn prune(dir: &Path) {
     for c in list_at(dir).iter().skip(KEEP) {

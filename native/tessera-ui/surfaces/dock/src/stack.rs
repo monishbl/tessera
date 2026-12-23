@@ -117,7 +117,8 @@ impl DownloadsStack {
         let Some(wl) = st.output_named(output) else { return };
         let material = st.shell.look.material;
         let surface = overlay_surface(st, &wl, output);
-        let files = newest(&downloads_dir(), 12);
+        // (a folder on a drive that hasn't answered: as last listed, the rest as it comes)
+        let files = tessera_core::away::known("newest", &downloads_dir(), |d| newest(d, 12)).unwrap_or_default();
         let rows = Rows::new();
         rows.set_keyed(file_rows(st, &files, material), |f| f.key.clone());
         let to = st.shell.sender(STACK_NAME);
@@ -259,8 +260,17 @@ impl Part for DownloadsStack {
                 if self.win.is_none() {
                     return;
                 }
+                // (one at a time: a drive that doesn't answer got a waiting thread every 2 s)
+                static LISTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if LISTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
                 let to = st.shell.sender(STACK_NAME);
-                std::thread::spawn(move || to(Box::new(S::Listed(newest(&downloads_dir(), 12)))));
+                std::thread::spawn(move || {
+                    let list = newest(&downloads_dir(), 12);
+                    LISTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                    to(Box::new(S::Listed(list)));
+                });
             }
             S::Listed(files) => {
                 let Some(w) = self.win.as_ref() else { return };

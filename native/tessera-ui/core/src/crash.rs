@@ -219,17 +219,29 @@ pub fn save_bundle() -> std::io::Result<PathBuf> {
     if paths.is_empty() {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no crash reports"));
     }
-    let dl = crate::util::user_dir("DOWNLOAD", "Downloads");
-    std::fs::create_dir_all(&dl)?;
     let stem = format!("tessera-crash-reports-{}", crate::util::strftime("%Y%m%d-%H%M%S", crate::util::now_ms() / 1000));
-    let mut path = dl.join(format!("{stem}.txt"));
-    let mut i = 2;
-    while path.exists() {
-        path = dl.join(format!("{stem}-{i}.txt"));
-        i += 1;
-    }
-    std::fs::write(&path, bundle(&paths))?;
-    Ok(path)
+    to_downloads(stem, move |path| std::fs::write(path, bundle(&paths)))
+}
+
+/// `write` a new file named `stem`.txt in Downloads: the file. That folder may
+/// be on a drive that doesn't answer, and this is asked for by a button, on
+/// the UI thread: then it's said, and the file comes once the drive does (away.rs)
+fn to_downloads(stem: String, write: impl FnOnce(&std::path::Path) -> std::io::Result<()> + Send + 'static) -> std::io::Result<PathBuf> {
+    let dl = crate::util::user_dir("DOWNLOAD", "Downloads");
+    // (a question of its own each time: never an earlier save's answer)
+    let what = format!("save {stem} {}", crate::util::now_ms());
+    let saved = crate::away::known(&what, &dl, move |dl| -> Result<PathBuf, String> {
+        std::fs::create_dir_all(dl).map_err(|e| e.to_string())?;
+        let mut path = dl.join(format!("{stem}.txt"));
+        let mut i = 2;
+        while path.exists() {
+            path = dl.join(format!("{stem}-{i}.txt"));
+            i += 1;
+        }
+        write(&path).map_err(|e| e.to_string())?;
+        Ok(path)
+    });
+    saved.unwrap_or_else(|| Err("the Downloads folder's drive isn't answering yet".into())).map_err(std::io::Error::other)
 }
 
 /// Is a report (by its file name, "20261116-140233-dock.txt") still kept?
@@ -242,17 +254,8 @@ pub fn save_one(name: &str) -> std::io::Result<PathBuf> {
     if !exists(name) {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the report was deleted"));
     }
-    let dl = crate::util::user_dir("DOWNLOAD", "Downloads");
-    std::fs::create_dir_all(&dl)?;
-    let stem = format!("tessera-crash-{}", name.trim_end_matches(".txt"));
-    let mut path = dl.join(format!("{stem}.txt"));
-    let mut i = 2;
-    while path.exists() {
-        path = dl.join(format!("{stem}-{i}.txt"));
-        i += 1;
-    }
-    std::fs::copy(dir().join(name), &path)?;
-    Ok(path)
+    let from = dir().join(name);
+    to_downloads(format!("tessera-crash-{}", name.trim_end_matches(".txt")), move |path| std::fs::copy(from, path).map(|_| ()))
 }
 
 /// Where deleted reports wait for an Undo (emptied at the next delete)

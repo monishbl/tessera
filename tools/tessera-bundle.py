@@ -1009,6 +1009,18 @@ def ensure_links(data=None, config=None):
     return changed
 
 
+def _new_plugin(old, new, data):
+    """NEW holds another glass plugin than OLD: it's tried at the next start
+    whatever the last one did (hypr/tessera/glass.lua's crash mark goes, as
+    build-plugin.sh clears it for a rebuild; 24 Dec)"""
+    try:
+        a, b = (os.path.join(version_dir(v, data), "plugin", "tessera-glass.so") for v in (old, new))
+        if sha256_of(a) != sha256_of(b):
+            os.remove(os.path.join(data, "tessera-glass.loading"))
+    except OSError:
+        pass
+
+
 def activate(vid, data=None, config=None, hypr=True):
     """VID becomes the current version (the one it replaces is kept as
     previous), then the links outside versions/ follow and ~/.config/hypr's
@@ -1024,6 +1036,8 @@ def activate(vid, data=None, config=None, hypr=True):
             _swap_link(previous_link(data), os.path.join("versions", cur))
         if cur != vid:
             _swap_link(current_link(data), os.path.join("versions", vid))  # (the commit point)
+            if cur:
+                _new_plugin(cur, vid, data)
         changed = ensure_links(data, config)
         write_json(os.path.join(data, "bundle-state.json"), {"current": vid, "previous": read_link(previous_link(data)),
                                                              "at": int(time.time())})
@@ -1044,6 +1058,7 @@ def undo(data=None, config=None, hypr=True):
         _swap_link(current_link(data), os.path.join("versions", prev))
         if cur:
             _swap_link(previous_link(data), os.path.join("versions", cur))
+            _new_plugin(cur, prev, data)
         ensure_links(data, config)
         write_json(os.path.join(data, "bundle-state.json"), {"current": prev, "previous": cur, "at": int(time.time())})
     out = {"current": prev, "previous": cur}
@@ -1087,11 +1102,31 @@ def sync_hypr(vdir):
         return {"error": str(e) or e.__class__.__name__}
 
 
+def drop_old_builds(data):
+    """The work folders of builds here that were cut off (a gigabyte or two
+    each; 24 Dec), never a running one's: its process is in the name"""
+    try:
+        names = [n for n in os.listdir(data) if n.startswith(".build-here-")]
+    except OSError:
+        return
+    for n in names:
+        p = os.path.join(data, n)
+        pid = n[len(".build-here-"):].partition("-")[0]
+        try:
+            old = time.time() - os.stat(p).st_mtime > 86400
+        except OSError:
+            continue
+        # (a name without a process, from before: once it's a day old)
+        if old or ("-" in n[len(".build-here-"):] and pid.isdigit() and not os.path.exists("/proc/" + pid)):
+            shutil.rmtree(p, ignore_errors=True)
+
+
 def prune(data=None, keep=()):
     """Versions other than current, previous and KEEP removed (and any
     half-unpacked ones). Returns the ids removed."""
     data = data or data_dir()
     gone = []
+    drop_old_builds(data)
     with Lock(data):
         keep = set(keep) | {read_link(current_link(data)), read_link(previous_link(data))}
         try:
@@ -1331,7 +1366,8 @@ def build_here(source, commit, channel, *, data=None, say=None, run=subprocess.r
     say = say or (lambda text: None)
     data = data or data_dir()
     variant = detect_variant()
-    work = tempfile.mkdtemp(dir=data if os.path.isdir(data) else None, prefix=".build-here-")
+    drop_old_builds(data)
+    work = tempfile.mkdtemp(dir=data if os.path.isdir(data) else None, prefix=".build-here-%d-" % os.getpid())
     try:
         progs = os.path.join(work, "programs")
         os.makedirs(progs)
@@ -1339,7 +1375,10 @@ def build_here(source, commit, channel, *, data=None, say=None, run=subprocess.r
         if builder:
             files = builder(progs, variant)
         else:
-            files = ni().run_build(progs, False, True, lambda s: say(s[5:] if s.startswith("STEP ") else s), root=source)
+            try:
+                files = ni().run_build(progs, False, True, lambda s: say(s[5:] if s.startswith("STEP ") else s), root=source)
+            except ni().Failed as e:
+                raise Failed(e.why, e.kind) from None  # (its own class: nobody here caught it; 24 Dec)
         if not all(n in files for n in PROGRAMS):
             raise Failed(str(ni().ui_failed().why), "build")
         say("Building the shaders, native helpers and glass plugin")

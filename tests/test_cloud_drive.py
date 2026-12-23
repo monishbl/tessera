@@ -73,6 +73,7 @@ class Drive(unittest.TestCase):
         self.assertIn("--unit=tessera-drive-gdrive", units)
         self.assertIn("mount tessera-gdrive: " + str(self.t / "home" / "Google Drive"), units)
         self.assertIn("--vfs-cache-mode full", units)
+        self.assertIn("RestartMaxDelaySec=300", units)  # (24 Dec: tried for hours, not 20 s)
         st = self.run_("status")
         self.assertTrue(st["drives"]["gdrive"]["connected"])
         self.assertTrue(st["drives"]["gdrive"]["mounted"])

@@ -30,7 +30,7 @@ import time
 from . import ble_format, debuglog, endpoint, links, wifi
 from . import identity as identity_mod
 from .connection import Connection, ProtocolError
-from .sharing import Cancelled, Declined, Pace, Receive, Send, Timeline
+from .sharing import Cancelled, Declined, Pace, Receive, Send, Timeline, Unconfirmed
 from .transport import READ_LIMIT, StreamTransport, TransportClosed
 
 PORT = 53318
@@ -98,6 +98,7 @@ class QuickShareService:
         self.devices = {}  # id (mDNS name, or "ble-" + endpoint id) → {"id", "name", "type", "eid", host/port or ble}
         self.sessions = {}  # session id -> {"task", "answer" future, "session"}
         self._serial = 0
+        self._closing = False
         self.preferred_port = PORT
         self.upgrade_port = wifi.UPGRADE_PORT
         self.port_tries = 6  # (½ s apart: a helper from before a restart lets go of the port)
@@ -905,7 +906,13 @@ class QuickShareService:
             self.emit({"ev": "declined", "session": sid, "to": name, "reason": str(e)})
         except Cancelled:
             self.emit({"ev": "failed", "session": sid, "dir": "out", "message": "Cancelled" if entry.get("cancelled") else f"{name} cancelled"})
+        except Unconfirmed:
+            self.emit({"ev": "failed", "session": sid, "dir": "out",
+                       "message": f"Everything was sent, but {name} didn't confirm that it arrived. Check it there."})
         except asyncio.CancelledError:
+            # (cancelled here, not the helper ending: it needs its last word too)
+            if entry.get("cancelled") and not self._closing:
+                self.emit({"ev": "failed", "session": sid, "dir": "out", "message": "Cancelled"})
             raise
         except Unreachable as e:
             bt = self.ble is not None and self.ble.powered
@@ -995,10 +1002,15 @@ class QuickShareService:
             await entry["session"].cancel()
             if entry["dir"] == "in" and entry.get("task"):
                 entry["task"].cancel()  # stop waiting for payloads; partial files go
+            elif entry.get("task"):
+                # (a send ends by itself between two chunks; one stuck on a
+                # phone that's gone, or waiting for its answer, is ended)
+                asyncio.get_running_loop().call_later(2, entry["task"].cancel)
         elif entry.get("task"):
             entry["task"].cancel()
 
     async def close(self):
+        self._closing = True
         for sid in list(self.sessions):
             await self.cancel(sid)
         await self._hide()

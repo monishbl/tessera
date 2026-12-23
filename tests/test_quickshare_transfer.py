@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import quickshare_peer as qp  # noqa: E402
@@ -324,6 +325,84 @@ class Sending(unittest.IsolatedAsyncioTestCase):
         got = await asyncio.wait_for(self.received, 10)
         self.assertLess(sum(len(x.payload_chunk.body) for x in got), 40 * 1024 * 1024)  # stopped early
         await self.events.wait("failed", dir="out", message="Cancelled")
+
+    async def deaf_phone(self, after_accept):
+        """A phone that accepts, then does what after_accept(peer, reader,
+        writer) does (24 Dec: one that walks away)."""
+        async def handle(r, w):
+            p = qp.Peer(r, w, "Galaxy S24")
+            await p.accept_as_receiver()
+            await p.paired_keys()
+            await p.recv_sharing()
+            await p.send_sharing(SF.RESPONSE, connection_response=sharing_pb.ConnectionResponseFrame(
+                status=sharing_pb.ConnectionResponseFrame.ACCEPT))
+            await after_accept(p, r, w)
+        self.server = await asyncio.start_server(handle, "127.0.0.1", 0, limit=1024)
+        return self.server.sockets[0].getsockname()[1]
+
+    async def test_cancel_ends_a_send_the_phone_no_longer_reads(self):
+        gone = asyncio.Event()
+
+        async def walk_away(p, r, w):
+            w.transport.pause_reading()
+            await gone.wait()
+            w.transport.abort()
+        port = await self.deaf_phone(walk_away)
+        f = Path(self.dir.name, "huge.bin")
+        f.write_bytes(bytes(40 * 1024 * 1024))
+        sid = await self.svc.send("phone", [str(f)], host="127.0.0.1", port=port)
+        await self.events.wait("connected")
+        await asyncio.sleep(0.5)  # (every buffer between them full)
+        await self.svc.cancel(sid)
+        await self.events.wait("failed", timeout=8, dir="out", message="Cancelled")
+        for _ in range(60):
+            if not self.svc.sessions:
+                break
+            await asyncio.sleep(0.1)
+        self.assertEqual(self.svc.sessions, {})
+        gone.set()
+
+    async def test_a_stalled_write_gives_up(self):
+        from nearby import transport
+        gone = asyncio.Event()
+
+        async def walk_away(p, r, w):
+            w.transport.pause_reading()
+            await gone.wait()
+            w.transport.abort()
+        port = await self.deaf_phone(walk_away)
+        f = Path(self.dir.name, "huge.bin")
+        f.write_bytes(bytes(40 * 1024 * 1024))
+        with mock.patch.object(transport, "WRITE_STALL", 0.5):
+            await self.svc.send("phone", [str(f)], host="127.0.0.1", port=port)
+            ev = await self.events.wait("failed", timeout=8, dir="out")
+        self.assertIn("stopped responding", ev["message"])
+        gone.set()
+
+    async def test_a_phone_that_vanishes_at_the_end_isnt_shown_as_sent(self):
+        async def read_then_reset(p, r, w):
+            while True:
+                item = await p.recv_sharing()
+                if isinstance(item, tuple) and item[1].payload_chunk.flags & 1:
+                    break
+            await asyncio.sleep(0.2)
+            w.transport.abort()
+        port = await self.deaf_phone(read_then_reset)
+        f = Path(self.dir.name, "a.bin")
+        f.write_bytes(b"x" * 1000)
+        from nearby.transport import StreamTransport, TransportClosed
+        real = StreamTransport.read_frame
+
+        async def lost(t, timeout=None):
+            try:
+                return await real(t, timeout)
+            except TransportClosed:
+                raise TransportClosed("connection reset by peer") from None
+        with mock.patch.object(StreamTransport, "read_frame", lost):
+            await self.svc.send("phone", [str(f)], host="127.0.0.1", port=port)
+            ev = await self.events.wait("failed", timeout=8, dir="out")
+        self.assertIn("didn't confirm", ev["message"])
+        self.assertFalse([e for e in self.events.items if e.get("ev") == "finished"])
 
     async def test_a_decline_is_reported(self):
         port = await self.phone_receiver(sharing_pb.ConnectionResponseFrame.REJECT)

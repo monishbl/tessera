@@ -167,13 +167,13 @@ fn listen(stop: Arc<AtomicBool>, script: String, model: String, heard: impl Fn(S
         drop(out);
         end(child);
         let Some(p) = phrase else {
-            // (parec ended by itself: no sound server; a few tries, slower each time)
+            // (parec ended by itself: no sound server or no microphone; tried
+            // again, slower each time, at most a minute apart. It gave up
+            // after five, and the service still showed it listening: deaf
+            // until it was turned off and on, 24 Dec)
             if started.elapsed().as_secs() < 2 {
                 fails += 1;
-                if fails > 5 {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_secs(2 * fails));
+                std::thread::sleep(std::time::Duration::from_secs((2 * fails).min(60)));
             }
             continue;
         };

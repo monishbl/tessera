@@ -187,7 +187,7 @@ pub fn call(h: &mut Host, call: &str, args: &Value) {
         "openFolder" => {
             h.command("close", "notes", None, json!({}));
             let f = folder();
-            let _ = std::fs::create_dir_all(&f);
+            let _ = tessera_core::away::known("mkdir", std::path::Path::new(&f), |d| std::fs::create_dir_all(d).is_ok());
             h.ask("files.open", json!([f]));
         }
         other => eprintln!("tessera-ui: host: no notes call {other}"),

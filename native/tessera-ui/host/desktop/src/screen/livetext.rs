@@ -210,6 +210,16 @@ impl ScreenSvc {
         }
     }
 
+    /// It may not run now (battery, saver): one look again in 5 minutes,
+    /// however many screenshots ask meanwhile (each left a loop of its own, 24 Dec)
+    pub(super) fn index_held(&mut self, h: &mut Host) {
+        self.index_ended(h);
+        if self.indexing(h) && !self.index_pending {
+            self.index_pending = true;
+            util::later(h.sender("ScreenTools"), 300_000, Box::new(IndexNow));
+        }
+    }
+
     /// A while after a screenshot, and at start
     pub(super) fn index_soon(&mut self, h: &mut Host) {
         if !self.indexing(h) || self.index_pending {
@@ -226,15 +236,14 @@ impl ScreenSvc {
             return;
         }
         self.indexing_now = true;
-        let (send, again) = (h.sender("ScreenTools"), h.sender("ScreenTools"));
+        let send = h.sender("ScreenTools");
         let (dir, file, langs, script) = (Self::shots_dir(), index_file().to_string_lossy().into_owned(), self.ocr_lang_arg(), util::script("shot-index.py"));
         let pid = self.index_pid.clone();
         std::thread::spawn(move || {
             let (b, p, s) = power_now();
             if !may_index(b, p, s) {
                 // (asked while it may not run: runs once it may)
-                send(Box::new(IndexEnded));
-                util::later(again, 300_000, Box::new(IndexNow));
+                send(Box::new(IndexHeld));
                 return;
             }
             // (nice, ionice and env each exec the next: the pid is python's)

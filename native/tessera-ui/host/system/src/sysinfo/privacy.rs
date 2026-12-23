@@ -345,7 +345,7 @@ pub fn alert_event(res: &str, app: &str, picture: &str) -> Value {
 pub fn icon_file(names: &[String]) -> Option<String> {
     for n in names.iter().filter(|n| !n.is_empty()) {
         let icon = tessera_core::util::desktop_field(n, "Icon").unwrap_or_else(|| n.to_lowercase());
-        let found = if icon.starts_with('/') { Some(std::path::PathBuf::from(&icon)) } else { tessera_core::icon_theme::find(&icon, None) };
+        let found = if icon.starts_with('/') { tessera_core::away::file(std::path::Path::new(&icon)) } else { tessera_core::icon_theme::find(&icon, None) };
         if let Some(p) = found.filter(|p| p.is_file() && !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"))) {
             return Some(p.to_string_lossy().into_owned());
         }

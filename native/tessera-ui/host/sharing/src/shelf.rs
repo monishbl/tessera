@@ -125,18 +125,38 @@ impl Sharing {
     fn shelf_watching(&self) -> bool {
         self.cfg_bool("shelf.shake", true) || self.cfg_bool("shelf.edge", true)
     }
-    /// Kept across restarts (references only)
-    pub fn shelf_load(&mut self) {
+    /// Kept across restarts (references only). Shown as saved; the disk is
+    /// asked about them on the side (shelf_look)
+    pub fn shelf_load(&mut self, h: &Host) {
         if let Ok(text) = std::fs::read_to_string(Self::shelf_file()) {
             if let Ok(j) = serde_json::from_str::<Value>(&text) {
                 if let Some(a) = j["items"].as_array() {
                     self.shelf.items = a.iter().filter(|i| i.is_object() && (!i["uri"].as_str().unwrap_or("").is_empty() || !i["text"].as_str().unwrap_or("").is_empty())).cloned().collect();
                     // (a file deleted since, or on a drive that's gone, isn't
                     // kept: it would be dragged out or shared as a dead path)
-                    self.shelf.items.retain(|i| i["path"].as_str().is_none_or(|p| p.is_empty() || std::path::Path::new(p).exists()));
-                    logic::mark_folders(&mut self.shelf.items, |p| std::path::Path::new(p).is_dir());
+                    Self::shelf_look(h, self.shelf_paths(), true);
                 }
             }
+        }
+    }
+    /// Ask the disk about these paths, off the UI thread: one on a share that
+    /// didn't answer held the whole shell at login, before the bar was up
+    /// (24 Dec). Each on its own drive's thread; M::ShelfLooked answers
+    fn shelf_look(h: &Host, paths: Vec<String>, drop_gone: bool) {
+        for path in paths {
+            let to = h.sender("Sharing");
+            tessera_core::away::run(&std::path::PathBuf::from(&path), move || {
+                let m = std::fs::metadata(&path);
+                let looked = logic::Looked { there: m.is_ok(), dir: m.is_ok_and(|m| m.is_dir()), path };
+                to(Box::new(crate::M::ShelfLooked(looked, drop_gone)));
+            });
+        }
+    }
+    pub fn shelf_looked(&mut self, answer: logic::Looked, drop_gone: bool) {
+        let a = [answer];
+        logic::looked(&mut self.shelf.cleared, &a, drop_gone);
+        if logic::looked(&mut self.shelf.items, &a, drop_gone) {
+            self.shelf_save();
         }
     }
     fn shelf_save(&mut self) {
@@ -150,13 +170,15 @@ impl Sharing {
 
     // ── What's on it ────────────────────────────────────────────────────
     /// Dropped: file URLs, else text (ShelfLogic.drop)
-    pub fn shelf_drop(&mut self, urls: &[String], text: &str) -> bool {
-        let (mut items, added) = logic::drop(&self.shelf.items, urls, text);
+    pub fn shelf_drop(&mut self, h: &Host, urls: &[String], text: &str) -> bool {
+        let (items, added) = logic::drop(&self.shelf.items, urls, text);
         if added == 0 {
             return false;
         }
-        logic::mark_folders(&mut items, |p| std::path::Path::new(p).is_dir());
+        // (which of the new ones are folders)
+        let new = items[items.len() - added..].iter().filter(|i| i["kind"] == "file").filter_map(|i| i["path"].as_str().map(str::to_string)).collect();
         self.shelf.items = items;
+        Self::shelf_look(h, new, false);
         self.shelf_save();
         true
     }
@@ -241,7 +263,7 @@ impl Sharing {
         }
     }
     pub fn shelf_keep(&mut self, h: &mut Host, urls: &[String], text: &str) -> bool {
-        let ok = self.shelf_drop(urls, text);
+        let ok = self.shelf_drop(h, urls, text);
         self.shelf.zone = false;
         let z = self.shelf.zone_screen.clone();
         self.shelf_show(h, "drop", z);
@@ -518,7 +540,7 @@ impl Sharing {
         let arg = |i: usize| a.get(i).cloned().unwrap_or(Value::Null);
         match what {
             "drop" => {
-                self.shelf_drop(&strings(&arg(0)), arg(1).as_str().unwrap_or(""));
+                self.shelf_drop(h, &strings(&arg(0)), arg(1).as_str().unwrap_or(""));
             }
             "removeAt" => {
                 if let Some(i) = arg(0).as_u64() {

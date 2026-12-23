@@ -2344,9 +2344,9 @@ def stage_source_dir():
     return os.path.join(_xdg("XDG_CACHE_HOME", "~/.cache"), "tessera", "stage-src")
 
 
-def _out(cmd, timeout=30):
+def _out(cmd, timeout=30, env=None):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
         return r.stdout.strip() if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -2707,10 +2707,16 @@ def install_parts(staged, into=None):
                 _swap_file(so, os.path.join(data_dir(), "tessera-glass.so"))
                 if os.path.exists(os.path.join(src, "tessera-glass.built-for")):
                     _swap_file(os.path.join(src, "tessera-glass.built-for"), os.path.join(data_dir(), "tessera-glass.built-for"))
+                # (a new build is tried again at the next start: hypr/tessera/glass.lua's
+                # crash mark goes, as build-plugin.sh clears it; 24 Dec)
+                try:
+                    os.remove(os.path.join(data_dir(), "tessera-glass.loading"))
+                except OSError:
+                    pass
                 # (a console session loads the checkout's own build)
                 if os.environ.get("TESSERA_TTY") == "1":
                     _swap_file(so, os.path.join(REPO, "hypr", "plugin", "tessera-glass", "tessera-glass.so"))
-                reload_plugin(_read_text(os.path.join(src, "tessera-glass.built-for")).strip())
+                reload_plugin()
             elif part == "shaders":
                 for d, _, files in os.walk(src):
                     for f in files:
@@ -2730,19 +2736,16 @@ def install_parts(staged, into=None):
     return built, failed
 
 
-def reload_plugin(built_for):
-    """The new glass plugin into the running Hyprland, when it's built for it"""
-    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or not shutil.which("hyprctl"):
+def reload_plugin():
+    """The new glass plugin into the running Hyprland, when it can take it:
+    tools/build-plugin.sh knows (built for this Hyprland, and Hyprland's own
+    program not replaced since the login: this unloaded the glass that ran,
+    and nothing could be loaded in its place; 24 Dec)"""
+    script = os.path.join(REPO, "tools", "build-plugin.sh")
+    if "--load-only" not in _read_text(script):
         return False
-    m = re.search(r"[0-9]+\.[0-9]+(\.[0-9]+)?", _out(["hyprctl", "version"]))
-    if not m or not built_for or m.group(0) != built_for:
-        return False
-    so = os.path.join(data_dir(), "tessera-glass.so")
-    if os.environ.get("TESSERA_TTY") == "1":
-        so = os.path.join(REPO, "hypr", "plugin", "tessera-glass", "tessera-glass.so")
-    for old in (os.path.join(data_dir(), "tessera-glass.so"), os.path.join(REPO, "hypr", "plugin", "tessera-glass", "tessera-glass.so")):
-        _out(["hyprctl", "plugin", "unload", old])
-    return _out(["hyprctl", "plugin", "load", so]).strip() == "ok"
+    env = dict(os.environ, TESSERA_PLUGIN_DEST=data_dir())
+    return "Loaded " in _out(["bash", script, "--load-only"], env=env)
 
 
 def read_staged():
@@ -2932,10 +2935,16 @@ def job_interrupted(status=None, alive=None):
     return not (pid and alive(pid))
 
 
-def resume(a):
+RESUMES = 2  # a job cut off is started again this many times
+RESUME_PAUSE = 20  # (s) before the second time (the shell gives it 45 s to begin)
+
+
+def resume(a, sleep=time.sleep):
     """A job cut off (job_interrupted): started again from what it was asked
     (request.json), in the background; what it had done is redone quickly
-    (downloads checked again, builds from the cache)"""
+    (downloads checked again, builds from the cache). RESUMES times at most
+    (24 Dec: one that was killed each time, a build out of memory, was
+    started again half a second later, for ever)"""
     req = load_json(os.path.join(job_dir(), "request.json"), None)
     if not job_interrupted():
         return {"resumed": False}
@@ -2946,6 +2955,17 @@ def resume(a):
         discard()
         end_cut_off_job()
         return {"resumed": False, "ended": True}
+    before = req.get("resumed") if isinstance(req.get("resumed"), int) else 0
+    if before >= RESUMES:
+        discard()
+        _remove_request(job_dir())
+        end_cut_off_job(why="The update was cut off %d times before it finished. Restart your computer, then try again." % (before + 1))
+        return {"resumed": False, "ended": True}
+    if before:
+        sleep(RESUME_PAUSE)
+        if not job_interrupted() or not os.path.exists(os.path.join(job_dir(), "request.json")):
+            return {"resumed": False}  # (cancelled, or asked anew, meanwhile)
+    a.resumed = before + 1
     a.rebuild = req.get("rebuild") or ""
     a.channel = req.get("channel") if req.get("channel") in CHANNELS else None
     a.how = req.get("how") if req.get("how") in HOW else ""
@@ -2953,7 +2973,7 @@ def resume(a):
     return dict(out, resumed=True)
 
 
-def end_cut_off_job(directory=None, now=None):
+def end_cut_off_job(directory=None, now=None, why="The update was cut off before it finished."):
     """A job that says running but whose process is gone, and can't be
     resumed: its status says so (state "error", dated now), its pid file goes"""
     d = directory or job_dir()
@@ -2961,7 +2981,7 @@ def end_cut_off_job(directory=None, now=None):
     st = load_json(st_path, {})
     st = st if isinstance(st, dict) else {}
     now = time.time() if now is None else now
-    st.update(state="error", error="The update was cut off before it finished.", text="The update didn't finish",
+    st.update(state="error", error=why, text="The update didn't finish",
               started=now, finished=now, pid=None)
     os.makedirs(d, exist_ok=True)
     write_json(st_path, st)
@@ -3132,7 +3152,7 @@ def run_stage(a, config_dir, choices):
     job = Job()
     awake = hold_awake("Updating Tessera")  # noqa: F841 (held while this runs)
     write_json(os.path.join(job.dir, "request.json"), {"config": config_dir, "choices": choices, "rebuild": a.rebuild, "channel": a.channel,
-                                                      "how": getattr(a, "how", "")})
+                                                      "how": getattr(a, "how", ""), "resumed": getattr(a, "resumed", 0)})
 
     def stop(*_):
         raise KeyboardInterrupt

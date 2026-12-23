@@ -357,6 +357,12 @@ fn version_of(answer: &str) -> i64 {
     answer.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(1)
 }
 
+/// Which load of the plugin answered ("load:<n>" in its ping, another number
+/// each time it loads; "": an older build, which doesn't say)
+fn load_of(answer: &str) -> &str {
+    answer.split_whitespace().find_map(|w| w.strip_prefix("load:")).unwrap_or("")
+}
+
 /// Which name the plugin answers to, if any (its `ping` replies with its name)
 pub fn find_plugin(ask: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
     ["tessera-glass"].into_iter().find(|n| ask(&format!("{n} ping")).is_some_and(|a| a.starts_with(n)))
@@ -407,9 +413,12 @@ impl Glass {
             let force = crate::env::is_set("GLASS_FORCE");
             // (a ping: finds the plugin and its version; false when it is gone.
             // Said when either changed: a plugin rebuilt and loaded again by
-            // Settings' Rebuild glass is the same "found", with a new version)
-            let ping = |ui: &Sender<Msg>, first: bool, was: &mut bool| {
+            // Settings' Rebuild glass is the same "found", with a new version,
+            // or the same version loaded afresh: blank, so all is sent again; 24 Dec)
+            let mut load = String::new();
+            let mut ping = |ui: &Sender<Msg>, first: bool, was: &mut bool| {
                 let before = GLASS_VERSION.load(std::sync::atomic::Ordering::Relaxed);
+                let mut reloaded = false;
                 let found = find_plugin(|c| request(c).ok());
                 if let Some(n) = found {
                     let _ = GLASS_CMD.set(n);
@@ -420,11 +429,14 @@ impl Glass {
                     GLASS_SHADOW.store(sh, std::sync::atomic::Ordering::Relaxed);
                     let bl = answer.as_deref().is_some_and(|a| a.split_whitespace().any(|w| w == "blur"));
                     GLASS_BLUR.store(bl, std::sync::atomic::Ordering::Relaxed);
+                    let l = answer.as_deref().map(load_of).unwrap_or("");
+                    reloaded = l != load;
+                    load = l.to_string();
                 } else {
                     GLASS_VERSION.store(0, std::sync::atomic::Ordering::Relaxed);
                 }
                 let ok = found.is_some() || force;
-                if first || ok != *was || GLASS_VERSION.load(std::sync::atomic::Ordering::Relaxed) != before {
+                if first || reloaded || ok != *was || GLASS_VERSION.load(std::sync::atomic::Ordering::Relaxed) != before {
                     let _ = ui.send(Msg::GlassPlugin(ok));
                 }
                 *was = ok;
@@ -627,7 +639,7 @@ static SENDER: std::sync::Mutex<Option<mpsc::Sender<(String, String)>>> = std::s
 
 #[cfg(test)]
 mod tests {
-    use super::{find_plugin, glass_capped, GLASS_MAX_SHAPES};
+    use super::{load_of, version_of, find_plugin, glass_capped, GLASS_MAX_SHAPES};
 
     #[test]
     fn eval_errors_are_read() {
@@ -647,6 +659,14 @@ mod tests {
         // (the last ones kept: what's in front)
         assert_eq!(glass_capped(&v)[0], 6);
         assert_eq!(glass_capped(&v[..3]), &[0, 1, 2]);
+    }
+
+    #[test]
+    fn a_ping_says_which_load_answered() {
+        assert_eq!(load_of("tessera-glass 6 shadow blur turned load:123 nohook:failed"), "123");
+        assert_eq!(version_of("tessera-glass 6 shadow blur turned load:123"), 6);
+        // (a build from before 24 Dec)
+        assert_eq!(load_of("tessera-glass 6 shadow blur turned"), "");
     }
 
     #[test]

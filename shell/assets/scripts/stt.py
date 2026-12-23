@@ -29,7 +29,8 @@ listened to, then it's gone.
       {"id", "final": text, "ms", "audio_ms"}  the words (ms: how long they took after the stop)
       {"wake": "hey tessera"}                  the wake word was heard
       {"id"?, "error": text}                   it couldn't (the mic, the model)
-    It ends by itself after IDLE_S without a request while not listening.
+    It ends by itself after IDLE_S without a request while not listening;
+    while it spots, the recognizer goes after MODEL_IDLE_S.
 
 Everything lives in $XDG_DATA_HOME/tessera/stt ($TESSERA_STT_DIR when set):
 models/<id>/ (each file kept only when its size and SHA-256 match), and
@@ -51,6 +52,9 @@ import urllib.request
 RATE = 16000
 FRAME = 800  # 50 ms
 IDLE_S = 300
+# (with the wake word on the worker stays; the recognizer, the most of its
+# memory, goes after this long without a listening, as Ollama's models do)
+MODEL_IDLE_S = 1800
 THREADS = max(1, min(4, (os.cpu_count() or 2) // 2))
 HF = "https://huggingface.co/{repo}/resolve/{rev}/{file}"
 
@@ -391,7 +395,7 @@ class Mic:
         while True:
             b = self.p.stdout.read(n - len(buf)) if self.p.stdout else b""
             if not b:
-                self.q.put(("micgone", None))
+                self.q.put(("micgone", self))
                 return
             buf += b
             if len(buf) >= n:
@@ -482,6 +486,12 @@ def decode(rec, samples):
     return st.result.text.strip()
 
 
+def model_rests(listening, last, now):
+    """Nobody has asked anything for so long that the recognizer may go
+    (loaded again as the next listening starts)"""
+    return not listening and now - last > MODEL_IDLE_S
+
+
 def serve():
     q = queue.Queue()
     state = {"at": time.time()}
@@ -570,7 +580,9 @@ def serve():
                         out({"id": sid, "partial": text})
             continue
         if kind == "micgone":
-            if mic:
+            # (only the one in use: one closed a moment ago says so too, and
+            # the next listening was ended by it; 24 Dec)
+            if mic is not None and m is mic:
                 mic.close()
                 mic = None
                 if sess is not None:
@@ -630,6 +642,10 @@ def serve():
         # a frame of the microphone
         frame = m
         wait = 2.0
+        # (spotting for days kept the last recognizer loaded for good, 24 Dec)
+        if (recs or vad is not None) and finishing is None and model_rests(sess is not None, state["at"], time.time()):
+            recs.clear()
+            vad, vad_buf, speech = None, [], False
         if vad is not None:
             vad_buf.extend(frame)
             w = vad.window_size()

@@ -57,6 +57,30 @@ class Daemon(unittest.IsolatedAsyncioTestCase):
             proc.stdin.close()  # the shell went away
             self.assertEqual(await asyncio.wait_for(proc.wait(), 10), 0)
 
+    async def test_a_very_long_file_list_is_read(self):
+        # (24 Dec: a line past asyncio's 64 KiB ended the command loop, and
+        # the helper went on deaf)
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, TESSERA_QS_NO_MDNS="1", TESSERA_QS_NO_BLE="1", XDG_STATE_HOME=d)
+            proc = await asyncio.create_subprocess_exec(sys.executable, "-I", str(DAEMON), env=env,
+                                                        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+            try:
+                for size in (300_000, 17 * 1024 * 1024):
+                    proc.stdin.write((json.dumps({"cmd": "send", "to": "nobody", "files": ["/" + "x" * 200] * (size // 200)}) + "\n").encode())
+                    await proc.stdin.drain()
+                    want = "failed" if size < 1 << 20 else "error"
+                    while True:
+                        line = await asyncio.wait_for(proc.stdout.readline(), 20)
+                        self.assertTrue(line, "the helper ended")
+                        if json.loads(line).get("ev") == want:
+                            break
+                proc.stdin.write(b'[1]\n{"cmd": "send", "to": "nobody", "files": []}\n')
+                await proc.stdin.drain()
+                self.assertEqual(json.loads(await asyncio.wait_for(proc.stdout.readline(), 10))["ev"], "failed")
+            finally:
+                proc.stdin.close()
+            self.assertEqual(await asyncio.wait_for(proc.wait(), 10), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

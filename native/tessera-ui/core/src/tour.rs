@@ -333,7 +333,8 @@ impl Tour {
         let mut tour = Tour { task, done, paused: !done && (state == "later" || (state == "running" && login)), ..Tour::default() };
         tour.stage = match state {
             _ if tour.paused => Stage::Resume,
-            "running" => Stage::Intro,
+            // (taken again, or its extras, and cut off: never at a login)
+            "running" if !(login && done) => Stage::Intro,
             _ => Stage::Off,
         };
         tour
@@ -872,6 +873,13 @@ mod tests {
                         assert!(!login(&after).0, "{stage:?} of {task}, stopped {stopped}: offered again");
                     }
                 }
+            }
+        }
+        // taken again after finishing it, or its extras, and cut off: over
+        for task in 0..TASKS.len() {
+            for stage in [Stage::Intro, Stage::Task, Stage::Cheer, Stage::Tip] {
+                let (offered, t) = login(&Tour { stage, task, done: true, ..Tour::default() }.saved());
+                assert!(!offered && t.stage == Stage::Off && t.saved().state == "off", "{stage:?} of {task}, done before");
             }
         }
         // installs that were asked at every login: not once more

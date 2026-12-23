@@ -115,6 +115,8 @@ class LocalSendSafety(unittest.TestCase):
             def recvfrom(_, n):
                 if not packets: raise SystemExit
                 return packets.pop(0), ('10.0.0.2', 1)
+            def settimeout(_, s): pass
+            def setsockopt(_, *a): pass
         self.m.multicast_socket = Sock
         with patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit): self.m.listen()
         self.assertEqual(list(self.m.peers), ['good'])
@@ -336,7 +338,11 @@ class PersistenceAndIdentity(unittest.TestCase):
             data=(p/'captured').read_text()
             self.assertIn('timeout = 1234',data)
             self.assertIn('inhibit_sleep = 3',data)
-            self.assertIn('before_sleep_cmd = QS=/some\\ path/qs ',data)
+            # (24 Dec: before sleep through idle-action.sh, whose lock-command file
+            # names this shell: the bare call slept unlocked with the shell down)
+            self.assertIn('lock_cmd = QS=/some\\ path/qs ',data)
+            self.assertIn('before_sleep_cmd = %s before-sleep\n' % (SCRIPTS/'idle-action.sh'),data)
+            self.assertIn('QS=/some\\ path/qs ',(p/'tessera-idle-fixture/lock-command').read_text())
             self.assertIn(str(ROOT/'shell'),data)
             (p/'captured').unlink(); env['TESSERA_TTY']='0'
             subprocess.run(['bash',str(SCRIPTS/'start-idle.sh')],env=env,check=True,timeout=3)
@@ -354,22 +360,24 @@ class PersistenceAndIdentity(unittest.TestCase):
                 subprocess.run(['bash',str(SCRIPTS/'start-idle.sh'),'qs'],env=env,check=True,timeout=3)
                 return (p/'captured').read_text()
             lock='QS=qs %s call lock lock' % (SCRIPTS/'shell-ipc.sh')
+            # (24 Dec: not the bare call before sleep; idle-action.sh locks even when no shell answers)
+            before='before_sleep_cmd = %s before-sleep\n' % (SCRIPTS/'idle-action.sh')
             data=run()
             self.assertIn('timeout = 300\n    on-timeout = '+lock,data)
             self.assertIn('lock_cmd = '+lock,data)
-            self.assertIn('before_sleep_cmd = '+lock,data)
+            self.assertIn(before,data)
             self.assertIn('inhibit_sleep = 3',data)
             (p/'config/tessera/idle-listeners').write_text('ac lock 120\nbattery sleep 900\nbogus line here\n')
             data=run()
             self.assertIn('timeout = 120\n    on-timeout = %s ac lock' % (SCRIPTS/'idle-action.sh'),data)
             self.assertIn('timeout = 900',data); self.assertNotIn('bogus',data); self.assertNotIn('timeout = 300',data)
             self.assertIn('lock_cmd = '+lock,data)
-            self.assertIn('before_sleep_cmd = '+lock,data)
+            self.assertIn(before,data)
             self.assertIn('inhibit_sleep = 3',data)
             (p/'config/tessera/idle-listeners').write_text('ac lock 120\ngrace 30\n')
             data=run()
             self.assertIn('lock_cmd = '+lock,data)
-            self.assertIn('before_sleep_cmd = '+lock,data)  # (a grace no longer skips it: audit #97)
+            self.assertIn(before,data)  # (a grace no longer skips it: audit #97)
             self.assertIn('inhibit_sleep = 3',data)
             self.assertEqual((p/('tessera-idle-fixture/grace')).read_text().strip(),'30')
 

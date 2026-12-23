@@ -263,8 +263,12 @@ pub fn refresh() {
     }
 }
 
+/// None: cliphist didn't answer (which isn't an empty history)
 fn list(db: &str) -> Option<String> {
     let out = Command::new("cliphist").args(["-db-path", db, "list"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -285,6 +289,36 @@ pub fn thumbnail(bytes: &[u8]) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     let img = if img.width() > 640 || img.height() > 400 { img.thumbnail(640, 400) } else { img };
     let rgba = img.to_rgba8();
     Some(SharedPixelBuffer::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()))
+}
+
+/// The most the decoded pictures' files may take together. Their folder is in
+/// memory (XDG_RUNTIME_DIR), and they stayed there at full size until logout,
+/// their entries gone or not (24 Dec: 53 MB of them). One past it is decoded
+/// again when the panel next opens.
+const FILES_MAX: u64 = 32 * 1024 * 1024;
+
+/// Which of the folder's files go: those of no listed picture, and past
+/// `most` bytes in all the oldest ones (`listed`: newest first)
+fn files_to_drop(files: &[(PathBuf, u64)], listed: &[&Path], most: u64) -> Vec<PathBuf> {
+    let mut drop: Vec<PathBuf> = files.iter().filter(|(p, _)| !listed.contains(&p.as_path())).map(|(p, _)| p.clone()).collect();
+    let mut total = 0;
+    for l in listed {
+        let Some((p, size)) = files.iter().find(|(p, _)| p == l) else { continue };
+        total += size;
+        if total > most {
+            drop.push(p.clone());
+        }
+    }
+    drop
+}
+
+fn prune_files(dir: &Path, entries: &[Entry]) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let files: Vec<(PathBuf, u64)> = rd.flatten().filter_map(|e| Some((e.path(), e.metadata().ok().filter(|m| m.is_file())?.len()))).collect();
+    let listed: Vec<&Path> = entries.iter().filter_map(|e| e.image.as_deref()).collect();
+    for p in files_to_drop(&files, &listed, FILES_MAX) {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// The picture's file, decoded from cliphist when it isn't there yet (written
@@ -311,11 +345,12 @@ fn decode(db: &str, id: &str, path: &Path) -> Option<Vec<u8>> {
     Some(out.stdout)
 }
 
-/// Wakes on writes to cliphist's database (its folder, for the file's name).
+/// Calls `wake` on writes to cliphist's database (its folder, for the file's
+/// name), on a thread of its own, until it says false.
 /// The folder may not be there yet (a fresh install: made on the first
 /// copy) or be removed or replaced (cliphist wipe, a cache clean-up): it is
 /// waited for, and watched again, with a wake each time
-fn watch_db(db: &str, tx: mpsc::Sender<()>) {
+pub fn watch_db(db: &str, wake: impl Fn() -> bool + Send + 'static) {
     let path = PathBuf::from(db);
     let (Some(dir), Some(name)) = (path.parent().map(Path::to_owned), path.file_name().map(|n| n.as_encoded_bytes().to_vec())) else { return };
     let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else { return };
@@ -329,11 +364,13 @@ fn watch_db(db: &str, tx: mpsc::Sender<()>) {
             let mask = libc::IN_CLOSE_WRITE | libc::IN_MODIFY | libc::IN_MOVED_TO | libc::IN_CREATE | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
             if unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) } < 0 {
                 unsafe { libc::close(fd) };
+                // (the first copy may make it before it's watched: a wake then)
+                first = false;
                 std::thread::sleep(Duration::from_secs(5));
                 continue;
             }
             // (watched again: what changed meanwhile is read once)
-            if !first && tx.send(()).is_err() {
+            if !first && !wake() {
                 unsafe { libc::close(fd) };
                 return;
             }
@@ -350,7 +387,7 @@ fn watch_db(db: &str, tx: mpsc::Sender<()>) {
                 // (read unaligned: util::inotify_events, audit #49)
                 let events = crate::util::inotify_events(&buf[..n as usize]);
                 let hit = events.iter().any(|(_, raw)| *raw == &name[..]);
-                if hit && tx.send(()).is_err() {
+                if hit && !wake() {
                     break false;
                 }
                 // (the folder itself went, or the watch was dropped)
@@ -373,7 +410,7 @@ pub fn spawn(tx: Sender<Msg>) {
         *g = Some(ask.clone());
     }
     let db = db_path();
-    watch_db(&db, ask);
+    watch_db(&db, move || ask.send(()).is_ok());
     std::thread::spawn(move || {
         let dir = preview_dir();
         let mut seen: HashMap<String, i64> = HashMap::new(); // ids first seen here (no time from the shell yet)
@@ -383,13 +420,21 @@ pub fn spawn(tx: Sender<Msg>) {
         // (the pictures don't match the list yet: decoded at the next open)
         let mut stale = true;
         loop {
-            let entries = parse_list(&list(&db).unwrap_or_default(), &dir);
+            let listed = list(&db);
+            let answered = listed.is_some();
+            let entries = parse_list(&listed.unwrap_or_default(), &dir);
             let pins = read_pins();
             let mut stamps = read_stamps();
             let now = crate::util::now_ms();
             for e in &entries {
                 let t = *seen.entry(e.id.clone()).or_insert(if stamps.is_empty() { 0 } else { now });
                 stamps.entry(e.id.clone()).or_insert(t);
+            }
+            if answered {
+                // (what left the history is forgotten, and its picture's file goes)
+                let ids: std::collections::HashSet<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+                seen.retain(|id, _| ids.contains(id.as_str()));
+                prune_files(&dir, &entries);
             }
             let changed = last.as_ref() != Some(&entries) || last_pins != pins;
             last = Some(entries.clone());
@@ -415,6 +460,9 @@ pub fn spawn(tx: Sender<Msg>) {
                         Some(id) => decode(&db, id, path),
                         None => std::fs::read(path).ok(),
                     };
+                    if id.is_some() {
+                        prune_files(&dir, &entries);
+                    }
                     if let Some(t) = bytes.as_deref().and_then(thumbnail) {
                         thumbs.insert(path.clone(), t);
                         fresh += 1;
@@ -474,6 +522,18 @@ mod tests {
         assert_eq!(pictures(false, true, false), Pictures::Nothing);
         assert_eq!(pictures(false, true, true), Pictures::DropLater);
         assert_eq!(pictures(false, false, false), Pictures::Nothing);
+    }
+
+    #[test]
+    fn picture_files_go_with_their_entries_and_past_the_limit() {
+        let f = |n: &str, size: u64| (PathBuf::from(n), size);
+        let files = [f("/c/1.png", 10), f("/c/2.png", 10), f("/c/3.png", 10), f("/c/9.png", 1)];
+        let listed = [Path::new("/c/3.png"), Path::new("/c/2.png"), Path::new("/c/1.png"), Path::new("/c/7.png")];
+        // no longer listed: gone; the rest fit
+        assert_eq!(files_to_drop(&files, &listed, 100), vec![PathBuf::from("/c/9.png")]);
+        // too much: the oldest go, the newest stay
+        assert_eq!(files_to_drop(&files, &listed, 20), vec![PathBuf::from("/c/9.png"), PathBuf::from("/c/1.png")]);
+        assert_eq!(files_to_drop(&files, &[], 100).len(), 4);
     }
 
     const LIST: &str = "12\thello   world\n11\t[[ binary data 31 KiB png 640x480 ]]\n10\thttps://example.org/a\n9\t[[ binary data 2 MiB JPEG 4000x3000 ]]\n8\t[[ binary data 1 KiB application/x-thing ]]\nbroken line\n7\t#1e6fd9\n";

@@ -48,9 +48,11 @@ box() {
 # Hyprland's, TESSERA_HYPRLAND: its own hyprctl first in PATH)
 nested() {
     local wl; wl="$(cd "$RT" && ls -d wayland-[0-9] 2>/dev/null | head -1)"
-    local path=()
-    [[ -n "${TESSERA_HYPRLAND:-}" ]] && path=(PATH="$(dirname "$TESSERA_HYPRLAND"):/usr/local/sbin:/usr/local/bin:/usr/bin")
-    box env -u QT_QPA_PLATFORMTHEME -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u GEMINI_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY \
+    # (the shims first, as inner.sh has them: a shell restarted from here ran
+    # without them and could reach this computer's radios; 24 Dec)
+    local path=(PATH="$ROOT/sandbox/shims:$PATH")
+    [[ -n "${TESSERA_HYPRLAND:-}" ]] && path=(PATH="$ROOT/sandbox/shims:$(dirname "$TESSERA_HYPRLAND"):/usr/local/sbin:/usr/local/bin:/usr/bin")
+    box env -u TESSERA_USER_DIR -u QT_QPA_PLATFORMTHEME -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u GEMINI_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY \
         "${path[@]}" XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY="$wl" SHELL=/bin/bash LANG=C.UTF-8 LC_ALL=C.UTF-8 \
         DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/host/run/dbus/system_bus_socket \
         DBUS_SESSION_BUS_ADDRESS="$(cat "$RT/session-bus" 2>/dev/null)" \

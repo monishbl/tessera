@@ -503,7 +503,11 @@ impl PictureMemo {
 /// wallpaper on the loop froze every surface for a moment at each change,
 /// and held up the first frame at start (audit #11).
 fn from_picture_memo(memo: &'static std::sync::Mutex<PictureMemo>, file: &'static str, path: &str, read: fn(&std::path::Path) -> Option<String>) -> Option<String> {
-    let key: PictureKey = (path.to_string(), std::fs::metadata(path).and_then(|m| m.modified()).ok());
+    // (a picture on a drive that hasn't answered: the last one read stands,
+    // and the settings are read again once it has; away.rs)
+    let stamp = crate::away::stat(std::path::Path::new(path));
+    let unknown = stamp.is_none();
+    let key: PictureKey = (path.to_string(), stamp.and_then(|s| s.modified));
     {
         let mut m = memo.lock().ok()?;
         if !m.loaded {
@@ -513,6 +517,9 @@ fn from_picture_memo(memo: &'static std::sync::Mutex<PictureMemo>, file: &'stati
                 m.load_json(&j);
             }
         }
+        if unknown {
+            return m.last.clone();
+        }
         if let Some(v) = m.get(&key) {
             return v;
         }
@@ -520,7 +527,7 @@ fn from_picture_memo(memo: &'static std::sync::Mutex<PictureMemo>, file: &'stati
             if let Some(tx) = crate::shell::loop_sender() {
                 if !m.reading.contains(&key) {
                     m.reading.push(key.clone());
-                    crate::work::spawn(move || {
+                    crate::away::run(std::path::Path::new(path), move || {
                         let v = read(std::path::Path::new(&key.0));
                         let kept = memo.lock().ok().map(|mut m| {
                             m.put(key, v);

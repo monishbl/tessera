@@ -52,6 +52,11 @@ pub fn due_label(due: i64, all_day: bool, now: i64, clock24: bool) -> String {
     }
 }
 
+/// The desktop has widgets (settings that don't say have the default ones)
+pub fn has_widgets(cfg: &Value) -> bool {
+    !cfg["desktop"]["widgets"].as_array().is_some_and(|w| w.is_empty())
+}
+
 /// Today.greeting
 pub fn greeting(hour: i32, name: &str) -> String {
     let part = if (4..12).contains(&hour) { "Good morning" } else if (12..17).contains(&hour) { "Good afternoon" } else { "Good evening" };
@@ -169,6 +174,11 @@ impl Feed {
         })
     }
 
+    /// Something on the desktop shows it: a widget, or Edit Widgets' gallery
+    pub fn wanted(&self, h: &Host) -> bool {
+        self.editing || has_widgets(h.cfg())
+    }
+
     pub fn send(&mut self, h: &mut Host, force: bool) {
         let feed = self.build(h);
         let s = feed.to_string();
@@ -276,6 +286,13 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_without_widgets_needs_no_feed() {
+        assert!(!has_widgets(&json!({"desktop": {"widgets": []}})));
+        assert!(has_widgets(&json!({"desktop": {"widgets": ["clock:m:0:0"]}})));
+        assert!(has_widgets(&json!({}))); // (the default ones)
+    }
 
     #[test]
     fn greetings_follow_the_hour() {

@@ -151,6 +151,33 @@ class DesktopSharingTests(unittest.TestCase):
         self.assertNotIn('unexpected', result.stderr)
         self.assertIn('Dark', ini(self.cfg / 'dolphinrc')['UiSettings']['ColorScheme'])
 
+    def test_alacrittys_file_gets_one_import(self):
+        # (24 Dec: a second top-level import made Alacritty drop the whole file)
+        import tomllib
+        self.command('matugen', '#!/bin/sh\nexit 0\n')
+        self.command('alacritty', '#!/bin/sh\nexit 0\n')
+        f = self.cfg / 'alacritty/alacritty.toml'
+        f.parent.mkdir(parents=True)
+        ours = str(self.cfg / 'alacritty/tessera-colors.toml')
+        cases = [
+            ('import = ["~/theme.toml"]\n\n[font]\nsize = 12\n', lambda d: d['import'] == ['~/theme.toml', ours] and d['font']['size'] == 12),
+            ("import = [\n  'a.toml',\n]\n", lambda d: d['import'] == ['a.toml', ours]),
+            ('import = []\n', lambda d: d['import'] == [ours]),
+            ('live_config_reload = true\n[font]\nsize = 9\n', lambda d: d['import'] == [ours] and d['live_config_reload'] and 'general' not in d),
+            ('[font]\nsize = 9', lambda d: d['general']['import'] == [ours] and d['font']['size'] == 9),
+        ]
+        for text, right in cases:
+            with self.subTest(text=text):
+                f.write_text(text)
+                for _ in range(2):
+                    r = subprocess.run(['bash', str(SCRIPTS / 'app-theme.sh'), 'dark', '#0a84ff', 'accent', '', 'terminals', 'dark'], env=self.env, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertTrue(right(tomllib.loads(f.read_text())), f.read_text())
+        for text in ('import = [ # mine ]\n "a.toml"]\n', 'broken = [\n'):  # (can't be added safely: left as it is)
+            f.write_text(text)
+            subprocess.run(['bash', str(SCRIPTS / 'app-theme.sh'), 'dark', '#0a84ff', 'accent', '', 'terminals', 'dark'], env=self.env, capture_output=True, timeout=20)
+            self.assertEqual(f.read_text(), text)
+
     @unittest.skipUnless(shutil.which('matugen'), 'matugen is optional')
     def test_generated_accent_palette_and_turning_matching_off(self):
         for mode, source in [('dark', 'accent'), ('light', 'accent'), ('off', 'off')]:
@@ -176,6 +203,33 @@ class DesktopSharingTests(unittest.TestCase):
         result = self.run_script('pick-file.py', '--multiple')
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, '')
+
+    def test_localsend_joins_its_group_on_the_network_its_on_now(self):
+        # (24 Dec: joined once, at the start)
+        ls = load('localsend')
+        calls = []
+
+        class Sock:
+            fail = None
+
+            def setsockopt(self, level, option, value):
+                calls.append(('join' if option == ls.socket.IP_ADD_MEMBERSHIP else 'leave', ls.socket.inet_ntoa(value[4:8])))
+                if self.fail and option == ls.socket.IP_ADD_MEMBERSHIP:
+                    raise OSError(self.fail, 'x')
+        s = Sock()
+        with patch.object(ls, 'group_address', side_effect=['', '10.0.0.2', '10.0.0.2', '192.168.1.5', '', '10.9.0.1', '10.9.0.2']):
+            at = ls.join_group(s, '')
+            self.assertEqual((at, calls), ('', []))
+            at = ls.join_group(s, at)
+            at = ls.join_group(s, at)
+            self.assertEqual((at, calls), ('10.0.0.2', [('join', '10.0.0.2')]))
+            at = ls.join_group(s, at)
+            self.assertEqual((at, calls[1:]), ('192.168.1.5', [('leave', '10.0.0.2'), ('join', '192.168.1.5')]))
+            self.assertEqual(ls.join_group(s, at), at)  # (no network: as it was)
+            s.fail = ls.errno.ENODEV
+            self.assertEqual(ls.join_group(s, at), '')  # (tried again next time)
+            s.fail = ls.errno.EADDRINUSE
+            self.assertEqual(ls.join_group(s, ''), '10.9.0.2')
 
     def test_localsend_sends_multiple_files_and_respects_decline(self):
         sender, receiver = load('localsend'), load('localsend')

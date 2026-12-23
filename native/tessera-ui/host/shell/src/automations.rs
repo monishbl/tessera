@@ -414,7 +414,7 @@ impl Automations {
                 set_config("appearance.mode", json!(mode));
             }
             Action::Wallpaper { path } => {
-                if !std::path::Path::new(path).is_file() {
+                if !tessera_core::away::is_file(std::path::Path::new(path), true) {
                     return Err(format!("the wallpaper {path} isn't there"));
                 }
                 h.ask("wallpaper.set", json!([path]));

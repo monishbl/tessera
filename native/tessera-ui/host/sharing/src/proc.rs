@@ -11,27 +11,28 @@ use crate::M;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Sender};
 use std::time::{Duration, Instant};
 
 pub type Send_ = Box<dyn Fn(Box<dyn std::any::Any + Send>) + Send>;
 
 /// One long-lived child: its generation (messages from an older one are
-/// ignored), its pid, its stdin (when it takes lines)
+/// ignored), its pid, its stdin (when it takes lines: a queue, written by a
+/// thread of its own; closed once this is dropped and what's queued is out)
 #[derive(Default)]
 pub struct Kept {
     pub gen: u64,
     pub pid: i32,
-    pub stdin: Option<ChildStdin>,
+    pub stdin: Option<Sender<Vec<u8>>>,
     pub running: bool,
 }
 
 impl Kept {
-    /// A line to its stdin (Process.write); false when it isn't running
+    /// A line to its stdin (Process.write); false when it isn't running.
+    /// Never waits (24 Dec: a list of files longer than the pipe holds, to a
+    /// helper that was busy, stopped the whole shell)
     pub fn write(&mut self, line: &str) -> bool {
-        match self.stdin.as_mut() {
-            Some(i) => i.write_all(line.as_bytes()).and_then(|_| i.flush()).is_ok(),
-            None => false,
-        }
+        self.stdin.as_ref().is_some_and(|q| q.send(line.as_bytes().to_vec()).is_ok())
     }
     /// Process.running = false: stdin closed (helpers end with it), then SIGTERM
     pub fn stop(&mut self) {
@@ -76,6 +77,20 @@ fn command(cmd: &[String], stdin: Stdio, die_with_us: bool) -> Option<Command> {
     Some(c)
 }
 
+/// The queue in front of a child's stdin, and the thread that empties it
+/// (it ends, and closes the pipe, with the queue or with the child)
+fn feed(mut pipe: ChildStdin) -> Sender<Vec<u8>> {
+    let (tx, rx) = channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        for line in rx {
+            if pipe.write_all(&line).and_then(|_| pipe.flush()).is_err() {
+                break;
+            }
+        }
+    });
+    tx
+}
+
 fn tail(lines: &mut Vec<String>, line: String) {
     lines.push(line);
     if lines.len() > 20 {
@@ -94,7 +109,7 @@ pub fn spawn(send: impl Fn(Box<dyn std::any::Any + Send>) + Send + Clone + 'stat
     }
     let mut child: Child = c.spawn().ok()?;
     let pid = child.id() as i32;
-    let stdin = child.stdin.take();
+    let stdin = child.stdin.take().map(feed);
     let out = child.stdout.take();
     let err = child.stderr.take();
     let s2 = send.clone();
@@ -331,5 +346,21 @@ impl Keep {
     }
     pub fn is(&self, gen: u64) -> bool {
         gen == self.kept.gen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A child that reads nothing never holds whoever writes to it (24 Dec)
+    #[test]
+    fn a_long_line_doesnt_wait_for_the_child() {
+        let mut k = spawn(|_| {}, "test", 1, &s(&["sleep", "30"]), &[], true, false).expect("sleep");
+        let t = Instant::now();
+        assert!(k.write(&"x".repeat(1 << 20)));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        k.stop();
+        assert!(!k.write("late"));
     }
 }

@@ -404,6 +404,9 @@ impl Service for Appearance {
             }
             Msg::Monitors(v) => self.monitors(h, v),
             Msg::Reapply => {
+                // (a plugin loaded or taken out reloads the config: one loaded
+                // again at the same version is blank; 24 Dec)
+                h.st.shell.glass.ping();
                 // (only while cool-down holds them: else there is nothing to put back)
                 if !self.cool.active(h.cfg()) {
                     return;

@@ -74,9 +74,10 @@ fn source_muted(h: &Host, mic: &str) -> bool {
     h.st.shell.get::<Sound>().and_then(|s| if default { s.source() } else { s.sources.iter().find(|d| d.name == mic) }).is_some_and(|d| d.muted)
 }
 
-/// The recording is there and has something in it
+/// The recording is there and has something in it (taken as yes on a drive
+/// that hasn't answered: the recorder said it wrote it)
 pub fn written(file: &str) -> bool {
-    std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() > 0)
+    tessera_core::away::stat(std::path::Path::new(file)).is_none_or(|s| s.file && s.len > 0)
 }
 
 const CPU_NOTE: &str ="Hardware video encoding isn't available (install intel-media-driver for Intel or libva-nvidia-driver for NVIDIA); recorded with the CPU instead";
@@ -296,6 +297,7 @@ impl ScreenSvc {
             audio.push(if mic == "default" { "default_input".into() } else { mic.clone() });
         }
         let mut cmd: Vec<String>;
+        let mut ask_sink = false;
         if self.gsr() {
             cmd = vec!["gpu-screen-recorder".into()];
             if let Some(region) = what["region"].as_str() {
@@ -330,13 +332,23 @@ impl ScreenSvc {
             } else if cfg["systemAudio"].as_bool().unwrap_or(true) {
                 // (core's reading first: pactl isn't always installed)
                 let known = h.st.shell.get::<tessera_core::services::audio::Sound>().map(|s| s.default_sink.clone()).unwrap_or_default();
-                let sink = if !known.is_empty() { known } else { Command::new("pactl").arg("get-default-sink").stdin(Stdio::null()).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default() };
-                cmd.push(format!("--audio={}", if sink.is_empty() { "default".to_string() } else { format!("{sink}.monitor") }));
+                // (else asked by the recorder's own shell, with a time limit: a
+                // sound server that hangs held this whole shell here, 24 Dec)
+                if known.is_empty() {
+                    ask_sink = true;
+                } else {
+                    cmd.push(format!("--audio={known}.monitor"));
+                }
             }
         }
         // (setpriv: if the shell dies, the recording is finished and stops
         // with it, rather than carrying on with no indicator and filling the disk)
-        let mut full: Vec<String> = ["setpriv", "--pdeathsig", "INT", "--", "sh", "-c", "mkdir -p \"$1\" && shift && exec \"$@\"", "sh"].iter().map(|s| s.to_string()).collect();
+        let run = if ask_sink {
+            "mkdir -p \"$1\" && shift && s=$(timeout -k 1 3 pactl get-default-sink 2>/dev/null); s=${s:+$s.monitor}; exec \"$@\" \"--audio=${s:-default}\""
+        } else {
+            "mkdir -p \"$1\" && shift && exec \"$@\""
+        };
+        let mut full: Vec<String> = ["setpriv", "--pdeathsig", "INT", "--", "sh", "-c", run, "sh"].iter().map(|s| s.to_string()).collect();
         full.push(folder);
         full.extend(cmd);
         self.discarding = false;
@@ -461,7 +473,7 @@ impl ScreenSvc {
         let by_lock = std::mem::take(&mut self.stopped_by_lock);
         // asked to stop and ended by a signal (INT 130, TERM 143, KILL 137):
         // whatever was written is the recording
-        let code = if stopping && [130, 143, 137, 255].contains(&code) && std::fs::metadata(&self.file).is_ok_and(|m| m.len() > 0) { 0 } else { code };
+        let code = if stopping && [130, 143, 137, 255].contains(&code) && written(&self.file) { 0 } else { code };
         self.restore_mic(h);
         self.recording = false;
         self.paused = false;

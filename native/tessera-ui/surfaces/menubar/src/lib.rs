@@ -467,6 +467,7 @@ impl Menubar {
             self.refresh(st);
         }
         self.asst_light.after_frame(st);
+        let locked = st.shell.get::<ShellState>().is_some_and(|s| s.bool("locked"));
         for b in &mut self.bars {
             let keys = b.ui.get_island_keys();
             // (the assistant's field: the keyboard at once, without a click)
@@ -484,6 +485,8 @@ impl Menubar {
                 });
                 b.surface.layer.commit();
             }
+            // (locked, or no frame of it is shown: its bars and title hold still)
+            b.ui.set_unseen(locked || b.surface.unseen());
             if !b.surface.mapped.get() {
                 continue;
             }
@@ -663,7 +666,9 @@ impl Menubar {
             mpris::ArtNow::Fetch => {
                 if let Some(tx) = tessera_core::shell::loop_sender() {
                     let url = src.to_string();
-                    tessera_core::work::spawn(move || {
+                    // (a browser's file: on its own drive's thread, as below)
+                    let at = std::path::PathBuf::from(src.strip_prefix("file://").unwrap_or("/"));
+                    tessera_core::away::run(&at, move || {
                         let path = mpris::art_file(&url);
                         let px = path.as_deref().and_then(|p| tessera_core::picture::decode_rgba(p, tessera_core::picture::RGBA_MOST));
                         let _ = tx.send(crate::Msg::Part(NAME, Box::new(M::Picture(url, path, px))));
@@ -677,10 +682,13 @@ impl Menubar {
         }
         // (none until it's decoded: M::Picture puts it here)
         self.pictures.insert(src.to_string(), None);
-        let path = path.filter(|p| p.is_file())?;
+        let path = path?;
         let tx = tessera_core::shell::loop_sender()?;
         let url = src.to_string();
-        tessera_core::work::spawn(move || {
+        // (on its own drive's thread when that isn't this machine's: one that
+        // doesn't answer mustn't hold the pool; away.rs)
+        let at = path.clone();
+        tessera_core::away::run(&at, move || {
             let px = tessera_core::picture::decode_rgba(&path, tessera_core::picture::RGBA_MOST);
             let _ = tx.send(crate::Msg::Part(NAME, Box::new(M::Picture(url, Some(path), px))));
         });
@@ -772,10 +780,11 @@ impl Menubar {
         rows.model()
     }
 
-    /// An activity as the island draws it: `all` its every control (the open
-    /// card), else the pieces the pill shows
-    fn live_struct(&mut self, st: &State, a: Option<&Activity>, all: bool, cfg: &settings::Bar, material: bool, roles: &ui::Theme) -> ui::Live {
-        let slot = if all { "card" } else { "pill" };
+    /// An activity as the island draws it, in one of its places, each with
+    /// its own controls: the open "card" (every control), or the pieces the
+    /// "pill" and the assistant's "badge" show
+    fn live_struct(&mut self, st: &State, a: Option<&Activity>, slot: &str, cfg: &settings::Bar, material: bool, roles: &ui::Theme) -> ui::Live {
+        let all = slot == "card";
         let Some(a) = a.cloned() else {
             let controls = self.ctl_model(slot, Vec::new());
             return ui::Live { controls, ..Default::default() };
@@ -865,7 +874,7 @@ impl Menubar {
         // (a call's app icon, by its icon name or path)
         let app_icon = Some(a.app_icon.as_str()).filter(|n| !n.is_empty()).and_then(|n| {
             let n = n.strip_prefix("file://").unwrap_or(n);
-            if n.starts_with('/') { Some(std::path::PathBuf::from(n)) } else { crate::icon_theme::find(n, None).or_else(|| crate::icon_theme::find(&n.to_lowercase(), None)) }
+            if n.starts_with('/') { tessera_core::away::file(std::path::Path::new(n)) } else { crate::icon_theme::find(n, None).or_else(|| crate::icon_theme::find(&n.to_lowercase(), None)) }
         }).and_then(|p| load(&p));
         let lines = self.lines_rows.entry(slot.to_string()).or_default();
         lines.set(a.lines.iter().map(|l| SharedString::from(l.as_str())).collect());
@@ -985,7 +994,7 @@ impl Menubar {
                 let call = &e["call"];
                 let app_icon = card["appIcon"].as_str().or(call["appIcon"].as_str()).filter(|n| !n.is_empty()).and_then(|n| {
                     let n = n.strip_prefix("file://").unwrap_or(n);
-                    if n.starts_with('/') { Some(std::path::PathBuf::from(n)) } else { crate::icon_theme::find(n, None).or_else(|| crate::icon_theme::find(&n.to_lowercase(), None)) }
+                    if n.starts_with('/') { tessera_core::away::file(std::path::Path::new(n)) } else { crate::icon_theme::find(n, None).or_else(|| crate::icon_theme::find(&n.to_lowercase(), None)) }
                 }).and_then(|p| load(&p));
                 let call_photo = self.picture(call["photo"].as_str().unwrap_or(""));
                 let sub_color = island::color(&s("subtitleColor"));
@@ -1163,6 +1172,9 @@ impl Menubar {
         let pills = material && !opaque;
         let pinned = shell.bool("island.pinned");
         let fs_mode = if shell.str("island.fsMode").is_empty() { "show".to_string() } else { shell.str("island.fsMode").to_string() };
+        // (only the icons still there: a key holds the app's bus name, so each
+        // start of a tray app left its last icon here; 24 Dec)
+        self.tray_images.retain(|k, _| tray_now.items.iter().any(|t| t.key == *k));
         let tray_images: HashMap<String, slint::Image> = tray_now.items.clone().iter().map(|t| (t.key.clone(), self.tray_image(t))).collect();
         let bases: BTreeMap<String, i32> = shell.get("spaces.bases").as_object().map(|o| o.iter().filter_map(|(k, v)| v.as_i64().map(|b| (k.clone(), b as i32))).collect()).unwrap_or_default();
         let labels: BTreeMap<i32, String> = shell.get("spaces.labels").as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v.as_str()?.to_string()))).collect()).unwrap_or_default();
@@ -1529,7 +1541,9 @@ impl Menubar {
             ui.set_layout(cfg.activity_layout.as_str().into());
             ui.set_playing(playing);
             // (the dancing bars hold still on battery under 30 %: IslandLive's barClock)
-            ui.set_bars_hold(bat.present && !bat.charging && bat.state != 1 && bat.state != 4 && bat.percent / 100.0 < 0.3);
+            let on_battery = bat.present && !bat.charging && bat.state != 1 && bat.state != 4;
+            ui.set_bars_hold(on_battery && bat.percent / 100.0 < 0.3);
+            ui.set_bars_slow(on_battery);
             ui.set_live_count(live_count);
             ui.set_live_index(live_index);
             ui.set_stats(stats.clone());
@@ -1563,14 +1577,14 @@ impl Menubar {
                 let card = if dictation.is_some() { dictation } else if all_mode { self.island.activities.iter().find(|a| a.kind == "music").cloned().or(primary.clone()) } else { primary.clone() };
                 // (the last one ended: the pill keeps it to fade out with, it emptied at once; 24 Dec)
                 if primary.is_some() {
-                    let pill = self.live_struct(st, primary.as_ref(), false, &cfg, material, &theme);
+                    let pill = self.live_struct(st, primary.as_ref(), "pill", &cfg, material, &theme);
                     b.ui.set_live(pill);
                 }
-                let card_live = self.live_struct(st, card.as_ref(), true, &cfg, material, &theme);
+                let card_live = self.live_struct(st, card.as_ref(), "card", &cfg, material, &theme);
                 b.ui.set_card(card_live);
                 // (the assistant here: the others only as a badge beside it, the music first)
                 let other = self.island.activities.iter().find(|a| a.kind == "music").or_else(|| self.island.activities.iter().find(|a| a.kind != "assistant" && a.kind != "dictation")).cloned();
-                let badge = self.live_struct(st, other.as_ref(), false, &cfg, material, &theme);
+                let badge = self.live_struct(st, other.as_ref(), "badge", &cfg, material, &theme);
                 b.ui.set_asst_badge(badge);
                 b.ui.set_asst_badge_on(other.is_some() && card.as_ref().is_some_and(|c| c.kind == "assistant"));
                 b.ui.set_card_on(card.is_some());
@@ -3219,7 +3233,7 @@ impl Menubar {
             }
             M::Picture(url, path, px) => {
                 // (what the decoder couldn't read, an SVG, is loaded here)
-                let img = px.map(slint::Image::from_rgba8).or_else(|| path.filter(|p| p.is_file()).and_then(|p| load(&p)));
+                let img = px.map(slint::Image::from_rgba8).or_else(|| path.and_then(|p| tessera_core::away::file(&p)).and_then(|p| load(&p)));
                 if img.is_some() {
                     self.pictures.insert(url, img);
                     self.pictures_in += 1;
@@ -3228,7 +3242,7 @@ impl Menubar {
             }
             M::Art(url, path, px) => {
                 if url == self.art.0 {
-                    self.art.1 = px.map(slint::Image::from_rgba8).or_else(|| path.as_deref().and_then(load));
+                    self.art.1 = px.map(slint::Image::from_rgba8).or_else(|| path.as_deref().and_then(tessera_core::away::file).and_then(|p| load(&p)));
                     self.bg_art.0.clear();
                     self.refresh(st);
                 }

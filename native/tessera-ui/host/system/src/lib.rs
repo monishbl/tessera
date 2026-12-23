@@ -135,7 +135,8 @@ impl Mirror {
         let summary = format!("{}% · {}{}", (level * 100.0).round(), state, if ppd { format!(" · {}", mode_name(&profile)) } else { String::new() });
         h.set_state("battery", json!({"summary": summary, "lowPower": profile == "power-saver"}));
         // Resources: CPU and memory only while the bar shows them (each sample would wake it)
-        let on = h.cfg()["menubar"]["resources"].as_bool().unwrap_or(false);
+        // (none while locked: sampled every second all night, an nvidia-smi each time; 24 Dec)
+        let on = h.cfg()["menubar"]["resources"].as_bool().unwrap_or(false) && !accounts::common::locked();
         if self.resources_on != Some(on) {
             self.resources_on = Some(on);
             h.ask("resources.use", json!([{"kind": "menubar", "on": on}]));

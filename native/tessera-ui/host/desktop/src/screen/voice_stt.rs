@@ -6,13 +6,15 @@
 //! (voice.rs) owns it and gets its lines as `SttMsg::Line`.
 //!
 //! The worker keeps the model loaded and ends by itself after 5 minutes
-//! unused (not while it listens or spots the wake word). It opens the
+//! unused (not while it listens or spots the wake word; spotting, it lets
+//! the model go after 30). It opens the
 //! microphone only while it listens or spots.
 
 use super::util;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::time::{Duration, Instant};
 use tessera_core::host::Host;
 use tessera_core::services::talk;
 
@@ -26,8 +28,19 @@ pub enum SttMsg {
     JobEnd,
 }
 
+/// A worker that ended this soon didn't end by itself: something is wrong
+const SOON: Duration = Duration::from_secs(60);
+
+/// How long the wake word waits before it starts the worker again, after
+/// this many ended soon in a row: 2 s doubling to 5 minutes (one that dies as
+/// it starts was started again at once, without end, 24 Dec)
+fn rest_after(soon: u32) -> u64 {
+    if soon == 0 { 0 } else { (2_000u64 << (soon - 1).min(8)).min(300_000) }
+}
+
 struct Worker {
     gen: u64,
+    started: Instant,
     child: Child,
     stdin: ChildStdin,
 }
@@ -36,6 +49,10 @@ struct Worker {
 pub struct Stt {
     worker: Option<Worker>,
     gen: u64,
+    /// workers in a row that ended soon after they started
+    soon: u32,
+    /// the wake word doesn't start it before this
+    rest_until: Option<Instant>,
     pub runtime: bool,
     models: Value,
     spotter: bool,
@@ -110,7 +127,7 @@ impl Stt {
             send(Box::new(SttMsg::Gone(gen)));
         });
         eprintln!("tessera-ui: voice: recognizer started");
-        self.worker = Some(Worker { gen, child, stdin });
+        self.worker = Some(Worker { gen, started: Instant::now(), child, stdin });
         true
     }
 
@@ -149,9 +166,19 @@ impl Stt {
         }
         if let Some(mut w) = self.worker.take() {
             let _ = w.child.wait();
+            self.soon = if w.started.elapsed() < SOON { self.soon + 1 } else { 0 };
+            self.rest_until = Some(Instant::now() + Duration::from_millis(self.rest_ms()));
         }
         eprintln!("tessera-ui: voice: recognizer ended");
         true
+    }
+
+    /// ms before the wake word may start it again (0: at once)
+    pub fn rest_ms(&self) -> u64 {
+        rest_after(self.soon)
+    }
+    pub fn resting(&self) -> bool {
+        self.rest_until.is_some_and(|t| Instant::now() < t)
     }
 
     pub fn quit(&mut self) {
@@ -241,5 +268,20 @@ impl Stt {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_that_keeps_ending_is_started_ever_less_often() {
+        assert_eq!(rest_after(0), 0);
+        assert_eq!(rest_after(1), 2_000);
+        assert_eq!(rest_after(3), 8_000);
+        assert_eq!(rest_after(8), 256_000);
+        assert_eq!(rest_after(9), 300_000);
+        assert_eq!(rest_after(u32::MAX), 300_000);
     }
 }

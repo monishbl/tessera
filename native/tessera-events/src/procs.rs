@@ -148,11 +148,21 @@ pub fn run_screenshare(stop: Stop, _args: Value) {
     let mut checked: Option<Instant> = None;
     let mut had = false;
     let mut last: Option<Value> = None;
+    // (no portal found: looked for again only once a process has started since)
+    let mut newest: Option<String> = None;
+    let mut again = false;
     loop {
         let since = checked.map(|c| c.elapsed()).unwrap_or(Duration::MAX);
         if !had {
             if xdph.map(|p| !Path::new(&format!("/proc/{p}")).exists()).unwrap_or(true) {
-                xdph = find_xdph();
+                let now = std::fs::read_to_string("/proc/loadavg").ok().and_then(|t| newest_pid(&t));
+                let started = now.is_none() || now != newest || xdph.is_some();
+                if started || again {
+                    // (and once more after it: a process just forked hasn't its name yet)
+                    again = started;
+                    newest = now;
+                    xdph = find_xdph();
+                }
             }
             let changed = match xdph {
                 // No portal, no xdph stream: nothing to ask PipeWire
@@ -191,6 +201,12 @@ pub fn run_screenshare(stop: Stop, _args: Value) {
             return;
         }
     }
+}
+
+// The newest process's pid, the last field of /proc/loadavg: the same as
+// before, and nothing has started since
+fn newest_pid(loadavg: &str) -> Option<String> {
+    loadavg.split_whitespace().nth(4).map(String::from)
 }
 
 // The portal's process (xdg-desktop-portal-hyprland: "xdg-desktop-por" in comm)
@@ -278,6 +294,12 @@ pub fn slim(dump: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newest_process() {
+        assert_eq!(newest_pid("0.52 0.40 0.31 2/1432 98123\n").as_deref(), Some("98123"));
+        assert_eq!(newest_pid(""), None);
+    }
 
     #[test]
     fn fdinfo_fields() {

@@ -155,7 +155,7 @@ pub fn ipc_args(args: &[String]) -> (Vec<String>, String) {
     let files = args
         .iter()
         .map(|a| a.strip_prefix("file://").unwrap_or(a).to_string())
-        .filter(|p| p.starts_with('/') && std::path::Path::new(p).is_file())
+        .filter(|p| p.starts_with('/') && tessera_core::away::is_file(std::path::Path::new(p), true))
         .collect();
     (files, String::new())
 }

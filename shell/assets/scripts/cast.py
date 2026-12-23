@@ -250,6 +250,9 @@ class CastError(Exception):
 
 
 # ── A cast session ──────────────────────────────────────────────────────
+SILENT = 20  # (s) without a word from the device (pinged every 5): it's gone
+
+
 class Session:
     def __init__(self, emit, connect=None):
         self.emit = emit
@@ -263,6 +266,7 @@ class Session:
         self.server = None
         self.status = {"state": "idle", "time": 0, "duration": 0, "volume": 1, "error": ""}
         self.last_ping = 0
+        self.heard = 0.0  # (monotonic) when the device last sent anything
         self.lock = threading.Lock()
 
     @staticmethod
@@ -318,6 +322,7 @@ class Session:
             chunk = self.sock.recv(65536)
             if not chunk:
                 raise CastError("The device closed the connection.")
+            self.heard = time.monotonic()
             self.buf += chunk
 
     def handle(self, msg):
@@ -448,6 +453,7 @@ class Session:
             for line in rest:
                 self.command(json.loads(line))
             last_status = 0
+            self.heard = time.monotonic()
             while True:
                 r, _, _ = select.select([fd, self.sock], [], [], 1.0)
                 if fd in r:
@@ -467,6 +473,10 @@ class Session:
                         break
                     self.handle(msg)
                 now = time.monotonic()
+                # (it answers every ping: switched off or out of reach, it
+                # says nothing, and "casting" stayed for ever; 24 Dec)
+                if now - self.heard > SILENT:
+                    raise CastError("The device stopped answering.")
                 if now - self.last_ping > 5:
                     self.send("receiver-0", NS_HEART, {"type": "PING"})
                     self.last_ping = now

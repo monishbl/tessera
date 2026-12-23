@@ -960,6 +960,22 @@ impl Part for Polkit {
         }
     }
 
+    /// Hyprland closed the window (its screen went; this comes before
+    /// output_removed): made again while a request waits, or it waited
+    /// unseen until its app gave up (24 Dec). At most once for a window that
+    /// reached the screen: one closed before that isn't tried again here,
+    /// output_added does it
+    fn surface_closed(&mut self, st: &mut State, s: &Rc<Surface>) {
+        if self.win.as_ref().is_some_and(|w| Rc::ptr_eq(&w.surface, s)) {
+            let w = self.win.take().unwrap();
+            let was_up = w.surface.mapped.get();
+            st.drop_surface(&w.surface);
+            if was_up && self.shown() {
+                self.push(st);
+            }
+        }
+    }
+
     fn after_frame(&mut self, st: &mut State) {
         let kbd = st.keyboard_surface();
         let Some(w) = &mut self.win else { return };

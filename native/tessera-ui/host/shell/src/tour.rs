@@ -61,6 +61,8 @@ const CARD_WAIT_MS: u64 = 2000;
 enum Tick {
     Advance(u64),
     Offer,
+    /// the person's first name, asked of the system's accounts
+    Name(String),
     CardWatch(u64),
     /// the finale note's button (notify-send --wait printed its key)
     Finale(String),
@@ -493,13 +495,24 @@ impl Service for Tour {
     fn start(&mut self, h: &mut Host) {
         h.st.shell.want("clients");
         h.st.shell.want("apps");
-        self.name = first_name();
+        // (on a thread: with accounts on the network getent waits for their
+        // server, and the whole shell waited with it at login; 24 Dec)
+        let to = h.sender("Tour");
+        std::thread::spawn(move || to(Box::new(Tick::Name(first_name()))));
         self.apps = ["Files".into(), "Terminal".into()];
         (self.keymap, self.keybinds) = read_keys();
         // (a tour that died with its key watch on: off again, whatever it left)
         std::thread::spawn(|| tessera_core::services::hypr::eval_logged("TESSERA_TOUR_KEYS = nil"));
         let login = first_start();
         self.steps = Steps::from_settings(h.cfg(), login);
+        // (what the file says, so that publish writes what changed: a
+        // "running" from the last session is "later" before the offer comes)
+        let mut on_file = self.steps.saved();
+        on_file.state = match h.cfg()["tour"]["state"].as_str() {
+            Some("running") => "running",
+            Some("later") => "later",
+            _ => "off",
+        };
         if self.steps.stage == Stage::Resume {
             // left halfway: offered at a login only, once the desktop is up
             // (and once: showing it saves "off")
@@ -510,7 +523,7 @@ impl Service for Tour {
                 slint::Timer::single_shot(std::time::Duration::from_millis(OFFER_MS), move || send(Box::new(Tick::Offer)));
             }
         }
-        self.saved = Some(self.steps.saved());
+        self.saved = Some(on_file);
         self.publish(h);
     }
     fn call(&mut self, h: &mut Host, call: &str, args: &Value) {
@@ -587,6 +600,12 @@ impl Service for Tour {
     fn message(&mut self, h: &mut Host, msg: Box<dyn Any + Send>) {
         let Ok(t) = msg.downcast::<Tick>() else { return };
         match *t {
+            Tick::Name(n) => {
+                self.name = n;
+                if self.steps.on() {
+                    self.publish(h);
+                }
+            }
             Tick::Advance(gen) => {
                 if gen == self.gen && self.steps.stage == Stage::Cheer {
                     // (the Overview over the island: the cheer waits to be seen)

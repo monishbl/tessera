@@ -119,6 +119,15 @@ fn remember_levels(key: (u8, u32), vol: &[u32]) {
     }
 }
 
+/// Only the levels of the devices and streams there now
+fn forget_gone(levels: &mut std::collections::HashMap<(u8, u32), Vec<u32>>, now: &Sound) {
+    levels.retain(|(kind, index), _| match kind {
+        0 => now.sinks.iter().any(|d| d.index == *index),
+        1 => now.sources.iter().any(|d| d.index == *index),
+        _ => now.streams.iter().any(|x| x.index == *index),
+    });
+}
+
 /// The channels' raw levels for an average of `v` (0..1): `levels` scaled
 /// when they're known for these channels and not all silent, else `v` on
 /// each; none above 100%
@@ -254,6 +263,12 @@ fn read(c: &mut Conn) -> std::io::Result<Sound> {
     let mut r = Reader::new(&list);
     while !r.done() {
         s.streams.push(stream(&mut r, v).ok_or_else(bad)?);
+    }
+    // (what's gone is forgotten: every sound that ever played left its levels, 24 Dec)
+    if let Ok(mut l) = LEVELS.lock() {
+        if let Some(l) = l.as_mut() {
+            forget_gone(l, &s);
+        }
     }
     Ok(s)
 }
@@ -465,6 +480,16 @@ mod tests {
         t.extend(Tags::new().u32(0).u32(65537).u32(1).u32(1).string("analog-output-speaker").string("Speakers").u32(100).u32(0).string("analog-output-speaker").0);
         t.extend([b'B', 1, b'f', b'B', 1, b'P', b'N']);
         t
+    }
+
+    #[test]
+    fn levels_of_what_is_gone_are_forgotten() {
+        let mut l: std::collections::HashMap<(u8, u32), Vec<u32>> = [((0, 1), vec![1]), ((0, 2), vec![1]), ((1, 1), vec![1]), ((4, 7), vec![1]), ((4, 8), vec![1])].into();
+        let now = Sound { sinks: vec![Device { index: 1, ..Default::default() }], streams: vec![Stream { index: 8, ..Default::default() }], ..Default::default() };
+        forget_gone(&mut l, &now);
+        let mut k: Vec<_> = l.into_keys().collect();
+        k.sort();
+        assert_eq!(k, vec![(0, 1), (4, 8)]);
     }
 
     #[test]

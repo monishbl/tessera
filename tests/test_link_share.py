@@ -14,6 +14,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parent.parent / "shell/assets/scripts/link-share.py"
 spec = importlib.util.spec_from_file_location("link_share", SCRIPT)
@@ -58,6 +59,28 @@ class Pure(unittest.TestCase):
         self.assertEqual(ls.ports_to_try(False), ls.PORTS)
         self.assertNotIn(0, ls.ports_to_try(False))
         self.assertEqual(ls.ports_to_try(True), (0,))
+
+    def test_a_code_goes_when_its_time_is_over_or_the_address_is_gone(self):
+        # (24 Dec: the time goes on while the computer sleeps; and on another
+        # network the code leads nowhere)
+        class Stop:
+            def __init__(self, clock):
+                self.clock = clock
+
+            def wait(self, s):
+                self.clock[0] += self.clock[1] or s
+                return False
+        for nap, addrs, address, want in (
+                (0, ["10.0.0.5"], "10.0.0.5", ("expired", ls.LIFETIME)),
+                (8 * 3600, ["10.0.0.5"], "10.0.0.5", ("expired", 8 * 3600)),  # (one wait, a night long)
+                (0, ["192.168.1.7"], "10.0.0.5", ("moved", 15)),
+                (0, [], "10.0.0.5", ("expired", ls.LIFETIME)),  # (`ip` says nothing)
+                (0, ["192.168.1.7"], None, ("expired", ls.LIFETIME))):
+            clock = [0, nap]
+            answer = [{"addr_info": [{"local": a}]} for a in addrs]
+            with patch.object(ls, "addresses", lambda answer=answer: answer), \
+                    patch.object(ls.time, "clock_gettime", lambda _id, clock=clock: clock[0]):
+                self.assertEqual((ls.wait_out(Stop(clock), address), clock[0]), want)
 
     def test_nothing_is_overwritten(self):
         with tempfile.TemporaryDirectory() as d:

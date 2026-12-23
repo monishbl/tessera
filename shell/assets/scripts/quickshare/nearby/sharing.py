@@ -42,6 +42,10 @@ class Cancelled(Exception):
     """The other side cancelled, or we did."""
 
 
+class Unconfirmed(Exception):
+    """Everything went out, but the receiver vanished before hanging up."""
+
+
 class Declined(Exception):
     """The receiver said no (reason in args[0])."""
 
@@ -164,7 +168,7 @@ class Session:
                     raise Cancelled("cancelled by the other device")
                 return v1
             if kind == "closed":
-                raise TransportClosed("the other device disconnected")
+                raise TransportClosed("the other device disconnected", hung_up=True)
             if kind == "error":
                 raise value
             # a text payload arriving: whoever waits on payloads checks .texts
@@ -190,8 +194,9 @@ class Session:
     async def cancel(self):
         self.cancelled = True
         try:
-            await self.conn.send_bytes(sharing_frame(F.CANCEL))
-        except (TransportClosed, OSError):
+            # (not waited for long: a phone that's gone takes no more)
+            await asyncio.wait_for(self.conn.send_bytes(sharing_frame(F.CANCEL)), 2)
+        except (TransportClosed, OSError, asyncio.TimeoutError):
             pass
 
     async def close(self):
@@ -418,12 +423,19 @@ class Send(Session):
             sent += len(t["body"])
             self.progress(sent, total)
         self.timeline.mark("last")
-        # The receiver hangs up once it has everything
+        # The receiver hangs up once it has everything. One that vanished
+        # instead (nothing heard since the last byte went out) may not have
+        # it: said, not shown as sent (24 Dec)
+        last = asyncio.get_running_loop().time()
         try:
             while True:
                 await self.next_frame(30)
-        except (TransportClosed, asyncio.TimeoutError):
-            pass
+        except TransportClosed as e:
+            if not e.hung_up and self.conn.heard <= last:
+                raise Unconfirmed() from e
+        except (asyncio.TimeoutError, ProtocolError, OSError, ValueError) as e:
+            if self.conn.heard <= last:
+                raise Unconfirmed() from e
         self.timeline.mark("done")
         return {"paths": self.paths, "texts": [{"kind": t.get("kind") or "text", "text": t["text"]} for t in self.texts],
                 "total": total}

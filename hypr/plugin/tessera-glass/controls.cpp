@@ -29,6 +29,7 @@
 #include <hyprland/src/devices/IPointer.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/managers/SeatManager.hpp>
+#include <hyprland/src/managers/SessionLockManager.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopTimer.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
@@ -290,6 +291,10 @@ class CTesseraControls : public IHyprWindowDecoration {
         auto w = m_window.lock();
         if (!w || !visible())
             return false;
+        // (locked: the windows are still where they were, only not drawn, and
+        // a click on the lock closed the one under it; 24 Dec)
+        if (g_pSessionLockManager->isSessionLocked())
+            return false;
         if (g_pSeatManager->m_seatGrab && !g_pSeatManager->m_seatGrab->accepts(w->wlSurface()->resource()))
             return false;
         const auto              mouse = g_pInputManager->getMouseCoordsInternal();
@@ -396,7 +401,7 @@ class CTesseraControls : public IHyprWindowDecoration {
     }
     void postTile() {
         auto w = m_window.lock();
-        if (!w || m_hot != 2)
+        if (!w || m_hot != 2 || g_pSessionLockManager->isSessionLocked())
             return;
         auto b = button(2);
         tgPostEvent("tessera-controls", std::format("tile,0x{:x},{},{}", (uintptr_t)w.get(), (int)(b.x + b.w / 2), (int)(b.y + b.h)));

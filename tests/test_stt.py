@@ -134,6 +134,12 @@ class Listening(unittest.TestCase):
         self.assertEqual(len(a), (st.Session.PRE + 10 + 7) * st.FRAME)
         self.assertEqual(len(s.audio(False)), (st.Session.PRE + 30) * st.FRAME)
 
+    def test_the_recognizer_goes_when_nobody_asks(self):
+        self.assertFalse(st.model_rests(False, 1000, 1000 + st.MODEL_IDLE_S))
+        self.assertTrue(st.model_rests(False, 1000, 1001 + st.MODEL_IDLE_S))
+        # (never while it listens)
+        self.assertFalse(st.model_rests(True, 1000, 10**6))
+
     def test_partials_and_the_final_words_made_ahead(self):
         s = st.Session(1, "parakeet", True)
         f = [0.1] * st.FRAME
@@ -165,6 +171,31 @@ class Listening(unittest.TestCase):
         for _ in range(20):
             n.add(f, True)
         self.assertFalse(n.wants_partial())
+
+
+class TwoMics(unittest.TestCase):
+    def test_a_closed_microphones_end_isnt_the_next_ones(self):
+        # (24 Dec: cancel, then listen again at once: the first recorder's
+        # last word ended the second listening)
+        class Mic:
+            def __init__(self, q):
+                self.q = q
+
+            def close(self):
+                self.q.put(("micgone", self))
+
+        class Stdin:
+            def __iter__(self):
+                for r in ({"listen": 1}, {"cancel": 1}, {"listen": 2}):
+                    yield json.dumps(r) + "\n"
+                import time
+                time.sleep(0.4)  # (the shell stays a moment, then goes)
+        with mock.patch.object(st, "Mic", Mic), mock.patch.object(st, "load_vad", return_value=object()), \
+                mock.patch.object(st, "load", return_value=object()), mock.patch.object(st.sys, "stdin", Stdin()):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                st.serve()
+        self.assertNotIn("microphone stopped", buf.getvalue())
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1554,6 +1555,89 @@ class BootSplash(unittest.TestCase):
         self.assertFalse((self.root / "usr/share/plymouth/themes/tessera-orbit").exists())
         self.assertIsNone(self.record())
         self.assertFalse((self.root / "var/lib/tessera/initramfs-backup").exists())
+
+    # (24 Dec: nothing kept a package change and the rebuild apart)
+    def lock(self):
+        p = self.root / "var/lib/pacman/db.lck"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def test_pacmans_lock_is_held_while_it_rebuilds(self):
+        lock, seen = self.lock(), []
+        real = self.run_
+
+        def run(cmd, **kw):
+            seen.append(lock.read_text().startswith(self.r.LOCK_MARK))
+            return real(cmd, **kw)
+        self.run_ = run
+        self.splash("orbit")
+        self.assertEqual(seen, [True, True])
+        self.assertFalse(lock.exists())
+        self.fail = True
+        with self.assertRaises(self.r.Refused):
+            self.splash("bloom")
+        self.assertFalse(lock.exists())
+
+    def test_refused_while_a_package_change_runs(self):
+        self.lock().write_text("")  # (pacman's own is empty)
+        with self.assertRaises(self.r.Refused) as e:
+            self.splash("orbit")
+        self.assertIn("nothing changed", str(e.exception))
+        self.assertEqual(self.calls, [])
+        self.assertTrue(self.lock().exists(), "pacman's lock was removed")
+        # its own, from a run that was killed or before a restart, is no one's
+        self.lock().write_text(self.r.LOCK_MARK + f"{os.getpid()} another-boot\n")
+        self.splash("orbit")
+        self.assertFalse(self.lock().exists())
+
+    def test_an_older_image_never_goes_over_a_newer_kernels(self):
+        self.put("boot/vmlinuz-linux", "kernel 1")
+        self.fail = True
+        real = self.run_
+
+        def run(cmd, **kw):
+            if cmd[0] == "mkinitcpio":
+                self.put("boot/vmlinuz-linux", "kernel 2, newer")
+            return real(cmd, **kw)
+        self.run_ = run
+        with self.assertRaises(self.r.Refused) as e:
+            self.splash("orbit")
+        self.assertIn("DON'T RESTART", str(e.exception))
+        self.assertEqual((self.root / "boot/initramfs-linux.img").read_text(), "half a boot image")
+        self.assertEqual(len(list((self.root / "var/lib/tessera/initramfs-backup").iterdir())), 2)
+
+    def test_an_empty_image_isnt_a_rebuilt_one(self):
+        real = self.run_
+
+        def run(cmd, **kw):
+            r = real(cmd, **kw)
+            if cmd[0] == "mkinitcpio":
+                self.put("boot/initramfs-linux.img", "")
+            return r
+        self.run_ = run
+        with self.assertRaises(self.r.Refused):
+            self.splash("orbit")
+        self.assertEqual((self.root / "boot/initramfs-linux.img").read_text(), "built with cachyos-bootanimation")
+
+    def test_copies_left_by_a_killed_run_stay_until_a_rebuild_works(self):
+        self.put("var/lib/tessera/initramfs-backup/0-initramfs-linux.img", "the good one")
+        earlier = self.root / "var/lib/tessera/initramfs-backup.earlier/0-initramfs-linux.img"
+        self.fail = True
+        for _ in range(2):
+            with self.assertRaises(self.r.Refused):
+                self.splash("orbit")
+            self.assertEqual(earlier.read_text(), "the good one")
+        self.fail = False
+        self.splash("orbit")
+        self.assertFalse(earlier.parent.exists())
+
+    def test_write_root_writes_it_all(self):
+        # (os.write may take only part)
+        r = load(SCRIPTS / "tessera-root.py", "tessera_root_short")
+        real = os.write
+        with unittest.mock.patch.object(r.os, "write", lambda fd, d: real(fd, bytes(d[:3]))):
+            r.write_root(str(self.root / "x/file"), b"0123456789", 0o644)
+        self.assertEqual((self.root / "x/file").read_bytes(), b"0123456789")
 
     def test_a_full_boot_still_gets_its_images_back(self):
         # (audit #13: copy_file's temporary copy beside the image hit ENOSPC,

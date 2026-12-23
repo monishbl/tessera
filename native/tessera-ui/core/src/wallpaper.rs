@@ -200,8 +200,13 @@ pub fn time_picture(day: &Day, folder: Option<&[String]>, bundled: &dyn Fn(&str)
 
 /// A time-of-day folder's pictures, in name order (as Wallpaper.qml lists
 /// them: `find -L <folder> -maxdepth 1 -type f` of jpg, jpeg, png and webp in
-/// any case, sorted)
+/// any case, sorted). One on a drive that hasn't answered: as last listed
+/// (away.rs)
 pub fn folder_pictures(folder: &str) -> Vec<String> {
+    crate::away::known("pictures", Path::new(folder), list_pictures).unwrap_or_default()
+}
+
+fn list_pictures(folder: &Path) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(folder) else { return Vec::new() };
     let mut out: Vec<String> = rd
         .flatten()

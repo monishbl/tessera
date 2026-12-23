@@ -97,13 +97,9 @@ impl Watch {
             // (its own process group: stop() ends what it started too, a
             // script's curl or speedtest, not only the script)
             c.process_group(0);
-            // (the child ends with this thread, whatever happens to the shell)
-            unsafe {
-                c.pre_exec(|| {
-                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong);
-                    Ok(())
-                });
-            }
+            // (the child ends with this thread, whatever happens to the shell,
+            // and hears that signal: every killed shell left its pactl; 24 Dec)
+            tessera_core::util::dies_with_us(&mut c);
             let Ok(mut child) = c.spawn() else { return on_end(-1, false) };
             if let (Some(text), Some(mut si)) = (stdin, child.stdin.take()) {
                 use std::io::Write;

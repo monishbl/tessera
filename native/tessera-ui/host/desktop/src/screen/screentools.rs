@@ -188,9 +188,11 @@ impl ScreenSvc {
 
     pub(super) fn ask_screen(&mut self, h: &mut Host) {
         h.ask("panels.closeOpen", json!([]));
-        let mon = focused(h).map(|s| s.name);
+        // (that screen only: another one's private app isn't in the picture.
+        // None known: every screen is, and so are all their windows)
+        let (args, size) = focused(h).map(|s| (vec!["-o".into(), s.name], (s.w, s.h))).unwrap_or((vec![], (1e6, 1e6)));
         // (a moment later: the panel has gone)
-        util::later(h.sender("ScreenTools"), 100, Box::new(AskShoot(mon.map(|m| vec!["-o".into(), m]).unwrap_or_default())));
+        util::later(h.sender("ScreenTools"), 100, Box::new(AskShoot(args, size)));
     }
 
     pub(super) fn screenshot_screen(&mut self, h: &mut Host) {
@@ -450,7 +452,7 @@ impl ScreenSvc {
         let msg = take!(AskShoot, msg, |s: AskShoot| {
             // (["-o", display]: all of it; none known: can't tell whose windows)
             let output = s.0.get(1).cloned().unwrap_or_default();
-            self.ask_about(h, &s.0, "ask", output, (0.0, 0.0, 1e6, 1e6))
+            self.ask_about(h, &s.0, "ask", output, (0.0, 0.0, s.1 .0 as f32, s.1 .1 as f32))
         });
         let msg = take!(LangList, msg, |l: LangList| self.languages_listed(l.0, l.1));
         let msg = take!(NotifyAction, msg, |n: NotifyAction| {
@@ -474,6 +476,7 @@ impl ScreenSvc {
                 self.selecting.clear();
             }
         });
+        let msg = take!(IndexHeld, msg, |_| self.index_held(h));
         let _ = take!(IndexEnded, msg, |_| self.index_ended(h));
     }
 }

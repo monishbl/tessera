@@ -151,6 +151,8 @@ pub enum M {
     /// the nearest deadline came
     Due,
     Monitors(Vec<shelf::Mon>),
+    /// the disk's answer on a path on the shelf (true: gone ones go)
+    ShelfLooked(shelf_logic::Looked, bool),
     /// something changed in the Downloads folder
     DlEvent,
 }
@@ -875,7 +877,7 @@ impl Service for Sharing {
         self.last_modes = (level.clone(), level);
         self.last_hotspot = self.cfg_bool("sharing.quickShareHotspot", true);
         self.quick.last_mode = self.last_modes.1.clone();
-        self.shelf_load();
+        self.shelf_load(h);
         self.quick_check_trust();
         self.ports_schedule();
         self.transfers_start(h);
@@ -965,6 +967,7 @@ impl Service for Sharing {
                 M::Out(..) => "sharing/out".into(),
                 M::Due => format!("sharing/due/{}", self.sched.due_names()),
                 M::Monitors(_) => "sharing/monitors".into(),
+                M::ShelfLooked(..) => "sharing/shelf".into(),
                 M::DlEvent => "sharing/dl".into(),
             };
             tessera_core::wayland::WAKE_MSGS.with(|w| *w.borrow_mut().entry(k).or_default() += 1);
@@ -1034,6 +1037,7 @@ impl Service for Sharing {
                 }
             }
             M::Monitors(m) => self.shelf.monitors = m,
+            M::ShelfLooked(a, gone) => self.shelf_looked(a, gone),
             M::DlEvent => self.sched.set_if_later("dl_look", 300),
         }
         self.settle_then(h, !from_line);

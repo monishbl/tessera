@@ -377,9 +377,9 @@ impl State {
         let _ = self.tx.send(Msg::Part(name, m));
     }
 
-    /// Every output there is now, by name
+    /// Every output there is now, by name (not one that is being removed)
     pub fn outputs_now(&self) -> Vec<(WlOutput, String)> {
-        self.outputs.outputs().filter_map(|o| self.outputs.info(&o).and_then(|i| i.name).map(|n| (o, n))).collect()
+        self.outputs.outputs().filter(|o| self.output_going.as_ref() != Some(o)).filter_map(|o| self.outputs.info(&o).and_then(|i| i.name).map(|n| (o, n))).collect()
     }
 
     pub fn output_named(&self, name: &str) -> Option<WlOutput> {

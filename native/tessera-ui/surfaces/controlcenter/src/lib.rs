@@ -362,6 +362,10 @@ pub fn picture(path: &str) -> Option<slint::Image> {
     if path.is_empty() {
         return None;
     }
+    // (one on a drive that isn't this machine's: its copy, once it's here)
+    let file = tessera_core::away::file(std::path::Path::new(path))?;
+    let path = file.to_string_lossy();
+    let path: &str = &path;
     // (by path and change time: a file written again, a new QR code, is read again)
     let when = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
     live::cached(&format!("{path}@{when}"), || picture_px(path).map(slint::Image::from_rgba8))
@@ -373,7 +377,7 @@ fn avatar_key(path: &str) -> String {
     if path.is_empty() {
         return String::new();
     }
-    let when = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
+    let when = tessera_core::away::stat(std::path::Path::new(path)).and_then(|s| s.modified).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
     format!("{path}@{when}")
 }
 

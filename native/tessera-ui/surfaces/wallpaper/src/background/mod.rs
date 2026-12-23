@@ -201,9 +201,13 @@ impl Backdrops {
         let pool = self.pool.get_or_insert_with(|| Pool::new(1, "tessera-backdrop"));
         let job = Box::new(move || {
             drain(&wishes, |src, output, px| {
-                if let Err(e) = wallpaper::bake_backdrop(src, output, px) {
-                    eprintln!("tessera-ui: wallpaper: no blurred backdrop for {output} ({e})");
-                }
+                // (one that panics is one backdrop less: the wishes after it are baked)
+                picture::caught(|| {
+                    if let Err(e) = wallpaper::bake_backdrop(src, output, px) {
+                        eprintln!("tessera-ui: wallpaper: no blurred backdrop for {output} ({e})");
+                    }
+                    Some(())
+                });
             })
         }) as Box<dyn FnOnce() + Send>;
         pool.replace(vec![job]);
@@ -512,7 +516,7 @@ impl Background {
     /// as Background.qml's Loader and `paused` say (standalone only)
     fn live_sync(&mut self, st: &mut State) {
         let live = wallpaper::live(&st.shell.cfg).to_string();
-        let on = !live.is_empty() && tessera_core::host::standalone() && std::path::Path::new(&live).is_file();
+        let on = !live.is_empty() && tessera_core::host::standalone() && tessera_core::away::is_file(std::path::Path::new(&live), false);
         if !on {
             st.idle_set(AWAY, None);
             for sc in &mut self.screens {

@@ -205,6 +205,8 @@ pub struct LidGuard {
     pub tries: u32,
     /// the last tick, ms (wall clock: a sleep shows as a gap)
     pub last_tick: f64,
+    /// the last wake, ms (0: none yet)
+    pub woke_at: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -232,6 +234,7 @@ impl LidGuard {
         if woke {
             self.tries = 0;
             self.asked = now;
+            self.woke_at = now;
             return LidStep::Woke;
         }
         if !closed || !should {
@@ -244,6 +247,16 @@ impl LidGuard {
         self.asked = now;
         self.tries += 1;
         if self.tries <= 2 { LidStep::Sleep } else { LidStep::SleepNow }
+    }
+
+    /// The lid's "closed" just came: how long to wait before logind is asked
+    /// whether it's really shut, ms. Around a wake both states can come at
+    /// once, closed first (23 Dec: "closed", then "opened" in the same
+    /// second, and it was put back to sleep). `woke_at` is set by the first
+    /// tick after the wake; the event can come before that tick.
+    pub fn settle_ms(&self, now: f64) -> u64 {
+        let waking = (self.last_tick > 0.0 && now - self.last_tick > 5_000.0) || (self.woke_at > 0.0 && now - self.woke_at < 10_000.0);
+        if waking { 2_000 } else { 0 }
     }
 
     /// The lid closed and it asked to sleep: the minute starts now
@@ -421,6 +434,24 @@ mod tests {
             t += 1_000.0;
             assert_eq!(g.step(t, false, true), LidStep::Nothing);
         }
+    }
+
+    #[test]
+    fn a_closed_lid_is_looked_at_again_around_a_wake() {
+        let mut g = LidGuard::default();
+        assert_eq!(g.settle_ms(1_000.0), 0);
+        g.step(1_000.0, false, false);
+        g.step(2_000.0, false, false);
+        assert_eq!(g.settle_ms(2_500.0), 0); // (someone shut it: at once)
+        // the event before the first tick after a sleep, and after it
+        assert_eq!(g.settle_ms(600_000.0), 2_000);
+        assert_eq!(g.step(600_100.0, false, false), LidStep::Woke);
+        assert_eq!(g.settle_ms(600_200.0), 2_000);
+        assert_eq!(g.settle_ms(611_000.0), 2_000); // (no tick for 11 s: it slept again)
+        (601..=611).for_each(|s| {
+            g.step(s as f64 * 1_000.0, false, false);
+        });
+        assert_eq!(g.settle_ms(611_500.0), 0);
     }
 
     #[test]

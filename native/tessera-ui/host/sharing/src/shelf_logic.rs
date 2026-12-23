@@ -20,14 +20,33 @@ pub fn kind_of(path: &str) -> &'static str {
     }
 }
 
-/// Folders told apart by asking the disk (`is_dir`): file managers' URIs for
-/// folders carry no trailing slash, so kind_of called them files
-pub fn mark_folders(items: &mut [Value], is_dir: impl Fn(&str) -> bool) {
+/// What the disk said of a path on the shelf: gone, or there and maybe a folder
+#[derive(Clone, Debug, PartialEq)]
+pub struct Looked {
+    pub path: String,
+    pub there: bool,
+    pub dir: bool,
+}
+
+/// The disk's answers on the shelf's items, matched by path (the shelf may have
+/// changed since they were asked). Folders are marked: file managers' URIs for
+/// folders carry no trailing slash, so kind_of called them files. With
+/// `drop_gone`, what isn't there goes; an item with no answer stays as it is.
+/// Whether anything changed
+pub fn looked(items: &mut Vec<Value>, answers: &[Looked], drop_gone: bool) -> bool {
+    let of = |it: &Value| it["path"].as_str().filter(|p| !p.is_empty()).and_then(|p| answers.iter().find(|a| a.path == p));
+    let n = items.len();
+    if drop_gone {
+        items.retain(|it| of(it).is_none_or(|a| a.there));
+    }
+    let mut changed = items.len() != n;
     for it in items.iter_mut() {
-        if it["kind"] == "file" && it["path"].as_str().is_some_and(|p| !p.is_empty() && is_dir(p)) {
+        if it["kind"] == "file" && of(it).is_some_and(|a| a.dir) {
             it["kind"] = json!("folder");
+            changed = true;
         }
     }
+    changed
 }
 
 /// The shelf after a drop: file URLs (once each), else the text. Returns the
@@ -110,9 +129,24 @@ mod tests {
     #[test]
     fn dropped_folders_are_folders() {
         let (mut items, _) = drop(&[], &["file:///home/a/Docs".to_string(), "file:///home/a/x.txt".to_string()], "");
-        mark_folders(&mut items, |p| p == "/home/a/Docs");
+        let is = |path: &str, there, dir| Looked { path: path.into(), there, dir };
+        // (asked for a file taken off since, too: nothing happens for it)
+        assert!(looked(&mut items, &[is("/home/a/Docs", true, true), is("/home/a/gone", false, false)], false));
         assert_eq!(items[0]["kind"], "folder");
         assert_eq!(items[1]["kind"], "file");
+        assert!(!looked(&mut items, &[is("/home/a/Docs", true, true)], false));
+    }
+
+    #[test]
+    fn only_what_the_disk_says_is_gone_goes() {
+        let urls = ["file:///a/here.txt".to_string(), "file:///a/gone.txt".to_string(), "file:///nas/unknown.txt".to_string()];
+        let (mut items, _) = drop(&[], &urls, "");
+        items.push(json!({"text": "words", "name": "words", "kind": "text"}));
+        let said = [Looked { path: "/a/here.txt".into(), there: true, dir: false }, Looked { path: "/a/gone.txt".into(), there: false, dir: false }];
+        assert!(!looked(&mut items, &said, false));
+        assert!(looked(&mut items, &said, true));
+        let left: Vec<&str> = items.iter().filter_map(|i| i["name"].as_str()).collect();
+        assert_eq!(left, ["here.txt", "unknown.txt", "words"]);
     }
 
     #[test]

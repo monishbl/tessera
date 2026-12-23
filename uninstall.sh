@@ -407,7 +407,7 @@ done < <(old_names_system_paths "$S")
 # The glass plugin and its source (the running session keeps its loaded copy
 # until you log out), and the installer's bookkeeping. Settings in ~/.config/tessera stay.
 for d in "$DATA/tessera" "$DATA/$OLD_NAME"; do
-    run rm -f "$d/tessera-glass.so" "$d/tessera-glass.so.new" "$d/tessera-glass.built-for"
+    run rm -f "$d/tessera-glass.so" "$d/tessera-glass.so.new" "$d/tessera-glass.built-for" "$d/tessera-glass.loading"
     run rm -rf "$d/src"
     run rm -f "$d/bin/tessera-events" "$d/bin/tessera-events.new"
     # (the quick-look browser; its history and site data, $d/web, stay as your settings do)

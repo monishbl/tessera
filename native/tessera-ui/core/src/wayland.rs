@@ -84,6 +84,10 @@ use std::time::Instant;
 /// and it draws at once.
 const LOST_FRAME: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// Lost frame callbacks in a row that mean nobody sees the surface
+/// (`Surface::unseen`): one alone is a compositor busy for a moment
+const UNSEEN_AFTER: u32 = 2;
+
 // ── One layer surface = one Slint window ────────────────────────────────────
 
 pub struct Surface {
@@ -234,6 +238,12 @@ impl Surface {
     /// A frame is on its way to the screen: its frame callback will wake the loop
     pub fn frame_pending(&self) -> bool {
         self.frame_pending.get()
+    }
+    /// Nobody sees it now: its screen is off, or it is covered whole (the
+    /// compositor has let two frames in a row go without a frame callback).
+    /// Ends with the callback of its last frame, once it is seen again.
+    pub fn unseen(&self) -> bool {
+        self.lost_streak.get() >= UNSEEN_AFTER
     }
     pub fn logical_size(&self) -> (u32, u32) {
         self.logical.get()
@@ -786,6 +796,9 @@ pub struct WindowSpec<'a> {
 pub struct State {
     registry: RegistryState,
     pub outputs: OutputState,
+    /// the screen being removed, while the parts hear of it: still in
+    /// `outputs` then, never in `outputs_now`
+    pub(crate) output_going: Option<WlOutput>,
     compositor: CompositorState,
     layer_shell: LayerShell,
     xdg_shell: Option<XdgShell>,
@@ -857,6 +870,7 @@ impl State {
         Self {
             registry: RegistryState::new(globals),
             outputs: OutputState::new(globals, &qh),
+            output_going: None,
             compositor: CompositorState::bind(globals, &qh).expect("wl_compositor"),
             layer_shell: LayerShell::bind(globals, &qh).expect("this compositor has no wlr-layer-shell"),
             xdg_shell: XdgShell::bind(globals, &qh).ok(),
@@ -1312,7 +1326,11 @@ impl OutputHandler for State {
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
         if let Some(name) = self.outputs.info(&output).and_then(|i| i.name) {
             crate::pacing::set_output_refresh(&name, 0);
+            // (24 Dec: it was still listed here, so a part that looked for
+            // another screen could make its window again on this one)
+            self.output_going = Some(output);
             self.each_part(|p, st| p.output_removed(st, &name));
+            self.output_going = None;
         }
     }
 }

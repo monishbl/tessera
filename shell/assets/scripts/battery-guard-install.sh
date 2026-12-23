@@ -12,6 +12,9 @@ command -v systemctl >/dev/null || { echo "no systemd"; exit 1; }
 case "${1:-status}" in
     enable)
         mkdir -p "$units"
+        # (the script's own sum, so an update that changes only the script
+        # restarts a guard still running the old one; 24 Dec)
+        sum=$(cksum <"$here/battery-guard.py" 2>/dev/null | cut -d' ' -f1)
         new=$(cat <<EOF
 [Unit]
 Description=Tessera: sleep before the battery runs out
@@ -23,6 +26,7 @@ StartLimitBurst=5
 
 [Service]
 ExecStart=/usr/bin/env python3 -I "$here/battery-guard.py" --sleep-at 3
+# battery-guard.py $sum
 Restart=on-failure
 RestartSec=30
 

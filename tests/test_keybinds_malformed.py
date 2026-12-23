@@ -78,8 +78,9 @@ assert(with({ { mapped = true, keyboard_interactivity = 1, namespace = 'rofi' } 
         self.run_lua({}, tail)
 
     def test_one_press_closes_once(self):
-        # (Hyprland ran the close bind twice per press: with a panel in
-        # front, the second call closed the app under it; 1 Dec)
+        # (Hyprland runs a function bind again at key-up when it dispatched
+        # a global shortcut itself: with a panel in front, the second call
+        # closed the app under it; 1 Dec. So it's sent from a timer; 24 Dec)
         tail = r'''
 local timers, sent = {}, {}
 dofile(root .. '/hypr/tessera/keybinds.lua')
@@ -88,11 +89,10 @@ hl.dispatch = function(d) sent[#sent + 1] = d end
 local open = true
 hl.get_layers = function() return open and { { mapped = true, keyboard_interactivity = 2, namespace = 'tessera:controlcenter' } } or {} end
 TESSERA_CLOSE()
-open = false -- (the panel closed meanwhile)
-TESSERA_CLOSE() -- (the same press, again)
-assert(#sent == 1, 'acted ' .. #sent .. ' times')
-assert(sent[1].kind == 'global', 'dismissed the panel')
+assert(#sent == 0 and #timers == 1, 'nothing dispatched from inside the bind')
 timers[1]()
+assert(#sent == 1 and sent[1].kind == 'global', 'dismissed the panel')
+open = false
 TESSERA_CLOSE() -- (a new press, nothing in front: the window)
 assert(#sent == 2 and sent[2].kind ~= 'global', 'next press closes the window')
 '''

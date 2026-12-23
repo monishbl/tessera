@@ -54,10 +54,12 @@
 #include <GLES3/gl32.h>
 #include <map>
 #include <chrono>
+#include <fstream>
 #include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 using namespace Render;
 using namespace Render::GL;
@@ -894,6 +896,9 @@ static void dragInit(HANDLE) {
     });
 }
 
+// When this copy was loaded (ns): the ping's "load:"
+static long long g_loadId = 0;
+
 // hyprctl tessera-glass ...
 static std::string onCommand(std::string request) {
     std::istringstream in(request);
@@ -904,8 +909,11 @@ static std::string onCommand(std::string request) {
     if (verb == "ping")
         // (the version is the build's; "nohook:<why>" when pointer boundaries
         // can't work here: the rest, focus-follow included, still does. Until
-        // 22 Nov a missing hook answered "2", read as an old build)
-        return pointerReady() ? "tessera-glass 6 shadow blur turned" : "tessera-glass 6 shadow blur turned nohook:" + pointerProblem();
+        // 22 Nov a missing hook answered "2", read as an old build.
+        // "load:<n>" is another number each time the plugin loads: the same
+        // build loaded again starts blank, and the shell sends all of it
+        // again; 24 Dec)
+        return "tessera-glass 6 shadow blur turned load:" + std::to_string(g_loadId) + (pointerReady() ? "" : " nohook:" + pointerProblem());
     if (verb == "frametimes") {
         std::string arg;
         in >> arg;
@@ -1048,6 +1056,7 @@ APICALL EXPORT std::string PLUGIN_API_VERSION() {
 
 APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     g_handle = handle;
+    g_loadId = std::chrono::steady_clock::now().time_since_epoch().count();
     if (std::string(__hyprland_api_get_hash()) != std::string(__hyprland_api_get_client_hash())) {
         HyprlandAPI::addNotification(handle, "[tessera-glass] Built for a different Hyprland version; rebuild it (Tessera falls back to Frosted glass).", CHyprColor{1, 0.3, 0.3, 1},
                                      8000);
@@ -1097,7 +1106,23 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     return {"tessera-glass", "Glass for the Tessera shell", "Tessera", "1.0"};
 }
 
+// Taken out, or Hyprland ending as it should: nothing crashed, so the mark
+// hypr/tessera/glass.lua left before this load goes, if it's this Hyprland's
+// (its own shutdown event isn't sent when Hyprland is told to end by a
+// signal: a restart, the session closed; 24 Dec)
+static void clearLoadingMark() {
+    const char*       data = getenv("XDG_DATA_HOME");
+    const char*       home = getenv("HOME");
+    const std::string path = (data && *data ? std::string(data) : std::string(home ? home : "") + "/.local/share") + "/tessera/tessera-glass.loading";
+    std::string       word, size, boot;
+    long              pid = 0;
+    if (std::ifstream in(path); !(in >> word >> size >> boot >> pid) || word != "trying" || pid != (long)getpid())
+        return;
+    unlink(path.c_str());
+}
+
 APICALL EXPORT void PLUGIN_EXIT() {
+    clearLoadingMark();
     g_shapes.clear();
     g_frameListener.reset();
     g_dragMove.reset();

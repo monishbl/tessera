@@ -57,9 +57,20 @@ pub fn fit_box(w: u32, h: u32, mw: u32, mh: u32) -> (u32, u32) {
     (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1))
 }
 
+/// What `f` made; None when it panicked (a broken file that trips a decoder):
+/// the job then says its picture can't be read, as for any unreadable one,
+/// instead of never answering (24 Dec). The panic hook has written the report
+pub fn caught<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok().flatten()
+}
+
 /// Decode `path` for a `bw`×`bh` box (blocking: on a worker thread). A
 /// picture with transparency is laid on black, as the QML's wallpaper is
 pub fn decode(path: &str, bw: u32, bh: u32) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    caught(|| decode_now(path, bw, bh))
+}
+
+fn decode_now(path: &str, bw: u32, bh: u32) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
     use image::imageops::{self, FilterType};
     let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
     let rgb = if img.color().has_alpha() {
@@ -94,6 +105,10 @@ const RGBA_DECODE_MOST: u32 = 16384;
 /// a 3000 × 3000 cover took 100-300 ms on the UI thread (#369). None for a
 /// file the image decoder can't read (an SVG: the caller loads it itself)
 pub fn decode_rgba(path: &std::path::Path, most: u32) -> Option<SharedPixelBuffer<slint::Rgba8Pixel>> {
+    caught(|| decode_rgba_now(path, most))
+}
+
+fn decode_rgba_now(path: &std::path::Path, most: u32) -> Option<SharedPixelBuffer<slint::Rgba8Pixel>> {
     use image::imageops::{self, FilterType};
     let mut reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
@@ -234,7 +249,11 @@ impl Pool {
                         g = cv.wait(g).unwrap();
                     }
                 };
-                job();
+                // (a job that panics costs that job, not the thread: with it
+                // gone, no wallpaper or thumbnail was decoded until the next login)
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+                    eprintln!("tessera-ui: a picture job failed");
+                }
             });
         }
         Self { q }
@@ -428,6 +447,21 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), COPY_KEEP);
         assert!(read_copy(&dir, path, 11, 11).is_some());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_job_that_panics_costs_only_itself() {
+        assert_eq!(caught(|| Some(1)), Some(1));
+        assert_eq!(caught(|| -> Option<u8> { panic!("a broken picture") }), None);
+        let pool = Pool::new(1, "test-panic");
+        let (tx, rx) = std::sync::mpsc::channel();
+        pool.replace(vec![
+            Box::new(|| panic!("a broken picture")),
+            Box::new(move || {
+                let _ = tx.send(());
+            }),
+        ]);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the thread is still there");
     }
 
     #[test]

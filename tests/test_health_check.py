@@ -4,6 +4,7 @@ Every command the checks use is a stand-in on PATH whose answer the test
 chooses: FAKE_MODE=ok answers like a healthy system, fail like a broken one,
 and FAKE_SLOW names one command that hangs. Nothing real is asked.
 """
+import importlib.util
 import json
 import os
 import subprocess
@@ -469,6 +470,14 @@ class HealthCheck(unittest.TestCase):
         out = self.check("fix", "clipboard", FAKE_DOWN="pgrep")
         self.assertTrue(json.loads(out.stdout)["ok"], out.stdout)
         self.assertIn("setsid -f wl-paste --watch cliphist store", self.log.read_text())
+        # (24 Dec: the real pgrep found the fix's own sh, so it never
+        # started anything. The words swapped: yours may be running)
+        spec = importlib.util.spec_from_file_location("health_check_words", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        text = mod.FIXES["clipboard"][2].replace("cliphist", "nobodyrunsthis").replace("setsid -f", "echo started; :").replace(">/dev/null 2>&1", "")
+        found = subprocess.run(["sh", "-c", text], capture_output=True, text=True)
+        self.assertEqual(found.stdout.strip(), "started")
         self.log.write_text("")
         self.check("fix", "clipboard")  # (one runs: nothing started)
         self.assertNotIn("setsid", self.log.read_text())

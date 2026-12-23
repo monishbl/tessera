@@ -93,7 +93,9 @@ EOF
     # to the wake showed the desktop unlocked until hypridle got to it, or
     # for good if hypridle wasn't running. A "grace" line from an older
     # shell is read and kept, but no longer skips the lock.
-    local before="$lock_command"
+    # (24 Dec: through idle-action.sh, not the bare call: with the shell down
+    # or restarting, the bare call failed and it slept unlocked)
+    local before="$action_q before-sleep"
     cat >>"$idle_dir/hypridle.conf" <<EOF
 
 general {
@@ -119,6 +121,12 @@ while :; do
     rm -f "$idle_dir/hypridle.pid"
     # Its compositor is gone: so is this loop
     [[ -S "$runtime/hypr/$instance/.socket.sock" ]] || exit 0
+    # A hypridle that ended while the screens were off or dimmed never runs
+    # its on-resume, and the next one doesn't know: no key brought the
+    # picture back (24 Dec: every shell start replaces it, so also a shell
+    # that crashed overnight). On again now; the new one's timers start over.
+    "$action" any undim || true
+    "$action" any on || true
     if (( SECONDS - started < 5 )); then
         quick=$((quick + 1))
     else

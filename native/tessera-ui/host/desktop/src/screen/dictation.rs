@@ -51,6 +51,8 @@ struct Status(Value);
 struct RecorderExit(String);
 struct Transcribed(String, String); // file, stdout
 struct Limit(u64);
+/// the microphone turned out to be muted (for that session)
+struct Muted(u64);
 struct Progress(Value);
 struct DownloadEnd;
 /// the paste didn't go (the words are on the clipboard)
@@ -272,8 +274,9 @@ impl DictationSvc {
             self.pressed_at = 0;
             return;
         }
-        if mic_muted(h) {
-            util::island_post(h, json!({"kind": "custom", "icon": "microphone-slash", "title": "Your microphone is muted", "subtitle": "Unmute it to dictate", "color": "secondary", "action": "Unmute", "onAction": {"call": "audio.toggleMic", "args": []}}), 5000);
+        let muted = mic_muted(h);
+        if muted == Some(true) {
+            say_muted(h);
             self.pressed_at = 0;
             return;
         }
@@ -305,6 +308,10 @@ impl DictationSvc {
         self.tap = Some(Tap::spawn(self.wav.clone(), level_to));
         self.tick(h);
         util::later(h.sender("Dictation"), MAX_SECONDS * 1000, Box::new(Limit(self.gen)));
+        if muted.is_none() {
+            let (send, session) = (h.sender("Dictation"), self.session);
+            ask_muted(move || send(Box::new(Muted(session))));
+        }
         self.publish(h);
     }
 
@@ -486,6 +493,10 @@ impl Default for DictationSvc {
     }
 }
 
+fn say_muted(h: &mut Host) {
+    util::island_post(h, json!({"kind": "custom", "icon": "microphone-slash", "title": "Your microphone is muted", "subtitle": "Unmute it to dictate", "color": "secondary", "action": "Unmute", "onAction": {"call": "audio.toggleMic", "args": []}}), 5000);
+}
+
 /// Record the microphone into `wav` (16 kHz mono, 16-bit) until SIGINT:
 /// PipeWire's recorder, else PulseAudio's, else ALSA's: each stops cleanly
 /// on SIGINT; setpriv: the microphone is let go if the shell dies. (Voice
@@ -502,12 +513,21 @@ pub fn record(wav: &str) -> std::io::Result<std::process::Child> {
 }
 
 /// Is the default microphone muted? (Audio.micMuted): core's sound reading
-/// (any PulseAudio-speaking server), wpctl only before it has one
-pub fn mic_muted(h: &Host) -> bool {
-    if let Some(s) = h.st.shell.get::<tessera_core::services::audio::Sound>().filter(|s| s.up) {
-        return s.mic_muted();
-    }
-    Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SOURCE@"]).stdin(Stdio::null()).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).contains("[MUTED]")).unwrap_or(false)
+/// (any PulseAudio-speaking server); None before it has one (`ask_muted`)
+pub fn mic_muted(h: &Host) -> Option<bool> {
+    h.st.shell.get::<tessera_core::services::audio::Sound>().filter(|s| s.up).map(|s| s.mic_muted())
+}
+
+/// Without core's reading: wpctl asked on a thread, 3 s at most (it waits for
+/// ever on a sound server that hangs, and held the whole shell: 24 Dec). The
+/// listening starts meanwhile; `muted` runs if the microphone turns out to be
+pub fn ask_muted(muted: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || {
+        let out = Command::new("timeout").args(["-k", "1", "3", "wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+        if out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("[MUTED]")) {
+            muted();
+        }
+    });
 }
 
 impl Service for DictationSvc {
@@ -644,6 +664,16 @@ impl Service for DictationSvc {
             Ok(l) => {
                 if l.0 == self.gen {
                     self.stop(h);
+                }
+                return;
+            }
+            Err(m) => m,
+        };
+        let msg = match msg.downcast::<Muted>() {
+            Ok(m) => {
+                if m.0 == self.session && self.stage == Stage::Listening {
+                    self.cancel(h);
+                    say_muted(h);
                 }
                 return;
             }

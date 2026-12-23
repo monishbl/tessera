@@ -31,11 +31,21 @@ pub struct Timers {
     pub laps: Vec<i64>,
     /// views showing hundredths (Notification Center's stopwatch)
     pub sw_fine: i32,
+    /// what was last kept in state.json (`keep`)
+    kept: Value,
+}
+
+/// state.json's key for the focus timer and the stopwatch
+const SAVED: &str = "focusTimer";
+
+/// The Hyprland this shell runs in ("" outside one)
+fn hypr() -> String {
+    std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default()
 }
 
 impl Default for Timers {
     fn default() -> Self {
-        Self { focus_minutes: 25, break_minutes: 5, long_break_minutes: 15, phase: "focus", running: false, remaining: 25 * 60, deadline: 0, completed: 0, sw_running: false, sw_started: 0, sw_accum: 0, laps: vec![], sw_fine: 0 }
+        Self { focus_minutes: 25, break_minutes: 5, long_break_minutes: 15, phase: "focus", running: false, remaining: 25 * 60, deadline: 0, completed: 0, sw_running: false, sw_started: 0, sw_accum: 0, laps: vec![], sw_fine: 0, kept: Value::Null }
     }
 }
 
@@ -50,6 +60,55 @@ impl Timers {
             "break" => self.break_minutes,
             _ => self.long_break_minutes,
         }) * 60
+    }
+    /// What a shell started again in this Hyprland takes up (24 Dec: an
+    /// update or a crash in the middle of a focus session ended it without a
+    /// word). Null when nothing runs or waits. Changes only when something
+    /// is switched, never by the second.
+    fn saved(&self, hypr: &str) -> Value {
+        let fresh = !self.running && self.phase == "focus" && self.remaining == self.phase_length() && self.completed == 0;
+        if hypr.is_empty() || (fresh && !self.sw_running && self.sw_accum == 0) {
+            return Value::Null;
+        }
+        let left = if self.running { 0 } else { self.remaining }; // (running: the deadline says)
+        let deadline = if self.running { self.deadline } else { 0 };
+        json!({"hypr": hypr, "phase": self.phase, "running": self.running, "deadline": deadline, "remaining": left, "completed": self.completed,
+            "sw": {"running": self.sw_running, "started": self.sw_started, "accum": self.sw_accum, "laps": self.laps}})
+    }
+    fn take_up(&mut self, v: &Value, hypr: &str, now: i64) {
+        if hypr.is_empty() || v["hypr"] != hypr {
+            return;
+        }
+        let n = |v: &Value| v.as_i64().unwrap_or(0);
+        self.phase = match v["phase"].as_str() {
+            Some("break") => "break",
+            Some("longBreak") => "longBreak",
+            _ => "focus",
+        };
+        self.completed = n(&v["completed"]).max(0);
+        self.running = v["running"] == true;
+        self.deadline = n(&v["deadline"]);
+        let left = if self.running { ((self.deadline - now) as f64 / 1000.0).ceil() as i64 } else { n(&v["remaining"]) };
+        self.remaining = left.clamp(0, self.phase_length());
+        let sw = &v["sw"];
+        self.sw_running = sw["running"] == true;
+        self.sw_started = n(&sw["started"]);
+        self.sw_accum = n(&sw["accum"]).max(0);
+        self.laps = sw["laps"].as_array().map(|l| l.iter().filter_map(Value::as_i64).take(20).collect()).unwrap_or_default();
+    }
+    /// At start: the last shell's, in this Hyprland (one whose time ran out
+    /// meanwhile ends at the first tick)
+    pub fn restore(&mut self, now: i64) {
+        self.kept = state_get(SAVED);
+        let v = self.kept.clone();
+        self.take_up(&v, &hypr(), now);
+    }
+    fn keep(&mut self) {
+        let v = self.saved(&hypr());
+        if v != self.kept {
+            self.kept = v.clone();
+            state_set(SAVED, v);
+        }
     }
     pub fn progress(&self) -> f64 {
         1.0 - self.remaining as f64 / self.phase_length().max(1) as f64
@@ -131,7 +190,8 @@ impl Timers {
     }
 
     /// What the island's activities read (Timers.running, remaining…)
-    pub fn publish(&self, h: &mut Host, now: i64) {
+    pub fn publish(&mut self, h: &mut Host, now: i64) {
+        self.keep();
         h.set_state(
             "timers",
             json!({
@@ -278,5 +338,35 @@ mod tests {
         assert_eq!(t.sw_elapsed(9999), 2500);
         t.sw_lap(0);
         assert_eq!(t.laps, vec![2500]);
+    }
+
+    #[test]
+    fn a_focus_session_goes_on_after_a_restart_of_the_shell() {
+        assert_eq!(Timers::default().saved("h"), Value::Null);
+        let mut t = Timers::default();
+        t.toggle(1000);
+        t.sw_toggle(2000);
+        let v = t.saved("h");
+        // (nothing to write by the second)
+        t.remaining -= 5;
+        assert_eq!(t.saved("h"), v);
+        let mut again = Timers::default();
+        again.take_up(&v, "h", 61_000);
+        assert!(again.running && again.deadline == t.deadline);
+        assert_eq!(again.remaining, 1440);
+        assert_eq!(again.sw_elapsed(12_000), 10_000);
+        // paused: what was left
+        t.toggle(61_000);
+        let mut again = Timers::default();
+        again.take_up(&t.saved("h"), "h", 999_000);
+        assert_eq!((again.running, again.remaining), (false, 1440));
+        // its time ran out meanwhile: the first tick ends it
+        let mut again = Timers::default();
+        again.take_up(&v, "h", 9_000_000);
+        assert_eq!((again.running, again.remaining), (true, 0));
+        // another login starts clean
+        let mut other = Timers::default();
+        other.take_up(&v, "h2", 61_000);
+        assert!(!other.running && !other.sw_running && other.remaining == 1500);
     }
 }

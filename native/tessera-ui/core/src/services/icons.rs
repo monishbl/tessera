@@ -405,7 +405,7 @@ impl Icons {
             } else {
                 n.strip_prefix("file://").map(|p| PathBuf::from(super::mpris::percent_decode(p)))
             };
-            if let Some(f) = file.filter(|f| f.is_file()) {
+            if let Some(f) = file.and_then(|f| crate::away::file(&f)) {
                 return Some(f);
             }
         }

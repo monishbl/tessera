@@ -382,8 +382,11 @@ class Swap(Fixture):
         self.assertEqual((self.data / "tessera-glass.so").read_bytes(), b"\x7fELF glass")
         self.assertEqual(os.readlink(self.config / "quickshell/tessera"), str(self.data / "current" / "shell"))
         self.assertEqual((self.data / "source").read_text().strip(), str(self.data / "current"))
+        # (the same glass plugin in both: a crash it had stays known; 24 Dec)
+        (self.data / "tessera-glass.loading").write_text("failed 11\n")
         two = self.install(40)
         B.activate(two)
+        self.assertTrue((self.data / "tessera-glass.loading").exists())
         self.assertEqual((B.read_link(str(self.data / "current")), B.read_link(str(self.data / "previous"))), (two, one))
         self.assertIn("height: 40", (self.config / "quickshell/tessera/common/Config.qml").read_text())
         # Undo, and undo again (forward)
@@ -400,7 +403,13 @@ class Swap(Fixture):
         self.assertEqual(B.prune(keep=B.staged_keep()), [])
         (staged / "staged.json").unlink()
         self.assertEqual(B.staged_keep(), [])
+        # (24 Dec: the work folders of builds that were cut off; a running one's stays)
+        data = Path(B.data_dir())
+        for n in (".build-here-999999999-ab", ".build-here-%d-cd" % os.getpid(), ".build-here-old_style"):
+            (data / n).mkdir()
+        os.utime(data / ".build-here-old_style", (1, 1))
         self.assertEqual(B.prune(), [three])
+        self.assertEqual([p.name for p in data.glob(".build-here-*")], [".build-here-%d-cd" % os.getpid()])
         self.assertTrue((self.data / "versions" / one).is_dir() and (self.data / "versions" / two).is_dir())
 
     def test_undo_without_a_previous_version_changes_nothing(self):

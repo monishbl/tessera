@@ -94,13 +94,23 @@ def status():
     out({"runtime": have_runtime(), "dir": base_dir(), "models": {m: have_model(m) for m in MODELS}})
 
 
+def have_pip():
+    """Is the environment there and whole (its Python runs, with pip)?"""
+    try:
+        return subprocess.run([venv_python(), "-I", "-m", "pip", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False
+
+
 def install():
     root = os.path.join(base_dir(), "venv")
     os.makedirs(base_dir(), exist_ok=True)
     try:
-        if not os.path.exists(venv_python()):
+        if not have_pip():
             out({"words": "Making its own Python environment…"})
-            subprocess.run([sys.executable, "-m", "venv", root], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            # (--clear: one cut off halfway, or made by a Python since
+            # replaced, is made anew; it failed at every try; 24 Dec)
+            subprocess.run([sys.executable, "-m", "venv", "--clear", root], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         out({"words": "Downloading the speech runtime…"})
         # (wheels only: nothing is built or run from the download)
         r = subprocess.run([venv_python(), "-m", "pip", "install", "-q", "--disable-pip-version-check", "--only-binary", ":all:", RUNTIME], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
@@ -130,6 +140,7 @@ def download(mid):
     dest = os.path.join(base_dir(), "models")
     os.makedirs(dest, exist_ok=True)
     part = os.path.join(dest, name + ".tar.bz2.part")
+    fresh = os.path.join(dest, "." + name + ".new")
     h = hashlib.sha256()
     done = 0
     try:
@@ -149,11 +160,18 @@ def download(mid):
             os.remove(part)
             return out({"ok": False, "error": "The download didn't match: try again"})
         with tarfile.open(part, "r:bz2") as t:
-            t.extractall(dest, members=list(safe_members(t, name)))
+            # (unpacked beside, then renamed: one cut off halfway counted as
+            # downloaded, and the voice never spoke; 24 Dec)
+            shutil.rmtree(fresh, ignore_errors=True)
+            t.extractall(fresh, members=list(safe_members(t, name)))
+        shutil.rmtree(model_dir(mid), ignore_errors=True)
+        os.rename(os.path.join(fresh, name), model_dir(mid))
+        shutil.rmtree(fresh, ignore_errors=True)
         os.remove(part)
         out({"done": size, "total": size})
         out({"ok": True, "error": ""})
     except Exception as e:  # noqa: BLE001
+        shutil.rmtree(fresh, ignore_errors=True)
         try:
             os.remove(part)
         except OSError:

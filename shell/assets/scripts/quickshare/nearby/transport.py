@@ -25,10 +25,18 @@ MAX_FRAME = 8 * 1024 * 1024
 # turns that off and caps them at net.core.[rw]mem_max, 208 KiB here).
 READ_LIMIT = 2 * 1024 * 1024
 WRITE_HIGH = 2 * 1024 * 1024
+# A write that moves nothing at all for this long: the other side is gone
+# (a phone out of reach says nothing; the kernel itself waits 15 minutes)
+WRITE_STALL = 30
 
 
 class TransportClosed(Exception):
-    """The other side went away (or sent something that isn't a frame)."""
+    """The other side went away (or sent something that isn't a frame).
+    `hung_up`: it closed the connection itself, it didn't just vanish."""
+
+    def __init__(self, message="", hung_up=False):
+        super().__init__(message)
+        self.hung_up = hung_up
 
 
 class Transport:
@@ -91,7 +99,11 @@ class StreamTransport(Transport):
             if size > MAX_FRAME:
                 raise TransportClosed(f"frame of {size} bytes is too big")
             return await asyncio.wait_for(self._reader.readexactly(size), timeout)
-        except (asyncio.IncompleteReadError, ConnectionError, OSError) as e:
+        except asyncio.TimeoutError:
+            raise  # (an OSError too since Python 3.11: silence passed for a closed connection; 24 Dec)
+        except asyncio.IncompleteReadError as e:
+            raise TransportClosed(str(e) or "connection closed", hung_up=not e.partial) from e
+        except (ConnectionError, OSError) as e:
             raise TransportClosed(str(e) or "connection closed") from e
 
     async def write_frame(self, data):
@@ -100,13 +112,33 @@ class StreamTransport(Transport):
         async with self._write_lock:
             try:
                 self._writer.write(struct.pack(">I", len(data)) + data)
-                await self._writer.drain()
+                await self._drain()
             except (ConnectionError, OSError) as e:
                 raise TransportClosed(str(e) or "connection closed") from e
+
+    async def _drain(self):
+        """Room for the next frame. A slow link takes as long as it needs; one
+        that takes nothing for WRITE_STALL seconds is dropped (24 Dec: a phone
+        that walked away mid-transfer held the sender, and Cancel, for ever)."""
+        out = self._writer.transport
+        left = out.get_write_buffer_size()
+        while True:
+            try:
+                return await asyncio.wait_for(self._writer.drain(), WRITE_STALL)
+            except asyncio.TimeoutError:
+                now = out.get_write_buffer_size()
+                if now >= left:
+                    out.abort()
+                    raise TransportClosed("the other device stopped responding") from None
+                left = now
 
     async def close(self):
         try:
             self._writer.close()
             await asyncio.wait_for(self._writer.wait_closed(), 2)
-        except (asyncio.TimeoutError, ConnectionError, OSError):
+        except asyncio.TimeoutError:
+            # (what's left can't be delivered: dropped, and whoever waits to
+            # write is woken)
+            self._writer.transport.abort()
+        except (ConnectionError, OSError):
             pass

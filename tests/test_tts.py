@@ -99,6 +99,51 @@ class Archive(unittest.TestCase):
         self.assertEqual(lines(tp.download, "nope")[-1]["ok"], False)
 
 
+class CutOff(unittest.TestCase):
+    """24 Dec: what an install or a download stopped halfway leaves."""
+
+    def test_an_unpack_that_fails_leaves_no_voice(self):
+        import urllib.request
+        name = tp.MODELS["piper"][0]
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:bz2") as t:
+            for f in ("tokens.txt", "voice.onnx"):
+                info = tarfile.TarInfo(name + "/" + f)
+                info.size = 3
+                t.addfile(info, io.BytesIO(b"abc"))
+        blob = buf.getvalue()
+        real = tarfile.TarFile.extractall
+
+        def cut(self, path, members=None, **kw):
+            real(self, path, members=members[:1], **kw)
+            raise OSError("No space left on device")
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"TESSERA_TTS_DIR": d}), \
+                mock.patch.dict(tp.MODELS, {"piper": (name, len(blob), hashlib.sha256(blob).hexdigest())}), \
+                mock.patch.object(urllib.request, "urlopen", side_effect=lambda *a, **k: io.BytesIO(blob)):
+            with mock.patch.object(tarfile.TarFile, "extractall", cut):
+                self.assertFalse(lines(tp.download, "piper")[-1]["ok"])
+            self.assertFalse(tp.have_model("piper"))
+            self.assertEqual(os.listdir(os.path.join(d, "models")), [])
+            self.assertTrue(lines(tp.download, "piper")[-1]["ok"])
+            self.assertTrue(tp.have_model("piper"))
+            self.assertEqual(os.listdir(os.path.join(d, "models")), [name])
+
+    def test_a_half_made_environment_is_made_again(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"TESSERA_TTS_DIR": d}):
+            py = Path(tp.venv_python())
+            py.parent.mkdir(parents=True)
+            py.write_text("#!/bin/sh\nexit 1\n")
+            py.chmod(0o755)
+            ran = []
+
+            def run(cmd, **kw):
+                ran.append(cmd)
+                return mock.Mock(returncode=1 if "--version" in cmd else 0, stderr="")
+            with mock.patch.object(tp.subprocess, "run", run):
+                lines(tp.install)
+            self.assertTrue(any("venv" in c and "--clear" in c for c in ran), ran)
+
+
 class Sound(unittest.TestCase):
     def test_levels(self):
         quiet = tp.levels_of([0.0] * 2400, 24000)

@@ -448,7 +448,7 @@ impl Session {
         let rows: Vec<ui::SBlock> = blockers::shown(&self.blockers)
             .iter()
             .map(|b| {
-                let img = b.icon.as_deref().and_then(|p| slint::Image::load_from_path(p).ok());
+                let img = b.icon.as_deref().and_then(tessera_core::away::file).and_then(|p| slint::Image::load_from_path(&p).ok());
                 ui::SBlock {
                     name: b.name.clone().into(),
                     why: b.why.clone().into(),

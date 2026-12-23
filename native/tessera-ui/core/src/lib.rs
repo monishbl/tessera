@@ -12,6 +12,7 @@
 
 pub mod a11y;
 pub mod appicon;
+pub mod away; // (files that may sit on a drive that doesn't answer, asked about without holding the UI thread)
 pub mod clip; // (short silent clips decoded by ffmpeg into frames: Welcome's offers)
 pub mod assistant_ui; // (the assistant's results panel and keys: the island and Spotlight's centre mode)
 pub mod assistant_logo; // (the assistant's icon: the Badge filled with the edge light)

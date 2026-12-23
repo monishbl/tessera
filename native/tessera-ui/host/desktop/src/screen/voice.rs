@@ -122,11 +122,15 @@ enum Engine {
 struct RecorderExit(String);
 struct Transcribed(String);
 struct Limit(u64);
+/// the microphone turned out to be muted (for that session)
+struct Muted(u64);
 /// a phase's time is up (for that turn of `gen`)
 struct PhaseEnd(u64);
 /// the old recorder's levels heard the speech end (and whether anything was said)
 struct SpeechEnd(u64, bool);
 struct WakeHeard(String);
+/// The wake word's worker may start again (it had ended too soon)
+struct WakeAgain;
 /// a screenshot after the island has gone
 struct Later(Action);
 
@@ -171,6 +175,10 @@ impl Default for VoiceSvc {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn say_muted(h: &mut Host) {
+    util::island_post(h, json!({"kind": "custom", "icon": "microphone-slash", "title": "Your microphone is muted", "subtitle": "Unmute it to give a voice command", "color": "secondary", "action": "Unmute", "onAction": {"call": "audio.toggleMic", "args": []}}), 5000);
 }
 
 /// The parts that show the voice: the island's (menu bar) and the centre's (Spotlight)
@@ -377,8 +385,9 @@ impl VoiceSvc {
             );
             return;
         }
-        if super::dictation::mic_muted(h) {
-            util::island_post(h, json!({"kind": "custom", "icon": "microphone-slash", "title": "Your microphone is muted", "subtitle": "Unmute it to give a voice command", "color": "secondary", "action": "Unmute", "onAction": {"call": "audio.toggleMic", "args": []}}), 5000);
+        let muted = super::dictation::mic_muted(h);
+        if muted == Some(true) {
+            say_muted(h);
             return;
         }
         // (you start to talk: anything read aloud stops at once (barge-in);
@@ -453,6 +462,10 @@ impl VoiceSvc {
         self.chime(h, true);
         self.gen += 1;
         util::later(h.sender("Voice"), MAX_SECONDS * 1000, Box::new(Limit(self.gen)));
+        if muted.is_none() {
+            let (send, session) = (h.sender("Voice"), self.session);
+            super::dictation::ask_muted(move || send(Box::new(Muted(session))));
+        }
     }
 
     /// Done speaking: hear it
@@ -730,6 +743,10 @@ impl VoiceSvc {
         let d = h.state("dictation").clone();
         let wake_mode = talk::mode(h.cfg()) == talk::Mode::Wake && !self.locked && d["stage"].as_str().unwrap_or("").is_empty();
         let spot = wake_mode && self.stt.spots(h.cfg());
+        // (its worker ended as soon as it started: WakeAgain comes back here)
+        if spot && !self.spotting && self.stt.resting() {
+            return;
+        }
         if spot != self.spotting {
             self.spotting = spot;
             if spot {
@@ -911,6 +928,16 @@ impl Service for VoiceSvc {
         None
     }
     fn message(&mut self, h: &mut Host, msg: Box<dyn std::any::Any + Send>) {
+        let msg = match msg.downcast::<Muted>() {
+            Ok(m) => {
+                if m.0 == self.session && matches!(self.phase, Phase::Listening | Phase::Hearing) {
+                    self.cancel(h);
+                    say_muted(h);
+                }
+                return;
+            }
+            Err(m) => m,
+        };
         let msg = match msg.downcast::<SttMsg>() {
             Ok(m) => {
                 match *m {
@@ -925,7 +952,10 @@ impl Service for VoiceSvc {
                             if matches!(self.phase, Phase::Listening | Phase::Hearing) && self.engine == Engine::Stt {
                                 self.say(h, "microphone-slash", "Voice commands didn't work", "Try again", SAID_MS);
                             }
-                            self.follow_wake(h);
+                            match self.stt.rest_ms() {
+                                0 => self.follow_wake(h),
+                                ms => util::later(h.sender("Voice"), ms, Box::new(WakeAgain)),
+                            }
                         }
                     }
                     other => {
@@ -937,6 +967,10 @@ impl Service for VoiceSvc {
                 }
                 return;
             }
+            Err(m) => m,
+        };
+        let msg = match msg.downcast::<WakeAgain>() {
+            Ok(_) => return self.follow_wake(h),
             Err(m) => m,
         };
         let msg = match msg.downcast::<RecorderExit>() {

@@ -58,6 +58,8 @@ pub struct System {
     locked: bool,
     lock_secure: bool,
     sleep_pending: bool,
+    /// when Sleep was asked for, ms (the wall clock: sleep_stale)
+    sleep_asked: f64,
     /// logind's idle inhibitor while Caffeine is on, held by this process
     inhibit: Option<zbus::zvariant::OwnedFd>,
     /// it is being asked for (off the UI thread), as ask number `inhibit_run`
@@ -95,6 +97,7 @@ impl Default for System {
             locked: false,
             lock_secure: false,
             sleep_pending: false,
+            sleep_asked: 0.0,
             inhibit: None,
             inhibit_asking: false,
             inhibit_run: 0,
@@ -110,6 +113,14 @@ impl Default for System {
             bridge: SystemBridge::default(),
         }
     }
+}
+
+/// A Sleep still waiting for the lock this long after it was asked for: the
+/// computer slept meanwhile (the lid, logind, the battery guard; the wait
+/// itself ends after 3 s awake). Doing it now would put it back to sleep as
+/// you open it (23 Dec)
+pub fn sleep_stale(asked: f64, now: f64) -> bool {
+    now - asked > 8_000.0
 }
 
 /// Night Light's scheduled window (minutes of the day, from → to; it may
@@ -146,6 +157,22 @@ pub fn night_step(prev: Option<bool>, wish: bool) -> Option<bool> {
         Some(p) if p != wish => Some(wish),
         _ => None,
     }
+}
+
+/// Night Light as state.json keeps it: on or off, and what its schedule
+/// wanted (None: no schedule); null when there's nothing to keep
+fn night_saved(on: bool, temp: i64, wish: Option<bool>, boot: &str) -> Value {
+    if on || wish.is_some() {
+        json!({"on": on, "temp": temp, "wish": wish, "boot": boot})
+    } else {
+        Value::Null
+    }
+}
+
+/// What the schedule wanted as the last shell of this boot saved it
+/// (`night_step`'s prev, so a switch by hand holds across a restart)
+fn night_wished(saved: &Value, boot: &str) -> Option<bool> {
+    saved["wish"].as_bool().filter(|_| !boot.is_empty() && saved["boot"] == boot)
 }
 
 /// "Staying awake for 90 min" / "…2 hours" / "…until you turn it off"
@@ -313,8 +340,6 @@ impl System {
         }
     }
 
-    /// (UiState.data.nightLight: a shell restart in this boot keeps it, an
-    /// update's restart at the lock, a crash; a new boot starts with it off)
     /// Game Mode and Anti-flashbang live in this Hyprland: a shell started
     /// again in it takes them up (24 Dec: they stayed on with their switches
     /// off). Known by its instance, so a new login starts without them
@@ -323,9 +348,10 @@ impl System {
         h.ask("uistate.set", json!(["hyprModes", v]));
     }
 
+    /// (UiState.data.nightLight: a shell restart in this boot keeps it, an
+    /// update's restart at the lock, a crash; a new boot starts with it off)
     fn remember_night_light(&self, h: &mut Host) {
-        let v = if self.night_light { json!({"on": true, "temp": self.night_temp, "boot": boot_id()}) } else { Value::Null };
-        h.ask("uistate.set", json!(["nightLight", v]));
+        h.ask("uistate.set", json!(["nightLight", night_saved(self.night_light, self.night_temp, self.night_wish, &boot_id())]));
     }
 
     fn sunset_update(&mut self) {
@@ -377,13 +403,16 @@ impl System {
             None => self.night_wish = None,
             Some(w) => {
                 let wish = in_night_window(tessera_core::wallpaper::Day::now(sunrise, sunset).minute, w);
-                if let Some(on) = night_step(self.night_wish, wish) {
+                let prev = self.night_wish.replace(wish);
+                if prev != Some(wish) {
+                    self.remember_night_light(h);
+                }
+                if let Some(on) = night_step(prev, wish) {
                     if on != self.night_light {
                         self.set_prop(h, "nightLight", &json!(on));
                         changed = true;
                     }
                 }
-                self.night_wish = Some(wish);
             }
         }
         if changed {
@@ -415,6 +444,10 @@ impl System {
         }
         self.sleep_pending = false;
         self.t_sleep.stop();
+        if sleep_stale(self.sleep_asked, helpers::now_ms()) {
+            eprintln!("tessera-ui: system: it slept before the lock was confirmed: not sleeping again");
+            return;
+        }
         run_power(&["systemctl", "suspend"], "sleep"); // (refused: it says so)
     }
 
@@ -459,6 +492,7 @@ impl System {
             helpers::notify_send(&["-a", "Tessera sandbox", &format!("Skipped {action}"), &cmd.join(" ")]);
         } else if action == "sleep" {
             self.sleep_pending = true;
+            self.sleep_asked = helpers::now_ms();
             self.set_locked(h, true);
             if self.lock_secure {
                 self.finish_sleep();
@@ -665,7 +699,10 @@ impl Service for System {
             }
         }
         // Night Light too, within the same boot
+        // (and what its schedule wanted then: turned off by hand in the
+        // evening, a shell restart turned it on again, 24 Dec)
         let nl = &state["nightLight"];
+        self.night_wish = night_wished(nl, &boot_id());
         if nl["on"] == true && nl["boot"].as_str().is_some_and(|b| !b.is_empty() && b == boot_id()) {
             self.night_temp = nl["temp"].as_i64().unwrap_or(4500);
             self.night_light = true;
@@ -867,8 +904,7 @@ impl Service for System {
                     "sleepGuard" => {
                         // Sleep only once the compositor confirms the lock: never sleep
                         // with the desktop open
-                        if self.sleep_pending {
-                            self.sleep_pending = false;
+                        if std::mem::take(&mut self.sleep_pending) && !sleep_stale(self.sleep_asked, helpers::now_ms()) {
                             helpers::notify_send(&["-a", "Tessera", "-i", "system-lock-screen", "Didn't sleep", "The screen couldn't be locked, so the computer stayed awake. Lock it first (Super+L), then choose Sleep."]);
                         }
                     }
@@ -1013,6 +1049,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_sleep_asked_before_a_sleep_is_not_done_after_it() {
+        assert!(!sleep_stale(1_000.0, 1_050.0));
+        assert!(!sleep_stale(1_000.0, 4_100.0)); // (the lock took its 3 s)
+        assert!(sleep_stale(1_000.0, 600_000.0));
+    }
+
+    #[test]
     fn game_mode_comes_back_only_in_the_same_hyprland() {
         let s = json!({"game": true, "antiFlash": false, "hypr": "abc_1"});
         assert_eq!(hypr_modes(&s, "abc_1"), (true, false));
@@ -1056,6 +1099,24 @@ mod tests {
             prev = Some(wish);
         }
         assert_eq!(said, vec![None, Some(true), None, None, Some(false), None, Some(true)]);
+    }
+    #[test]
+    fn a_night_light_switched_by_hand_holds_across_a_restart() {
+        // off by hand in the evening, the shell restarts: stays off until sunrise
+        let s = night_saved(false, 4500, Some(true), "b1");
+        assert_eq!(night_step(night_wished(&s, "b1"), true), None);
+        // sunset came while no shell ran: on
+        let s = night_saved(false, 4500, Some(false), "b1");
+        assert_eq!(night_step(night_wished(&s, "b1"), true), Some(true));
+        // on, and sunrise came meanwhile: off
+        let s = night_saved(true, 4500, Some(true), "b1");
+        assert_eq!(s["on"], true);
+        assert_eq!(night_step(night_wished(&s, "b1"), false), Some(false));
+        // another boot, an older shell's note, no schedule: a first look
+        assert_eq!(night_wished(&s, "b2"), None);
+        assert_eq!(night_wished(&json!({"on": true, "temp": 4500, "boot": "b1"}), "b1"), None);
+        assert_eq!(night_wished(&night_saved(true, 4500, None, "b1"), "b1"), None);
+        assert_eq!(night_saved(false, 4500, None, "b1"), Value::Null);
     }
     #[test]
     fn a_refused_shutdown_says_why() {

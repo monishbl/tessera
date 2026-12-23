@@ -56,10 +56,13 @@ REFETCH = 30 * 86400  # (s) a calendar read in full again after this: its window
 
 
 class HttpError(RuntimeError):
-    """Google answered with an error; `code` is the HTTP status."""
-    def __init__(self, message, code=0):
+    """Google answered with an error; `code` is the HTTP status. `wait`: the
+    whole account is meant, not this one request (a permission or an API
+    that's off, a limit): what was asked can go later as it is."""
+    def __init__(self, message, code=0, wait=False):
         super().__init__(message)
         self.code = code
+        self.wait = wait or code in (401, 408, 429) or code >= 500
 
 
 class Gone(HttpError):
@@ -90,10 +93,18 @@ def atomic(path, value):
     try:
         with os.fdopen(fd, 'w') as f:
             json.dump(value, f)
+            # (on the disk before the rename: a power cut left an empty
+            # file, which no run could read again; 24 Dec)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+# files of Tessera's found damaged this run (unreadable JSON)
+DAMAGED = []
 
 
 LOCK_WAIT = 120  # (s) a change waits this long for another run (a sync takes a minute)
@@ -128,6 +139,39 @@ def read(path):
         return json.loads(path.read_text())
     except FileNotFoundError:
         return {}
+    except ValueError:
+        # (kept aside and gone on without, as cloud-accounts.py does: every
+        # sync and change failed for ever on it; 24 Dec. A name of its own
+        # each time: an outbox kept earlier is never written over)
+        try:
+            os.replace(path, path.with_name('%s.bad-%d' % (path.name, time.time())))
+        except OSError:
+            pass
+        DAMAGED.append(path.name)
+        return {}
+
+
+def read_theirs(path):
+    """A JSON file the person chose: theirs, never moved."""
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+# Google's reasons for a 403 that are about the account or its limits, not
+# about the one thing asked for
+LIMITS = {'rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded', 'dailyLimitExceeded', 'RATE_LIMIT_EXCEEDED'}
+ACCOUNT_WIDE = {'accessNotConfigured', 'insufficientPermissions', 'SERVICE_DISABLED', 'ACCESS_TOKEN_SCOPE_INSUFFICIENT'}
+
+
+def reasons(exc):
+    """The reason words in an error's body (nothing else of it is kept)."""
+    try:
+        error = json.loads(exc.read(65536)).get('error', {})
+        return {str(r.get('reason', '')) for key in ('errors', 'details') for r in error.get(key) or [] if isinstance(r, dict)}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return set()
 
 
 def request(url, data=None, token=None, method=None, form=False, headers=None):
@@ -156,7 +200,10 @@ def request(url, data=None, token=None, method=None, form=False, headers=None):
                  404: 'This Google item no longer exists.',
                  409: 'The item changed on Google. Sync and try again.',
                  429: 'Google rate limit reached. Try again later.'}
-        raise HttpError(hints.get(exc.code, 'Google request failed (HTTP %s).' % exc.code), exc.code) from None
+        said = reasons(exc) if exc.code == 403 else set()
+        if said & LIMITS:
+            raise HttpError(hints[429], 429) from None
+        raise HttpError(hints.get(exc.code, 'Google request failed (HTTP %s).' % exc.code), exc.code, wait=bool(said & ACCOUNT_WIDE)) from None
     except (urllib.error.URLError, TimeoutError, ConnectionError):
         raise Offline("Can't reach Google. Check your connection; changes are kept and sent when you're back online.") from None
 
@@ -676,7 +723,7 @@ class Account:
             self.position.unlink(missing_ok=True)
             self.sync(full=True)
         elif cmd == 'configure':
-            client = read(Path(os.path.expanduser(req['path']))).get('installed', {})
+            client = read_theirs(Path(os.path.expanduser(req['path']))).get('installed', {})
             if not client.get('client_id') or not client.get('client_secret'):
                 raise ValueError('Choose a Google OAuth Desktop app client JSON, not a web or service account key.')
             if self.tokens.exists():
@@ -743,6 +790,7 @@ class Hub:
         self.client = self.root / 'client.json'
         self.home = self.root / 'accounts'
         self.outbox = self.root / 'outbox.json'
+        self.refused = self.root / 'refused.json'  # changes that can't be sent, kept (24 Dec)
         self.versions = self.root / 'versions.json'
         self.broker = OnlineAccounts()
         self.migrate()
@@ -786,6 +834,12 @@ class Hub:
 
     def save(self, ops):
         atomic(self.outbox, {'ops': ops})
+
+    def set_aside(self, op, why):
+        """A change that can never go: kept in refused.json with the reason
+        (nothing the person wrote is thrown away), out of the others' way."""
+        kept = [o for o in read(self.refused).get('ops', []) if o.get('op') != op.get('op')]
+        atomic(self.refused, {'ops': kept + [dict(op, refused=why, refusedAt=time.time())]})
 
     WRITES = ('taskAdd', 'taskUpdate', 'taskDelete', 'eventAdd', 'eventInsert', 'eventPatch', 'eventDelete')
 
@@ -874,12 +928,13 @@ class Hub:
 
     # Send what's waiting, in order. Can't reach Google (or the sign-in
     # expired): stop, keep the rest for later. Google refused one (it changed
-    # or was deleted there, or the change is invalid): drop it, keep Google's
-    # version, and say so once. Afterwards, only what was touched is fetched.
+    # or was deleted there, or the change is invalid): set it aside, keep
+    # Google's version, and say so once. Afterwards, only what was touched is
+    # fetched.
     def flush(self):
-        """The outbox in order. A change Google turns away is dropped and
-        said; a change that can't go now waits. An account whose sign-in
-        fails (removed from Online Accounts, a refresh Google refuses, a
+        """The outbox in order. A change Google turns away is set aside
+        (set_aside) and said once, and the others go on; a change that can't
+        go now waits. An account whose sign-in fails (removed from Online Accounts, a refresh Google refuses, a
         401) keeps all its changes and the other accounts' still go (audit
         #24, #25); its reason is raised at the end."""
         ops = self.ops()
@@ -888,12 +943,15 @@ class Hub:
         kept, blocked = [], {}
         while ops:
             op = ops[0]
+            refused = None  # (why it can never go)
             account = self.account(op['account'], must=False)
             if account is not None and account.id in blocked:
                 kept.append(op)
                 ops = ops[1:]
                 continue
-            if account is not None:
+            if account is None:
+                refused = 'its Google account isn\'t connected any more'
+            else:
                 # (the sign-in first, on its own: a refresh Google refuses is
                 # a 400 too, and must never pass for "this change refused")
                 try:
@@ -922,23 +980,28 @@ class Hub:
                     self.save(kept + ops)
                     raise
                 except Conflict as exc:
-                    emit({'conflict': {'title': op.get('title') or Hub.describe(op), 'what': Hub.describe(op),
-                                       'reason': 'deleted' if 'deleted' in str(exc) else 'changed'}})
+                    refused = 'deleted' if 'deleted' in str(exc) else 'changed'
+                except HttpError as exc:
+                    # (before RuntimeError, which it is one of: a change Google
+                    # refuses for good held up every later one for ever; 24 Dec)
+                    if exc.wait:
+                        # (not now: the sign-in, a rate limit, a timeout; the change waits)
+                        blocked[account.id] = exc
+                        continue
+                    refused = str(exc)
                 except RuntimeError as exc:
                     blocked[account.id] = exc
                     continue
-                except HttpError as exc:
-                    # (not now: the sign-in, a rate limit, a timeout; the change waits)
-                    if exc.code in (401, 408, 429):
-                        blocked[account.id] = exc
-                        continue
-                    emit({'conflict': {'title': op.get('title') or Hub.describe(op), 'what': Hub.describe(op), 'reason': str(exc)}})
                 except (KeyError, ValueError, TypeError) as exc:
-                    # (a change that can never be sent: said and dropped, never retried for ever)
-                    emit({'conflict': {'title': op.get('title') or Hub.describe(op), 'what': Hub.describe(op),
-                                       'reason': 'Tessera couldn\'t send this change (%s).' % type(exc).__name__}})
+                    # (a change that can never be sent: said and set aside, never retried for ever)
+                    refused = 'Tessera couldn\'t send this change (%s).' % type(exc).__name__
+            if refused:
+                self.set_aside(op, refused)
             ops = ops[1:]
             self.save(kept + ops)
+            if refused:
+                # (after it's out of the outbox: said once, even if this run is stopped here)
+                emit({'conflict': {'title': op.get('title') or Hub.describe(op), 'what': Hub.describe(op), 'reason': refused}})
         self.save(kept)
         if sent:
             emit({'mutationComplete': True})
@@ -1079,7 +1142,7 @@ class Hub:
             chosen = next((a for a in self.broker.accounts() if a['id'] == req['account']), None)
             self.link_goa(req['account'], chosen['name'] if chosen else '')
         elif cmd == 'configure':
-            client = read(Path(os.path.expanduser(req['path']))).get('installed', {})
+            client = read_theirs(Path(os.path.expanduser(req['path']))).get('installed', {})
             if not client.get('client_id') or not client.get('client_secret'):
                 raise ValueError('Choose a Google OAuth Desktop app client JSON, not a web or service account key.')
             if any(a.tokens.exists() for a in self.accounts()):
@@ -1117,6 +1180,8 @@ class Hub:
                 raise ValueError('Choose which account to disconnect.')
             account.run({'cmd': cmd})
             self.save([o for o in self.ops() if o['account'] != account.id])
+            if self.refused.exists():
+                atomic(self.refused, {'ops': [o for o in read(self.refused).get('ops', []) if o.get('account') != account.id]})
             shutil.rmtree(account.directory, ignore_errors=True)
         elif cmd in self.WRITES:
             self.enqueue(req)
@@ -1139,6 +1204,11 @@ def main():
         if not isinstance(req, dict):
             raise ValueError('Tessera sent a request the Google helper couldn\'t read.')
         emit({'data': account.run(req)})
+        if DAMAGED:
+            emit({'error': 'Some of Tessera\'s saved Google data was damaged and is kept aside. '
+                           + ('Connect your Google account again.' if {'tokens.json', 'connection.json'} & set(DAMAGED)
+                              else 'Changes made since the last sync may need making again.' if 'outbox.json' in DAMAGED
+                              else 'The next sync fetches it again.')})
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
         # Do not print paths or raw network errors that could carry account details.
         message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else 'Google connection or local storage failed. Check your connection and try again.'

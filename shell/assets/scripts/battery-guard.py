@@ -5,27 +5,38 @@ Settings → Battery & Power → Critical battery. The shell warns at 10% and
 5% (with Sleep now); this guard is what makes sure the computer sleeps at
 3% on battery even if the shell has crashed or isn't running, and even with
 Caffeine on (that only holds off idle sleep, not this). Sleep, never
-hibernate.
+hibernate. It counts down 30 seconds where you can see it first, so plugging
+in, or being at the keyboard after a wake, always comes before the sleep.
 
 It runs as a systemd user service (tessera-battery-guard.service, installed by
 battery-guard-install.sh) and only reacts: UPower tells it when the battery
 changes (PropertiesChanged on its display device), so it costs nothing in
-between. It asks logind to suspend once per level: after a wake on a
-still-empty battery it sleeps again as soon as the battery drops another 1%,
-and plugging in resets it.
+between. From the level down, on battery, it looks every 5 seconds and keeps
+asking logind, a minute apart, until it's plugged in: after a wake too,
+whatever the percent (22 Dec: it asked once per percent, woke by itself at the
+last one, and stayed awake until the battery was dead).
+
+A program that blocks sleep (an inhibitor in block mode) refuses this too:
+only an administrator may sleep past one (logind's suspend-ignore-inhibit).
+So the warning names the program, and it's asked again every minute. UPower's
+own critical action (as root, once, at its own lower level) isn't held off.
 
   battery-guard.py [--sleep-at 3]
   battery-guard.py --check <percent> <state>    (the decision only, for tests)
 """
 import argparse
-import subprocess
 import sys
+import time
+from pathlib import Path
 
 UPOWER = "org.freedesktop.UPower"
 DISPLAY = "/org/freedesktop/UPower/devices/DisplayDevice"
 DEVICE = "org.freedesktop.UPower.Device"
 DISCHARGING = 2  # UPower's state for "on battery, draining"
-EMPTY = 5
+EMPTY = 3  # (5 is "pending charge": plugged in, never a reason to sleep)
+WARN_S = 30  # the countdown you see before a sleep
+AGAIN_S = 60  # between two tries (a clock that stands still while asleep)
+TICK_S = 5
 
 
 def should_sleep(percent, state, sleep_at):
@@ -33,17 +44,58 @@ def should_sleep(percent, state, sleep_at):
     return state in (DISCHARGING, EMPTY) and 0 <= percent <= sleep_at
 
 
-def decide(percent, state, sleep_at, slept_at):
-    """(sleep now?, the level to remember). slept_at is the level it last
-    slept at in this discharge (None: not yet). After a wake on a
-    still-empty battery it acts again once the level drops a further 1%."""
-    if state not in (DISCHARGING, EMPTY):
-        return False, None  # plugged in: ready for the next time
+def decide(percent, state, sleep_at, now, due, woke=False):
+    """(what to do, when the next sleep is due). `now` and `due` are on the
+    monotonic clock; due is None until the level is reached. What to do:
+    "idle" (plugged in, or above the level), "wait", "warn" (the countdown
+    shows) or "sleep". `woke`: it slept since the last look, so a countdown
+    from before that sleep starts over."""
     if not should_sleep(percent, state, sleep_at):
-        return False, slept_at
-    if slept_at is None or percent <= slept_at - 1:
-        return True, slept_at
-    return False, slept_at
+        return "idle", None
+    if due is None:
+        due = now + WARN_S
+    elif woke:
+        due = max(due, now + WARN_S)
+    if now >= due:
+        return "sleep", now + AGAIN_S
+    return ("warn" if due - now <= WARN_S else "wait"), due
+
+
+def charging(folder="/sys/class/power_supply"):
+    """The kernel says the computer's battery charges or is full: UPower can
+    still have the reading from before a sleep (23 Dec: plugged in, woke, and
+    slept again at once)."""
+    for d in Path(folder).glob("*"):
+        try:
+            if (d / "type").read_text().strip() != "Battery":
+                continue
+            scope = d / "scope"  # (a mouse's or headphones' battery: Device)
+            if scope.exists() and scope.read_text().strip() == "Device":
+                continue
+            if (d / "status").read_text().strip() in ("Charging", "Full"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def blockers(inhibitors):
+    """Who blocks sleep, from logind's ListInhibitors: names, no doubles"""
+    names = [who for what, who, _why, mode, _uid, _pid in inhibitors
+             if mode.startswith("block") and "sleep" in what.split(":")]
+    return list(dict.fromkeys(n or "a program" for n in names))
+
+
+def words(percent, left, held_by):
+    """The countdown's line (left: seconds; held_by: who refused the last try)"""
+    if held_by:
+        return f"{percent:.0f}% left · {', '.join(held_by[:2])} keeps it awake. Quit it or plug in now"
+    return f"{percent:.0f}% left · sleeping in {left} seconds. Plug in to stay awake"
+
+
+def slept_for():
+    """Seconds this computer has been asleep since it started"""
+    return time.clock_gettime(time.CLOCK_BOOTTIME) - time.clock_gettime(time.CLOCK_MONOTONIC)
 
 
 def main():
@@ -65,39 +117,110 @@ def main():
 
     bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
     device = Gio.DBusProxy.new_sync(bus, Gio.DBusProxyFlags.NONE, None, UPOWER, DISPLAY, DEVICE)
-    done = {"slept_at": None}
+    st = {"due": None, "asleep": slept_for(), "timer": 0, "shown": None, "id": 0, "held_by": []}
+    try:
+        session = Gio.bus_get_sync(Gio.BusType.SESSION)
+    except GLib.Error:
+        session = None
 
-    def check(*_):
+    def notes(method, args, done=None):
+        # Never waited for: a frozen notification server, or none at all, must
+        # not stop the sleep (audit #96)
+        if session is not None:
+            session.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+                         method, args, None, Gio.DBusCallFlags.NONE, 5000, None, done)
+
+    def told(conn, res):
+        try:
+            st["id"] = conn.call_finish(res).unpack()[0]
+        except GLib.Error:
+            pass
+
+    def say(body):
+        # (the shell's own "Battery empty" says the same: power_policy.rs
+        # battery_alert; while this guard runs, it's the only one that does;
+        # one live entry with the shell's battery alerts: x-tessera-key, live.rs)
+        if body == st["shown"]:
+            return
+        st["shown"] = body
+        hints = {"urgency": GLib.Variant("y", 2), "x-tessera-key": GLib.Variant("s", "battery"), "x-tessera-severity": GLib.Variant("i", 3)}
+        notes("Notify", GLib.Variant("(susssasa{sv}i)", ("Tessera", st["id"], "battery-caution", "Battery empty", body, [], hints, 0)), told)
+
+    def unsay():
+        # (closed, so the next countdown pops up again instead of a quiet change)
+        if st["id"]:
+            notes("CloseNotification", GLib.Variant("(u)", (st["id"],)))
+        st["id"], st["shown"] = 0, None
+
+    login = ("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager")
+
+    def blocked_by():
+        """Who blocks sleep now (None: logind didn't say)"""
+        try:
+            return blockers(bus.call_sync(*login, "ListInhibitors", None, None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0])
+        except GLib.Error:
+            return None
+
+    def suspend():
+        try:
+            bus.call_sync(*login, "Suspend", GLib.Variant("(b)", (False,)), None, Gio.DBusCallFlags.NONE, 10000, None)
+            st["held_by"] = []
+        except GLib.Error as e:
+            print(f"couldn't sleep: {e.message}", file=sys.stderr, flush=True)
+            st["held_by"] = []
+            if "BlockedByInhibitorLock" in e.message:
+                st["held_by"] = blocked_by() or ["A program"]
+
+    def look():
+        """One look; True while it's at or under the level on battery"""
         percent = device.get_cached_property("Percentage")
         state = device.get_cached_property("State")
         present = device.get_cached_property("IsPresent")
         if percent is None or state is None or (present is not None and not present.unpack()):
-            return
+            return False
         p, s = percent.unpack(), state.unpack()
-        now, done["slept_at"] = decide(p, s, args.sleep_at, done["slept_at"])
-        if now:
-            # (the shell's own "Battery empty" says the same: power_policy.rs
-            # battery_alert; while this guard runs, it's the only one that does).
-            # Never waited for: a frozen notification server, or no
-            # notify-send at all, must not stop the sleep (audit #96)
-            try:
-                subprocess.Popen(["notify-send", "-u", "critical", "-a", "Tessera", "-i", "battery-caution",
-                                  # (the battery's one live entry: x-tessera-key, live.rs)
-                                  "-h", "string:x-tessera-key:battery", "-h", "int:x-tessera-severity:3", "Battery empty",
-                                  f"{p:.0f}% left · sleeping now to keep your work"],
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            except (OSError, subprocess.SubprocessError) as e:
-                print(f"couldn't say it: {e}", file=sys.stderr)
-            try:
-                login = Gio.DBusProxy.new_sync(bus, Gio.DBusProxyFlags.NONE, None, "org.freedesktop.login1",
-                                               "/org/freedesktop/login1", "org.freedesktop.login1.Manager")
-                login.call_sync("Suspend", GLib.Variant("(b)", (False,)), Gio.DBusCallFlags.NONE, 10000, None)
-                done["slept_at"] = p  # (only once it slept: a failed try is tried again)
-            except GLib.Error as e:
-                print(f"couldn't sleep: {e.message}", file=sys.stderr)
+        if should_sleep(p, s, args.sleep_at) and charging():
+            s = 1
+        asleep = slept_for()
+        woke, st["asleep"] = asleep - st["asleep"] > 1, asleep
+        was, now = st["due"], time.monotonic()
+        what, st["due"] = decide(p, s, args.sleep_at, now, was, woke)
+        if what == "idle":
+            if was is not None:
+                unsay()
+                st["held_by"] = []
+            return False
+        if woke:
+            st["held_by"] = []
+        if st["held_by"] and blocked_by() == []:
+            # (that program has quit: a whole countdown before the sleep)
+            st["held_by"] = []
+            what, st["due"] = "warn", now + WARN_S
+            unsay()
+        if woke or (what == "wait" and not st["held_by"]):
+            unsay()
+        if what == "warn":
+            left = round(st["due"] - now)
+            say(words(p, (left + 9) // 10 * 10, st["held_by"]))
+        elif what == "sleep":
+            suspend()
+            if st["held_by"]:
+                unsay()
+                say(words(p, 0, st["held_by"]))
+        return True
 
-    device.connect("g-properties-changed", check)
-    check()
+    def tick():
+        if look():
+            return True
+        st["timer"] = 0
+        return False
+
+    def changed(*_):
+        if look() and not st["timer"]:
+            st["timer"] = GLib.timeout_add_seconds(TICK_S, tick)
+
+    device.connect("g-properties-changed", changed)
+    changed()
     GLib.MainLoop().run()
     return 0
 

@@ -651,7 +651,7 @@ impl TextActions {
             Engine::TranslateShell => {
                 let target = self.lang_code.clone();
                 std::thread::spawn(move || {
-                    let out = std::process::Command::new("trans").args(["-brief", "-no-ansi", "-t", &target, "--", &text]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+                    let out = std::process::Command::new("timeout").args(["30", "trans", "-brief", "-no-ansi", "-t", &target, "--", &text]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
                     let r = match out {
                         Ok(o) if o.status.success() && !o.stdout.is_empty() => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
                         _ => Err("Couldn't translate. Check your internet connection, then try again.".to_string()),

@@ -707,8 +707,8 @@ impl Bridges {
                 }
             }
             "pick" => h.ask("picker.pick", json!([{"title": "Choose a wallpaper", "start": "~/Pictures", "filter": "Images|*.jpg *.jpeg *.png *.webp", "reply": "wallpaper"}])),
-            // Set up later: put away for good; the tour is offered at the
-            // next login, and the scene ends as Start using does
+            // Set up later: put away for good, the tour too (Settings →
+            // About has it), and the scene ends as Start using does
             "later" => {
                 if self.w_shown {
                     set_config("welcome.done", json!(true));

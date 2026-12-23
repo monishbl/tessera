@@ -109,8 +109,10 @@ while kill -0 "$parent" 2>/dev/null; do
         sleep 30
     elif command -v inotifywait >/dev/null 2>&1; then
         # An open or close (or 30 s, to notice new cameras), then let a burst settle
+        # (1: it can't watch, as when the system's limit on watches is used
+        # up or a camera was just unplugged; not asked again at once; 24 Dec)
         inotifywait -qq -t 30 -e open -e close_write -e close_nowrite "${devs[@]}" 2>/dev/null
-        sleep 0.3
+        if [ $? -eq 1 ]; then sleep 5; else sleep 0.3; fi
     elif ! maybe_busy; then
         sleep 5 # (no inotify-tools; all asleep: checking that again is free)
     else

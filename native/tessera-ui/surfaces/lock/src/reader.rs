@@ -224,6 +224,19 @@ pub fn after_quick_fail(quick_fails: u32) -> Next {
     }
 }
 
+/// The tries in a row that got no scan, after a look at the reader. A look
+/// that finds it busy counts too: nothing counted those, so a claim that was
+/// never let go was asked for again every 0.3 s for as long as the lock
+/// showed (23 Dec), and never came to a restart. No reader at all (unplugged)
+/// only makes the waits longer: a restart of fprintd brings nothing back
+pub fn fails_after_probe(p: &Probe, why: Why, quick_fails: u32) -> u32 {
+    match (p, why) {
+        (Probe::Busy(_) | Probe::Gone(_), Why::Fresh) => quick_fails + 1,
+        (Probe::NoReader, Why::Fresh) => (quick_fails + 1).min(STUCK_AFTER - 1),
+        _ => quick_fails,
+    }
+}
+
 /// The wait before the next try while the reader refuses: 0.3 s doubling,
 /// up to 5 s
 pub fn backoff_ms(quick_fails: u32) -> u64 {
@@ -394,8 +407,17 @@ impl Fprint for SystemFprint {
     fn claim_release(&self, device: &str) -> Result<(), String> {
         let conn = system_bus()?;
         let dev = "net.reactivated.Fprint.Device";
-        conn.call_method(Some(FPRINT), device, Some(dev), "Claim", &("",)).map_err(bus_error)?;
-        conn.call_method(Some(FPRINT), device, Some(dev), "Release", &()).map(|_| ()).map_err(bus_error)
+        // (a claim belongs to its connection: when the release fails, or the
+        // reader is claimed already, perhaps by an earlier look of ours, the
+        // kept connection goes, and fprintd lets go of what it held; 23 Dec:
+        // every look was refused until the password)
+        let let_go = |e: zbus::Error| {
+            let text = bus_error(e);
+            *BUS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            text
+        };
+        conn.call_method(Some(FPRINT), device, Some(dev), "Claim", &("",)).map_err(let_go)?;
+        conn.call_method(Some(FPRINT), device, Some(dev), "Release", &()).map(|_| ()).map_err(let_go)
     }
 
     fn restart(&self) -> Result<(), String> {
@@ -702,6 +724,28 @@ mod tests {
         assert_eq!(after_probe(&Probe::Ready, Why::Failing, STUCK_AFTER), Next::Restart);
         // busy for a moment on a fresh start: a little later
         assert_eq!(after_probe(&Probe::Busy("x".into()), Why::Fresh, 1), Next::Later(600));
+    }
+
+    #[test]
+    fn a_reader_that_stays_busy_comes_to_a_restart() {
+        // (23 Dec: "already claimed" every 0.3 s until the password)
+        let busy = Probe::Busy("AlreadyInUse".into());
+        let (mut n, mut waits) = (0, vec![]);
+        let last = loop {
+            n = fails_after_probe(&busy, Why::Fresh, n);
+            match after_probe(&busy, Why::Fresh, n) {
+                Next::Later(ms) => waits.push(ms),
+                next => break next,
+            }
+        };
+        assert_eq!(last, Next::Restart);
+        assert_eq!(waits, vec![600, 1200, 2400, 4800, 5000, 5000, 5000]);
+        // unplugged: slower and slower, never a restart
+        let n = (0..50).fold(0, |n, _| fails_after_probe(&Probe::NoReader, Why::Fresh, n));
+        assert_eq!(after_probe(&Probe::NoReader, Why::Fresh, n), Next::Later(5000));
+        // the other looks have rules of their own
+        assert_eq!(fails_after_probe(&busy, Why::Wake, 2), 2);
+        assert_eq!(fails_after_probe(&Probe::Ready, Why::Fresh, 2), 2);
     }
 
     #[test]

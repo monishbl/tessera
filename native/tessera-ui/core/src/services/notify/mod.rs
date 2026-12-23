@@ -176,6 +176,20 @@ impl Ids {
     }
 }
 
+/// The kept list's live entries (live.rs), by their event id: an entry from
+/// before a restart is still changed, or taken back, by its key (24 Dec:
+/// "Tessera is ready to restart" stayed after that restart)
+fn kept_threads(list: &[Note]) -> HashMap<String, (u32, i64)> {
+    let mut out: HashMap<String, (u32, i64)> = HashMap::new();
+    for n in list.iter().filter(|n| !n.key.is_empty()) {
+        let t = out.entry(live::thread_key(&n.app_name, &n.key, &n.summary)).or_insert((n.id, n.at));
+        if n.at > t.1 {
+            *t = (n.id, n.at);
+        }
+    }
+    out
+}
+
 /// Tessera's state folder ($XDG_STATE_HOME/tessera: Paths.qml's `state`)
 pub fn state_dir() -> PathBuf {
     let base = crate::util::xdg("XDG_STATE_HOME", ".local/state");
@@ -450,6 +464,7 @@ pub fn spawn(tx: Sender<Msg>) {
         if let Ok(mut i) = ids.lock() {
             i.next = kept.next_id();
             i.live = kept.list.iter().map(|n| n.id).collect();
+            i.threads = kept_threads(&kept.list);
             let dir = pictures_dir();
             for n in &kept.list {
                 if n.image.starts_with(dir.to_string_lossy().as_ref()) {
@@ -537,6 +552,21 @@ pub fn spawn(tx: Sender<Msg>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entry_from_before_a_restart_is_taken_back_by_its_key() {
+        let note = |id: u32, app: &str, key: &str, at: i64| Note { id, app_name: app.into(), key: key.into(), summary: "Ready".into(), at, ..Default::default() };
+        let list = [note(4, "Tessera", "tessera-update", 10), note(7, "Tessera", "tessera-update", 20), note(5, "Chat", "", 30)];
+        let threads = kept_threads(&list);
+        assert_eq!(threads.len(), 1); // (one without a key joins nothing after a restart)
+        let (tx, rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
+        let ids = Arc::new(Mutex::new(Ids { next: 8, live: list.iter().map(|n| n.id).collect(), threads, ..Default::default() }));
+        let s = Server { tx, ids };
+        let hint = |k: &str, v: &str| (k.to_string(), OwnedValue::try_from(Value::from(v.to_string())).unwrap());
+        s.notify("Tessera", 0, "", "Tessera", "", vec![], HashMap::from([hint("x-tessera-key", "tessera-update"), hint("x-tessera-resolved", "remove")]), -1);
+        let Ok(Msg::Data(d)) = rx.try_recv() else { panic!("nothing was closed") };
+        assert!(matches!(d.downcast_ref::<Event>(), Some(Event::CloseRequest(7)))); // (the newest)
+    }
 
     #[test]
     fn a_joined_notification_gets_an_id_of_its_own() {

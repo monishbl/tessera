@@ -227,7 +227,12 @@ impl Follow {
 
     /// Follow this picture; true when it changed
     pub fn follow(&mut self, path: &str, tx: &Sender<Msg>) -> bool {
-        let key = (path.to_string(), stamp(path));
+        // (on a drive that hasn't answered: taken as it was, looked at again
+        // at the next check)
+        let key = (path.to_string(), match crate::away::stat(std::path::Path::new(path)) {
+            Some(s) => s.modified,
+            None => self.key.as_ref().filter(|k| k.0 == path).and_then(|k| k.1),
+        });
         if self.key.as_ref() == Some(&key) {
             return false;
         }

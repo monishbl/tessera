@@ -26,6 +26,7 @@ use tessera_core::*;
 
 pub mod stats;
 
+use tessera_core::services::bridge::ShellState;
 use tessera_core::shell::Part;
 use tessera_core::sysstat::{self, Sampler};
 use tessera_core::surfaces::kit::hex;
@@ -36,7 +37,7 @@ use slint::ComponentHandle;
 use tessera_core::rows::Rows;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use smithay_client_toolkit::shell::WaylandSurface;
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::rc::Rc;
 
 const NAME: &str = "resources";
@@ -207,7 +208,9 @@ impl Resources {
     /// figures (Resources.qml's menubarActive: the graphs then already hold
     /// the last minute when the popover opens)
     fn sampling(&mut self, st: &State) {
-        let want = self.shown || self.warm || bar_figures(&st.shell.cfg);
+        // (locked: the bar isn't seen)
+        let locked = st.shell.get::<ShellState>().is_some_and(|s| s.bool("locked"));
+        let want = self.shown || self.warm || (bar_figures(&st.shell.cfg) && !locked);
         if want && self.timer.is_none() {
             self.sample();
             let tx = st.tx.clone();
@@ -271,6 +274,13 @@ impl Part for Resources {
 
     fn start(&mut self, st: &mut State) {
         self.sampling(st);
+    }
+
+    fn data(&mut self, st: &mut State, what: TypeId) {
+        // (the screen locked or unlocked)
+        if what == TypeId::of::<ShellState>() {
+            self.sampling(st);
+        }
     }
 
     fn config_changed(&mut self, st: &mut State, look: bool) {

@@ -3,6 +3,8 @@
 # and puts it where Tessera's Hyprland config loads it from. Run it again after a
 # Hyprland update (Settings → Appearance offers this when the plugin is stale).
 #   tools/build-plugin.sh [--load]   --load also loads it into the running Hyprland
+#   tools/build-plugin.sh --load-only   builds nothing: loads the one that's there
+#     (the updater's, once its own build is in place: the checks are here only)
 #
 # The whole run goes through tools/build-progress.py when it's beside this:
 # the phase, the time and the log ($XDG_STATE_HOME/tessera/build.log) for the
@@ -13,7 +15,7 @@
 # was built for (Settings compares it with the running Hyprland).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [[ -z "${TESSERA_PLUGIN_INNER:-}" ]] && command -v python3 >/dev/null && [[ -f "$ROOT/tools/build-progress.py" ]]; then
+if [[ -z "${TESSERA_PLUGIN_INNER:-}" && "${1:-}" != "--load-only" ]] && command -v python3 >/dev/null && [[ -f "$ROOT/tools/build-progress.py" ]]; then
     exec python3 -I "$ROOT/tools/build-progress.py" make --label tessera-glass --title "the glass plugin" -- env TESSERA_PLUGIN_INNER=1 bash "${BASH_SOURCE[0]}" "$@"
 fi
 # (folders under Tessera's old name move over first, never both: migrate-names.py)
@@ -22,29 +24,36 @@ python3 -I "$ROOT/shell/assets/scripts/migrate-names.py" --no-checkout 2>/dev/nu
 # shell's restart; without --load it never touches the session either way:
 # Hyprland loads the plugin at login, and keeps the copy it has loaded)
 DEST="${TESSERA_PLUGIN_DEST:-${XDG_DATA_HOME:-$HOME/.local/share}/tessera}"
-LOAD=0
+LOAD=0 BUILD=1
 [[ "${1:-}" == "--load" ]] && LOAD=1
+[[ "${1:-}" == "--load-only" ]] && LOAD=1 BUILD=0
 # X.Y.Z out of whatever a version says ("v0.57.2-b", "0.57.2.r12.gabc")
 xyz() { grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1; }
-if ! command -v pkg-config >/dev/null || ! pkg-config --exists hyprland; then
+if (( ! BUILD )); then
+    [[ -f "$DEST/tessera-glass.so" ]] || { echo "error: there's no glass plugin in $DEST"; exit 1; }
+    headers=$(xyz <"$DEST/tessera-glass.built-for" 2>/dev/null || true)
+elif ! command -v pkg-config >/dev/null || ! pkg-config --exists hyprland; then
     echo "error: Hyprland's headers aren't installed: on Arch they come with the hyprland package; you also need base-devel and pkgconf"
     exit 1
+else
+    headers=$(pkg-config --modversion hyprland | xyz)
 fi
-headers=$(pkg-config --modversion hyprland | xyz)
 running=""
 if (( LOAD )) && command -v hyprctl >/dev/null && [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
     running=$(hyprctl version -j 2>/dev/null | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' | xyz || true)
     [[ -n "$running" ]] || running=$(hyprctl version 2>/dev/null | head -1 | xyz || true)
 fi
-echo "Building the glass plugin for Hyprland $headers${running:+ (running: $running)}"
-make -C "$ROOT/hypr/plugin/tessera-glass" -s
-mkdir -p "$DEST"
-cp "$ROOT/hypr/plugin/tessera-glass/tessera-glass.so" "$DEST/tessera-glass.so.new"
-mv "$DEST/tessera-glass.so.new" "$DEST/tessera-glass.so"
-# (a new build is tried again at the next start: hypr/tessera/glass.lua's crash mark goes)
-rm -f "$DEST/tessera-glass.loading"
-printf '%s\n' "$headers" >"$DEST/tessera-glass.built-for"
-echo "Built $DEST/tessera-glass.so for Hyprland $headers"
+if (( BUILD )); then
+    echo "Building the glass plugin for Hyprland $headers${running:+ (running: $running)}"
+    make -C "$ROOT/hypr/plugin/tessera-glass" -s
+    mkdir -p "$DEST"
+    cp "$ROOT/hypr/plugin/tessera-glass/tessera-glass.so" "$DEST/tessera-glass.so.new"
+    mv "$DEST/tessera-glass.so.new" "$DEST/tessera-glass.so"
+    # (a new build is tried again at the next start: hypr/tessera/glass.lua's crash mark goes)
+    rm -f "$DEST/tessera-glass.loading"
+    printf '%s\n' "$headers" >"$DEST/tessera-glass.built-for"
+    echo "Built $DEST/tessera-glass.so for Hyprland $headers"
+fi
 (( LOAD )) || exit 0
 if ! command -v hyprctl >/dev/null || [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
     echo "Not in a Hyprland session: it loads at your next login"

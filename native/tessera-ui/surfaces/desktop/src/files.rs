@@ -11,7 +11,7 @@ pub fn desktop_dir() -> PathBuf {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
     let d = tessera_core::util::user_dir("DESKTOP", "Desktop");
     let d = if d == home { home.join("Desktop") } else { d };
-    let _ = std::fs::create_dir_all(&d);
+    let _ = tessera_core::away::known("mkdir", &d, |d| std::fs::create_dir_all(d).is_ok());
     d
 }
 

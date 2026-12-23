@@ -620,7 +620,11 @@ def write_root(dest, data, mode):
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tessera-")
     try:
         os.fchmod(fd, mode)
-        os.write(fd, data)
+        # (a write may take only part of it, as on a full disk: the rest
+        # then fails, and nothing cut off is renamed into place; 24 Dec)
+        left = memoryview(data)
+        while left:
+            left = left[os.write(fd, left):]
         os.fsync(fd)
         os.close(fd)
         fd = -1
@@ -2057,6 +2061,8 @@ PLYMOUTH_CONF = "/etc/plymouth/plymouthd.conf"
 PLYMOUTH_DEFAULTS = "/usr/share/plymouth/plymouthd.defaults"
 BOOTSPLASH_RECORD = "/etc/tessera/bootsplash.json"  # {"original": the system's theme, "applied": Tessera's}
 INITRAMFS_BACKUP = "/var/lib/tessera/initramfs-backup"
+PACMAN_LOCK = "/var/lib/pacman/db.lck"
+LOCK_MARK = "tessera boot animation "  # what the lock says while it's this helper's
 THEME_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
@@ -2183,6 +2189,83 @@ def copy_file(src, dest):
         raise
 
 
+@contextlib.contextmanager
+def no_package_change(prefix):
+    """pacman's own lock, held while the boot images are rebuilt: a kernel
+    installed meanwhile would get an image without its modules, and undoing
+    a failed rebuild would put an older image over its new one (24 Dec).
+    Refused while a package change runs; the other way round pacman says the
+    database is locked. A signal waits until it's given back."""
+    path = os.path.join(prefix, PACMAN_LOCK.lstrip("/"))
+    if not os.path.isdir(os.path.dirname(path)):
+        yield  # (no pacman here: nothing to wait for)
+        return
+    boot = (read_text("/proc/sys/kernel/random/boot_id") or "").strip()
+    mine = f"{LOCK_MARK}{os.getpid()} {boot}\n"
+
+    def left_over():
+        # (this helper's from a run that was killed, or before a restart: never pacman's)
+        said = read_text(path) or ""
+        if not said.startswith(LOCK_MARK):
+            return False
+        pid, _, when = said[len(LOCK_MARK):].strip().partition(" ")
+        return when != boot or not os.path.exists("/proc/" + pid)
+    before = {}
+    try:
+        for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with contextlib.suppress(ValueError):  # (not the main thread: a test)
+                # (a handler that does nothing, not SIG_IGN: mkinitcpio must not inherit it)
+                before[s] = signal.signal(s, lambda *_: None)
+        if left_over():
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o644)
+        except FileExistsError:
+            raise Refused("packages are being installed or updated right now, so nothing changed. Choose the boot animation again when that's done "
+                          f"(if nothing is running, an update was cut off: sudo rm {PACMAN_LOCK}, then try again)") from None
+        try:
+            # (sysupdate.py reads it: "left over" is not what it says of this one)
+            os.write(fd, mine.encode())
+            yield
+        finally:
+            os.close(fd)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+    finally:
+        for s, was in before.items():
+            signal.signal(s, was if was is not None else signal.SIG_DFL)
+
+
+def kernels(prefix):
+    """The kernels installed, and which build of each: another one here means
+    a boot image copied before no longer fits."""
+    found = {}
+    for p in glob.glob(os.path.join(prefix, "boot/vmlinuz*")) + glob.glob(os.path.join(prefix, "usr/lib/modules/*")) \
+            + glob.glob(os.path.join(prefix, "usr/lib/modules/*/vmlinuz")):
+        with contextlib.suppress(OSError):
+            st = os.stat(p)
+            found[p] = None if stat.S_ISDIR(st.st_mode) else (st.st_ino, st.st_size, st.st_mtime_ns)
+    return found
+
+
+def file_mark(path):
+    """What tells this file from the same one rewritten (None: it's gone)"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def on_disk(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def bootsplash(choice, prefix=None, run=subprocess.run, which=shutil.which):
     """Sets the boot animation and rebuilds the boot image; on any failure
     the theme setting and the boot images are as they were. Returns what it
@@ -2205,6 +2288,14 @@ def bootsplash(choice, prefix=None, run=subprocess.run, which=shutil.which):
         raise Refused("there's no mkinitcpio to rebuild the boot image with")
     if "plymouth" not in mkinitcpio_hooks(prefix):
         raise Refused("Plymouth isn't in the boot image. Add plymouth to HOOKS in /etc/mkinitcpio.conf (after kms), then try again")
+    with no_package_change(prefix):
+        return _bootsplash(choice, prefix, run)
+
+
+def _bootsplash(choice, prefix, run):
+    """bootsplash, once it can be done here and no package change can start"""
+    def at(path):
+        return os.path.join(prefix, path.lstrip("/"))
 
     current = current_theme(prefix)
     try:
@@ -2238,8 +2329,17 @@ def bootsplash(choice, prefix=None, run=subprocess.run, which=shutil.which):
     # Copies of the boot images first: a failed rebuild must never leave the
     # computer unable to start
     images = boot_images(prefix)
+    installed = kernels(prefix)
     backup = at(INITRAMFS_BACKUP)
-    shutil.rmtree(backup, ignore_errors=True)
+    # (copies still there: a run that was killed, or couldn't put them back.
+    # They may be the only good ones, so they stay until a rebuild works; the
+    # first such run's, as what later ones copied may be broken itself)
+    earlier = backup + ".earlier"
+    if os.path.isdir(backup):
+        if os.path.isdir(earlier) or not os.listdir(backup):
+            shutil.rmtree(backup, ignore_errors=True)
+        else:
+            os.rename(backup, earlier)
     os.makedirs(backup, mode=0o700)
     need = sum(os.path.getsize(p) for p in images)
     if shutil.disk_usage(backup).free < need + 64 * 1024 * 1024:
@@ -2264,6 +2364,8 @@ def bootsplash(choice, prefix=None, run=subprocess.run, which=shutil.which):
     kept = []
 
     not_back = []
+    changed = []
+    other_kernel = []
 
     def undo():
         # (every step on its own: one that fails never stops the rest; audit #13)
@@ -2275,7 +2377,14 @@ def bootsplash(choice, prefix=None, run=subprocess.run, which=shutil.which):
                 write_root(conf, conf_before, 0o644)
         except OSError as e:
             print(f"tessera-root: {conf} couldn't be put back: {e}", file=sys.stderr)
-        for p, copy in kept:
+        # (never an older image over a newer one: only one this rebuild
+        # touched, and only while the kernels are the ones it was made for)
+        changed.extend(p for p, _, mark in kept if file_mark(p) != mark)
+        if changed and kernels(prefix) != installed:
+            other_kernel.append(True)
+        for p, copy, mark in kept:
+            if p not in changed or other_kernel:
+                continue
             try:
                 restore_file(copy, p)
             except OSError as e:
@@ -2286,9 +2395,11 @@ def bootsplash(choice, prefix=None, run=subprocess.run, which=shutil.which):
     done = []
     try:
         for n, p in enumerate(images):
-            copy = os.path.join(backup, f"{n}.img")
+            copy = os.path.join(backup, f"{n}-{os.path.basename(p)}")
+            mark = file_mark(p)
             shutil.copy2(p, copy)
-            kept.append((p, copy))
+            on_disk(copy)
+            kept.append((p, copy, mark))
         if fresh:
             write_tree(files, theme_dir)
             done.append(f"installed {theme_dir}")
@@ -2300,8 +2411,18 @@ def bootsplash(choice, prefix=None, run=subprocess.run, which=shutil.which):
             out = (r.stdout or "") + (r.stderr or "")
             said = [l.strip() for l in out.splitlines() if "ERROR" in l] or out.strip().splitlines()
             raise Refused("rebuilding the boot image failed, so nothing changed: " + " / ".join(said[-3:])[-600:])
+        # (whole and on the disk before the copies go: a power cut just after
+        # must find a good image)
+        for p in images:
+            if not os.path.isfile(p) or not os.path.getsize(p):
+                raise Refused(f"rebuilding the boot image left {p} missing or empty, so nothing changed")
+            on_disk(p)
     except BaseException as e:
         undo()
+        if other_kernel:
+            raise Refused("DON'T RESTART yet: the boot image rebuild failed, and a kernel was changed meanwhile, so the earlier boot images don't fit "
+                          f"any more and weren't put back (they're in {INITRAMFS_BACKUP}). Run sudo mkinitcpio -P until it finishes without an error, "
+                          "then restart") from e
         if not_back:
             # (the copies stay where they are: the only good images now)
             lines = "; ".join(f"{p} (its copy: {c}; {err.strerror or err})" for p, c, err in not_back)
@@ -2309,8 +2430,9 @@ def bootsplash(choice, prefix=None, run=subprocess.run, which=shutil.which):
                           + ". Free space there, then copy each one back (sudo cp <copy> <image>)") from e
         raise
     finally:
-        if not not_back:
+        if not not_back and not other_kernel:
             shutil.rmtree(backup, ignore_errors=True)
+    shutil.rmtree(earlier, ignore_errors=True)
     done.append(f"theme {target}, boot image rebuilt")
 
     # Remembered: the system's own theme (for "system"), and what Tessera set
@@ -2857,8 +2979,13 @@ def verify_minisign(pubkey_text, data, sig_text):
             for name, content in (("key.pub", pubkey_text.encode()), ("file", data), ("file.minisig", sig_text.encode())):
                 with open(os.path.join(d, name), "wb") as f:
                     f.write(content)
-            r = subprocess.run(["minisign", "-V", "-q", "-p", os.path.join(d, "key.pub"), "-m", os.path.join(d, "file")],
-                               capture_output=True, timeout=30)
+            try:
+                r = subprocess.run(["minisign", "-V", "-q", "-p", os.path.join(d, "key.pub"), "-m", os.path.join(d, "file")],
+                                   capture_output=True, timeout=30)
+            except subprocess.SubprocessError:
+                # (a refusal like any other: the login screen keeps what it
+                # had, and the rest of the setup goes on; 24 Dec)
+                raise Refused("minisign didn't answer, so the signature couldn't be checked") from None
         if r.returncode != 0:
             raise Refused("its signature doesn't match: it isn't what the project published") from None
         return trusted

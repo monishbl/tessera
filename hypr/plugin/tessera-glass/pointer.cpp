@@ -12,6 +12,7 @@
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include "compat.hpp"
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
+#include <hyprland/src/managers/eventLoop/EventLoopTimer.hpp>
 #include "pointer-policy.hpp"
 #include "focus-policy.hpp"
 
@@ -114,26 +115,41 @@ static FocusPolicy::Reason ourReason(Desktop::eFocusReason r) {
     }
 }
 
+// The window brought forward last, and the timer that looks at it once the
+// focus change has settled (not from inside it). A timer of ours, not
+// Hyprland's doLater: one still queued when the plugin was unloaded ran code
+// that was gone (24 Dec)
+static PHLWINDOWREF           settling;
+static Desktop::eFocusReason  settlingReason = Desktop::FOCUS_REASON_UNKNOWN;
+static SP<CEventLoopTimer>    settleTimer;
+
+static void focusSettled() {
+    const auto win = settling.lock();
+    settling.reset();
+    if (!followFocus || !shows(win) || g_pInputManager->isConstrained())
+        return;
+    const auto pos   = Pointer::mgr()->position();
+    const auto box   = win->getWindowMainSurfaceBox();
+    bool       other = false;
+    for (auto& o : Desktop::windowState()->windows())
+        if (o != win && shows(o) && inBox(o->getWindowMainSurfaceBox(), pos)) {
+            other = true;
+            break;
+        }
+    if (FocusPolicy::shouldWarp(ourReason(settlingReason), inBox(box, pos), other))
+        Pointer::mgr()->warpTo(box.middle());
+}
+
 static void onFocus(PHLWINDOW w, Desktop::eFocusReason reason) {
     if (!followFocus || !shows(w) || !FocusPolicy::broughtForward(ourReason(reason)))
         return;
-    // After the focus change has settled (not from inside it)
-    PHLWINDOWREF ref = w;
-    g_pEventLoopManager->doLater([ref, reason] {
-        const auto win = ref.lock();
-        if (!followFocus || !shows(win) || g_pInputManager->isConstrained())
-            return;
-        const auto pos   = Pointer::mgr()->position();
-        const auto box   = win->getWindowMainSurfaceBox();
-        bool       other = false;
-        for (auto& o : Desktop::windowState()->windows())
-            if (o != win && shows(o) && inBox(o->getWindowMainSurfaceBox(), pos)) {
-                other = true;
-                break;
-            }
-        if (FocusPolicy::shouldWarp(ourReason(reason), inBox(box, pos), other))
-            Pointer::mgr()->warpTo(box.middle());
-    });
+    settling       = w;
+    settlingReason = reason;
+    if (!settleTimer) {
+        settleTimer = makeShared<CEventLoopTimer>(std::nullopt, [](SP<CEventLoopTimer>, void*) { focusSettled(); }, nullptr);
+        g_pEventLoopManager->addTimer(settleTimer);
+    }
+    settleTimer->updateTimeout(std::chrono::milliseconds(1));
 }
 static void focusInit() {
     focusListener  = Event::bus()->m_events.window.active.listen([](PHLWINDOW w, Desktop::eFocusReason r) { onFocus(w, r); });
@@ -171,6 +187,12 @@ void pointerExit() {
     focusListener.reset();
     keyListener.reset();
     buttonListener.reset();
+    if (settleTimer) {
+        settleTimer->cancel();
+        g_pEventLoopManager->removeTimer(settleTimer);
+        settleTimer.reset();
+    }
+    settling.reset();
     followFocus = false;
 }
 std::string pointerCommand(const std::string& verb, std::istringstream& in) {

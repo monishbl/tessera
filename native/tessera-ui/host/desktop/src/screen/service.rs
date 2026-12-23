@@ -54,8 +54,10 @@ pub(super) struct TelHandler(pub bool);
 pub(super) struct Tick(pub u64);
 pub(super) struct IndexNow;
 pub(super) struct IndexEnded;
+pub(super) struct IndexHeld;
 pub(super) struct Shoot(pub Vec<String>);
-pub(super) struct AskShoot(pub Vec<String>);
+/// Its grim arguments, and the size of the screen they picture
+pub(super) struct AskShoot(pub Vec<String>, pub (f64, f64));
 pub(super) struct DropNow(pub String);
 /// A stop not heard yet: run number, step (1: SIGTERM, 2: SIGKILL)
 pub(super) struct RecEscalate(pub u64, pub u8);
@@ -384,7 +386,7 @@ impl ScreenSvc {
             // Share's "Copy text"): read as Text Capture reads, copied, said
             "livetext.copyText" => {
                 let path = a[0].as_str().unwrap_or("").to_string();
-                if path.starts_with('/') && std::path::Path::new(&path).is_file() {
+                if path.starts_with('/') && tessera_core::away::is_file(std::path::Path::new(&path), true) {
                     if !self.has_tesseract() {
                         util::notify("Text Capture", "Reading text needs Tesseract", "Install tesseract, then try again.");
                     } else {

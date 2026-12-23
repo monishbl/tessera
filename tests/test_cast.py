@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.request
 from pathlib import Path
 
@@ -222,6 +223,19 @@ class WholeCast(unittest.TestCase):
             proc.stdin.close()
             proc.stdout.close()
             fake.lsock.close()
+
+    def test_a_device_that_goes_silent_ends_the_cast(self):
+        # (24 Dec: switched off at the wall, it stayed "casting" for ever)
+        said = []
+        s = cast.Session(said.append)
+        ours, theirs = socket.socketpair()
+        r, w = os.pipe()
+        self.addCleanup(lambda: [ours.close(), theirs.close(), os.close(r), os.close(w)])
+        s.start = lambda cmd: setattr(s, "sock", ours)
+        os.write(w, b'{"cmd": "cast"}\n')
+        with unittest.mock.patch.object(cast, "SILENT", 0.5):
+            self.assertEqual(s.run(r), 1)
+        self.assertEqual(said[-1]["error"], "The device stopped answering.")
 
     def test_unreachable(self):
         s = socket.socket()

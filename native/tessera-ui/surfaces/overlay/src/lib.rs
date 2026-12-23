@@ -388,7 +388,13 @@ impl Overlay {
     /// The floating image, decoded again when its file changes
     fn picture(&mut self, st: &State) {
         let Some(w) = &self.win else { return };
-        let stamp = if self.image.is_empty() { None } else { std::fs::metadata(&self.image).and_then(|m| m.modified()).ok() };
+        let stamp = if self.image.is_empty() {
+            None
+        } else {
+            // (on a drive that hasn't answered: the picture stays as it is)
+            let Some(s) = tessera_core::away::stat(std::path::Path::new(&self.image)) else { return };
+            s.modified
+        };
         // (cleared, or its file gone: the picture goes, once, with no
         // thread per push to fail on it)
         if stamp.is_none() {

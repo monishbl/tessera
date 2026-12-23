@@ -45,40 +45,108 @@ on_ac() {
 # notification). Asking again can't help, and the shell isn't restarting:
 # no mark, no retries, straight to hyprlock (audit #563: it used to look
 # like success, and the screen never locked).
+# (24 Dec, now that sleep comes this way too: hyprlock never starts over a
+# shell's lock or one on its way. A shell that runs or is starting is asked
+# for longer; it gets hyprlock only if it still says nothing and Hyprland
+# says the session isn't locked: hung. A shell that comes later takes the
+# session over with its own lock, so a password always opens it.)
 lock() {
     [[ -n $dir && -r $dir/lock-command ]] || return 0
-    local cmd sig mark i rc
+    local cmd sig mark="" i rc until locked
     cmd=$(cat "$dir/lock-command")
-    sh -c "$cmd" 2>/dev/null && return 0
+    # (5 s an ask: a hung shell holds each one for 15)
+    timeout 5 sh -c "$cmd" 2>/dev/null && return 0
     rc=$?
     if [[ $rc != 3 ]]; then
         sig=${HYPRLAND_INSTANCE_SIGNATURE:-}
-        mark="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tessera-locked-$sig"
-        [[ -n $sig ]] && : >"$mark" 2>/dev/null
-        for i in $(seq 16); do
+        if [[ -n $sig ]]; then
+            mark="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tessera-locked-$sig"
+            : >"$mark" 2>/dev/null
+        fi
+        until=$((SECONDS + 25))
+        for i in $(seq 40); do
+            (( i > 16 )) && ! shell_here && break
+            (( SECONDS >= until )) && break
             sleep 0.5
-            sh -c "$cmd" 2>/dev/null && return 0
-            [[ $? == 3 ]] && break
+            timeout 5 sh -c "$cmd" 2>/dev/null && return 0
+            rc=$?
+            [[ $rc == 3 ]] && break
         done
     fi
-    if command -v hyprlock >/dev/null && ! pgrep -x hyprlock >/dev/null; then
-        hyprlock --immediate >/dev/null 2>&1 &
-        sleep 1
-        return 0
-    fi
-    echo "idle-action.sh: no shell answered the lock, and hyprlock isn't installed" >&2
+    (
+        # (one at a time: the idle lock and the one before sleep can both be here)
+        [[ -d $dir ]] && exec 8>"$dir/locking" && flock -w 5 8
+        locked=$(timeout 2 hyprctl locked 2>/dev/null)
+        # A shell's lock is there, or may be (no answer from Hyprland)
+        if shell_here && [[ $locked == true || ( $locked != false && $rc != 3 ) ]]; then
+            exit 0
+        fi
+        # (a hyprlock without a lock is a leftover a shell took over from)
+        if pgrep -x hyprlock >/dev/null && [[ $locked != false ]]; then
+            exit 0
+        fi
+        if command -v hyprlock >/dev/null; then
+            (
+                # Unlocked there: the next shell mustn't lock again for this
+                # mark. Not when a shell runs: the mark is that shell's.
+                hyprlock --immediate >/dev/null 2>&1 && [[ -n $mark ]] && ! shell_here && rm -f "$mark"
+            ) 8>&- &
+            sleep 1
+            exit 0
+        fi
+        echo "idle-action.sh: no shell answered the lock, and hyprlock isn't installed" >&2
+        exit 1
+    )
+}
+# A Tessera shell of this session, running or being started (as keep-shell.sh
+# counts them)
+shell_here() {
+    local p sig=${HYPRLAND_INSTANCE_SIGNATURE:-}
+    [[ -n $sig ]] || return 1
+    for p in $(pgrep -x tessera-shell; pgrep -x qs; pgrep -x quickshell; pgrep -x tessera-ui; pgrep -f 'scripts/launch-shell\.sh'); do
+        { tr '\0' '\n' <"/proc/$p/environ"; } 2>/dev/null | grep -qx "HYPRLAND_INSTANCE_SIGNATURE=$sig" || continue
+        tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep -qE -e '--standalone|launch-shell\.sh|tessera-shell|qs .*tessera|quickshell .*tessera' && return 0
+    done
     return 1
+}
+
+# Every screen on, but a laptop's own that was dark before the screens went
+# off, while its lid is shut (docked: the shell turned it off as the lid
+# closed, and every wake lit it under the lid; 24 Dec). Opening the lid
+# lights it (Power). In any doubt: all of them.
+lid_shut() {
+    local s
+    s=$(cat "${TESSERA_LID_DIR:-/proc/acpi/button/lid}"/*/state 2>/dev/null)
+    [[ -n $s ]] || s=$(timeout 2 busctl --system get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager LidClosed 2>/dev/null)
+    [[ $s == *closed* || $s == *true* ]]
+}
+own_screen_dark() {
+    timeout 2 hyprctl monitors 2>/dev/null | awk '/^Monitor /{n=$2} /dpmsStatus: 0/ && n ~ /^(eDP|LVDS|DSI)/ {print n}'
+}
+screens_on() {
+    local keep="" name lit=0 note="${dir:+$dir/lid-dark}"
+    if lid_shut; then
+        if [[ -n $note && -f $note ]]; then keep=$(cat "$note"); else keep=$(own_screen_dark); fi
+    fi
+    [[ -n $note ]] && rm -f "$note"
+    if [[ -n $keep ]]; then
+        for name in $(timeout 2 hyprctl monitors 2>/dev/null | awk '/^Monitor /{print $2}'); do
+            grep -qxF -- "$name" <<<"$keep" && continue
+            hyprctl dispatch "hl.dsp.dpms({ action = \"enable\", monitor = \"$name\" })" >/dev/null 2>&1 && lit=1
+        done
+        [[ $lit == 1 ]] && return 0
+    fi
+    hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })' >/dev/null 2>&1
 }
 
 case "${1:-}" in
     before-sleep)
         # Always locked before it sleeps (audit #97: a grace that waited for
-        # the wake showed the desktop unlocked until the lock came). Kept
-        # for a hypridle.conf an older shell wrote.
+        # the wake showed the desktop unlocked until the lock came)
         lock
         exit 0 ;;
     after-sleep)
-        hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })' >/dev/null 2>&1
+        screens_on
         exit 0 ;;
 esac
 
@@ -117,8 +185,11 @@ case "$action" in
             fi
         fi ;;
     lock) lock ;;
-    off) hyprctl dispatch 'hl.dsp.dpms({ action = "disable" })' >/dev/null 2>&1 ;;
-    on) hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })' >/dev/null 2>&1 ;;
+    off)
+        # (which of a laptop's own screens is dark already: screens_on)
+        [[ -n $dir && ! -f $dir/lid-dark ]] && own_screen_dark >"$dir/lid-dark" 2>/dev/null
+        hyprctl dispatch 'hl.dsp.dpms({ action = "disable" })' >/dev/null 2>&1 ;;
+    on) screens_on ;;
     sleep) systemctl suspend ;;
 esac
 exit 0

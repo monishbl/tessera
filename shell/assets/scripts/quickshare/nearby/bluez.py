@@ -34,7 +34,7 @@ import sys
 
 from . import ble_format, debuglog
 from .gbus import DBusError
-from .transport import TransportClosed
+from .transport import WRITE_STALL, TransportClosed
 from .weave import (CONTROL, L2CAP_ADVERTISEMENT, L2CAP_ADVERTISEMENT_FINISHED, L2CAP_READY, L2CAP_REQUEST_ADVERTISEMENT,
                     L2CAP_REQUEST_DATA, MIN_PACKET, REQUEST, BleSocketTransport, L2capMessages, WeaveError, WeaveSocket)
 
@@ -957,7 +957,10 @@ class _L2capLink:
                 fut = self.loop.create_future()
                 self.loop.add_writer(self.fd, lambda: fut.done() or fut.set_result(None))
                 try:
-                    await fut
+                    # (a phone that's gone takes no more: not waited for ever; 24 Dec)
+                    await asyncio.wait_for(fut, WRITE_STALL)
+                except asyncio.TimeoutError:
+                    raise TransportClosed("the other device stopped responding") from None
                 finally:
                     self.loop.remove_writer(self.fd)
             except OSError as e:

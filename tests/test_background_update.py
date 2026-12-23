@@ -585,6 +585,38 @@ class Flow(unittest.TestCase):
         self.assertEqual(json.loads((d / "status.json").read_text())["state"], "ready")
         self.assertFalse((d / "request.json").exists())
 
+    def test_a_job_cut_off_each_time_isnt_resumed_for_ever(self):
+        # (24 Dec)
+        d = Path(self.m.job_dir())
+        d.mkdir(parents=True)
+        self.m.job_interrupted = lambda *a, **k: True
+        self.m.check(str(self.config))
+        ask = {"config": str(self.config), "choices": {}, "rebuild": "", "channel": "beta"}
+        rests, kept = [], []
+
+        def killed(*a, **k):
+            kept.append((d / "request.json").read_text())
+            raise RuntimeError("killed")
+        self.m.stage = killed
+
+        class A:
+            rebuild = ""
+            channel = None
+            config = str(self.config)
+        (d / "request.json").write_text(json.dumps(ask))
+        for _ in range(self.m.RESUMES):
+            (d / "status.json").write_text(json.dumps({"state": "running", "pid": 999999}))
+            self.assertTrue(self.m.resume(A(), sleep=rests.append)["resumed"])
+            (d / "request.json").write_text(kept[-1])  # (as a SIGKILL leaves it)
+        self.assertEqual(rests, [self.m.RESUME_PAUSE])
+        (d / "status.json").write_text(json.dumps({"state": "running", "pid": 999999}))
+        self.assertEqual(self.m.resume(A(), sleep=rests.append), {"resumed": False, "ended": True})
+        self.assertEqual(len(kept), self.m.RESUMES)
+        st = json.loads((d / "status.json").read_text())
+        self.assertEqual(st["state"], "error")
+        self.assertIn("cut off", st["error"])
+        self.assertFalse((d / "request.json").exists())
+
     def test_a_version_that_didnt_start_isnt_offered_again(self):
         self.m.check(str(self.config))
         tree = git(self.repo, "rev-parse", "origin/beta:shell")  # (no native/ here: any tree stands in)

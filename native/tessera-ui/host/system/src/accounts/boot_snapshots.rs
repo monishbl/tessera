@@ -134,7 +134,8 @@ impl Service for BootSnapshots {
             // Btrfs Assistant restores the snapshot you started from for good
             "openAssistant" => {
                 std::thread::spawn(|| {
-                    let _ = std::process::Command::new("btrfs-assistant").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+                    // (waited for on this thread: it was left a zombie)
+                    let _ = std::process::Command::new("btrfs-assistant").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
                 });
             }
             _ => {}

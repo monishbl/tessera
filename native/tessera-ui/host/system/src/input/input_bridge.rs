@@ -113,6 +113,8 @@ enum M {
     End4 { gestures: bool, code: i32, out: String },
     /// the backup page's end4 import (keymap.previewEnd4): the helper's answer, and where to send the preview
     KmEnd4 { reply: Value, code: i32, out: String },
+    /// the backup page's export was written (`err` empty) or not
+    ExportedTo { reply: Value, err: String },
 }
 
 #[derive(Default)]
@@ -653,9 +655,14 @@ impl Service for Input {
                     let secs: Vec<String> = a["sections"].as_array().map(|l| l.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
                     let path = expand(&self.home, a["path"].as_str().unwrap_or(""));
                     let text = format!("{}\n", serde_json::to_string_pretty(&self.km.export_data(&secs)).unwrap_or_default());
-                    let r = std::path::Path::new(&path).parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&path, text));
-                    let err = r.as_ref().err().map(|e| e.to_string().split(" (os error").next().unwrap_or("").to_string()).unwrap_or_default();
-                    Self::reply(h, &a["reply"], json!({"ok": r.is_ok(), "err": err}));
+                    // (off the UI thread: the folder is the person's pick, a
+                    // stick or a share as well)
+                    let (send, reply, to) = (h.sender("Input"), a["reply"].clone(), std::path::PathBuf::from(&path));
+                    tessera_core::away::run(&to.clone(), move || {
+                        let r = to.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&to, text));
+                        let err = r.err().map(|e| e.to_string().split(" (os error").next().unwrap_or("").to_string()).unwrap_or_default();
+                        send(Box::new(M::ExportedTo { reply, err }));
+                    });
                 }
                 "previewFile" => {
                     let a = &list.first().cloned().unwrap_or(Value::Null);
@@ -726,6 +733,7 @@ impl Service for Input {
         let Ok(m) = msg.downcast::<M>() else { return };
         match *m {
             M::Probed(_) | M::RefreshBinds => {}
+            M::ExportedTo { reply, err } => Self::reply(h, &reply, json!({"ok": err.is_empty(), "err": err})),
             M::Tools { zenity, kdialog, gtk_launch } => {
                 self.tools = (zenity, kdialog, gtk_launch);
                 self.publish();

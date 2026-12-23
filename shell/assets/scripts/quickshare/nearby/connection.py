@@ -133,6 +133,7 @@ class Connection:
         self._plain = set()  # channels without Nearby's encryption (see _seal)
         self._upgrading = False
         self._old_heard = self._switched_at = 0.0
+        self.heard = 0.0  # (loop time) when the other side last sent anything
         self._upgrade_failed = asyncio.Event()
         self._upgraded = asyncio.Event()
         self._tasks = set()
@@ -265,9 +266,14 @@ class Connection:
             try:
                 raw = await self._reader.read_frame(IDLE_TIMEOUT)
             except asyncio.TimeoutError as e:
+                # (closed here: a write still waiting on a phone that's gone
+                # ends now too, and with it the send; 24 Dec)
+                for t in {self._reader, self.transport}:
+                    await t.close()
                 raise ProtocolError("the other device stopped responding") from e
+            self.heard = asyncio.get_running_loop().time()
             if self._old is not None:
-                self._old_heard = asyncio.get_running_loop().time()  # (still draining: not stuck)
+                self._old_heard = self.heard  # (still draining: not stuck)
             try:
                 frame = _parse_offline(self._open(self._reader, raw))
             except ChannelError as e:
@@ -628,8 +634,9 @@ class Connection:
             return
         if say_goodbye and self._channel is not None:
             try:
-                await self.send(_frame(V1.DISCONNECTION, disconnection=offline.DisconnectionFrame()))
-            except (TransportClosed, OSError):
+                # (not waited for long: the other side may be gone)
+                await asyncio.wait_for(self.send(_frame(V1.DISCONNECTION, disconnection=offline.DisconnectionFrame())), 2)
+            except (TransportClosed, OSError, asyncio.TimeoutError):
                 pass
         self._closed = True
         self._resumed.set()  # (wakes sends held back by an upgrade: they fail)

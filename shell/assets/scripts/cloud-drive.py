@@ -128,12 +128,16 @@ def mount(name):
            "--dir-cache-time", "1m", "--poll-interval", "1m"]
     if has_systemd():
         # A user unit (it outlives a shell restart). Tried again after a
-        # failure, but not forever (a sign-in that has expired)
+        # failure, less and less often up to every 5 minutes (a login before
+        # the network is up, or hours without one: three tries in 20 s left
+        # the folder empty until the next login; 24 Dec), but not forever (a
+        # sign-in that has expired)
         state = unit_state(name)
         if state not in ("active", "activating", "reloading"):
             run(["systemctl", "--user", "reset-failed", unit(name)])
             r = run(["systemd-run", "--user", "--quiet", "--collect", "--unit=" + unit(name), "-p", "Restart=on-failure",
-                     "-p", "RestartSec=10", "-p", "StartLimitIntervalSec=120", "-p", "StartLimitBurst=3"] + cmd)
+                     "-p", "RestartSec=10", "-p", "RestartSteps=5", "-p", "RestartMaxDelaySec=300",
+                     "-p", "StartLimitIntervalSec=86400", "-p", "StartLimitBurst=100"] + cmd)
             if r.returncode != 0:
                 return {"ok": False, "error": (r.stderr.strip().splitlines() or ["rclone couldn't mount it."])[-1]}
     else:

@@ -281,6 +281,11 @@ impl Calls {
 
     /// Once a second: the live call, published for the island
     pub fn tick(&mut self, h: &mut Host) {
+        // (slept while it rang: its timers stop during sleep, so it rang on
+        // after the wake, hours later; by the wall clock it's missed, 24 Dec)
+        if self.ringing.as_ref().is_some_and(|r| now() - r.at > 125_000) {
+            self.missed(h);
+        }
         let cur = self.current(h);
         let active = cur.is_some();
         if active != self.was_active {

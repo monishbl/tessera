@@ -52,8 +52,10 @@ pub fn index_of(files: &[String], picture: &str) -> Option<usize> {
     if let Some(i) = files.iter().position(|f| f == picture) {
         return Some(i);
     }
-    let real = std::fs::canonicalize(picture).ok()?;
-    files.iter().position(|f| std::fs::canonicalize(f).is_ok_and(|r| r == real))
+    // (a picture on a drive that hasn't answered: not known, so not found)
+    let real_of = |p: &str| tessera_core::away::known("real", std::path::Path::new(p), |p| std::fs::canonicalize(p).ok()).flatten();
+    let real = real_of(picture)?;
+    files.iter().position(|f| real_of(f).as_ref() == Some(&real))
 }
 
 #[cfg(test)]

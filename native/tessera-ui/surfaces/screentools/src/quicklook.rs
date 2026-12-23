@@ -203,6 +203,21 @@ fn icon_px(name: &str, size: u32) -> Option<Px> {
     Some((img.w as u32, img.h as u32, data))
 }
 
+/// A player that ends with the shell: a restart left its sound playing, or
+/// it paused in memory until logout (24 Dec). Killed, as a paused one doesn't
+/// hear SIGTERM.
+fn with_us(c: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt;
+    tessera_core::util::dies_with_us(c);
+    unsafe {
+        c.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+    c
+}
+
 /// Playing video or audio (ffmpeg's frames, ffplay's sound)
 #[derive(Default)]
 struct Player {
@@ -637,11 +652,11 @@ impl QuickLook {
             let (vw, vh) = self.video_px;
             let k = (1280.0 / vw as f32).min(720.0 / vh as f32).min(1.0);
             let (w, h) = (((vw as f32 * k) as u32 / 2 * 2).max(2), ((vh as f32 * k) as u32 / 2 * 2).max(2));
-            let child = std::process::Command::new("ffmpeg")
+            let child = with_us(std::process::Command::new("ffmpeg")
                 .args(["-loglevel", "quiet", "-protocol_whitelist", "file", "-re", "-i", &p, "-an", "-vf", &format!("scale={w}:{h}"), "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::null()))
                 .spawn();
             if let Ok(mut c) = child {
                 if let Some(mut out) = c.stdout.take() {
@@ -669,12 +684,12 @@ impl QuickLook {
                 }
                 self.player.kids.push((c, false));
             }
-            if let Ok(c) = std::process::Command::new("ffplay").args(["-nodisp", "-autoexit", "-vn", "-loglevel", "quiet", "-protocol_whitelist", "file", "--", &p]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            if let Ok(c) = with_us(std::process::Command::new("ffplay").args(["-nodisp", "-autoexit", "-vn", "-loglevel", "quiet", "-protocol_whitelist", "file", "--", &p]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).spawn() {
                 self.player.kids.push((c, false));
             }
         } else {
             // (its end: the clock's tick sees the process gone)
-            if let Ok(c) = std::process::Command::new("ffplay").args(["-nodisp", "-autoexit", "-loglevel", "quiet", "-protocol_whitelist", "file", "--", &p]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            if let Ok(c) = with_us(std::process::Command::new("ffplay").args(["-nodisp", "-autoexit", "-loglevel", "quiet", "-protocol_whitelist", "file", "--", &p]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).spawn() {
                 self.player.kids.push((c, false));
             }
         }

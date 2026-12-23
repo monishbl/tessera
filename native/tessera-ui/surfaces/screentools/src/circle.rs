@@ -944,7 +944,7 @@ impl Circle {
             if src.is_empty() {
                 return to(Cm::Translated(gen, Err("No text found in the circled area. Circle a larger area with clearer text.".into())));
             }
-            let out = Command::new("trans").args(["-brief", "-no-ansi", "-t", &target, "--", &src]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+            let out = Command::new("timeout").args(["30", "trans", "-brief", "-no-ansi", "-t", &target, "--", &src]).stdin(Stdio::null()).stderr(Stdio::null()).output();
             let r = match out {
                 Ok(o) if o.status.success() && !o.stdout.is_empty() => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
                 _ => Err("Couldn't translate. Check your internet connection, then try again.".to_string()),
