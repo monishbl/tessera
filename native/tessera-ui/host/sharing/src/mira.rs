@@ -640,8 +640,9 @@ pub fn backoff(fails: u32) -> Duration {
 
 fn sleep_unless(stop: &AtomicBool, d: Duration) {
     let end = Instant::now() + d;
+    // (steps of 2 s: it was four wake-ups a second, all day, with no mirad)
     while Instant::now() < end && !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(250).min(end.saturating_duration_since(Instant::now())));
+        std::thread::sleep(Duration::from_secs(2).min(end.saturating_duration_since(Instant::now())));
     }
 }
 
@@ -705,6 +706,15 @@ fn stream(send: impl Fn(Box<dyn Any + Send>) + Send + 'static, stop: Arc<AtomicB
             }
             // (no mirad, or something else on the port: quiet)
             Err(mira::Refused::NotRunning) => {}
+            // (updated, it starts again, and the next look finds it)
+            Err(mira::Refused::TooOld) => {
+                if told_token != "old" {
+                    eprintln!("tessera-ui: mira: this mirad has no event stream (an older version): looking again every 10 minutes");
+                    told_token = "old".into();
+                }
+                sleep_unless(&stop, Duration::from_secs(600));
+                continue;
+            }
         }
         // (a stream that lasted a while starts the back-off over)
         if started.elapsed() > Duration::from_secs(30) {

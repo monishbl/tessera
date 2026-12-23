@@ -220,6 +220,14 @@ pub enum Refused {
     Token,
     /// no mirad: refused, timed out, or an answer without its proof
     NotRunning,
+    /// a mirad from before /v1/events: it answers with its admin page (23
+    /// Dec: taken for the stream, "connected" and "ended" 2,291 times)
+    TooOld,
+}
+
+/// Is this answer the event stream? (its Content-Type)
+pub fn is_stream(content_type: Option<&str>) -> bool {
+    content_type.is_some_and(|c| c.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("text/event-stream"))
 }
 
 /// Open GET /v1/events, proven mirad's: its body, read as it comes. A
@@ -248,7 +256,8 @@ pub fn open_events(token: &str) -> Result<Box<dyn Read + Send>, Refused> {
         return Err(Refused::NotRunning);
     }
     match status {
-        200 => Ok(Box::new(resp.into_body().into_reader())),
+        200 if is_stream(resp.headers().get("content-type").and_then(|v| v.to_str().ok())) => Ok(Box::new(resp.into_body().into_reader())),
+        200 | 404 => Err(Refused::TooOld),
         401 => Err(Refused::Token),
         _ => Err(Refused::NotRunning),
     }
@@ -592,6 +601,12 @@ mod tests {
         assert_eq!(hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         // (more than one block)
         assert_eq!(hex(&sha256(&[b'a'; 200])), "c2a908d98f5df987ade41b5fce213067efbcc21ef2240212a41e54b5e7c28ae5");
+    }
+
+    #[test]
+    fn only_an_event_stream_is_one() {
+        assert!(is_stream(Some("text/event-stream")) && is_stream(Some("Text/Event-Stream; charset=utf-8")));
+        assert!(!is_stream(Some("text/html")) && !is_stream(Some("text/html; x=text/event-stream")) && !is_stream(None));
     }
 
     #[test]

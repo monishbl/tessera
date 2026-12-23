@@ -121,7 +121,11 @@ pub fn trim_in_background() {
         // server1; what's in swap costs no memory now anyway)
         let swap = status_field_kb("VmSwap");
         if swap > 1024 {
-            eprintln!("memory: trim skipped, {:.1} MB in swap", swap as f64 / 1024.0);
+            // (said once: with swap in use it's every trim, 1,546 lines in two weeks)
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                eprintln!("memory: trims are skipped while some of it is in swap ({:.1} MB)", swap as f64 / 1024.0);
+            }
             TRIMMING.store(false, Ordering::SeqCst);
             return;
         }
