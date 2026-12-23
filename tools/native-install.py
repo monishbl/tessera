@@ -439,7 +439,7 @@ def download(url, path, max_bytes, timeout=300, retries=3, connect=10, resume=Fa
     if r.returncode == 0:
         return
     code = r.stdout.strip()[-3:]
-    if code in ("404", "410") or (local and r.returncode == 37):
+    if code in ("401", "404", "410") or (local and r.returncode == 37):
         raise Failed("there's no ready-made build for this version", "missing")
     if r.returncode == 63:
         raise Failed("the download is larger than any build should be", "refused")
@@ -458,7 +458,8 @@ def exists_online(url, timeout=15):
     except (OSError, subprocess.SubprocessError):
         return None
     code = r.stdout.strip()[-3:]
-    return True if code == "200" else False if code in ("404", "410") else None
+    # (GitLab answers 401 for a project that isn't there or isn't public)
+    return True if code == "200" else False if code in ("401", "404", "410") else None
 
 
 def sha256_of(path):
@@ -1005,6 +1006,70 @@ def can_build(packages_coming=False, meminfo=None, free_disk=None, cargo=None):
     return {"build": {"ok": not reasons, "why": why}, "buildTuned": {"ok": not reasons, "why": why}}
 
 
+# What a failed build's last lines say when trying again can help, and how
+# (23 Dec: with no download to fall back on, one dropped connection or one
+# killed compiler ended the whole update). A compiler's own error isn't
+# here: it would only fail again, a quarter of an hour later.
+RETRY_NETWORK = re.compile(r"spurious network error|failed to (download|fetch|get successful)|could(n't| not) resolve|connection (reset|refused|timed out)|"
+                           r"operation timed out|timeout was reached|network (is )?unreachable|SSL connect|TLS connect|HTTP2? (framing|stream)|unable to update registry", re.I)
+RETRY_MEMORY = re.compile(r"signal: 9|SIGKILL|\bKilled\b|out of memory|cannot allocate memory|memory allocation of|LLVM ERROR: out of memory", re.I)
+RETRY_CACHE = re.compile(r"invalid metadata|found invalid|failed to parse process output|could not (parse|read) .*fingerprint|unexpected end of file|"
+                         r"failed to load bitcode|file (not recognized|truncated)|internal compiler error|the compiler unexpectedly panicked|crate .* compiled by an incompatible", re.I)
+
+
+def retry_how(last, code):
+    """"network" | "memory" | "cache" | "" (it wouldn't help)"""
+    text = "\n".join(last)
+    if code in (-9, 137) or RETRY_MEMORY.search(text):
+        return "memory"
+    if RETRY_NETWORK.search(text):
+        return "network"
+    return "cache" if RETRY_CACHE.search(text) else ""
+
+
+RETRY_SAYS = {"network": "The connection dropped while getting the crates: trying again",
+              "memory": "The build ran out of memory: trying again, one file at a time",
+              "cache": "The build cache was damaged: trying again from scratch"}
+
+
+def make_room(target, free=None):
+    """Before a build: enough disk, or what's in the way said now and not
+    ten minutes in. Other variants' build caches go first."""
+    look = free or (lambda: shutil.disk_usage(os.path.dirname(target)).free)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    # (what's in this cache already doesn't have to be made again)
+    if look() >= NEED_DISK or os.path.isdir(target) and look() >= NEED_DISK // 2:
+        return
+    for n in os.listdir(os.path.dirname(target)):
+        other = os.path.join(os.path.dirname(target), n)
+        if other != target and os.path.isdir(other) and not os.path.islink(other):
+            shutil.rmtree(other, ignore_errors=True)
+    got = look()
+    if got < (NEED_DISK // 2 if os.path.isdir(target) else NEED_DISK):
+        raise Failed("building needs about 4 GB of free disk, and there's {:.1f} GB. Free some space, then try again".format(got / GIB), "build")
+
+
+def _build_once(cmd, env):
+    """The build, its output passed on as it comes: (exit code, last lines).
+    Its output as it comes, on stderr (stdout is this program's JSON): the
+    build's progress (tools/build-progress.py) live on a terminal, line by
+    line for the installer and the updater; the last lines kept for why"""
+    sys.stderr.flush()
+    last = []
+    tty = sys.stderr.isatty()
+    # (a terminal: straight through, so the progress line updates in place)
+    with subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=sys.stderr.fileno() if tty else subprocess.PIPE,
+                          stderr=sys.stderr.fileno() if tty else subprocess.STDOUT) as p:
+        if not tty:
+            for raw in p.stdout:
+                line = raw.decode("utf-8", "replace").rstrip("\n")
+                sys.stderr.write(line + "\n")
+                sys.stderr.flush()
+                last = (last + [line])[-60:]
+        code = p.wait()
+    return code, last
+
+
 def run_build(stage, tuned, ui, say, root=None):
     """tools/build-native.sh --stage: builds and copies the programs into
     STAGE (TESSERA_NATIVE_BUILDER: another command, for tests). ROOT: the
@@ -1023,22 +1088,21 @@ def run_build(stage, tuned, ui, say, root=None):
     env.update(TESSERA_CARGO_TARGET=target, TESSERA_CARGO_PROFILE="local")
     cmd += ["--stage", stage] + (["--tuned"] if tuned else []) + (["--ui"] if ui else [])
     say("STEP Building " + ("tessera-ui and tessera-events" if ui else "tessera-events") + " here" + (", tuned" if tuned else ""))
-    # Its output as it comes, on stderr (stdout is this program's JSON): the
-    # build's progress (tools/build-progress.py) live on a terminal, line by
-    # line for the installer and the updater; the last lines kept for why
-    sys.stderr.flush()
-    last = []
-    tty = sys.stderr.isatty()
-    # (a terminal: straight through, so the progress line updates in place)
-    with subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=sys.stderr.fileno() if tty else subprocess.PIPE,
-                          stderr=sys.stderr.fileno() if tty else subprocess.STDOUT) as p:
-        if not tty:
-            for raw in p.stdout:
-                line = raw.decode("utf-8", "replace").rstrip("\n")
-                sys.stderr.write(line + "\n")
-                sys.stderr.flush()
-                last = (last + [line])[-20:]
-        code = p.wait()
+    if not os.environ.get("TESSERA_NATIVE_BUILDER"):
+        make_room(target)
+    code, last = _build_once(cmd, env)
+    how = retry_how(last, code) if code != 0 else ""
+    if how:
+        say("! " + RETRY_SAYS[how])
+        if how == "network":
+            time.sleep(float(os.environ.get("TESSERA_RETRY_WAIT", "20")))
+        elif how == "memory":
+            env.update(TESSERA_BUILD_JOBS="1")
+        else:
+            shutil.rmtree(target, ignore_errors=True)
+            if not os.environ.get("TESSERA_NATIVE_BUILDER"):
+                cache_prepare(target)
+        code, last = _build_once(cmd, env)
     files = {n: os.path.join(stage, n) for n in PROGRAMS + OPTIONAL if os.path.isfile(os.path.join(stage, n))}
     if code != 0 or "tessera-events" not in files:
         raise Failed("it didn't build (" + build_error(last, code) + ")", "build")
@@ -1082,7 +1146,11 @@ def build_env(tuned, repo=None, variant=None):
     tuned, and the channel when the checkout follows one (origin/main:
     stable, origin/beta: beta; any other branch: build.rs says "local build")."""
     env = {"TESSERA_BUILD_KIND": "local", "TESSERA_BUILD_VARIANT": "native" if tuned else (variant or "generic")}
-    up = git("rev-parse", "--abbrev-ref", "@{u}", repo=repo) or git("rev-parse", "--abbrev-ref", "@{u}") or ""
+    up = git("rev-parse", "--abbrev-ref", "@{u}", repo=repo) or ""
+    # (the updater's staging checkout is on no branch: this copy's branch
+    # says. A branch of your own that follows nothing stays a local build)
+    if not up and not git("symbolic-ref", "--quiet", "HEAD", repo=repo):
+        up = git("rev-parse", "--abbrev-ref", "@{u}") or ""
     channel = {"main": "stable", "beta": "beta"}.get(up.split("/", 1)[1] if "/" in up else "")
     if channel:
         env["TESSERA_BUILD_CHANNEL"] = channel

@@ -1052,6 +1052,51 @@ class BuildSaysWhatItIs(unittest.TestCase):
         self.run("git", "-C", str(self.repo), "checkout", "-q", "-b", "mine")
         self.assertEqual(ni.build_env(False, repo=str(self.repo)), {"TESSERA_BUILD_KIND": "local", "TESSERA_BUILD_VARIANT": "generic"})
 
+    def build(self, script):
+        """run_build with a builder that says and does SCRIPT's: (files or the Failed, what it said, runs)"""
+        d = Path(self.tmp.name)
+        b = d / "b"
+        b.write_text("#!/bin/bash\nn=$(($(cat " + str(d / "n") + " 2>/dev/null || echo 0) + 1)); echo $n > " + str(d / "n") + "\nout=$2\n" + script)
+        b.chmod(0o755)
+        (d / "n").unlink(missing_ok=True)
+        stage, said = d / "s", []
+        shutil.rmtree(stage, ignore_errors=True)
+        stage.mkdir()
+        with mock.patch.dict(os.environ, {"TESSERA_NATIVE_BUILDER": str(b), "TESSERA_RETRY_WAIT": "0", "XDG_CACHE_HOME": str(d / "c"), "XDG_STATE_HOME": str(d / "st")}):
+            try:
+                out = ni.run_build(str(stage), False, True, said.append)
+            except ni.Failed as e:
+                out = e
+        return out, said, int((d / "n").read_text())
+
+    def test_a_dropped_connection_or_a_killed_compiler_is_tried_again(self):
+        ok = 'echo x > "$out/tessera-events"; exit 0\n'
+        for words in ("warning: spurious network error (3 tries remaining)\\nerror: failed to download from `https://static.crates.io/x`",
+                      "error: could not compile `x` (lib)\\nCaused by: process didn't exit successfully (signal: 9, SIGKILL: kill)",
+                      "error: found invalid metadata files for crate `serde`"):
+            out, said, runs = self.build('if (( n == 1 )); then printf "' + words + '\\n"; exit 101; fi\n' + ok)
+            self.assertIn("tessera-events", out, words)
+            self.assertEqual(runs, 2)
+            self.assertTrue(any(x.startswith("! ") and "trying again" in x for x in said))
+        # (out of memory: one job the second time)
+        out, _, _ = self.build('if (( n == 1 )); then echo "signal: 9, SIGKILL: kill"; exit 101; fi\n[[ $TESSERA_BUILD_JOBS == 1 ]] || exit 5\n' + ok)
+        self.assertIn("tessera-events", out)
+
+    def test_a_compilers_own_error_is_not_tried_again(self):
+        out, _, runs = self.build('echo "error[E0382]: borrow of moved value: \`x\`"; exit 101\n')
+        self.assertIsInstance(out, ni.Failed)
+        self.assertEqual(runs, 1)
+
+    def test_no_disk_is_said_before_the_build(self):
+        t = Path(self.tmp.name, "cargo", "x86-64-v3")
+        other = t.parent / "generic"
+        other.mkdir(parents=True)
+        with self.assertRaises(ni.Failed) as c:
+            ni.make_room(str(t), free=lambda: ni.GIB)
+        self.assertIn("4 GB of free disk", c.exception.why)
+        self.assertFalse(other.exists())  # (another variant's cache went first)
+        ni.make_room(str(t), free=lambda: ni.NEED_DISK)
+
     def test_the_builder_gets_it(self):
         seen = Path(self.tmp.name, "seen")
         builder = Path(self.tmp.name, "builder")

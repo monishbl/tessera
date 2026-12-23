@@ -50,6 +50,16 @@ if ! command -v hyprctl >/dev/null || [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]
     echo "Not in a Hyprland session: it loads at your next login"
     exit 0
 fi
+# Hyprland's own program was replaced since this session started (a system
+# update, the same version rebuilt too): it can't load any plugin until the
+# next login ("cannot make canonical path … /proc/self/exe"). Known before
+# anything is unloaded: the glass that's still running stays (23 Dec: it was
+# taken out, and nothing could be put in its place).
+hypr_pid=$(head -1 "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr/$HYPRLAND_INSTANCE_SIGNATURE/hyprland.lock" 2>/dev/null || true)
+if [[ "$hypr_pid" =~ ^[0-9]+$ && "$(readlink "${TESSERA_PROC:-/proc}/$hypr_pid/exe" 2>/dev/null)" == *" (deleted)" ]]; then
+    echo "Hyprland was updated since you logged in: glass is ready, and loads when you log out and back in"
+    exit 0
+fi
 # A plugin built from other headers than the running Hyprland's doesn't load
 # (Hyprland checks): the package was updated since this session started, or
 # the headers are another build's

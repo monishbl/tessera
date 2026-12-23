@@ -226,3 +226,16 @@ class PreparingTests(unittest.TestCase):
             self.assertIsNone(self.m.preparing({"available": True, "label": "tessera-ui: ready-made (v3)"}, "x", now=1100))
             self.assertIsNone(self.m.preparing({"available": False, "label": "tessera-ui: built here (your edits in native/)"}, "x", now=1100))
             self.assertIsNone(self.m.preparing(None, "x", now=1100))
+
+    def test_it_only_waits_for_a_channel_that_publishes(self):
+        with mock.patch.object(self.m, "commit_time", return_value=1000):
+            for out, waits in ((True, True), (None, True), (False, False)):
+                got = self.m.still_preparing(self.missing, "x", "beta", now=1000 + 600, published=lambda ch: out)
+                self.assertEqual(got is not None, waits, out)
+
+    def test_worth_waiting_for(self):
+        yes = lambda ch: True  # noqa: E731
+        with mock.patch.object(self.m, "commit_time", return_value=1000):
+            self.assertTrue(self.m.download_coming("x", "beta", now=1100, published=yes))
+            self.assertFalse(self.m.download_coming("x", "beta", "refused", now=1100, published=yes))
+            self.assertFalse(self.m.download_coming("x", "beta", now=1000 + self.m.PREPARE_WAIT, published=yes))

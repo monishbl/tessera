@@ -355,6 +355,8 @@ impl About {
                 "bundle": if r["bundle"].is_object() { json!({"size": r["bundle"]["size"].as_u64().unwrap_or(0), "moves": s(&r["bundle"]["movesText"]),
                     "held": r["bundle"]["moves"]["held"].as_array().map(|a| a.len()).unwrap_or(0)}) } else { Value::Null },
                 "noBundle": if r["noBundle"].is_object() { json!({"minutes": r["noBundle"]["minutes"].as_u64().unwrap_or(0)}) } else { Value::Null },
+                // (no download is coming: Update builds it here, nothing to ask)
+                "buildHere": r["buildHere"].is_object(),
                 "how": tu.how,
             },
             "s": {

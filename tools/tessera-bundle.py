@@ -796,9 +796,14 @@ def fetch_manifest(commit, channel, work, *, base_list=None, pubkey=None, downlo
     refused = [e for e in errors if e.kind == "refused"]
     if refused:
         raise refused[0]
-    if errors and all(e.kind == "missing" for e in errors):
+    # (the first source is the one published to: its "not there" stands,
+    # whatever a mirror after it says; 23 Dec, the mirror's error read as
+    # being offline. The other way round it's the first one's error that counts)
+    if errors and errors[0].kind != "missing":
+        raise errors[0]
+    if errors:
         raise Failed("there's no download for this version yet", "missing")
-    raise errors[-1] if errors else Failed("there's nowhere to download Tessera from", "missing")
+    raise Failed("there's nowhere to download Tessera from", "missing")
 
 
 def download_with_progress(url, path, size, say=None, interval=0.5):
@@ -916,6 +921,15 @@ def plan(commit, channel, *, base_list=None, pubkey=None, installed=None, repo=N
     moves = package_moves(lock, have, in_repo)
     return {"available": True, "size": entry["size"], "variant": variant, "commit": m["commit"], "channel": m["channel"],
             "moves": moves, "movesText": moves_words(moves), "date": m.get("date", "")}
+
+
+def published(channel, *, base_list=None, exists=None):
+    """Does CHANNEL have any download out (its rolling release's pointer)?
+    True, False (the first source, the one published to, says there's none:
+    waiting would wait for ever), None (it didn't answer)"""
+    exists = exists or ni().exists_online
+    seen = [exists(b.replace("{tag}", tags_for(channel)[0]) + "/" + LATEST) for b in (base_list if base_list is not None else bases())]
+    return True if True in seen else seen[0] if seen else False
 
 
 def latest(channel, *, base_list=None, pubkey=None):

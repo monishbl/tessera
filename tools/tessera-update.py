@@ -601,7 +601,10 @@ NOT_A_CHECKOUT = "This copy of Tessera isn't a git checkout, so it can't update 
 # and signed by the release builder, downloaded, checked and swapped in; no
 # git and no compiling here. A developer's checkout keeps git (above). With
 # no bundle for the new version yet, Software Update asks: wait for the
-# download (the default), or build now (here, gently: about ten minutes).
+# download (the default), or build now (here, gently: about ten minutes);
+# but only while one is really on its way (download_coming). When none is,
+# the update builds here without asking (23 Dec: nothing was published, and
+# every normal install waited for ever).
 HOW = ("", "wait", "build")
 _BUNDLES = None
 
@@ -655,14 +658,57 @@ def bundle_minutes(commit, now=None):
     return max(5, int((PREPARE_TYPICAL - age) // 60) + 1) if 0 <= age < PREPARE_TYPICAL else 0
 
 
+def first_seen(commit, now=None):
+    """When this computer first saw COMMIT on offer (a bundle install knows
+    no commit's age), kept in new-version.json; one version at a time"""
+    now = now or time.time()
+    path = os.path.join(state_dir(), "new-version.json")
+    d = load_json(path, {})
+    if isinstance(d, dict) and d.get("commit") == commit and isinstance(d.get("at"), (int, float)) and 0 < d["at"] <= now:
+        return d["at"]
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_json(path, {"commit": commit, "at": now})
+    except OSError:
+        pass
+    return now
+
+
+def download_coming(commit, channel, kind="missing", now=None, published=None):
+    """Is COMMIT's download worth waiting for? Only when it's new (its
+    commit, or since it was first seen here: under PREPARE_WAIT) and the
+    channel publishes downloads at all. A refused one (damaged, or signed
+    with a key this copy doesn't know) won't get better by waiting."""
+    now = now or time.time()
+    if kind == "refused":
+        return False
+    born = (commit_time(commit) if is_checkout() else 0) or first_seen(commit, now)
+    if now - born >= PREPARE_WAIT:
+        return False
+    try:
+        out = (published or bundles().published)(channel if channel in CHANNELS else "stable")
+    except Exception:
+        out = None
+    return out is not False
+
+
+def build_here_report(why):
+    """A check's words for a version that's built here (no "noBundle": there
+    is nothing to ask; Update just does it)"""
+    return {"buildHere": {"why": why}, "how": "build"}
+
+
 def bundle_report(commit, channel, plan=None):
     """What a check says about COMMIT's bundle: {"bundle": {"size",
-    "variant", "moves", "movesText"}, "how": "bundle"} when there's one,
-    else {"noBundle": {"minutes", "why"}, "how": "ask"}"""
+    "variant", "moves", "movesText"}, "how": "bundle"} when there's one;
+    {"noBundle": {"minutes", "why"}, "how": "ask"} while one is on its way;
+    {"buildHere": {"why"}, "how": "build"} when none is coming"""
     p = plan if plan is not None else bundles().plan(commit, channel if channel in CHANNELS else "stable")
     if p.get("available"):
         return {"bundle": {"size": p["size"], "variant": p["variant"], "moves": p["moves"], "movesText": p["movesText"]},
                 "how": "bundle"}
+    if not download_coming(commit, channel, p.get("kind") or "missing"):
+        return build_here_report(p.get("why", ""))
     return {"noBundle": {"minutes": bundle_minutes(commit), "why": p.get("why", ""), "offline": p.get("available") is None},
             "how": "ask"}
 
@@ -710,7 +756,9 @@ def bundle_check(config_dir, fetch=True, channel=None, latest=None, head=None):
         try:
             m = B.latest(ch)
         except B.Failed as e:
-            if e.kind != "missing":
+            # (a pointer this copy refuses, its signing key changed say, is
+            # no download; the branch still says what's new)
+            if e.kind not in ("missing", "refused"):
                 return dict(out, error="Couldn't reach the update server: " + e.why)
             m = None
     head = remote_head(CHANNELS[ch]) if head is None else head
@@ -726,7 +774,10 @@ def bundle_check(config_dir, fetch=True, channel=None, latest=None, head=None):
     out.update(target=target, latest=target[:8], latestDate=int(m.get("time") or 0) if have else 0, behind=1,
                kind="switch" if downgrade else "update", available=True, downgrade=downgrade)
     if not have:
-        out.update(noBundle={"minutes": 0, "why": "not published yet", "offline": False}, how="ask")
+        if download_coming(target, ch):
+            out.update(noBundle={"minutes": 0, "why": "not published yet", "offline": False}, how="ask")
+        else:
+            out.update(build_here_report("not published"))
         return out
     variant = B.ni().detect_cpu() or "generic"
     entry = m["variants"].get(variant) or m["variants"].get("generic") or {}
@@ -957,11 +1008,11 @@ def bundle_stage(config_dir, choices, extra, channel, how, mode_, report, deps="
         report.update(bundle_report(report["target"], report.get("channel")))
     target = report["target"]
     ch = report.get("channel") if report.get("channel") in CHANNELS else "stable"
+    if report.get("buildHere") or report.get("noBundle") and how == "build":
+        if mode_ == "git":
+            return None  # (built here from git, as before)
+        return bundle_build_stage(config_dir, choices, report, ch, deps, ask)
     if report.get("noBundle"):
-        if how == "build":
-            if mode_ == "git":
-                return None  # (built here from git, as before)
-            return bundle_build_stage(config_dir, choices, report, ch, deps, ask)
         mins = (report["noBundle"] or {}).get("minutes") or 0
         return {"staged": False, "state": "waiting", "latest": report.get("latest", ""),
                 "message": f"Tessera {report.get('latest', '')} is still being published" +
@@ -979,7 +1030,12 @@ def bundle_stage(config_dir, choices, extra, channel, how, mode_, report, deps="
     try:
         got = B.fetch(target, ch, say=said)
     except B.Failed as e:
-        raise SystemExit("Tessera's new version couldn't be downloaded: " + e.why) from None
+        # (gone, damaged or not trusted: built here instead. A connection
+        # that dropped says so: the download carries on next time)
+        if e.kind == "network":
+            raise SystemExit("Tessera's new version couldn't be downloaded: " + e.why) from None
+        deps_note("The download can't be used (" + e.why + "): building here instead.")
+        return None if mode_ == "git" else bundle_build_stage(config_dir, choices, report, ch, deps, ask)
     vid = got["id"]
     vdir = B.version_dir(vid)
     lock = got["manifest"]["packages"]
@@ -1134,7 +1190,7 @@ def check(config_dir, fetch=True, channel=None, pin=None):
             report.update(bundle_report(new_id, report["channel"]))
         else:
             report["ui"] = native_plan(new_id, report["channel"])
-            wait = preparing(report["ui"], new_id) if report["available"] else None
+            wait = still_preparing(report["ui"], new_id, report["channel"]) if report["available"] else None
             if wait:
                 report["available"] = False
                 report["preparing"] = wait
@@ -1368,6 +1424,12 @@ def preparing(ui, rev, now=None):
     if not commit_time(rev) or age < 0 or age >= PREPARE_WAIT:
         return None
     return max(5, int((PREPARE_TYPICAL - age) // 60) + 1)
+
+
+def still_preparing(ui, rev, channel, now=None, published=None):
+    """preparing(), when the channel publishes ready-made builds at all"""
+    mins = preparing(ui, rev, now)
+    return mins if mins and download_coming(rev, channel, now=now, published=published) else None
 
 
 def native_plan(ref, channel=None):
@@ -1740,7 +1802,7 @@ def apply(config_dir, choices, extra=(), channel=None, staged=None):
     # ready-made build rather than compiling here)
     elif report["available"] and not report.get("downgrade"):
         upstream = git("rev-parse", report["upstream"]).strip()
-        if preparing(native_plan(upstream, report.get("channel")), upstream):
+        if still_preparing(native_plan(upstream, report.get("channel")), upstream, report.get("channel")):
             report["available"] = False
             report["preparing"] = True
     if not report["available"]:
@@ -2688,7 +2750,7 @@ def stage(config_dir, choices, extra=(), channel=None, job=None, how="", deps="a
     elif mode_ == "bundle":
         return {"staged": False, "state": "none", "message": "Already up to date."}
     if report["available"] and not report.get("downgrade") and how != "build":
-        if preparing(native_plan(report["target"], report.get("channel")), report["target"]):
+        if still_preparing(native_plan(report["target"], report.get("channel")), report["target"], report.get("channel")):
             report["available"] = False
             report["preparing"] = True
     if not report["available"]:
@@ -3063,7 +3125,9 @@ def cli_update(config_dir, channel=None, how=""):
             how = "build" if reply.startswith("b") else "wait"
         else:
             how = "wait"
-    if report.get("noBundle") and how == "wait":
+    if report.get("buildHere") and how != "wait":
+        print("There's no download for it: it's built here instead, gently in the background (10 to 20 minutes).")
+    if (report.get("noBundle") or report.get("buildHere")) and how == "wait":
         print("Waiting for the download: run tessera update again later (Software Update offers it as soon as it's out).")
         return 0
     b = report.get("bundle") or {}

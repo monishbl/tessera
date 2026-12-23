@@ -137,6 +137,24 @@ fn bundle_install(root: &std::path::Path, data: &std::path::Path) -> bool {
     real(root).starts_with(real(&data.join("versions"))) || root.join("bundle.json").is_file()
 }
 
+/// Hyprland's program was replaced since this session started (a system
+/// update): it loads no plugin until the next login (tools/build-plugin.sh
+/// says the same), so building again wouldn't help
+fn needs_login() -> bool {
+    let sig = tessera_core::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
+    if sig.is_empty() {
+        return false;
+    }
+    let lock = std::fs::read_to_string(runtime_dir().join("hypr").join(sig).join("hyprland.lock")).unwrap_or_default();
+    let Some(pid) = lock.lines().next().and_then(|l| l.trim().parse::<u32>().ok()) else { return false };
+    std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| replaced(&p.to_string_lossy()))
+}
+
+/// /proc/<pid>/exe of a program whose file is gone
+fn replaced(exe: &str) -> bool {
+    exe.ends_with(" (deleted)")
+}
+
 /// One reading of the files (cheap: a few small files; on the reader's thread)
 fn read_files(running: &str, headers: &str) -> Value {
     let snap: Value = std::fs::read_to_string(tessera_core::build_progress::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
@@ -152,6 +170,7 @@ fn read_files(running: &str, headers: &str) -> Value {
         "other": other_of(&snap, now, alive),
         "fake": fake,
         "bundle": bundle_install(&tessera_core::env::root(), &data),
+        "needsLogin": needs_login(),
     })
 }
 

@@ -378,6 +378,13 @@ Where each way of updating runs it (`tessera-update.py deps_needs`):
   **Build now** (here, gently: `tools/build-native.sh`'s idle priority,
   about ten minutes; the result is an unsigned bundle `versions/<id>-local`,
   swapped in the same way).
+- **No download coming** (`download_coming` in `tools/tessera-update.py`):
+  asked only while one is really on its way. When the channel has no release
+  at all, when the version has been out for 3 hours without one, or when the
+  download can't be used (damaged, or signed with a key this copy doesn't
+  know), **Update builds it here** without asking, and says so. A build cut
+  off by a dropped connection, by running out of memory or by a damaged
+  build cache is tried once more by itself; a compiler's own error isn't.
 - **Update** (the background job, `tessera-update.py stage`): downloads the
   bundle ("Downloading Tessera · 31 of 85 MB"), checks and unpacks it beside
   the current version, then, when held packages must move or a minimum isn't
@@ -396,7 +403,8 @@ Where each way of updating runs it (`tessera-update.py deps_needs`):
 
 `tessera update` does the same in a terminal: on a terminal it asks "[W]ait
 for the download, or [b]uild it here now", unattended it waits;
-`--build-now` and `--wait` answer for it. The bundle is installed at the
+`--build-now` and `--wait` answer for it. With no download coming it builds
+here, unattended too. The bundle is installed at the
 next shell restart (`tessera repair`, or the next login).
 
 ```sh

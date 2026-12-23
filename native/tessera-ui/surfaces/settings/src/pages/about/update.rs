@@ -433,6 +433,9 @@ pub fn tessera_part(u: &Value) -> Part {
             buttons.push(bt("Build now", "tu.buildNow", if waiting { 0 } else { 4 }, b(&u["allowed"]) && !b(&u["running"])));
             return Part { detail, buttons, progress: None };
         }
+        if b(&t["buildHere"]) {
+            detail.push_str(" · built on this computer, 10 to 20 min in the background");
+        }
         let words = bundle_words(t);
         if !words.is_empty() {
             detail.push_str(" · ");
@@ -1373,6 +1376,17 @@ mod tests {
         assert_eq!(offer_line(&json!({"result": {"ok": [], "failed": [{}, {}], "error": ""}})), "2 features need a step from you");
         assert_eq!(offer_line(&json!({"result": {"ok": [{}], "failed": [], "error": ""}})), "All set up");
         assert_eq!(capital("no camera"), "No camera");
+    }
+
+    #[test]
+    fn with_no_download_coming_update_just_builds() {
+        // (23 Dec: "no download yet" was asked about a download that never came)
+        let u = feed(json!({"anything": true, "t": {"available": true, "canUpdate": true, "latest": "656db163", "buildHere": true}}));
+        assert!(!no_download(&u["t"]));
+        assert_eq!(status(&u).title, "Updates are ready");
+        let p = tessera_part(&u);
+        assert!(p.detail.contains("built on this computer"));
+        assert_eq!(p.buttons.last().unwrap().1, "tu.update");
     }
 
     #[test]

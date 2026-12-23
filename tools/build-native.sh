@@ -79,6 +79,8 @@ if [[ "${1:-}" == --stage ]]; then
         jobs=$(( cores / 2 ))
         (( mem_kb > 0 && jobs > mem_kb / 3145728 )) && jobs=$(( mem_kb / 3145728 ))
         (( jobs >= 1 )) || jobs=1
+        # (native-install.py's second try after running out of memory)
+        [[ "${TESSERA_BUILD_JOBS:-}" =~ ^[1-9][0-9]*$ ]] && jobs="$TESSERA_BUILD_JOBS"
         export CARGO_BUILD_JOBS="$jobs"
         if [[ -n "${XDG_RUNTIME_DIR:-}" ]] && command -v systemd-run >/dev/null \
             && systemd-run --user --scope --quiet --collect -p CPUWeight=idle true >/dev/null 2>&1; then

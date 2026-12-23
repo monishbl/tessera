@@ -137,6 +137,8 @@ pub fn settings_act(h: &mut Host, ctx: &mut Ctx, group: &str, what: &str, a: &[V
         // (Build glass: inside the shell, with its progress in Settings: glassbuild.rs)
         "buildPlugin" => h.ask("glassbuild.start", json!([])),
         "glassBuildLog" => h.ask("glassbuild.log", json!([])),
+        // (glass needs a new login after a Hyprland update: the power panel)
+        "logOut" => h.ask("panels.show", json!(["session", ""])),
         "setWallpaper" => {
             if s(0).starts_with('/') {
                 wallpaper_set(&s(0));

@@ -657,6 +657,80 @@ class Updater(Fixture):
         self.assertEqual(json.loads((cfgdir / "config.json").read_text())["bar"]["height"], 40)
         self.assertFalse(U.read_staged())
 
+    def test_with_nothing_published_it_builds_here_without_asking(self):
+        # (23 Dec: no release was out, and every normal install said "still
+        # being published" for ever)
+        one = self.publish()[0]
+        vid = B.fetch(one, "beta", base_list=self.bases(), pubkey=self.key.pub)["id"]
+        B.activate(vid)
+        cfgdir = self.config / "tessera"
+        cfgdir.mkdir(parents=True)
+        U = self.updater(vid)
+        built = mock.Mock(return_value={"staged": True, "state": "ready"})
+        with mock.patch.dict(os.environ, {"TESSERA_REMOTE_HEAD": "b" * 40}), mock.patch.object(U, "bundle_build_stage", built):
+            shutil.rmtree(self.rel)
+            r = U.check(str(cfgdir), channel="beta")
+            self.assertEqual((r["available"], r["target"], r["how"]), (True, "b" * 40, "build"))
+            self.assertNotIn("noBundle", r)  # (nothing to ask: Update is offered as usual)
+            self.assertEqual(U.stage(str(cfgdir), {}, channel="beta")["state"], "ready")
+            built.assert_called_once()
+            # unattended in a terminal: the same
+            with mock.patch("sys.stdin.isatty", return_value=False):
+                self.assertEqual(U.cli_update(str(cfgdir), "beta"), 0)
+            self.assertEqual(built.call_count, 2)
+            # …unless told to wait
+            self.assertEqual(U.cli_update(str(cfgdir), "beta", "wait"), 0)
+            self.assertEqual(built.call_count, 2)
+
+    def test_a_download_that_never_comes_is_built_here_after_a_while(self):
+        one = self.publish()[0]
+        vid = B.fetch(one, "beta", base_list=self.bases(), pubkey=self.key.pub)["id"]
+        B.activate(vid)
+        cfgdir = self.config / "tessera"
+        cfgdir.mkdir(parents=True)
+        U = self.updater(vid)
+        with mock.patch.dict(os.environ, {"TESSERA_REMOTE_HEAD": "b" * 40}):
+            self.assertEqual(U.check(str(cfgdir), channel="beta")["how"], "ask")
+            seen = self.d / "state/tessera/new-version.json"
+            d = json.loads(seen.read_text())
+            self.assertEqual(d["commit"], "b" * 40)
+            seen.write_text(json.dumps(dict(d, at=d["at"] - U.PREPARE_WAIT)))
+            self.assertEqual(U.check(str(cfgdir), channel="beta")["how"], "build")
+
+    def test_a_download_that_cant_be_used_is_built_here(self):
+        one = self.publish()[0]
+        vid = B.fetch(one, "beta", base_list=self.bases(), pubkey=self.key.pub)["id"]
+        B.activate(vid)
+        cfgdir = self.config / "tessera"
+        cfgdir.mkdir(parents=True)
+        U = self.updater(vid)
+        two = self.commit_change(33, entry="Second")
+        self.publish(two)
+        built = mock.Mock(return_value={"staged": True, "state": "ready"})
+        for kind, calls in (("refused", 1), ("network", 1)):
+            with mock.patch.object(U.bundles(), "fetch", side_effect=U.bundles().Failed("no good", kind)), \
+                    mock.patch.object(U, "bundle_build_stage", built):
+                if kind == "network":  # (a dropped connection says so; it carries on next time)
+                    with self.assertRaises(SystemExit):
+                        U.stage(str(cfgdir), {"setting:bar.height": "new"}, channel="beta")
+                else:
+                    self.assertEqual(U.stage(str(cfgdir), {"setting:bar.height": "new"}, channel="beta")["state"], "ready")
+            self.assertEqual(built.call_count, calls)
+
+    def test_the_first_sources_answer_counts(self):
+        miss, net = B.ni().Failed("not there", "missing"), B.ni().Failed("(22) 401", "network")
+        for errs, kind in (((miss, net), "missing"), ((net, miss), "network"), ((miss, miss), "missing")):
+            by = dict(zip(("https://a/{tag}", "https://b/{tag}"), errs))
+
+            def dl(url, *a, **k):
+                raise by[url[:9] + "/{tag}"]
+            with self.assertRaises(B.Failed) as c:
+                B.fetch_manifest("a" * 40, "beta", str(self.d / "w"), base_list=list(by), pubkey="x", download=dl)
+            self.assertEqual(c.exception.kind, kind)
+        for seen, out in (((False, None), False), ((None, False), None), ((None, True), True), ((True, False), True)):
+            answers = iter(seen)
+            self.assertIs(B.published("beta", base_list=["https://a/{tag}", "https://b/{tag}"], exists=lambda u: next(answers)), out)
+
     def test_no_download_yet_asks_and_waiting_changes_nothing(self):
         one = self.publish()[0]
         vid = B.fetch(one, "beta", base_list=self.bases(), pubkey=self.key.pub)["id"]

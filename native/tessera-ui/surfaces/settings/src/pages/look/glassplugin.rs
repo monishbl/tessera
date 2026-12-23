@@ -92,6 +92,11 @@ pub fn problem(glass: bool, loaded: bool, version: i64, st: &Value) -> Option<Pr
     if loaded && !outdated {
         return None;
     }
+    // (Hyprland was replaced under this session: nothing loads until the
+    // next login, and a rebuild can't change that)
+    if !loaded && st["needsLogin"] == true && st["built"] == true {
+        return Some(Problem { blocked: false, ..p("login", "Hyprland was updated since you logged in. Glass comes back when you log out and back in".into(), "Log out…") });
+    }
     let mut row = if build["failed"] == true {
         Problem { log: true, ..p("failed", format!("The last build failed: {}", failure_reason(st)), "Try again") }
     } else if outdated {
@@ -133,11 +138,14 @@ pub fn current(cx: &Ctx) -> Option<Problem> {
 fn actions(cx: &mut Ctx, pr: &Problem) -> (Vec<super::super::super::model::Opt>, String) {
     let log = pr.log;
     let update = pr.button == "Software Update";
+    let login = pr.kind == "login";
     let act = cx.on(move |cx, a| {
         if log && a.i == 0 {
             cx.ask("look", "glassBuildLog", Value::Null);
         } else if update {
             cx.go("update", "");
+        } else if login {
+            cx.ask("look", "logOut", json!([]));
         } else {
             cx.ask("look", "buildPlugin", json!([]));
         }
@@ -224,6 +232,18 @@ mod tests {
         // (the running version not known yet: nothing claimed about it)
         let p = problem(true, false, 0, &st(json!({"builtFor": "0.56.2", "built": true, "running": ""}))).unwrap();
         assert_eq!(p.kind, "unloaded");
+    }
+
+    #[test]
+    fn hyprland_replaced_under_the_session() {
+        // (23 Dec: "Rebuild glass" was offered, and failed each time)
+        let v = json!({"builtFor": "0.57.2", "built": true, "needsLogin": true, "build": {"failed": true, "error": "error: Hyprland didn't load it"}});
+        let p = problem(true, false, 0, &st(v.clone())).unwrap();
+        assert_eq!((p.kind, p.button, p.log), ("login", "Log out…", false));
+        assert!(p.detail.contains("log out and back in"));
+        // (glass still running: nothing to say; none built yet: build it)
+        assert!(problem(true, true, 6, &st(v)).is_none());
+        assert_eq!(problem(true, false, 0, &st(json!({"needsLogin": true}))).unwrap().kind, "missing");
     }
 
     #[test]
