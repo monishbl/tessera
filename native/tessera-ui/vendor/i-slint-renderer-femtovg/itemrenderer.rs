@@ -591,7 +591,15 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
         item_rc: &ItemRc,
         size: LogicalSize,
     ) {
-        if box_shadow.color().alpha() == 0 {
+        // (Tessera: and none without a blur or an offset, as up to 1.18: it
+        // would only darken a see-through element itself)
+        if box_shadow.color().alpha() == 0
+            || (!box_shadow.inset()
+                && box_shadow.blur().get() == 0.
+                && box_shadow.spread().get() == 0.
+                && box_shadow.offset_x().get() == 0.
+                && box_shadow.offset_y().get() == 0.)
+        {
             return;
         }
 
@@ -613,14 +621,13 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
                         inset_pad,
                     );
                 }
-                let blur = shadow_options.blur;
-                let (background, layout) = shadow_options.source.as_ref()?;
+                // Tessera: the shadow is the element's whole shape, as up to Slint
+                // 1.18. 1.19 casts it from what the element paints, so one with a
+                // see-through background (every panel over glass, the island's
+                // glow, the lock's cards) had next to none.
                 if shadow_options.shape_size().is_empty() {
                     return None;
                 }
-                let fill_paint = self.brush_to_paint(background.clone(), layout.brush_size);
-                let border_paint =
-                    self.brush_to_paint(layout.border_color.clone(), layout.brush_size);
                 let shadow_rect = PhysicalRect::from_size(shadow_options.drop_texture_size());
 
                 let shadow_image_width = shadow_rect.width().ceil() as u32;
@@ -648,28 +655,16 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
                         femtovg::Color::rgba(0, 0, 0, 0),
                     );
 
-                    let pad = blur.get() + shadow_options.spread.get();
-                    canvas.translate(pad, pad);
-                    if !layout.background_rect.is_empty()
-                        && let Some(paint) = fill_paint
-                    {
-                        canvas.fill_path(
-                            &rect_with_radius_to_path(
-                                layout.background_rect,
-                                layout.background_radius,
+                    canvas.fill_path(
+                        &rect_with_radius_to_path(
+                            PhysicalRect::new(
+                                shadow_options.shape_origin(),
+                                shadow_options.shape_size(),
                             ),
-                            &paint,
-                        );
-                    }
-                    if layout.border_width.get() > 0.
-                        && let Some(mut paint) = border_paint
-                    {
-                        paint.set_line_width(layout.border_width.get());
-                        canvas.stroke_path(
-                            &rect_with_radius_to_path(layout.border_rect, layout.border_radius),
-                            &paint,
-                        );
-                    }
+                            shadow_options.outer_radius(),
+                        ),
+                        &femtovg::Paint::color(femtovg::Color::rgb(255, 255, 255)),
+                    );
                     canvas.restore();
                 }
 
