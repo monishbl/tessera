@@ -573,13 +573,13 @@ pub fn biometrics(cx: &mut Ctx, p: &mut Page) {
 /// Recently used's rows: (app, "Microphone · Today 14:02"), per resource in
 /// the history's order, each's apps the most recent first (`recent`:
 /// privacy_log::recent, as feed.system.privacyRecent; times in ms, `now` in s)
-pub fn recent_rows(recent: &Value, now: i64) -> Vec<(String, String)> {
+pub fn recent_rows(recent: &Value, now: i64, h24: bool) -> Vec<(String, String)> {
     let mut out = vec![];
     for r in recent.as_array().into_iter().flatten() {
         let what = s(&r["what"]);
         for a in r["apps"].as_array().into_iter().flatten() {
             let last = a["last"].as_i64().unwrap_or(0) / 1000;
-            let when = if now - last < 60 { "Now".to_string() } else { super::health::when(last, now) };
+            let when = if now - last < 60 { "Now".to_string() } else { super::health::when(last, now, h24) };
             out.push((s(&a["app"]), format!("{what} · {when}")));
         }
     }
@@ -591,7 +591,7 @@ pub fn recent_rows(recent: &Value, now: i64) -> Vec<(String, String)> {
 /// kept on this computer only), and Clear history (asked twice)
 fn recently_used(cx: &mut Ctx, p: &mut Page) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let rows = recent_rows(&cx.feed["system"]["privacyRecent"], now);
+    let rows = recent_rows(&cx.feed["system"]["privacyRecent"], now, cx.clock24());
     let asking = cx.local_b("privacy.clearing");
     let g = p.group("Recently used");
     g.footer("Apps that used your camera, microphone, location or screen in the last 7 days. The history stays on this computer.");
@@ -782,13 +782,13 @@ mod tests {
             {"res": "camera", "what": "Camera", "apps": [{"app": "Zoom", "last": (now - 10) * 1000, "times": 1}]},
             {"res": "mic", "what": "Microphone", "apps": [{"app": "Discord", "last": (now - 7200) * 1000, "times": 3}, {"app": "Zoom", "last": (now - 3 * 86400) * 1000, "times": 1}]},
         ]);
-        let rows = recent_rows(&recent, now);
+        let rows = recent_rows(&recent, now, true);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0], ("Zoom".to_string(), "Camera · Now".to_string()));
         assert_eq!(rows[1].0, "Discord");
         assert!(rows[1].1.starts_with("Microphone · "));
         assert!(rows[2].1.starts_with("Microphone · ") && !rows[2].1.contains("Today"));
-        assert!(recent_rows(&Value::Null, now).is_empty());
+        assert!(recent_rows(&Value::Null, now, true).is_empty());
     }
 
     #[test]

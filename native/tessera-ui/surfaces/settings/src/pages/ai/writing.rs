@@ -23,7 +23,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     let at = cx.toggle("textActions.dontAskCloud");
     let model = feature_row(cx, Feature::TextActions);
     p.group("Text actions")
-        .footer("Select text anywhere and press Super+Alt+G: fix the grammar, rewrite it, summarise, translate or define it. A model on this computer is used first. Text from an app marked private never leaves this computer.")
+        .footer(format!("Select text anywhere and press {k}: fix the grammar, rewrite it, summarise, translate or define it. A model on this computer is used first. Text from an app marked private never leaves this computer.", k = super::super::input::keymap::said(cx, "text-actions", "SUPER ALT G")))
         .row(lang)
         .row(Row::new("Ask before sending to a cloud model").detail("“Send to <model>?” each time, with no model on this computer").switch(ask, at))
         .row(model);

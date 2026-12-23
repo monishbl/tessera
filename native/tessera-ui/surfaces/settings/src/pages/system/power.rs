@@ -114,7 +114,8 @@ fn battery_chart(cx: &mut Ctx, p: &mut Page) {
     }
     let now = tessera_core::util::now_ms() / 1000;
     let hours = battery_hours(&samples, now);
-    let label = |t: i64| tessera_core::util::strftime("%H:%M", t);
+    let clock = super::health::clock(cx.clock24());
+    let label = |t: i64| tessera_core::util::strftime(clock, t);
     let bars: Vec<Opt> = hours
         .iter()
         .map(|(t, r)| match r {
@@ -424,22 +425,27 @@ pub fn cooldown(cx: &mut Ctx, p: &mut Page) {
     });
     let bat = cx.b("cooling.onBattery");
     let bt = cx.toggle("cooling.onBattery");
+    let battery = feed["system"]["power"]["hasBattery"].as_bool().unwrap_or(false);
     p.group("Cool-down")
-        .footer("Less work for the processor and graphics, so the laptop runs cooler and lasts longer: all of this comes back when cool-down ends. Also in Quick Settings.")
+        .footer(if battery {
+            "Less work for the processor and graphics, so the laptop runs cooler and lasts longer: all of this comes back when cool-down ends. Also in Quick Settings."
+        } else {
+            "Less work for the processor and graphics, so the computer runs cooler and quieter: all of this comes back when cool-down ends. Also in Quick Settings."
+        })
         .row(Row::new("Cool-down").detail(if active { format!("On · {why}") } else if !why.is_empty() { why.clone() } else { "Off".into() }).switch(active, toggle))
         .row(
             Row::new("When the CPU is hot")
                 .detail(if !hot {
                     "At the island's temperature alert (Notifications & Island → Island)"
                 } else if action == "ask" {
-                    "The island asks first; the question stays until you answer. Not now keeps it off until the laptop cools."
+                    "The island asks first; the question stays until you answer. Not now keeps it off until it cools."
                 } else {
                     "Starts by itself; ends after 3 minutes well below the alert temperature"
                 })
                 .segmented(&["Off", "Ask", "Automatic"], values.iter().position(|v| *v == now).unwrap_or(0) as i32, hid)
                 .width(240.0),
         )
-        .row(Row::new("On battery").switch(bat, bt));
+        .row(Row::new("On battery").visible(battery).switch(bat, bt));
 
     p.more(cx);
     {

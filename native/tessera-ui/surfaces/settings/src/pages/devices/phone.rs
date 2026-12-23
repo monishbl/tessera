@@ -393,7 +393,7 @@ pub fn sharing(cx: &mut Ctx, p: &mut Page) {
     }
     let sel = cx.on(|cx, _| ask(cx, "shareSelection", Value::Null));
     rows.push(Row::new("Share the selection")
-        .detail("Sends the selected text (or what you copied) to a nearby device. The shortcut is Super+Ctrl+S; change it in Keyboard Shortcuts.")
+        .detail(format!("Sends the selected text (or what you copied) to a nearby device. The shortcut is {k}; change it in Keyboard Shortcuts.", k = super::super::input::keymap::said(cx, "shareSelection", "SUPER CTRL S")))
         .buttons(icon_button("Share selection", "share-network", false, false, true), sel));
     let g = p.group("Share from anywhere");
     g.footer(if !fm_error.is_empty() {

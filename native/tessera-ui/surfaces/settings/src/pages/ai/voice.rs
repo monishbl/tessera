@@ -36,12 +36,14 @@ pub const TALK_MODES: [(&str, &str, &str); 3] = [
 
 /// The talk mode's choice (here, and in Keyboard → Voice commands): its
 /// labels, the one chosen, its action, and what it does
-pub fn talk_mode(cx: &mut Ctx) -> (Vec<String>, i32, String, &'static str) {
+pub fn talk_mode(cx: &mut Ctx) -> (Vec<String>, i32, String, String) {
     let m = talk::Mode::from_word(&cx.s("voice.talkMode")).word();
     let i = TALK_MODES.iter().position(|x| x.0 == m).unwrap_or(0);
     let labels: Vec<String> = TALK_MODES.iter().map(|x| x.1.to_string()).collect();
     let set = cx.pick("voice.talkMode", &TALK_MODES.iter().map(|x| x.0).collect::<Vec<_>>());
-    (labels, i as i32, set, TALK_MODES[i].2)
+    // (its keys as they are now)
+    let what = TALK_MODES[i].2.replace("Super+J", &super::super::input::keymap::said(cx, "voice", "SUPER J"));
+    (labels, i as i32, set, what)
 }
 
 /// A recognizer's line: here or not, and its size
@@ -150,7 +152,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     let first = talk::recognizer(&cx.s("voice.recognizer")).id;
     let get_stt = cx.on(move |cx, _| cx.ask("voice", "sttDownload", json!([first])));
     p.group("Talking")
-        .footer("What you say is turned into text on this computer: nothing you say is sent anywhere or kept. Esc stops listening; pressing Super+J while an answer is read aloud stops it and listens.")
+        .footer(format!("What you say is turned into text on this computer: nothing you say is sent anywhere or kept. Esc stops listening; pressing {k} while an answer is read aloud stops it and listens.", k = super::super::input::keymap::said(cx, "voice", "SUPER J")))
         .row(mode)
         .row(Row::new("Download speech recognition")
             .visible(stt_ready.is_empty())
@@ -228,7 +230,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     let flip_tone = cx.toggle("tts.thinkingTone");
     p.group("When it speaks")
         .footer("Every answer has Read aloud: in the sidebar, the assistant, Search, Circle to Search and text actions. Esc, ✕, a new question or starting to talk stops it at once.")
-        .row(Row::new("Speak answers to voice questions").detail("Asked with Super+J or the wake word, the answer is read aloud. Typed questions never are.").switch(speak, flip_speak))
+        .row(Row::new("Speak answers to voice questions").detail(format!("Asked with {k} or the wake word, the answer is read aloud. Typed questions never are.", k = super::super::input::keymap::said(cx, "voice", "SUPER J"))).switch(speak, flip_speak))
         .row(Row::new("Thinking tone").detail("While the answer is worked out, a quiet tone plays until it starts to speak").switch(tone, flip_tone).enabled(speak))
         .row(Row::new("Conversation mode").detail("After a spoken answer, it listens a moment for a follow-up").switch(conv, flip_conv).enabled(speak));
 

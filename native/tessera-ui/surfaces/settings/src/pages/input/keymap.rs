@@ -6,6 +6,7 @@
 //! come from the shell (RustBridgeInput.qml's feed: `keymap`), which keeps
 //! keybinds.json; changes go back to it (`cx.ask("input", …)`).
 
+use super::super::super::model::Ctx;
 use super::super::keys;
 use serde_json::Value;
 
@@ -301,6 +302,25 @@ pub fn key_text(keys: &str, mod_key: &str, style: &str) -> String {
     } else {
         l.join(" ")
     }
+}
+
+/// Shortcut `id`'s keys in a sentence, as they are now and in the chosen
+/// symbols ("Super+J", "⌘J"); `usual` ("SUPER J") before the keymap is read,
+/// and, marked, while the shortcut is off
+pub fn said(cx: &Ctx, id: &str, usual: &str) -> String {
+    said_in(&cx.feed["input"]["keymap"], id, usual, &keys::style(&*cx.cfg))
+}
+
+fn said_in(km: &Value, id: &str, usual: &str, style: &str) -> String {
+    let usual = keys::combo_in(style, usual);
+    let Some(b) = km["binds"].as_array().and_then(|l| l.iter().find(|b| b["id"] == id)) else { return usual };
+    let k = b["keys"].as_str().unwrap_or("");
+    if k.is_empty() || b["disabled"].as_bool().unwrap_or(false) {
+        return format!("{usual} (turned off)");
+    }
+    let list = key_list(k, km["modKey"].as_str().filter(|s| !s.is_empty()).unwrap_or("SUPER"));
+    let l = keys::keys(style, &list.iter().map(String::as_str).collect::<Vec<_>>());
+    l.join(if style == "mac" { "" } else { "+" })
 }
 
 // ── Search ──────────────────────────────────────────────────────────────
@@ -623,6 +643,16 @@ pub fn key_name(text: &str) -> Option<(String, bool)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_shortcut_said_as_it_is_now() {
+        let km = json!({"modKey": "SUPER", "binds": [{"id": "voice", "keys": "SUPER + J"}, {"id": "dictate", "keys": "SUPER + CTRL + H"}, {"id": "shelf", "keys": "SUPER + ALT + D", "disabled": true}]});
+        assert_eq!(said_in(&km, "voice", "SUPER J", "linux"), "Super+J");
+        assert_eq!(said_in(&km, "voice", "SUPER J", "mac"), "⌘J");
+        assert_eq!(said_in(&km, "dictate", "SUPER H", "linux"), "Super+Ctrl+H");
+        assert_eq!(said_in(&km, "shelf", "SUPER ALT D", "linux"), "Super+Alt+D (turned off)");
+        assert_eq!(said_in(&Value::Null, "voice", "SUPER J", "linux"), "Super+J");
+    }
 
     #[test]
     fn keys_read_and_written_as_keymap_qml() {

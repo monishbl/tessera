@@ -44,7 +44,8 @@ component InField {
     if Theme.material: SFilled { active: input.has-focus; hovered: ta.has-hover; }
     if !Theme.material: Rectangle {
         border-radius: Theme.radius-control - 2px;
-        background: Theme.fill;
+        background: ta.has-hover && !input.has-focus ? Theme.fill-hover : Theme.fill;
+        animate background { duration: SM.hover; }
         border-width: 1px;
         border-color: input.has-focus ? Theme.accent : transparent; // (Slint draws it over the fill: a rim the QML hasn't)
     }

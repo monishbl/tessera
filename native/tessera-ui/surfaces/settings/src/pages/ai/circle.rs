@@ -15,7 +15,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     let ask = !cx.b("translate.noAskCircle");
     let at = cx.toggle("translate.noAskCircle");
     p.group("")
-        .footer("Press Super+Shift+Space, then circle anything on the screen: search for it, copy its text, translate it, or ask the AI about it. The picture stays on this computer unless you choose one of these.")
+        .footer(format!("Press {k}, then circle anything on the screen: search for it, copy its text, translate it, or ask the AI about it. The picture stays on this computer unless you choose one of these.", k = super::super::input::keymap::said(cx, "circle-search", "SUPER SHIFT Space")))
         .row(Row::new("Search the web").detail("A chip that sends the circled picture to Google Lens, after asking once").switch(web, wt))
         .row(Row::new("Google Lens").visible(web && said_yes).detail("You said yes to sending circled pictures to Google. Ask again next time?").buttons(vec![btn("Ask again")], forget))
         .row(Row::new("Ask before sending from Circle to Search").detail("Each time you translate, with no model on this computer").switch(ask, at));

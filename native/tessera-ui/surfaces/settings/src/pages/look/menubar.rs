@@ -107,10 +107,13 @@ pub fn menubar(cx: &mut Ctx, p: &mut Page) {
         let pick = cx.on(move |cx, a| {
             let Some(name) = names.len().checked_sub(1 + a.i.max(0) as usize).and_then(|i| names.get(i)) else { return };
             let cur = cx.list("menubar.screens");
-            let cur = if cur.is_empty() { names.clone() } else { cur };
-            let next = toggle_in(&cur, name);
-            let v: Vec<Value> = if next.len() == names.len() { Vec::new() } else { next.into_iter().map(Value::from).collect() };
-            cx.set("menubar.screens", Value::Array(v));
+            // (by name, a display that isn't connected now kept in the list)
+            let next = super::lock::standby_screens(&names, &cur, name, cur.is_empty() || cur.contains(name));
+            if next == cur {
+                cx.toast("The menu bar stays on at least one screen", None);
+                return;
+            }
+            cx.set("menubar.screens", Value::Array(next.into_iter().map(Value::from).collect()));
         });
         p.group("Behaviour").row(Row::new("Screens").detail("Show the menu bar on these screens.").chips(chips, pick).solid().width(260.0));
 
@@ -194,8 +197,9 @@ pub fn menubar(cx: &mut Ctx, p: &mut Page) {
 pub fn dock(cx: &mut Ctx, p: &mut Page) {
     let on = cx.b("dock.enabled");
     let t = cx.toggle("dock.enabled");
+    let drawer = super::super::input::keymap::said(cx, "launchpad", "SUPER CTRL Space");
     p.group("")
-        .footer(if on { "" } else { "The App Drawer stays on Super+Ctrl+Space, and windows use the space at the bottom." })
+        .footer(if on { String::new() } else { format!("The App Drawer stays on {drawer}, and windows use the space at the bottom.") })
         .row(Row::new("Show the dock").switch(on, t));
 
     // (Material's dock keeps its icons between 36 and 56)
@@ -211,7 +215,7 @@ pub fn dock(cx: &mut Ctx, p: &mut Page) {
     p.group("")
         .dim(!on)
         .row(Row::new("Size").detail(format!("{} px", shown.round())).slider(shown, lo, hi, 2.0, n).width(220.0))
-        .row(Row::new("Apps button").detail("Opens the App Drawer (also Super+Ctrl+Space)").switch(apps, at))
+        .row(Row::new("Apps button").detail(format!("Opens the App Drawer (also {drawer})")).switch(apps, at))
         .row(Row::new("Automatically hide")
             .detail(match hide.as_str() {
                 "windows" => "Hides when a window overlaps it; point at the bottom edge to show it.",

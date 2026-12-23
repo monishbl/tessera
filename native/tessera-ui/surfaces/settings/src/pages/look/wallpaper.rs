@@ -124,7 +124,14 @@ pub fn wallpaper(cx: &mut Ctx, p: &mut Page) {
 
     let dynamic = cx.s("wallpaper.dynamic");
     let dv = ["off", "time", "appearance"];
-    let dp = cx.pick("wallpaper.dynamic", &dv);
+    let dp = cx.on(move |cx, a| {
+        let Some(v) = dv.get(a.i.max(0) as usize) else { return };
+        // (a live wallpaper covers them: it goes, as for a set or a picture)
+        if *v != "off" {
+            cx.set("wallpaper.live", "");
+        }
+        cx.set("wallpaper.dynamic", *v);
+    });
     let folder = path_action(cx, "wallpaper.dynamicFolder", true, "", "~/Pictures");
     let light = path_action(cx, "wallpaper.lightPath", false, IMAGES, "~/Pictures");
     let dark = path_action(cx, "wallpaper.darkPath", false, IMAGES, "~/Pictures");
@@ -234,7 +241,7 @@ pub fn wallpaper(cx: &mut Ctx, p: &mut Page) {
     p.more(cx);
     {
         let fa = path_action(cx, "wallpaper.directory", true, "", "~/Pictures");
-        p.group("").row(Row::new("Folder").detail("Images in this folder appear below and in the wallpaper picker.").path(cx.s("wallpaper.directory"), "~/Pictures/Wallpapers", fa).busy(busy));
+        p.group("").row(Row::new("Folder").detail("Images in this folder appear above and in the wallpaper picker.").path(cx.s("wallpaper.directory"), "~/Pictures/Wallpapers", fa).busy(busy));
         let pause = cx.b("wallpaper.livePauseOnBattery");
         let pt = cx.toggle("wallpaper.livePauseOnBattery");
         let saver = cx.b("wallpaper.livePauseOnSaver");

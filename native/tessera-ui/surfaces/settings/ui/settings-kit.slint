@@ -756,13 +756,14 @@ export component STip inherits Rectangle {
         height: tl.preferred-height + 8px;
         x: !root.on-page ? (root.width - self.width) / 2 : max(SBus.view-left + 4px - root.at-x, min(SBus.view-right - 4px - self.width - root.at-x, (root.width - self.width) / 2));
         y: !root.on-page || root.at-y - self.height - 6px >= SBus.view-top ? -self.height - 6px : root.height + 6px;
-        border-radius: 6px;
-        background: Theme.dark ? #2c2c31 : #18181b;
-        border-width: Theme.dark ? 1px : 0;
+        // (Material: the shell's other tips, its inverse surface)
+        border-radius: Theme.material ? 4px : 6px;
+        background: Theme.material ? Theme.m3-inverse-surface : Theme.dark ? #2c2c31 : #18181b;
+        border-width: Theme.dark && !Theme.material ? 1px : 0;
         border-color: #ffffff1f;
         tl := Text {
             text: root.text;
-            color: Theme.dark ? #ededef : #fafafa;
+            color: Theme.material ? Theme.m3-inverse-on-surface : Theme.dark ? #ededef : #fafafa;
             font-size: Theme.caption;
             accessible-role: AccessibleRole.none;
         }

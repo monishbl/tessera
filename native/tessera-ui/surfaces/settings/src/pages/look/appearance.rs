@@ -362,7 +362,7 @@ pub fn appearance(cx: &mut Ctx, p: &mut Page) {
             }
         });
         let mut emoji = Row::new("Emoji")
-            .detail(if available { "In the emoji picker (Super+.) and Search".to_string() } else { format!("{pkg} isn't installed; showing Noto until it is") })
+            .detail(if available { format!("In the emoji picker ({}) and Search", super::super::input::keymap::said(cx, "emoji", "SUPER .")) } else { format!("{pkg} isn't installed; showing Noto until it is") })
             .ctl("look", "emoji", ep)
             .text_value("Install font");
         emoji.on = available;
@@ -481,7 +481,7 @@ pub fn apply_choices(sig: &Value) -> Vec<&'static str> {
 }
 
 /// What a look file holds, in a sentence
-pub fn describe_look(i: &Value) -> String {
+pub fn describe_look(i: &Value, h24: bool) -> String {
     use super::super::about::s;
     let mut parts = Vec::new();
     let author = s(&i["author"]);
@@ -502,7 +502,7 @@ pub fn describe_look(i: &Value) -> String {
     if pics > 0 {
         parts.push(if pics == 1 { "a wallpaper".to_string() } else { format!("{pics} wallpapers") });
     }
-    let c = super::super::about::about::created(&s(&i["created"]));
+    let c = super::super::about::about::created(&s(&i["created"]), h24);
     format!("{}{}", parts.join(" · "), if c.is_empty() { ".".to_string() } else { format!(". Made {c}.") })
 }
 
@@ -678,7 +678,7 @@ fn share(cx: &mut Ctx, p: &mut Page) {
         let trusted = sig["state"] == "trusted";
         p.group("")
             .row(Row::new(if title.is_empty() { "Apply this look?".to_string() } else { format!("Apply “{title}”?") })
-                .detail(describe_look(&pending["info"]))
+                .detail(describe_look(&pending["info"], cx.clock24()))
                 .buttons(buttons, decide))
             .row(Row::new(sig_title).icon(if trusted { "shield-check" } else { "warning" }).detail(sig_detail));
     }
@@ -786,6 +786,11 @@ pub fn glass(cx: &mut Ctx, p: &mut Page) {
                 cx.local_set("look.glassAdvanced", open);
             } else if let Some(v) = values.get(a.i.max(0) as usize) {
                 cx.set("appearance.glass", *v);
+                // (it holds the glass solid: choosing another ends it, as
+                // Material's Transparency does)
+                if *v != "solid" {
+                    cx.set("appearance.reduceTransparency", false);
+                }
             }
         });
         let mut material = Row::new("Material").ctl("look", "glass-material", mat).width(if custom { 300.0 } else { 230.0 });
@@ -796,6 +801,7 @@ pub fn glass(cx: &mut Ctx, p: &mut Page) {
         let footer = match gm.as_str() {
             "liquid" => "Glass bends whatever is behind it, live, with light catching the edges.",
             "frosted" => "Frost (the default) blurs what's behind, with a thin lens at the edges: light on the GPU. Glass is the full engine, bending what's behind it live.",
+            "solid" if cx.b("appearance.reduceTransparency") => "Solid: Reduce transparency is on. Choosing Glass or Frost turns it off.",
             "solid" => "Solid turns transparency off, everywhere.",
             _ => "Your own mix of lens, frost and solid. Advanced… changes it.",
         };
@@ -838,6 +844,7 @@ pub fn glass(cx: &mut Ctx, p: &mut Page) {
                 if a.i == 200 {
                     // Reset to Glass
                     cx.set("appearance.glass", "liquid");
+                    cx.set("appearance.reduceTransparency", false);
                     cx.set_num("appearance.glassIor", 1.5);
                     cx.set_num("appearance.glassRefraction", 1.0);
                     cx.set_num("appearance.glassDispersion", 0.35);
@@ -856,6 +863,7 @@ pub fn glass(cx: &mut Ctx, p: &mut Page) {
                 // to any material)
                 if a.i < 4 && *key != "glassBlur" {
                     cx.set("appearance.glass", "custom");
+                    cx.set("appearance.reduceTransparency", false);
                 }
             });
             let b = p.custom("look", "glass-advanced");
@@ -946,8 +954,8 @@ mod tests {
     #[test]
     fn a_look_file_described() {
         let i = json!({"name": "Pink glass", "author": "Sam", "look": "glass", "accent": "pink", "settings": 12, "pictures": 1, "created": "2026-12-09T10:05:00"});
-        assert_eq!(describe_look(&i), "By Sam · Glass look · pink accent · 12 settings · a wallpaper. Made 9 Dec 2026, 10:05 AM.");
-        assert_eq!(describe_look(&json!({"settings": 1})), "1 setting.");
+        assert_eq!(describe_look(&i, false), "By Sam · Glass look · pink accent · 12 settings · a wallpaper. Made 9 Dec 2026, 10:05 AM.");
+        assert_eq!(describe_look(&json!({"settings": 1}), false), "1 setting.");
     }
 
     #[test]

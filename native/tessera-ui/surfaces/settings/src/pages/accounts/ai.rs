@@ -9,7 +9,7 @@
 
 use super::super::super::model::{btn, Ctx, Page, Row};
 use super::{feed, field, s};
-use crate::services::ai::models::{self, Model};
+use crate::services::ai::{models::{self, Model}, registry};
 use serde_json::{json, Value};
 
 /// AiPrompt.js's MAX_NOTE
@@ -220,8 +220,9 @@ pub fn models_cloud(cx: &mut Ctx, p: &mut Page) {
             }
         }
     }
-    let selected = cx.s("ai.model");
-    let model = saved.iter().find(|m| m.key == selected).or(saved.first()).cloned().unwrap_or_else(Model::none);
+    // (the one a request goes to when it needs a cloud model: the chosen one,
+    // else the last one chosen; it was the first in the list)
+    let model = registry::cloud(&super::super::ai::models::choices(cx));
 
     // ── Your models ──
     let (labels, keys): (Vec<String>, Vec<String>) = if saved.is_empty() {
@@ -239,7 +240,13 @@ pub fn models_cloud(cx: &mut Ctx, p: &mut Page) {
         }
     });
     let mut rows = vec![Row::new("Selected model")
-        .detail(if model.configured() { models::provider_name(&model.provider) } else { "Add your first model below".into() })
+        .detail(if !model.configured() {
+            "Add your first model below".into()
+        } else if cx.s("ai.model") == model.key {
+            models::provider_name(&model.provider)
+        } else {
+            format!("{} · used only when no model on this computer can answer", models::provider_name(&model.provider))
+        })
         .choice(&labels, cur, pick)
         .enabled(!saved.is_empty())
         .width(270.0)];
@@ -346,9 +353,9 @@ pub fn sidebar_page(cx: &mut Ctx, p: &mut Page) {
     p.title = "Sidebar".into();
     let f = feed(cx);
     let ai = &f["ai"];
-    let saved = models::read(&cx.get("ai.models"));
-    let selected = cx.s("ai.model");
-    let model = saved.iter().find(|m| m.key == selected).or(saved.first()).cloned().unwrap_or_else(Model::none);
+    // (the one a request goes to when it needs a cloud model: the chosen one,
+    // else the last one chosen; it was the first in the list)
+    let model = registry::cloud(&super::super::ai::models::choices(cx));
 
     // ── Conversation ──
     let efforts = ["low", "medium", "high", "xhigh", "max"];
@@ -507,7 +514,7 @@ pub fn sidebar(cx: &mut Ctx, p: &mut Page) {
     let cur = cx.s("emoji.gifFilter");
     let fp = cx.pick("emoji.gifFilter", &filters);
     p.group("GIFs")
-        .footer("The emoji picker's GIF tab (Super+.) uses KLIPY. Get a free app key at partner.klipy.com/api-keys and paste it here.")
+        .footer(format!("The emoji picker's GIF tab ({k}) uses KLIPY. Get a free app key at partner.klipy.com/api-keys and paste it here.", k = super::super::input::keymap::said(cx, "emoji", "SUPER .")))
         .row(key)
         .row(Row::new("Content filter").segmented(&["Off", "Low", "Medium", "High"], filters.iter().position(|x| *x == cur).unwrap_or(0) as i32, fp).width(260.0));
 
@@ -523,7 +530,7 @@ pub fn sidebar(cx: &mut Ctx, p: &mut Page) {
         .row(Row::new("Show Anime tab").switch(booru, bt))
         .row(Row::new("Allow explicit results").switch(nsfw, nt));
     p.group("Overlay")
-        .footer("The overlay (Super+G) always has Notes, Resources, Recorder and the volume mixer.")
+        .footer(format!("The overlay ({k}) always has Notes, Resources, Recorder and the volume mixer.", k = super::super::input::keymap::said(cx, "overlay", "SUPER G")))
         .row(Row::new("Gaming overlays").detail("Adds a floating image, a crosshair and an FPS limit (through MangoHud) to the overlay").switch(gaming, gt));
     p.end_more();
 }

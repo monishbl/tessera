@@ -1248,6 +1248,15 @@ export component LookCtl inherits VerticalLayout {
             accessible-label: o.text;
             accessible-checked: o.on;
             accessible-action-default => { SBus.act(r.id, i, 0, ""); }
+            // Keyboard: a Tab stop each; Space or Enter choose it
+            mfs := FocusScope {
+                focus-on-click: false;
+                key-pressed(e) => {
+                    if !e.repeat && (e.text == " " || e.text == Key.Return) { SBus.act(r.id, i, 0, ""); return accept; }
+                    reject
+                }
+            }
+            SFocusRing { shown: mfs.has-focus; radius: Theme.radius-control; }
             if o.image.width == 0: SIcon { g: o.icon; fill: true; size: 18px; color: Theme.label; }
             if o.image.width > 0: Image {
                 width: 18px;

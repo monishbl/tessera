@@ -18,7 +18,7 @@ pub fn voice(cx: &mut Ctx, p: &mut Page) {
     let here = cx.page == "ai/assistant";
     let model = super::super::ai::models::feature_row(cx, tessera_core::services::ai::ollama::Feature::Voice).visible(ai);
     p.group("")
-        .footer("Tap Super+J and say what to do: “open Firefox”, “go to space 3”, “set a timer for 10 minutes”, “turn off Wi-Fi”, “volume 40”, “search the web for…”, “lock the screen”, “take a screenshot”. What you say is turned into text on this computer (the speech recognizer is in AI & Sidebar → Voice). Closing apps, quitting and changing settings wait for you to click Yes or say “yes”; the rest can be undone for a moment.")
+        .footer(format!("Tap {k} and say what to do: “open Firefox”, “go to space 3”, “set a timer for 10 minutes”, “turn off Wi-Fi”, “volume 40”, “search the web for…”, “lock the screen”, “take a screenshot”. What you say is turned into text on this computer (the speech recognizer is in AI & Sidebar → Voice). Closing apps, quitting and changing settings wait for you to click Yes or say “yes”; the rest can be undone for a moment.", k = super::super::input::keymap::said(cx, "voice", "SUPER J")))
         .row(mode)
         .row(Row::new("Ask the assistant the rest")
             .detail("Anything the built-in commands don't know goes to the assistant in the island, which answers and can use the same commands. A model on this computer is used first; the model and the cloud question are in AI & Sidebar.")

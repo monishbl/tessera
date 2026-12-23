@@ -71,15 +71,22 @@ component SizeField {
     in property <string> text;
     in property <string> placeholder;
     out property <string> typed: input.text;
+    out property <bool> focused: input.has-focus;
     callback committed();
+    callback left();
     width: 72px;
     height: Theme.material ? 40px : 28px;
-    if Theme.material: SFilled { active: input.has-focus; hovered: false; }
+    if Theme.material: SFilled { active: input.has-focus; hovered: ta.has-hover; }
     if !Theme.material: Rectangle {
         border-radius: Theme.radius-control - 2px;
-        background: Theme.fill;
+        background: ta.has-hover && !input.has-focus ? Theme.fill-hover : Theme.fill;
+        animate background { duration: SM.hover; }
         border-width: 1px;
         border-color: input.has-focus ? Theme.accent : transparent; // (Slint draws it over the fill: a rim the QML hasn't)
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
     }
     Rectangle {
         x: Theme.material ? 16px : 10px;
@@ -97,7 +104,7 @@ component SizeField {
             accessible-label: root.placeholder;
             accepted => { root.committed(); }
             changed has-focus => {
-                if !self.has-focus { root.committed(); }
+                if !self.has-focus { root.left(); }
             }
         }
         if input.text == "" && !input.has-focus: Text {
@@ -120,12 +127,17 @@ component EntryField {
     in property <string> label;
     preferred-width: 200px;
     height: Theme.material ? 40px : 28px;
-    if Theme.material: SFilled { active: input.has-focus; hovered: false; }
+    if Theme.material: SFilled { active: input.has-focus; hovered: ta.has-hover; }
     if !Theme.material: Rectangle {
         border-radius: Theme.radius-control - 2px;
-        background: Theme.fill;
+        background: ta.has-hover && !input.has-focus ? Theme.fill-hover : Theme.fill;
+        animate background { duration: SM.hover; }
         border-width: 1px;
         border-color: input.has-focus ? Theme.accent : transparent; // (Slint draws it over the fill: a rim the QML hasn't)
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
     }
     Rectangle {
         x: Theme.material ? 16px : 10px;
@@ -394,6 +406,8 @@ export component NotifyCtl inherits VerticalLayout {
             text: r.opts.length > 0 ? r.opts[0].text : "";
             placeholder: "Width";
             committed => { SBus.act(r.id, 1, 0, wf.typed + "\n" + hf.typed); }
+            // (on to the other one: said once both are left)
+            left => { if !hf.focused { SBus.act(r.id, 1, 0, wf.typed + "\n" + hf.typed); } }
         }
         Text {
             vertical-alignment: center;
@@ -405,6 +419,8 @@ export component NotifyCtl inherits VerticalLayout {
             text: r.opts.length > 1 ? r.opts[1].text : "";
             placeholder: "Height";
             committed => { SBus.act(r.id, 1, 0, wf.typed + "\n" + hf.typed); }
+            // (on to the other one: said once both are left)
+            left => { if !wf.focused { SBus.act(r.id, 1, 0, wf.typed + "\n" + hf.typed); } }
         }
     }
 }
@@ -414,12 +430,17 @@ component SearchBox {
     in property <string> placeholder;
     in property <string> action;
     height: Theme.material ? 40px : 28px;
-    if Theme.material: SFilled { active: input.has-focus; hovered: false; }
+    if Theme.material: SFilled { active: input.has-focus; hovered: ta.has-hover; }
     if !Theme.material: Rectangle {
         border-radius: Theme.radius-control - 2px;
-        background: Theme.fill;
+        background: ta.has-hover && !input.has-focus ? Theme.fill-hover : Theme.fill;
+        animate background { duration: SM.hover; }
         border-width: 1px;
         border-color: input.has-focus ? Theme.accent : transparent; // (Slint draws it over the fill: a rim the QML hasn't)
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
     }
     Rectangle {
         x: Theme.material ? 16px : 10px;

@@ -41,6 +41,10 @@ fn draft(cx: &Ctx) -> Value {
 /// Change the rule being edited
 fn edit(cx: &mut Ctx, f: impl FnOnce(&mut Value)) {
     let mut d = draft(cx);
+    // (saved or gone meanwhile: a field left late has nothing to change)
+    if !d.is_object() {
+        return;
+    }
     f(&mut d);
     cx.local_set("au.draft", d);
     cx.local.remove("au.error");
@@ -192,12 +196,9 @@ const WEEK: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /// A text field of the draft: `at` is where in it (the trigger, the n-th
 /// condition or action) and `key` the field
 fn field_row(cx: &mut Ctx, label: &str, detail: &str, value: &str, placeholder: &str, at: Spot, key: &'static str) -> Row {
-    let id = cx.on(move |cx, a| {
-        if a.i == 1 {
-            let s = a.s.trim().to_string();
-            set_at(cx, at, key, json!(s));
-        }
-    });
+    // (as it's typed, `i` 0, too: Save clicked straight after typing doesn't
+    // take the field's focus, and the text was lost; 24 Dec)
+    let id = cx.on(move |cx, a| set_at(cx, at, key, json!(if a.i == 1 { a.s.trim() } else { a.s.as_str() })));
     Row::new(label).detail(detail).field(value, placeholder, id)
 }
 
@@ -218,6 +219,17 @@ impl Spot {
             Spot::Action(i) => d.get_mut("actions").and_then(|l| l.get_mut(*i)),
         };
         part.filter(|p| p.is_object())
+    }
+}
+
+/// Every text of the draft without the spaces round it (they're kept as
+/// they're typed until Save)
+fn trim_text(v: &mut Value) {
+    match v {
+        Value::String(s) => *s = s.trim().to_string(),
+        Value::Array(l) => l.iter_mut().for_each(trim_text),
+        Value::Object(o) => o.values_mut().for_each(trim_text),
+        _ => {}
     }
 }
 
@@ -450,8 +462,9 @@ fn action_rows(cx: &mut Ctx, i: usize, a: &Value, n: usize) -> Vec<Row> {
             let id = cx.on(move |cx, x| {
                 if x.i == 2 {
                     cx.choose_file(&x.id, false, "Choose a picture", "~/Pictures", "Images|*.jpg *.jpeg *.png *.webp");
-                } else if x.i == 1 {
-                    set_at(cx, at, "path", json!(x.s.trim()));
+                } else {
+                    // (as it's typed, too: field_row)
+                    set_at(cx, at, "path", json!(if x.i == 1 { x.s.trim() } else { x.s.as_str() }));
                 }
             });
             rows.push(Row::new("Picture").path(s("path"), "A picture file", id));
@@ -463,19 +476,24 @@ fn action_rows(cx: &mut Ctx, i: usize, a: &Value, n: usize) -> Vec<Row> {
         }
         "ipc" => {
             let line: String = std::iter::once(s("target")).chain(std::iter::once(s("func"))).chain(a["args"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from))).collect::<Vec<_>>().join(" ");
+            // (as typed until it's left: the words alone lose the space
+            // before the next one)
+            let line = a["typed"].as_str().map_or(line, String::from);
             let id = cx.on(move |cx, x| {
-                if x.i == 1 {
+                if x.i < 2 {
                     let words: Vec<String> = x.s.split_whitespace().map(String::from).collect();
+                    let typed = if x.i == 1 { Value::Null } else { json!(x.s) };
                     edit(cx, |d| {
                         let Some(p) = at.get(d) else { return };
                         p["target"] = json!(words.first().cloned().unwrap_or_default());
                         p["func"] = json!(words.get(1).cloned().unwrap_or_default());
                         p["args"] = json!(words.iter().skip(2).cloned().collect::<Vec<_>>());
+                        p["typed"] = typed;
                     });
                 }
             });
             let allowed: Vec<&str> = auto::IPC_ALLOW.iter().map(|(t, _)| *t).collect();
-            rows.push(Row::new("Command").detail(format!("Only these: {} (like “panels toggle controlCenter” or “shortcut darkMode”)", allowed.join(", "))).field(line.trim(), "panels toggle controlCenter", id).width(260.0));
+            rows.push(Row::new("Command").detail(format!("Only these: {} (like “panels toggle controlCenter” or “shortcut darkMode”)", allowed.join(", "))).field(if a["typed"].is_string() { line.as_str() } else { line.trim() }, "panels toggle controlCenter", id).width(260.0));
         }
         "command" => {
             rows.push(field_row(cx, "Shell command", "Advanced. Runs with your permissions, only after you allow it once.", &s("command"), "Command", at, "command"));
@@ -497,6 +515,7 @@ fn editor(cx: &mut Ctx, p: &mut Page) {
             return;
         }
         let mut d = draft(cx);
+        trim_text(&mut d);
         let mut book = auto::load();
         if book.broken {
             book = Book::default();
@@ -542,10 +561,8 @@ fn editor(cx: &mut Ctx, p: &mut Page) {
         g.row(Row::text(err).tone(2));
     }
     let name = cx.on(|cx, a| {
-        if a.i == 1 {
-            let s = a.s.trim().to_string();
-            edit(cx, |d| d["name"] = json!(s));
-        }
+        let s = if a.i == 1 { a.s.trim() } else { a.s.as_str() };
+        edit(cx, |d| d["name"] = json!(s));
     });
     let en = d["enabled"].as_bool().unwrap_or(true);
     let toggle = cx.on(move |cx, _| edit(cx, |d| d["enabled"] = json!(!en)));

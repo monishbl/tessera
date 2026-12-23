@@ -516,7 +516,7 @@ fn restore(cx: &mut Ctx, p: &mut Page) {
             }
         });
         let busy = cx.local_b("about.backup.restore.busy");
-        p.group("").row(Row::new("Restore these settings?").detail(describe(&pending["info"])).buttons(vec![btn("Cancel"), btn("Restore settings").primary().off(busy)], decide));
+        p.group("").row(Row::new("Restore these settings?").detail(describe(&pending["info"], cx.clock24())).buttons(vec![btn("Cancel"), btn("Restore settings").primary().off(busy)], decide));
     }
     if !info.is_object() || file.is_empty() || is_legacy(&file) {
         return;
@@ -552,7 +552,7 @@ fn restore(cx: &mut Ctx, p: &mut Page) {
         rows.push(Row::new(s(&part["name"])).detail(s(&part["summary"])).switch(v, act));
     }
     let include = chosen(&on);
-    let created = super::about::created(&s(&info["created"]));
+    let created = super::about::created(&s(&info["created"]), cx.clock24());
     let g = p.group(if created.is_empty() { "In this backup".to_string() } else { format!("In this backup, from {created}") });
     g.footer(tilde(&file));
     if rows.is_empty() {

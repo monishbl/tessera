@@ -30,6 +30,7 @@ pub fn choices(auto: &str, all: &[&str], has: impl Fn(&str) -> bool) -> Vec<(Str
     out
 }
 
+/// (`keys`: the shortcut's usual ones; its id is the role's, `key`)
 fn row(cx: &mut Ctx, label: &str, keys: &str, key: &str, auto: &str, all: &[&str]) -> Row {
     let f = feed(cx);
     let told: Option<Vec<String>> = f["tools"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
@@ -43,6 +44,7 @@ fn row(cx: &mut Ctx, label: &str, keys: &str, key: &str, auto: &str, all: &[&str
     let labels: Vec<String> = list.iter().map(|c| c.1.clone()).collect();
     let pick = cx.pick_values(&path, list.into_iter().map(|c| Value::from(c.0)).collect());
     // (a value no longer installed shows as itself, as Dropdown's label does)
+    let keys = super::super::input::keymap::said(cx, key, keys);
     let mut r = Row::new(label).detail(keys).choice(&labels, index, pick).width(220.0);
     if index < 0 {
         r = r.placeholder(cur);
@@ -124,11 +126,11 @@ fn web_links_row(cx: &mut Ctx) -> Row {
 
 pub fn page(cx: &mut Ctx, p: &mut Page) {
     let rows = vec![
-        row(cx, "Terminal", "Super+Return", "terminal", "Automatic", &["kitty", "foot", "alacritty", "wezterm", "ghostty", "konsole", "gnome-terminal", "kgx", "ptyxis", "xfce4-terminal", "xterm"]),
-        row(cx, "Browser", "Super+W", "browser", "Automatic (system default)", &["zen-browser", "firefox", "google-chrome-stable", "chromium", "brave"]),
+        row(cx, "Terminal", "SUPER Return", "terminal", "Automatic", &["kitty", "foot", "alacritty", "wezterm", "ghostty", "konsole", "gnome-terminal", "kgx", "ptyxis", "xfce4-terminal", "xterm"]),
+        row(cx, "Browser", "SUPER W", "browser", "Automatic (system default)", &["zen-browser", "firefox", "google-chrome-stable", "chromium", "brave"]),
         web_links_row(cx),
-        row(cx, "Code editor", "Super+C", "code", "Automatic", &["code", "codium", "zed", "cursor", "windsurf"]),
-        row(cx, "Text editor", "Super+X", "text", "Automatic", &["gnome-text-editor", "kate", "mousepad"]),
+        row(cx, "Code editor", "SUPER C", "code", "Automatic", &["code", "codium", "zed", "cursor", "windsurf"]),
+        row(cx, "Text editor", "SUPER X", "text", "Automatic", &["gnome-text-editor", "kate", "mousepad"]),
     ];
     // (no heading: the page is Default Apps already)
     let g = p.group("");
@@ -140,8 +142,8 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     web(cx, p);
     p.more(cx);
     let rows = vec![
-        row(cx, "Volume mixer", "Ctrl+Super+V", "mixer", "Automatic", &["pavucontrol", "pavucontrol-qt"]),
-        row(cx, "Task manager", "Ctrl+Shift+Escape", "tasks", "Automatic", &["gnome-system-monitor", "plasma-systemmonitor", "kitty -e btop", "kitty -e htop"]),
+        row(cx, "Volume mixer", "CTRL SUPER V", "mixer", "Automatic", &["pavucontrol", "pavucontrol-qt"]),
+        row(cx, "Task manager", "CTRL SHIFT Escape", "tasks", "Automatic", &["gnome-system-monitor", "plasma-systemmonitor", "kitty -e btop", "kitty -e htop"]),
     ];
     let g = p.group("Default apps");
     for r in rows {

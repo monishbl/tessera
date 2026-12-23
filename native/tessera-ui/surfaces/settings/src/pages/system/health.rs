@@ -76,23 +76,28 @@ fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 
+/// A time's format, as Time format says (Appearance)
+pub(crate) fn clock(h24: bool) -> &'static str {
+    if h24 { "%H:%M" } else { "%-I:%M %p" }
+}
+
 /// When, in words: "Today 14:02", "Yesterday 09:10", "Mon 16 Nov 14:02"
-pub fn when(t: i64, now: i64) -> String {
+pub fn when(t: i64, now: i64, h24: bool) -> String {
     let day = tessera_core::util::local_day;
-    let hm = tessera_core::util::strftime("%H:%M", t);
+    let hm = tessera_core::util::strftime(clock(h24), t);
     match day(now) - day(t) {
         0 => format!("Today {hm}"),
         1 => format!("Yesterday {hm}"),
-        _ => tessera_core::util::strftime("%a %e %b %H:%M", t).split_whitespace().collect::<Vec<_>>().join(" "),
+        _ => tessera_core::util::strftime(&format!("%a %e %b {}", clock(h24)), t).split_whitespace().collect::<Vec<_>>().join(" "),
     }
 }
 
 /// "14:02", "yesterday 09:10", "Mon 16 Nov"
-pub fn since(t: i64, now: i64) -> String {
+pub fn since(t: i64, now: i64, h24: bool) -> String {
     let day = tessera_core::util::local_day;
     match day(now) - day(t) {
-        0 => tessera_core::util::strftime("%H:%M", t),
-        1 => format!("yesterday {}", tessera_core::util::strftime("%H:%M", t)),
+        0 => tessera_core::util::strftime(clock(h24), t),
+        1 => format!("yesterday {}", tessera_core::util::strftime(clock(h24), t)),
         _ => tessera_core::util::strftime("%a %e %b", t).split_whitespace().collect::<Vec<_>>().join(" "),
     }
 }
@@ -171,7 +176,7 @@ pub fn run_start(events: &[Value]) -> Option<i64> {
     events.iter().rev().find(|e| e["ev"] == "start").and_then(|e| e["t"].as_i64())
 }
 
-pub fn status(events: &[Value], samples: &[Sample], now: i64) -> Top {
+pub fn status(events: &[Value], samples: &[Sample], now: i64, h24: bool) -> Top {
     let day = tessera_core::util::local_day;
     let today = |e: &&Value| e["t"].as_i64().is_some_and(|t| day(t) == day(now));
     let week = |e: &&Value| e["t"].as_i64().is_some_and(|t| now - t < 7 * 86400);
@@ -243,7 +248,7 @@ pub fn status(events: &[Value], samples: &[Sample], now: i64) -> Top {
         let mut detail = format!("Tessera paused for over two frames {long} times in the last 24 hours (the longest {worst} ms).");
         let says_start = up.is_some() && before > 0;
         if let Some(u) = up.filter(|_| before > 0) {
-            detail.push_str(&format!(" {this_run} since it started ({}), {before} before that.", since(u, now)));
+            detail.push_str(&format!(" {this_run} since it started ({}), {before} before that.", since(u, now, h24)));
         }
         let short = squeezed > 0 && squeezed * 2 >= long;
         if short {
@@ -455,11 +460,11 @@ fn week_month(w: usize, m: usize) -> String {
 
 /// The Rust shell's stability, for deciding when the basic (QML) shell can
 /// go: (label, value, detail) rows, and the group's footer
-pub fn stability_rows(s: &health::Stability, now: i64) -> (Vec<(String, String, String)>, String) {
+pub fn stability_rows(s: &health::Stability, now: i64, h24: bool) -> (Vec<(String, String, String)>, String) {
     let mut rows = Vec::new();
-    let start = s.since.map(|t| since(t, now)).unwrap_or_default();
+    let start = s.since.map(|t| since(t, now, h24)).unwrap_or_default();
     rows.push(match (s.days_since_crash(now), s.last_crash) {
-        (Some(d), Some(t)) => ("Days since the last crash".to_string(), d.to_string(), format!("The last one: {}", when(t, now))),
+        (Some(d), Some(t)) => ("Days since the last crash".to_string(), d.to_string(), format!("The last one: {}", when(t, now, h24))),
         _ => ("Days since the last crash".to_string(), "No crash recorded".to_string(), if start.is_empty() { String::new() } else { format!("Nothing since the record starts, {start}") }),
     });
     rows.push(("Crashes".into(), week_month(s.crashes_7, s.crashes_30), "Restarts that weren't asked for: an error, the computer out of memory, or Tessera not answering".into()));
@@ -520,14 +525,15 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     }
 
     // ── How it's going ──
-    let mut top = status(&events, &samples, now);
+    let h24 = cx.clock24();
+    let mut top = status(&events, &samples, now, h24);
     // (never "running smoothly" while services need attention: audit #172)
     let (label, detail, ok) = with_services((top.label.clone(), top.detail.clone(), top.ok), &needs);
     top.label = label;
     top.detail = detail;
     top.ok = ok;
     let mut detail = match run_start(&events) {
-        Some(t) if v["recording"] == true && !top.says_start => format!("{} Running since {}.", top.detail, since(t, now)),
+        Some(t) if v["recording"] == true && !top.says_start => format!("{} Running since {}.", top.detail, since(t, now, h24)),
         _ => top.detail.clone(),
     };
     if !top.steps.is_empty() {
@@ -545,7 +551,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     services(cx, p);
 
     // ── Rust shell stability ──
-    let (rows, stab_footer) = stability_rows(&health::stability(&events, now), now);
+    let (rows, stab_footer) = stability_rows(&health::stability(&events, now), now, h24);
     let g = p.group("Rust shell stability");
     g.footer(stab_footer);
     for (label, value, detail) in rows {
@@ -557,7 +563,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
     let (secs, n, low) = if week { (6 * 3600, 28usize, "7 days ago") } else { (3600, 24usize, "24 hours ago") };
     let from = (now / secs) * secs - (n as i64 - 1) * secs;
     let slots = health::slots(&samples, from, secs, n);
-    let label_of = |t: i64| if week { tessera_core::util::strftime("%a %H:%M", t) } else { tessera_core::util::strftime("%H:%M", t) };
+    let label_of = |t: i64| if week { tessera_core::util::strftime(&format!("%a {}", clock(h24)), t) } else { tessera_core::util::strftime(clock(h24), t) };
     let range = cx.on(|cx, a| cx.local_set("health.range", if a.i == 1 { "week" } else { "day" }));
     let mem_top = nice_top(slots.iter().map(|s| s.mem_max as f64).fold(0.0, f64::max), 1024.0);
     let mem_bars: Vec<Opt> = slots
@@ -632,7 +638,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
         .iter()
         .rev()
         .filter(|e| e["t"].as_i64().is_some_and(|t| now - t < 7 * 86400))
-        .filter_map(|e| explain(e).map(|(t, d, o)| (t, format!("{} · {d}", when(e["t"].as_i64().unwrap_or(0), now)), o)))
+        .filter_map(|e| explain(e).map(|(t, d, o)| (t, format!("{} · {d}", when(e["t"].as_i64().unwrap_or(0), now, h24)), o)))
         .take(20)
         .collect();
     let g = p.group("Recent events");
@@ -679,7 +685,7 @@ mod tests {
     }
 
     fn st(events: &[Value], samples: &[Sample], now: i64) -> (String, String, bool) {
-        let t = status(events, samples, now);
+        let t = status(events, samples, now, true);
         (t.label, t.detail, t.ok)
     }
 
@@ -692,7 +698,7 @@ mod tests {
         let mut s: Vec<Sample> = (0..10).map(|i| Sample { t: up - 10000 + i * 300, d: 300, s33: 36, worst: 470, pressure: 40, ..Default::default() }).collect();
         s.push(Sample { t: up - 300, d: 300, s33: 7, pressure: 30, ..Default::default() });
         s.push(Sample { t: up + 600, d: 300, s33: 3, ..Default::default() });
-        let top = status(&start, &s, now);
+        let top = status(&start, &s, now, true);
         assert_eq!(top.label, "Some slow moments, before this start");
         assert!(top.detail.contains("370 times") && top.detail.contains("3 since it started") && top.detail.contains("367 before that"), "{}", top.detail);
         assert!(top.detail.contains("short of memory"), "{}", top.detail);
@@ -701,7 +707,7 @@ mod tests {
         assert_eq!(top.open, Some(BUG));
         // (the bucket the start fell in is this run's)
         let straddle = vec![Sample { t: up - 100, d: 400, s33: 25, ..Default::default() }];
-        let top = status(&start, &straddle, now);
+        let top = status(&start, &straddle, now, true);
         assert!(!top.says_start && top.label == "Some slow moments today" && !top.detail.contains("short of memory"), "{}", top.detail);
         assert_eq!(top.steps[0], SLOW[0]);
     }
@@ -717,7 +723,7 @@ mod tests {
             "{\"t\":T,\"ev\":\"update\",\"what\":\"system\",\"ok\":false}",
         ] {
             let e = ev(&line.replace('T', &now.to_string()));
-            let top = status(&e, &[], now);
+            let top = status(&e, &[], now, true);
             assert!(!top.ok && !top.steps.is_empty() && top.open.is_some(), "{line}");
             // (the event itself: a button, a page, or steps)
             let (_, d, o) = explain(&e[0]).unwrap();
@@ -816,7 +822,7 @@ mod tests {
             now - 100
         ));
         let s = health::stability(&e, now);
-        let (rows, footer) = stability_rows(&s, now);
+        let (rows, footer) = stability_rows(&s, now, true);
         assert_eq!(rows[0].0, "Days since the last crash");
         assert_eq!(rows[0].1, "3");
         assert!(rows[0].2.starts_with("The last one: "));
@@ -825,10 +831,10 @@ mod tests {
         assert!(footer.contains("The record covers 20 days so far."), "{footer}");
         // (no crash, a record a month long)
         let quiet = ev(&format!("{{\"t\":{},\"ev\":\"start\",\"why\":\"normal\"}}", now - 35 * 86400));
-        let (rows, footer) = stability_rows(&health::stability(&quiet, now), now);
+        let (rows, footer) = stability_rows(&health::stability(&quiet, now), now, true);
         assert_eq!((rows[0].1.as_str(), rows[1].1.as_str()), ("No crash recorded", "0 in 7 days · 0 in 30 days"));
         assert!(!footer.contains("covers"), "{footer}");
-        let (_, footer) = stability_rows(&health::stability(&[], now), now);
+        let (_, footer) = stability_rows(&health::stability(&[], now), now, true);
         assert!(footer.ends_with("There's no record yet."));
     }
 
@@ -853,6 +859,7 @@ mod tests {
         assert_eq!(nice_top(130_000.0, 1024.0), 200_000.0);
         assert_eq!(nice_top(0.3, 1.0), 1.0);
         let now = tessera_core::util::now_ms() / 1000;
-        assert!(when(now, now).starts_with("Today "));
+        assert!(when(now, now, true).starts_with("Today "));
+        assert!(when(now, now, false).ends_with('M') && !when(now, now, true).ends_with('M'));
     }
 }

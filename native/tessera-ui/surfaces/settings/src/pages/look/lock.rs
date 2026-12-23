@@ -264,6 +264,10 @@ pub fn lock(cx: &mut Ctx, p: &mut Page) {
                     let list = cx.list("lock.standbyScreens");
                     let on = list.is_empty() || list.contains(&n);
                     let next = standby_screens(&all, &list, &n, on);
+                    if next == list {
+                        cx.toast("Bedside Mode stays on at least one display", None);
+                        return;
+                    }
                     cx.set("lock.standbyScreens", Value::Array(next.into_iter().map(Value::from).collect()));
                 });
                 rows.push(Row::new(if model.is_empty() { name.clone() } else { format!("{model}  ·  {name}") }).detail(if *w > 0 { format!("{w} × {h}") } else { String::new() }).switch(on, t));
@@ -534,6 +538,11 @@ pub fn standby_screens(all: &[String], list: &[String], name: &str, on: bool) ->
     let mut next: Vec<String> = if list.is_empty() { all.to_vec() } else { list.to_vec() };
     if on {
         next.retain(|n| n != name);
+        // (the last one connected: an empty list is every display, so turning
+        // it off lit them all again; the list stays as it is)
+        if !all.iter().any(|n| next.contains(n)) {
+            return list.to_vec();
+        }
     } else {
         next.push(name.to_string());
     }
@@ -552,6 +561,10 @@ mod tests {
         let all = vec!["A".to_string(), "B".to_string()];
         assert_eq!(standby_screens(&all, &[], "A", true), vec!["B".to_string()]);
         assert!(standby_screens(&all, &["B".to_string()], "A", false).is_empty());
+        // the last one stays on; one that isn't connected doesn't count
+        let last = vec!["B".to_string(), "Old".to_string()];
+        assert_eq!(standby_screens(&all, &last, "B", true), last);
+        assert!(standby_screens(&all[..1], &[], "A", true).is_empty());
     }
 
     #[test]

@@ -195,7 +195,7 @@ pub fn desktop(cx: &mut Ctx, p: &mut Page) {
         let opened = feed(cx)["shelfOpened"].as_bool().unwrap_or(false);
         let sh = cx.on(|cx, _| cx.ask("look", "shelf", Value::Null));
         p.group("Drop shelf")
-            .footer("A place to park files while you get to where they're going: drop them on the shelf, then drag them out again, one at a time or all together. Super+Alt+D opens it too.")
+            .footer(format!("A place to park files while you get to where they're going: drop them on the shelf, then drag them out again, one at a time or all together. {k} opens it too.", k = super::super::input::keymap::said(cx, "shelf", "SUPER ALT D")))
             .row(Row::new("Shake while dragging").detail("Shake the pointer quickly from side to side with files held").switch(shake, st))
             .row(Row::new("Drag to the side of the screen").detail("Hold the files at the left or right edge for a moment").switch(edge, et))
             .row(Row::new("Menu bar icon").detail("While the shelf holds something, and while you drag: drop files on it").switch(bar, bt))

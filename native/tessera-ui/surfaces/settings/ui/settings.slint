@@ -143,6 +143,7 @@ component Control {
                     placeholder: r.placeholder;
                     enabled: r.enabled;
                     label: r.label;
+                    edited(t) => { SBus.act(r.id, 0, 0, t); }
                     committed(t) => { SBus.act(r.id, 1, 0, t); }
                 }
             }

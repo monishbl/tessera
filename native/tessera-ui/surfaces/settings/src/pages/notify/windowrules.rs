@@ -458,7 +458,7 @@ fn edit_view(cx: &mut Ctx, p: &mut Page, rules: &[Rule], floating: bool) {
         .row(Row::new("Tile").visible(floating).detail("Tiles with the others, though new windows float").switch(rule.tile, tile))
         .row(stepper)
         .row(Row::new("Start as").segmented(&["Normal", "Maximized", "Fullscreen"], idx(&starts, &rule.start), start).width(280.0))
-        .row(Row::new("Let the app maximize itself").detail("Apps that ask to be maximized when they open (or from their own button) normally aren't, so they don't cover your other windows. Super+F works either way.").switch(rule.self_maximize, selfmax))
+        .row(Row::new("Let the app maximize itself").detail(format!("Apps that ask to be maximized when they open (or from their own button) normally aren't, so they don't cover your other windows. {k} works either way.", k = super::super::input::keymap::said(cx, "fullscreen", "SUPER F"))).switch(rule.self_maximize, selfmax))
         .row(Row::new("Show on all spaces").detail("Floats and stays in view when you switch spaces").switch(rule.pin, pin));
 
     let op = rule.opaque;
@@ -467,12 +467,19 @@ fn edit_view(cx: &mut Ctx, p: &mut Page, rules: &[Rule], floating: bool) {
 
     // Size: when it floats; both empty for the app's own
     let error = cx.local_s("wr.sizeError");
-    let size = cx.on(|cx, a| {
+    let was = (rule.width, rule.height);
+    // (this app's, though the page is left as the field is)
+    let (cls, who) = (cx.local_s("wr.class"), cx.local_s("wr.name"));
+    let size = cx.on(move |cx, a| {
         let (w, h) = a.s.split_once('\n').unwrap_or((a.s.as_str(), ""));
         match size_of(w, h) {
             Ok((w, h)) => {
                 cx.local.remove("wr.sizeError");
-                change(cx, json!({ "width": w, "height": h }));
+                // (only visited: no rule made for an app that has none)
+                if (w, h) != was {
+                    let list = set(&rules_of(cx), &cls, &who, &json!({ "width": w, "height": h }));
+                    save_rules(cx, &list);
+                }
             }
             Err(e) => cx.local_set("wr.sizeError", e),
         }

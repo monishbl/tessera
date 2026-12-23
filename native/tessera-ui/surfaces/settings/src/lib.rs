@@ -91,7 +91,9 @@ enum Job {
 
 /// Its own messages (Msg::Part("settings", …))
 pub enum M {
-    Act(String, Arg),
+    /// a control's action: its id, what it says, and the build of the page it
+    /// was on (Settings::build_no)
+    Act(String, Arg, u64),
     Go(String),
     Query(String),
     QueryCommit,
@@ -142,6 +144,11 @@ struct MenuWin {
     ui: ui::SettingsMenu,
 }
 
+/// A build's number, its page and its actions
+type Past = (u64, String, Vec<model::Action>);
+/// How many earlier builds' actions are kept
+const PAST: usize = 8;
+
 struct Win {
     output: String,
     surface: Rc<Surface>,
@@ -174,6 +181,16 @@ pub struct Settings {
     local: Local,
     feed: Value,
     actions: Vec<model::Action>,
+    /// which build of the page `actions` are, for M::Act (its ids are places
+    /// in one build)
+    build_no: Rc<std::cell::Cell<u64>>,
+    /// the last few builds' actions (build, page, actions), newest first: a
+    /// field that loses the keyboard to a click elsewhere says its text after
+    /// the click's page is shown, and ran whatever had its place there (24 Dec)
+    past: std::collections::VecDeque<Past>,
+    /// the page `actions` were built for, and its first build since it was opened
+    built: String,
+    built_since: u64,
     menus: HashMap<String, Vec<MenuItem>>,
     menu_id: String,
     /// the open menu's action, as it was when the menu opened: a pick runs
@@ -404,7 +421,8 @@ impl Settings {
         {
             let bus = ui.global::<ui::SBus>();
             let s1 = s.clone();
-            bus.on_act(move |id, i, f, t| s1(M::Act(id.to_string(), Arg { i, f, s: t.to_string(), id: id.to_string() })));
+            let no = self.build_no.clone();
+            bus.on_act(move |id, i, f, t| s1(M::Act(id.to_string(), Arg { i, f, s: t.to_string(), id: id.to_string() }, no.get())));
             let s2 = s.clone();
             bus.on_menu(move |id, x, y, w, h| s2(M::Menu(id.to_string(), x, y, w, h)));
             let s3 = s.clone();
@@ -546,7 +564,8 @@ impl Settings {
         let s = Self::sender(st);
         {
             let s = s.clone();
-            ui.global::<ui::SBus>().on_act(move |id, i, f, t| s(M::Act(id.to_string(), Arg { i, f, s: t.to_string(), id: id.to_string() })));
+            let no = self.build_no.clone();
+            ui.global::<ui::SBus>().on_act(move |id, i, f, t| s(M::Act(id.to_string(), Arg { i, f, s: t.to_string(), id: id.to_string() }, no.get())));
         }
         ui.on_dismiss(move || s(M::PopoverDismiss));
         let sub = b.sub.to_string();
@@ -652,6 +671,7 @@ impl Settings {
         self.open = false;
         // (secrets typed but not sent don't stay in memory until next time)
         self.forget_page_state();
+        self.past.clear();
         self.spin_timer.stop();
         self.close_menu(st);
         self.close_popover(st);
@@ -856,7 +876,14 @@ impl Settings {
         for s in std::mem::take(&mut out.want) {
             st.shell.want(s);
         }
-        self.actions = std::mem::take(&mut out.actions);
+        let before = std::mem::replace(&mut self.actions, std::mem::take(&mut out.actions));
+        let no = self.build_no.get();
+        if self.built != page_id {
+            self.built_since = no + 1;
+        }
+        self.past.push_front((no, std::mem::replace(&mut self.built, page_id.clone()), before));
+        self.past.truncate(PAST);
+        self.build_no.set(no + 1);
         self.menus = model::menus(&page, &out.menus);
         self.dropdowns = model::dropdowns(&page);
         let t = std::time::Instant::now();
@@ -957,9 +984,16 @@ impl Settings {
         }
     }
 
-    fn act(&mut self, st: &mut State, id: &str, arg: Arg) {
-        let Some(f) = action_for(&self.actions, id) else { return };
+    fn act(&mut self, st: &mut State, id: &str, arg: Arg, no: u64) {
+        let Some((f, left)) = action_of(no, (self.built_since, self.build_no.get()), &self.actions, &self.past, id) else { return };
+        let left = left.is_some_and(|p| p != self.page);
         self.run(st, f, arg);
+        if left {
+            // (a page already left: what it keeps while it shows, a typed
+            // password too, goes again)
+            self.local.retain(|k, _| !transient(k));
+            self.rebuild(st);
+        }
     }
 
     fn run(&mut self, st: &mut State, f: model::Action, arg: Arg) {
@@ -1098,7 +1132,7 @@ impl Part for Settings {
         };
         let Ok(m) = msg.downcast::<M>() else { return };
         match *m {
-            M::Act(id, arg) => {
+            M::Act(id, arg, no) => {
                 // (a list says the pointer is over it: kept for its order, no build)
                 if let Some(list) = id.strip_prefix("hover:") {
                     self.local.insert(format!("{list}.hover"), Value::Bool(arg.i == 1));
@@ -1120,7 +1154,7 @@ impl Part for Settings {
                     self.go(st, &page, &target, false);
                     return;
                 }
-                self.act(st, &id, arg);
+                self.act(st, &id, arg, no);
             }
             M::Go(p) => self.go(st, &p, "", false),
             M::Query(q) => self.search(st, &q),
@@ -1408,6 +1442,21 @@ fn action_for(actions: &[model::Action], id: &str) -> Option<model::Action> {
     actions.get(id.strip_prefix('a')?.parse::<usize>().ok()?).cloned()
 }
 
+/// The action control `id` had in build `no` of the page (`since`, `now`: the
+/// shown page's first build and its latest), and its page when that build
+/// isn't the latest. A build too old to be kept: the latest's if the page is
+/// the same (a slider dragged faster than the page is built), else None
+fn action_of<'a>(no: u64, (since, now): (u64, u64), actions: &[model::Action], past: &'a std::collections::VecDeque<Past>, id: &str) -> Option<(model::Action, Option<&'a str>)> {
+    if no == now {
+        return action_for(actions, id).map(|f| (f, None));
+    }
+    match past.iter().find(|p| p.0 == no) {
+        Some((_, page, then)) => action_for(then, id).map(|f| (f, Some(page.as_str()))),
+        None if no >= since => action_for(actions, id).map(|f| (f, None)),
+        None => None,
+    }
+}
+
 #[cfg(test)]
 mod menu_tests {
     use super::*;
@@ -1428,6 +1477,23 @@ mod menu_tests {
         assert!(!Rc::ptr_eq(&kept, &after[0]));
         assert!(action_for(&after, "a1").is_none());
         assert!(action_for(&before, "x1").is_none() && action_for(&before, "a").is_none());
+    }
+
+    #[test]
+    fn a_field_left_for_another_page_runs_its_own_action() {
+        // (24 Dec: Digest's "At" said its text after Notifications was shown,
+        // and the sound style there took it)
+        let row = || -> model::Action { Rc::new(|_: &mut model::Ctx, _: &model::Arg| {}) };
+        let (at, style) = (row(), row());
+        let shown = vec![style.clone()];
+        let past = std::collections::VecDeque::from([(6u64, "notifications/digest".to_string(), vec![at.clone()])]);
+        let (f, page) = action_of(6, (7, 7), &shown, &past, "a0").unwrap();
+        assert!(Rc::ptr_eq(&f, &at) && page == Some("notifications/digest"));
+        let (f, page) = action_of(7, (7, 7), &shown, &past, "a0").unwrap();
+        assert!(Rc::ptr_eq(&f, &style) && page.is_none());
+        assert!(action_of(5, (7, 7), &shown, &past, "a0").is_none());
+        // (the same page all along: the latest build's)
+        assert!(Rc::ptr_eq(&action_of(5, (3, 7), &shown, &past, "a0").unwrap().0, &style));
     }
 }
 

@@ -65,7 +65,7 @@ pub fn dictation(cx: &mut Ctx, p: &mut Page) {
     let install_error = d["installError"].as_str().unwrap_or("").to_string();
     let install = cx.on(|cx, _| cx.ask(G, "dictInstall", json!([])));
     p.group("")
-        .footer("Press Super+H, speak, then press it again. Or hold Super+H while you speak and let go when you're done. The words are pasted where your cursor is (they stay on the clipboard). Everything stays on this computer.")
+        .footer(format!("Press {k}, speak, then press it again. Or hold {k} while you speak and let go when you're done. The words are pasted where your cursor is (they stay on the clipboard). Everything stays on this computer.", k = super::super::input::keymap::said(cx, "dictate", "SUPER H")))
         .row(Row::new("Speech recognition")
             .visible(!has_binary)
             .detail(if install_error.is_empty() { "Install whisper.cpp to turn speech into text on this computer. It asks for your password once.".to_string() } else { install_error.clone() })
@@ -73,7 +73,7 @@ pub fn dictation(cx: &mut Ctx, p: &mut Page) {
             .buttons(vec![btn(if installing { "Installing…" } else { "Install" }).icon("download-simple").primary().on(installing).off(updating)], install))
         .row(Row::new(if ready { "Ready" } else { "Download a speech model to start" })
             .visible(has_binary)
-            .detail(if ready { "Super+H to dictate" } else { "Speech recognition is installed" })
+            .detail(if ready { format!("{} to dictate", super::super::input::keymap::said(cx, "dictate", "SUPER H")) } else { "Speech recognition is installed".to_string() })
             .tone(if ready { 0 } else { 1 })
             .ctl(G, "icon", String::new())
             .data(vec![Opt::new("").icon(if ready { "check-circle" } else { "info" }).on(ready).style(if ready { 3 } else { 1 })]));

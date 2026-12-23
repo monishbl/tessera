@@ -27,16 +27,15 @@ pub fn helper(args: Vec<String>) -> Value {
 }
 
 /// "2026-11-05T15:04:00" as "5 Nov 2026, 3:04 PM"
-pub fn created(iso: &str) -> String {
+pub fn created(iso: &str, h24: bool) -> String {
     const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let num = |a: usize, b: usize| iso.get(a..b).and_then(|x| x.parse::<u32>().ok());
     let (Some(y), Some(mo), Some(d), Some(h), Some(mi)) = (num(0, 4), num(5, 7), num(8, 10), num(11, 13), num(14, 16)) else { return String::new() };
-    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
-    format!("{d} {} {y}, {h12}:{mi:02} {}", MON.get(mo.saturating_sub(1) as usize).unwrap_or(&""), if h < 12 { "AM" } else { "PM" })
+    format!("{d} {} {y}, {}", MON.get(mo.saturating_sub(1) as usize).unwrap_or(&""), super::super::look::appearance::hm(h as i64 * 60 + mi as i64, h24))
 }
 
 /// What a settings file holds, in a sentence (about.qml's describe)
-pub fn describe(i: &Value) -> String {
+pub fn describe(i: &Value, h24: bool) -> String {
     let mode = s(&i["mode"]);
     let mut parts = vec![format!(
         "{} look{}",
@@ -61,7 +60,7 @@ pub fn describe(i: &Value) -> String {
     if !focus.is_empty() {
         parts.push(format!("Focus: {}", focus.join(", ")));
     }
-    let c = created(&s(&i["created"]));
+    let c = created(&s(&i["created"]), h24);
     format!("{}{}", parts.join(" · "), if c.is_empty() { ".".to_string() } else { format!(". Saved {c}.") })
 }
 
@@ -240,9 +239,10 @@ mod tests {
     #[test]
     fn a_settings_file_described() {
         let i = json!({"look": "material", "mode": "auto", "wallpaper": "Tessera's own", "shortcuts": 1, "focusModes": ["Work"], "created": "2026-11-05T15:04:00"});
-        assert_eq!(describe(&i), "Material look, light and dark by the sun · wallpaper: Tessera's own · 1 shortcut change · Focus: Work. Saved 5 Nov 2026, 3:04 PM.");
+        assert_eq!(describe(&i, false), "Material look, light and dark by the sun · wallpaper: Tessera's own · 1 shortcut change · Focus: Work. Saved 5 Nov 2026, 3:04 PM.");
         let i = json!({"look": "glass", "mode": "", "wallpaper": "a.jpg", "shortcuts": 0, "focusModes": [], "created": ""});
-        assert_eq!(describe(&i), "Glass look · wallpaper: a.jpg.");
-        assert_eq!(created("2026-01-02T00:09:00"), "2 Jan 2026, 12:09 AM");
+        assert_eq!(describe(&i, false), "Glass look · wallpaper: a.jpg.");
+        assert_eq!(created("2026-01-02T00:09:00", false), "2 Jan 2026, 12:09 AM");
+        assert_eq!(created("2026-01-02T00:09:00", true), "2 Jan 2026, 00:09");
     }
 }

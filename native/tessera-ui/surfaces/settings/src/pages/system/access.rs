@@ -113,7 +113,7 @@ pub fn accessibility(cx: &mut Ctx, p: &mut Page) {
     );
     // (no heading: the row is called Live captions already)
     let g = p.group("");
-    g.footer("Subtitles for what this computer plays: videos, calls, podcasts. Made on this computer with the Tiny speech model, about 2 seconds behind; nothing is saved or sent anywhere. The microphone is never captioned. Super+Ctrl+L turns them on and off.");
+    g.footer(format!("Subtitles for what this computer plays: videos, calls, podcasts. Made on this computer with the Tiny speech model, about 2 seconds behind; nothing is saved or sent anywhere. The microphone is never captioned. {k} turns them on and off.", k = super::super::input::keymap::said(cx, "captions", "SUPER CTRL L")));
     for r in rows {
         g.row(r);
     }

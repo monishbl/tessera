@@ -102,7 +102,8 @@ component AField {
     if Theme.material: SFilled { active: input.has-focus; hovered: ta.has-hover; }
     if !Theme.material: Rectangle {
         border-radius: Theme.radius-control - 2px;
-        background: Theme.fill;
+        background: ta.has-hover && !input.has-focus ? Theme.fill-hover : Theme.fill;
+        animate background { duration: SM.hover; }
         border-width: 1px;
         // (Slint draws the border over the fill: unfocused, none, as the QML reads)
         border-color: input.has-focus ? Theme.accent : transparent;
@@ -744,7 +745,13 @@ export component AboutCtl {
         // ── An app to add ──
         if whole && r.sub == "hit": Rectangle {
             height: Theme.material ? 56px : 48px;
-            background: Theme.material ? transparent : hta.pressed ? Theme.fill-pressed : hta.has-hover ? Theme.fill : transparent;
+            // (Material: the 8 % state layer in the row's tile, as Keyboard's app list)
+            border-top-left-radius: Theme.material ? (r.from > 0 ? 24px : 4px) : 0px;
+            border-top-right-radius: self.border-top-left-radius;
+            border-bottom-left-radius: Theme.material ? (r.to > 0 ? 24px : 4px) : 0px;
+            border-bottom-right-radius: self.border-bottom-left-radius;
+            background: Theme.material ? Theme.m3-on-surface.with-alpha(hta.pressed ? 0.1 : hta.has-hover ? 0.08 : 0) : hta.pressed ? Theme.fill-pressed : hta.has-hover ? Theme.fill : transparent;
+            animate background { duration: SM.hover; }
             hta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { SBus.act(r.id, 0, 0, ""); }
