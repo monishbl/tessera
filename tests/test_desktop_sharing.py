@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import http.server
 import unittest
 from unittest.mock import patch
@@ -200,6 +201,11 @@ class DesktopSharingTests(unittest.TestCase):
         receiver.state['mode'] = 'everyone'
         sender.send('receiver', [str(p) for p in paths])
         self.assertIn('finished', [event for event, _ in sent])
+        # (the receiver says so on its own thread, a moment after its answer)
+        for _ in range(100):
+            if 'finished' in [event for event, _ in received]:
+                break
+            time.sleep(0.05)
         self.assertIn('finished', [event for event, _ in received])
         for path in paths:
             self.assertEqual((Path(receiver.DOWNLOADS) / path.name).read_bytes(), path.read_bytes())
