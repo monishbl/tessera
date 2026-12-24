@@ -318,7 +318,7 @@ pub fn power(cx: &mut Ctx, p: &mut Page) {
             lid_row(cx, "With Caffeine on", "On the charger, instead of sleeping", "lidCaffeine"),
         ];
         let g = p.group("Lid and waking");
-        g.footer("Lock and Do nothing keep the computer running with the lid closed (Wi-Fi, downloads and music carry on; the built-in screen goes off); with another display, it carries on there. A critically low battery still sleeps. If Tessera isn't running, closing the lid sleeps, as it always has.");
+        g.footer("Lock and Do nothing keep the computer running with the lid closed (Wi-Fi, downloads and music carry on; the built-in screen goes off); with another display on, everything moves there and comes back when you open the lid. A critically low battery still sleeps. If Tessera isn't running, closing the lid sleeps, as it always has.");
         for r in rows {
             g.row(r);
         }
