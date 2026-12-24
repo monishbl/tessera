@@ -456,7 +456,9 @@ pub struct Menubar {
     /// the music card: where the song was (bus, seconds, when read) and the
     /// player's volume (None: it has none, the system's is used), read each
     /// second while an island is open with music (IslandFocusCard's positionChanged)
-    position: (String, f64, Option<std::time::Instant>),
+    position: mpris::Playhead,
+    /// the player, whether it played and its song, as last seen (mpris::follow_playhead)
+    head_seen: Option<(String, bool, String)>,
     player_volume: Option<f64>,
     saved_volume: f64,
     pos_timer: slint::Timer,
@@ -818,8 +820,11 @@ impl Menubar {
         if url == self.art.0 {
             return;
         }
-        self.art = (url.clone(), None);
+        // (the picture before stays until this one's is here, M::Art: without
+        // one the open island lost its cover and shrank, at every song)
+        self.art.0 = url.clone();
         if url.is_empty() {
+            self.art.1 = None;
             return;
         }
         let tx = st.tx.clone();
@@ -3135,6 +3140,8 @@ impl Menubar {
                 }
             }
             M::PosTick => self.read_position(st),
+            // (a late answer from the player shown before this one)
+            M::Position(bus, ..) if st.shell.get::<Players>().and_then(|p| p.chosen()).is_some_and(|p| p.bus != bus) => {}
             M::Position(bus, pos, vol) => {
                 if let Some(p) = pos {
                     self.position = (bus, p, Some(std::time::Instant::now()));
@@ -3349,6 +3356,10 @@ impl Menubar {
                 if url == self.art.0 {
                     self.art.1 = px.map(slint::Image::from_rgba8).or_else(|| path.as_deref().and_then(tessera_core::away::file).and_then(|p| load(&p)));
                     self.bg_art.0.clear();
+                    for b in &mut self.bars {
+                        // (the island's cut of it: made from the picture before)
+                        b.art_key.clear();
+                    }
                     self.refresh(st);
                 }
             }
@@ -3895,6 +3906,13 @@ impl Part for Menubar {
             let b = self.bars.remove(i);
             st.drop_surface(&b.surface);
             anchors::seen(name, false);
+            // (the pointer was on its island: nothing says it left, and the
+            // next alerts would stay for good)
+            if b.hovered && !self.levels_open {
+                self.island.hold(false, ms_now());
+                bridge::call(&["rustui", "act", "islandHold", "0"]);
+                self.arm_sweep(st);
+            }
             if moved {
                 self.inhibitor = self.bars.first().and_then(|b| st.inhibit_idle(&b.surface));
                 self.inhibitor_on = self.bars.first().map(|b| b.output.clone()).unwrap_or_default();
@@ -3986,6 +4004,11 @@ impl Part for Menubar {
                 });
             }
             self.was_playing = playing;
+            if let Some(p) = st.shell.get::<Players>().and_then(|p| p.chosen()) {
+                if mpris::follow_playhead(&mut self.position, &mut self.head_seen, p, std::time::Instant::now()) && self.pos_timer.running() {
+                    self.read_position(st);
+                }
+            }
             self.follow_art(st);
             self.update_activities(st);
         }
