@@ -16,7 +16,7 @@ pub fn head(plugin: bool, material: bool) -> f32 {
 
 /// The window's size, the shadow's room included (implicitWidth/Height)
 pub fn size(tiling: bool, expanded: bool, plugin: bool, material: bool) -> (f32, f32) {
-    let w = if tiling { 196.0 } else if expanded { if material { 84.0 } else { 76.0 } } else { 44.0 };
+    let w = if tiling { 204.0 } else if expanded { if material { 84.0 } else { 76.0 } } else { 44.0 };
     let h = if tiling { head(plugin, material) + 3.0 * 32.0 + 2.0 * 4.0 + 8.0 } else if expanded { if material { 28.0 } else { 24.0 } } else { 10.0 };
     (w + 2.0 * M, h + 2.0 * M)
 }
@@ -129,18 +129,18 @@ mod tests {
         assert_eq!(size(false, false, false, false), (68.0, 34.0));
         assert_eq!(size(false, true, false, false), (100.0, 48.0));
         assert_eq!(size(false, true, false, true), (108.0, 52.0));
-        assert_eq!(size(true, true, false, false), (220.0, 32.0 + 96.0 + 8.0 + 8.0 + 24.0));
+        assert_eq!(size(true, true, false, false), (228.0, 32.0 + 96.0 + 8.0 + 8.0 + 24.0)); // (its tiles 8 px from every side)
         assert_eq!(size(true, true, true, false).1, 8.0 + 112.0 + 24.0);
-        assert_eq!(surface(false, true), (220, 36 + 112 + 24));
+        assert_eq!(surface(false, true), (228, 36 + 112 + 24));
     }
 
     #[test]
     fn the_pills_glass_is_in_the_surfaces_own_coordinates() {
-        // (the expanded pill, centred in its 220 px surface: x 60)
+        // (the expanded pill, centred in its 228 px surface: x 64)
         let (w, h) = size(false, true, false, false);
-        assert_eq!(glass_rect(60.0, (w, h)), (72.0, 12.0, 76.0, 24.0));
+        assert_eq!(glass_rect(64.0, (w, h)), (76.0, 12.0, 76.0, 24.0));
         let (sw, sh) = surface(false, false);
-        let g = glass_rect(60.0, (w, h));
+        let g = glass_rect(64.0, (w, h));
         assert!(g.0 + g.2 <= sw as f32 && g.1 + g.3 <= sh as f32);
     }
 

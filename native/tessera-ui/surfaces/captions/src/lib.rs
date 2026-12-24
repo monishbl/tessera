@@ -298,7 +298,7 @@ impl Captions {
                 let (sw, sh) = screen;
                 let h = u.get_bar_h().max(1.0);
                 let (bw, cx, cy) = bar_place(sw, sh, h, f.bar);
-                let n = fit(bw - 40.0, 20.0);
+                let n = fit(bw - 80.0, 20.0);
                 u.set_previous(tail(&f.previous, n).into());
                 u.set_latest(tail(&f.latest, 2 * n).into());
                 u.set_hint(f.hint);

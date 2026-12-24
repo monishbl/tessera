@@ -348,7 +348,7 @@ component GlassDay inherits Rectangle {
             }
             Text {
                 x: 145px;
-                width: parent.width - self.x - (e.link != "" ? 64px : 0);
+                width: parent.width - self.x - (e.link != "" ? 64px + 8px : 0);
                 text: e.title;
                 overflow: elide;
                 color: Theme.label;

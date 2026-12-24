@@ -14,6 +14,7 @@ import { Theme, Ease } from "@tessera/theme.slint";
 import { SymIcon } from "@tessera/symbols.slint";
 import { Anchored } from "../../menubar/ui/anchored.slint";
 import { ScrollIndicator, Spinner, Switch } from "@tessera/widgets.slint";
+import { RowRing } from "@tessera/focus.slint";
 
 // Phosphor glyphs (SymIcon draws Material Symbols for them in Material)
 export struct NetGlyphs {
@@ -350,6 +351,9 @@ export component SpeedTestCard inherits Rectangle {
                     accessible-role: none;
                 }
                 lt := TouchArea {
+                    // (taller than its one line of small text)
+                    y: -6px;
+                    height: parent.height + 12px;
                     mouse-cursor: pointer;
                     clicked => { root.details(); }
                 }
@@ -386,14 +390,10 @@ component NetRowView inherits Rectangle {
             : rt.pressed ? Theme.fill-pressed : rt.has-hover ? Theme.fill : transparent;
         animate background { duration: Theme.hover; }
     }
-    if r.focused: Rectangle {
-        x: m3 ? -5px : -4px;
-        y: self.x;
-        width: parent.width - 2 * self.x;
-        height: parent.height - 2 * self.y;
-        border-radius: (m3 ? 20px : Theme.radius-control) + 4px;
-        border-width: m3 ? 3px : 2px;
-        border-color: m3 ? Theme.m3-secondary : Theme.accent;
+    // (inside the row, as Bluetooth's: outside it, the list cut it off)
+    RowRing {
+        shown: r.focused;
+        radius: m3 ? 20px : Theme.radius-control;
     }
     rt := TouchArea {
         mouse-cursor: pointer;
@@ -1013,6 +1013,8 @@ export component WifiMenu inherits Window {
                                                 accessible-label: "Other options";
                                                 accessible-action-default => { other-options(i); }
                                                 ot := TouchArea {
+                                                    y: -6px;
+                                                    height: parent.height + 12px;
                                                     mouse-cursor: pointer;
                                                     clicked => { other-options(i); }
                                                 }
@@ -1037,7 +1039,8 @@ export component WifiMenu inherits Window {
                             // (the shared ScrollIndicator: a thin bar while
                             // it scrolls, hidden 0.9 s after it stops)
                             if fl.interactive: ScrollIndicator {
-                                x: parent.width - 12px;
+                                // (in the panel's margin: over the rows it hid their locks)
+                                x: parent.width + 2px;
                                 content-y: fl.content-y;
                                 content-height: fl.content-height;
                                 view-height: fl.height;

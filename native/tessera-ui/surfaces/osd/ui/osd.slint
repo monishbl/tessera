@@ -122,7 +122,7 @@ component Choice inherits Rectangle {
     property <color> content: m3-current ? Theme.m3-on-tertiary-container : ink;
     property <bool> mark: item.current || item.chevron;
     height: 32px;
-    border-radius: m3-current ? self.height / 2 : 10px;
+    border-radius: self.height / 2; // (8 px inside the capsule's 26 and the card's)
     background: m3-current ? Theme.m3-tertiary-container : ta.pressed ? ink.with-alpha(Theme.material ? 0.1 : 0.14) : ta.has-hover ? ink.with-alpha(0.08) : transparent;
     animate background { duration: Theme.hover; }
     accessible-role: button;

@@ -97,8 +97,9 @@ export component CaptionsBar inherits Window {
         accessible-label: "Live captions";
 
         words := Words {
-            x: 20px;
-            width: parent.width - 40px;
+            // (clear of the close button that shows on hover)
+            x: 40px;
+            width: parent.width - 80px;
             height: self.preferred-height;
             y: (parent.height - self.height) / 2;
             previous: previous;

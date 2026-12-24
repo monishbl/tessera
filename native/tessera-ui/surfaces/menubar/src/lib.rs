@@ -2013,7 +2013,9 @@ impl Menubar {
             })
             .collect();
         m.ui.set_menu_w(if material { menus::material_width(&rows) } else { menus::width(&rows) });
-        m.ui.set_any_checks(rows.iter().any(|r| r.checked == Some(true)));
+        // (Glass: room for a tick wherever a row can have one, so its words
+        // don't move when it's ticked)
+        m.ui.set_any_checks(rows.iter().any(|r| if material { r.checked == Some(true) } else { r.checked.is_some() }));
         m.ui_rows.set(ui_rows);
         m.rows = rows;
         m.ui.set_current(-1);

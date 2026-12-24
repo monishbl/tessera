@@ -102,7 +102,7 @@ export component WindowControls inherits Window {
     property <bool> hovered: hover.has-hover;
     property <bool> expanded: hovered || tiling;
     property <length> head: plugin-mode ? 8px : (Theme.material ? 28px : 24px) + 8px;
-    property <length> qw: (tiling ? 196px : expanded ? (Theme.material ? 84px : 76px) : 44px) + 2 * m;
+    property <length> qw: (tiling ? 204px : expanded ? (Theme.material ? 84px : 76px) : 44px) + 2 * m;
     property <length> qh: (tiling ? head + 3 * 32px + 2 * 4px + 8px : expanded ? (Theme.material ? 28px : 24px) : 10px) + 2 * m;
     animate qw { duration: Theme.move-fast; }
     animate qh { duration: Theme.move-fast; }
@@ -249,7 +249,7 @@ export component WindowControls inherits Window {
                 for tz in tr.zones: Rectangle {
                     width: 44px;
                     height: 32px;
-                    border-radius: Theme.radius-item + 2px;
+                    border-radius: Theme.radius-control; // (8 px inside the grid's 18)
                     background: tt.has-hover ? (Theme.material ? Theme.highlight : Theme.accent).darker(tt.pressed ? 0.15 : 0) : transparent;
                     accessible-role: button;
                     accessible-label: tz.name;

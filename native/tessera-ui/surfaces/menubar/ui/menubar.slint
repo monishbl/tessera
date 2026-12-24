@@ -1093,6 +1093,9 @@ export component Menu inherits Window {
     }
     property <length> under: 0.5 * Theme.cascade-rise / (1 - Theme.cascade-from);
     property <length> pad: m3 ? 4px : 5px;
+    // where the words start: past the ticks when some row has one. Headings
+    // and the tiles start there too
+    property <length> text-x: m3 ? (any-checks ? 40px : 12px) : any-checks ? 22px : 12px;
     // a tray submenu: row 0 is "‹ back" (Left and Backspace take it)
     in property <bool> can-back;
     callback activated(int);
@@ -1232,7 +1235,7 @@ export component Menu inherits Window {
                             background: Theme.separator;
                         }
                         if r.header: Text {
-                            x: m3 ? 12px : 10px;
+                            x: text-x + (m3 ? 4px : 0px);
                             y: parent.height - self.height - (m3 ? 6px : 3px);
                             text: r.text;
                             color: m3 ? Theme.m3-on-surface-variant : Theme.tertiary;
@@ -1240,7 +1243,8 @@ export component Menu inherits Window {
                             font-weight: m3 ? 500 : 600;
                         }
                         if r.tiles.length > 0: HorizontalLayout {
-                            x: m3 ? 4px : 6px;
+                            // (a tile's picture is 4 px inside it)
+                            x: text-x - (m3 ? 0px : 4px);
                             y: (parent.height - 32px) / 2;
                             height: 32px;
                             width: self.preferred-width;
@@ -1268,13 +1272,13 @@ export component Menu inherits Window {
                             y: m3 && r.first ? 4px : 0;
                             width: parent.width - 2 * self.x;
                             height: m3 ? 40px : context ? 28px : 26px;
-                            border-radius: m3 ? (r.checked ? self.height / 2 : 8px) : Theme.radius-item + 2px;
+                            border-radius: m3 ? (r.checked ? self.height / 2 : Theme.radius-menu-row) : Theme.radius-menu-row;
                             background: m3
                                 ? (r.checked ? (hot ? Theme.m3-tertiary-container.mix(Theme.m3-on-tertiary-container, 0.92) : Theme.m3-tertiary-container) : hot ? Theme.m3-on-surface.with-alpha(0.08) : transparent)
                                 : (hot ? Theme.highlight : transparent);
                             animate background { duration: 100ms; }
                             if r.checked: SymIcon {
-                                x: m3 ? 12px : 6px;
+                                x: m3 ? 12px : 4px;
                                 width: 16px;
                                 text: "\u{e182}"; // check
                                 bold: true;
@@ -1282,7 +1286,7 @@ export component Menu inherits Window {
                                 color: m3 ? Theme.m3-on-tertiary-container : hot ? Theme.on-highlight : Theme.label;
                             }
                             Text {
-                                x: m3 ? (any-checks ? 40px : 12px) : 22px;
+                                x: text-x;
                                 width: parent.width - self.x - (r.shortcut != "" ? sc.preferred-width + 24px : 12px);
                                 height: parent.height;
                                 text: r.text;

@@ -2092,6 +2092,8 @@ component RecentList inherits VerticalLayout {
         content-height: count * 40px;
         interactive: count * 40px > 300px;
         VerticalLayout {
+            // (a row left out still has its 4 px gap)
+            y: -4px * min(skip, rows.length);
             padding-left: 8px;
             padding-right: 8px;
             spacing: 4px;
@@ -2237,7 +2239,8 @@ component RecentList inherits VerticalLayout {
         // (the kit's scroll indicator, held still over the list's right
         // edge while the content moves under it, #358 #1037)
         ScrollIndicator {
-            x: sb-list1844.width - self.width;
+            // (its bar in the 8 px past the words, not over them)
+            x: sb-list1844.width - self.width + 3px;
             y: -sb-list1844.content-y;
             height: sb-list1844.height;
             content-y: sb-list1844.content-y;
@@ -2893,9 +2896,10 @@ component MoreSheet inherits Rectangle {
         HorizontalLayout {
             height: 36px;
             spacing: 10px;
-            padding-left: 4px;
+            // (its icon and words over those of the rows below)
+            padding-left: 8px;
             SymIcon {
-                width: 18px;
+                width: 20px;
                 text: card.icon;
                 fill: true;
                 font-size: 15px;
@@ -3142,7 +3146,7 @@ component LiveInfo inherits HorizontalLayout {
         tt := Text {
             width: 100%;
             text: live.time;
-            color: live.kind == "recording" || (live.kind == "dictation" && root.warn) ? (Theme.material ? Theme.m3-error : Theme.danger) : Theme.material || live.kind == "dictation" || live.wordy ? ink : live.tint; // (words: the bar's ink, its tint was lost on a photo, 24 Dec)
+            color: live.kind == "recording" || (live.kind == "dictation" && root.warn) ? (Theme.material ? Theme.m3-error : Theme.danger) : ink; // (the bar's ink, as its words: a tint was lost on a photo, 24 Dec)
             font-size: Theme.small;
             font-weight: 600;
             vertical-alignment: center;

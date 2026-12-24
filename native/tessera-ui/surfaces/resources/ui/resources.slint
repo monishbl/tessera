@@ -36,7 +36,7 @@ component Row inherits Rectangle {
     property <color> badge-bg: Theme.material ? (rr.role == 1 ? Theme.m3-secondary-container : rr.role == 2 ? Theme.m3-tertiary-container : Theme.m3-primary-container) : tone.with-alpha(0.18);
     property <color> badge-fg: Theme.material ? (rr.role == 1 ? Theme.m3-on-secondary-container : rr.role == 2 ? Theme.m3-on-tertiary-container : Theme.m3-on-primary-container) : tone;
     height: 48px;
-    border-radius: Theme.material ? 16px : 10px;
+    border-radius: Theme.material ? 16px : Theme.radius-control;
     background: !rr.highlighted ? transparent : Theme.material ? Theme.m3-surface-container-highest : (Theme.dark ? #ffffff14 : #ffffff59);
     accessible-role: text;
     accessible-label: rr.title + " " + rr.value + (rr.value2 != "" ? " " + rr.value2 : "") + (rr.detail != "" ? ", " + rr.detail : "");
