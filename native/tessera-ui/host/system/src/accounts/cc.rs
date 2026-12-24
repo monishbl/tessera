@@ -210,6 +210,24 @@ fn nets() -> Vec<Net> {
     nets_of(&g("WifiList"))
 }
 
+/// `nets`, with the network a password is being typed for (`asking`) kept
+/// when a scan misses it: its row, and what was typed, went with it
+fn with_asked(mut nets: Vec<Net>, asking: &str, asked: &Option<Net>) -> Vec<Net> {
+    if let Some(a) = asked.as_ref().filter(|a| !asking.is_empty() && a.name == asking) {
+        if !nets.iter().any(|n| n.name == asking) {
+            nets.push(a.clone());
+        }
+    }
+    nets
+}
+
+/// The item clicked: the menu may have changed since it was drawn, so by its
+/// text, wherever that is now; none with it, nothing (an index alone ran
+/// whatever stood there: Forget for Disconnect)
+fn picked<'a>(items: &'a [Item], i: usize, text: &str) -> Option<&'a Item> {
+    items.get(i).filter(|it| !it.sep && it.text == text).or_else(|| items.iter().find(|it| !it.sep && it.text == text))
+}
+
 fn nets_of(list: &Value) -> Vec<Net> {
     let connecting = ss(list, "connecting").to_string();
     let failed = ss(list, "failed").to_string();
@@ -299,6 +317,8 @@ pub struct ControlCenter {
     page: String,
     editing: bool,
     asking: String,
+    /// that network as it was when asked for (`with_asked`)
+    asked: Option<Net>,
     hint: String,
     focus_duration: i64,
     sent_state: String,
@@ -355,6 +375,7 @@ impl Default for ControlCenter {
             page: String::new(),
             editing: false,
             asking: String::new(),
+            asked: None,
             hint: String::new(),
             focus_duration: 0,
             sent_state: String::new(),
@@ -722,7 +743,7 @@ impl ControlCenter {
         let on = net["wifiEnabled"].as_bool().unwrap_or(wifi.enabled);
         let present = net["wifiPresent"].as_bool().unwrap_or(wifi.present);
         let unmanaged = bs(&be, "wifiUnmanaged");
-        let mut networks = nets();
+        let mut networks = with_asked(nets(), &self.asking, &self.asked);
         networks.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.known.cmp(&a.known)).then(b.signal.partial_cmp(&a.signal).unwrap_or(std::cmp::Ordering::Equal)));
         let mut networks = self.hold_order("wifi", networks, |n| n.name.clone());
         networks.truncate(30);
@@ -1093,7 +1114,10 @@ impl ControlCenter {
         match d {
             Do::Ask(c, a) => h.ask(c, a),
             Do::Cmd(c) => spawn_cmd(c),
-            Do::Asking(n) => self.asking = n,
+            Do::Asking(n) => {
+                self.asked = nets().into_iter().find(|x| x.name == n);
+                self.asking = n;
+            }
             Do::Config(k, v) => crate::util::config_set(k, v),
             Do::Settings(page, target) => h.ask("panels.openSettings", json!([page, target])),
             Do::Bt(addr, verb) => {
@@ -1571,7 +1595,7 @@ impl ControlCenter {
             return;
         }
         let Some(name) = id.strip_prefix("n:") else { return };
-        let Some(n) = nets().into_iter().find(|n| n.name == name) else { return };
+        let Some(n) = with_asked(nets(), &self.asking, &self.asked).into_iter().find(|n| n.name == name) else { return };
         match what {
             "cancel" => {
                 self.asking.clear();
@@ -1596,6 +1620,7 @@ impl ControlCenter {
                 } else if n.enterprise {
                     self.open_form(h, &n.name, false);
                 } else {
+                    self.asked = Some(n.clone());
                     self.asking = if self.asking == n.name { String::new() } else { n.name };
                     // (WifiList: a new prompt starts without the last one's hint)
                     self.hint.clear();
@@ -1626,26 +1651,26 @@ impl ControlCenter {
         }
     }
 
-    /// cc.pick: a row's menu item, or a module's (a == ["", id, i])
-    fn pick(&mut self, h: &mut Host, page: &str, id: &str, i: usize) {
+    /// cc.pick: a row's menu item, or a module's (a == ["", id, i, text])
+    fn pick(&mut self, h: &mut Host, page: &str, id: &str, i: usize, text: &str) {
         if page.is_empty() {
             let defs = self.defs(h);
             if let Some((_, d)) = defs.into_iter().find(|(m, _)| *m == id) {
-                if let Some(it) = d.menu.get(i).cloned() {
+                if let Some(it) = picked(&d.menu, i, text).cloned() {
                     self.exec(h, it.act);
                 }
             }
             return;
         }
         let items: Vec<Item> = match page {
-            "wifi" => id.strip_prefix("n:").and_then(|n| nets().into_iter().find(|x| x.name == n)).map(|n| Self::wifi_menu(&n)).unwrap_or_default(),
+            "wifi" => id.strip_prefix("n:").and_then(|n| with_asked(nets(), &self.asking, &self.asked).into_iter().find(|x| x.name == n)).map(|n| Self::wifi_menu(&n)).unwrap_or_default(),
             "bluetooth" => id.strip_prefix("d:").and_then(|a| Self::bt_devices(h).into_iter().find(|d| d.address == a)).map(|d| {
                 let busy = self.bt_busy.contains(&d.address);
                 Self::bt_menu(&d, busy)
             }).unwrap_or_default(),
             _ => vec![],
         };
-        if let Some(it) = items.get(i).cloned() {
+        if let Some(it) = picked(&items, i, text).cloned() {
             self.exec(h, it.act);
         }
     }
@@ -1722,6 +1747,12 @@ impl ControlCenter {
             let key = format!("{}|{}|{}", p.bus, p.track.title, p.track.length);
             let changed = key != self.pos_key;
             if changed || (p.playing && now_ms() - self.last_pos >= 1000) {
+                // (another song: not at the last one's place until it's read;
+                // just opened, there's no key: the last place stands)
+                let song = |k: &str| k.rsplit_once('|').map(|k| k.0.to_string());
+                if !self.pos_key.is_empty() && song(&key) != song(&self.pos_key) {
+                    self.position = 0.0;
+                }
                 self.pos_key = key;
                 self.last_pos = now_ms();
                 let (tx, bus) = (self.tx(), p.bus.clone());
@@ -1854,6 +1885,8 @@ impl Service for ControlCenter {
                             let frac = x[5..].parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0);
                             let target = (frac * p.track.length as f64) as i64;
                             self.position = target as f64 / 1e6;
+                            // (the tick below would read the place before it)
+                            self.last_pos = now_ms();
                             // (an absolute place, as QSMedia sets it: the offset
                             // from the position read now (-1), not one up to a
                             // second old; Seek, as before, so no track id)
@@ -1882,7 +1915,7 @@ impl Service for ControlCenter {
             }
             "cc.pick" => {
                 let i = a.get(2).and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
-                self.pick(h, &s(0), &s(1), i);
+                self.pick(h, &s(0), &s(1), i, &s(3));
             }
             _ => {}
         }
@@ -1902,13 +1935,47 @@ impl Service for ControlCenter {
             M::Art(url, file) => {
                 self.art.insert(url, file);
             }
-            M::Position(p) => self.position = p,
+            M::Position(p) => {
+                // (far from what's shown: told at once, not at the next second)
+                let far = (p - self.position).abs() > 1.5;
+                self.position = p;
+                if far && Self::is_open(h) {
+                    self.tell_state(h);
+                }
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_network_asked_for_stays_when_a_scan_misses_it() {
+        let net = |n: &str| super::Net { name: n.into(), secured: true, ..Default::default() };
+        let names = |v: Vec<super::Net>| v.into_iter().map(|n| n.name).collect::<Vec<_>>();
+        let asked = Some(net("Cafe"));
+        assert_eq!(names(super::with_asked(vec![net("Home")], "Cafe", &asked)), ["Home", "Cafe"]);
+        assert_eq!(names(super::with_asked(vec![net("Cafe"), net("Home")], "Cafe", &asked)), ["Cafe", "Home"]);
+        // (nothing asked for any more, or another)
+        assert_eq!(names(super::with_asked(vec![net("Home")], "", &asked)), ["Home"]);
+        assert_eq!(names(super::with_asked(vec![net("Home")], "Work", &asked)), ["Home"]);
+    }
+
+    #[test]
+    fn a_menu_that_changed_never_runs_another_item() {
+        use super::{picked, Do, Item};
+        let texts = |i: usize, t: &str| {
+            let now = [Item::new("Connect", Do::Nop), Item::sep(), Item::new("Forget device", Do::Nop)];
+            picked(&now, i, t).map(|x| x.text.clone())
+        };
+        assert_eq!(texts(0, "Connect").as_deref(), Some("Connect"));
+        // (drawn with one more item above it)
+        assert_eq!(texts(3, "Forget device").as_deref(), Some("Forget device"));
+        // (what was clicked is gone)
+        assert_eq!(texts(2, "Disconnect"), None);
+        assert_eq!(texts(1, ""), None);
+    }
+
     #[test]
     fn which_controls_work_is_sure_once_everything_is_read_or_never_answers() {
         assert!(!super::sure(&[true, false], 3));
