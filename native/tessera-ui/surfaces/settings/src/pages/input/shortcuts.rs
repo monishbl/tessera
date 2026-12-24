@@ -593,7 +593,6 @@ fn form(cx: &mut Ctx, p: &mut Page, all: &[Value], editing: &Value, custom: bool
         .num(field_gen(cx, "kb.text"))
         .id(rec);
     r.on = text_mode;
-    r.label = if key.is_empty() { String::new() } else { key.clone() };
     let mut rows = vec![r];
     if !custom {
         let def = editing["defaultKeys"].as_str().unwrap_or("").to_string();

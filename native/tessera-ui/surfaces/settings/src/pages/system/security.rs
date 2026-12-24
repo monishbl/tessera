@@ -147,6 +147,7 @@ fn sheet(cx: &mut Ctx, p: &mut Page, finger: &str) {
     if done {
         if let Some(n) = next {
             let id = cx.on(move |cx, _| {
+                cx.local.remove("fp.autoclose");
                 cx.local_set("fp.sheet", n.clone());
                 cx.ask("system", "fpEnroll", json!([n.clone()]));
             });
@@ -201,6 +202,9 @@ fn sheet(cx: &mut Ctx, p: &mut Page, finger: &str) {
         }
     }
     if !done {
+        // (one that ran out for the finger before: it closed the next one's
+        // sheet the moment it was done)
+        cx.local.remove("fp.autoclose");
         cx.local.remove("fp.autoclose.asked");
     }
 
@@ -394,6 +398,7 @@ pub fn biometrics(cx: &mut Ctx, p: &mut Page) {
             let ch = chosen.clone();
             let add = cx.on(move |cx, _| {
                 cx.local_set("fp.closing", false);
+                cx.local.remove("fp.autoclose");
                 cx.local_set("fp.sheet", ch.clone());
                 cx.ask("system", "fpEnroll", json!([ch.clone()]));
             });

@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use tessera_core::screentime::{self as st, Day};
 
 const KEY: &str = "screentime.data";
+const CLEARED: &str = "screentime.cleared";
 /// The limit choices, in minutes (0: no limit)
 const LIMITS: [u32; 10] = [0, 15, 30, 45, 60, 90, 120, 180, 240, 360];
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -139,6 +140,11 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
             .row(Row::new("").buttons(vec![btn("Not now"), btn("Turn on").primary()], answer));
     }
 
+    // (the files gone: read again now, not beside the clearing, which showed
+    // the old report until Settings was opened again)
+    if cx.local.remove(CLEARED).is_some() {
+        cx.local.remove(KEY);
+    }
     let v = cx.once(KEY, load);
     let days = days_of(&v);
     let has_data = days.iter().any(|(_, d)| d.total() > 0 || !d.pickups.is_empty());
@@ -173,8 +179,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
         if cx.confirmed("screentime.clear", "Press Clear all again: every day recorded goes") {
             // (the host drops what's waiting to be written; the files go here too)
             tessera_core::shell::ask("screentime.clear", json!([]));
-            cx.spawn("screentime.cleared", || json!(st::clear_all(&st::dir())));
-            cx.local.remove(KEY);
+            cx.spawn(CLEARED, || json!(st::clear_all(&st::dir())));
             cx.toast("Screen time cleared", None);
         }
     });
