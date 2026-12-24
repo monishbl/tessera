@@ -1101,8 +1101,15 @@ impl Sidebar {
     }
 
     fn open_chat(&mut self, id: &str) {
+        let other = self.chat.current_id != id;
         match self.chat.open_chat(id) {
             Ok(key) => {
+                // (another chat: rows of its own. Changed in place, an opened
+                // "Thought process" stayed open on its rows, and one as long
+                // as the last stayed scrolled where that one was)
+                if let Some(w) = self.win.as_ref().filter(|_| other) {
+                    w.rows.set_vec(vec![]);
+                }
                 if let Some(k) = key {
                     settings::write(&["ai", "model"], json!(k));
                 }
