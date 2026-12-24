@@ -35,6 +35,123 @@ export struct LpFab {
     glyph: WGlyph,
 }
 
+// A folder's icons on its 188 px tile. Material: a 2×2 preview; Glass: three
+// large icons and a cluster of small ones
+component FolderPictures inherits Rectangle {
+    in property <[image]> previews;
+    x: 0;
+    y: 0;
+    width: 188px;
+    height: 188px;
+    for p[k] in previews: Image {
+        property <bool> small: !Theme.material && previews.length > 4 && k >= 3;
+        property <length> big: Theme.material ? 60px : 64px;
+        property <length> gap: 16px;
+        // (the icons as one centred grid, as the QML's: one app
+        // sits in the middle, two side by side mid-height)
+        property <int> n: min(4, previews.length);
+        property <int> gc: n == 1 ? 1 : 2;
+        property <int> gr: ceil(n / gc);
+        property <length> x0: (188px - gc * big - (gc - 1) * gap) / 2;
+        property <length> y0: (188px - gr * big - (gr - 1) * gap) / 2;
+        property <int> slot: small ? 3 : k;
+        property <int> sk: k - 3;
+        x: x0 + mod(slot, 2) * (big + gap) + (small ? 2px + mod(sk, 2) * 31px : 0);
+        y: y0 + floor(slot / 2) * (big + gap) + (small ? 2px + floor(sk / 2) * 31px : 0);
+        width: small ? 27px : big;
+        height: self.width;
+        source: p;
+        accessible-role: none;
+    }
+}
+
+// The page the grid is leaving (Glass: a folder opening out of its tile, or
+// going back into it), as its cells were, at rest: a picture, takes nothing
+component LeavingPage inherits Rectangle {
+    in property <[LpCell]> cells;
+    in property <bool> folders;
+    in property <length> cell-w;
+    in property <int> cols: 1;
+    in property <length> scroll;
+    in property <length> view-h;
+    property <length> cell-h: folders ? 236px : 116px;
+    accessible-role: none;
+    for c[i] in cells: Rectangle {
+        property <length> top: floor(i / cols) * cell-h + scroll;
+        x: mod(i, cols) * cell-w;
+        y: top;
+        width: cell-w;
+        height: cell-h;
+        visible: top + cell-h > 0px && top < view-h;
+        if folders: Rectangle {
+            x: (parent.width - 188px) / 2;
+            y: 0;
+            width: 188px;
+            height: 188px;
+            border-radius: Theme.radius-panel;
+            background: Theme.platter;
+            border-width: 1px;
+            border-color: Theme.separator;
+            FolderPictures { previews: c.previews; }
+        }
+        if folders: Text {
+            x: (parent.width - 188px) / 2;
+            y: 188px + 8px;
+            width: 188px;
+            horizontal-alignment: center;
+            text: c.name + "  " + c.count;
+            color: Theme.label;
+            font-size: Theme.body;
+            font-weight: 500;
+            accessible-role: none;
+        }
+        if !folders && c.has-icon && c.dark && Theme.dark: Rectangle {
+            x: (parent.width - 60px) / 2;
+            y: 10px;
+            width: 60px;
+            height: 60px;
+            border-radius: 14px;
+            background: #ececf0;
+        }
+        if !folders && c.lettered: Rectangle {
+            x: (parent.width - 56px) / 2;
+            y: 12px;
+            width: 56px;
+            height: 56px;
+            border-radius: 13px;
+            background: c.tile;
+            Text {
+                text: c.initial;
+                color: white;
+                font-size: 26px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        if !folders && c.has-icon: Image {
+            x: (parent.width - 56px) / 2;
+            y: 12px;
+            width: 56px;
+            height: 56px;
+            source: c.icon;
+            accessible-role: none;
+        }
+        if !folders: Text {
+            x: (parent.width - 104px) / 2 + 6px;
+            y: 104px - self.height - 10px;
+            width: 92px;
+            horizontal-alignment: center;
+            text: c.name;
+            overflow: elide;
+            color: Theme.label;
+            font-size: Theme.small;
+            accessible-role: none;
+        }
+    }
+}
+
 export component LaunchpadPanel inherits Window {
     in property <bool> shown;
     in property <[LpCell]> cells;
@@ -124,7 +241,45 @@ export component LaunchpadPanel inherits Window {
     property <length> fit-h: min(cap-h, 48px + grid.y + max(1, ceil(cells.length / fit-cols)) * cell-h + (Theme.material ? 80px : 0px));
     property <length> held-h;
     changed has-text => { if has-text { held-h = fit-h; } }
-    property <length> sheet-h: has-text ? min(cap-h, max(held-h, fit-h)) : fit-h;
+    property <length> sheet-h: folder-moving ? Theme.mix(fit-of(folder-n, true), fit-of(app-n, false), max(0, min(1, folder-t)))
+        : has-text ? min(cap-h, max(held-h, fit-h)) : fit-h;
+
+    // Glass: a folder opens out of its tile and goes back into it (24 Dec).
+    // One card from the tile's box to the grid's place, its apps laid out at
+    // full size and scaled with it (Theme's morph); the folders fade under it.
+    // The grid itself shows the page being gone to; the other one is `leaving`
+    // (LeavingPage), there only on the way. Rust says when: not when typing
+    // or the A–Z view changed the page
+    in property <bool> folder-moves;
+    in property <[LpCell]> leaving;
+    in property <length> leaving-scroll;
+    in property <int> folder-index; // the folder opening or closing
+    in property <length> folders-scroll; // where the folders are scrolled to
+    property <int> folder-n: in-folder ? leaving.length : cells.length;
+    property <int> app-n: in-folder ? cells.length : leaving.length;
+    property <length> page-w: gw - 48px;
+    // (the grid's columns and cell, as below, for either page)
+    pure function cols-of(folders: bool) -> int {
+        return max(1, floor(page-w / (folders ? 210px : 120px)));
+    }
+    pure function cell-of(folders: bool) -> length {
+        return floor(page-w / cols-of(folders) / 1px) * 1px;
+    }
+    pure function fit-of(n: int, folders: bool) -> length {
+        return min(cap-h, 108px + max(1, ceil(n / cols-of(folders))) * (folders ? 236px : 116px));
+    }
+    property <length> tile-x: mod(folder-index, cols-of(true)) * cell-of(true) + (cell-of(true) - 188px) / 2;
+    property <length> tile-y: floor(folder-index / cols-of(true)) * 236px + folders-scroll;
+    // (more than half of it scrolled away: the page just changes)
+    property <bool> tile-seen: tile-y > -94px && tile-y + 94px < fit-of(folder-n, true) - 108px;
+    property <bool> folder-go: !Theme.material && folder-moves && tile-seen;
+    property <float> folder-t: in-folder ? 1 : 0;
+    animate folder-t {
+        duration: !folder-go ? 0ms : in-folder ? Theme.time-morph : Theme.time-morph-back;
+        easing: in-folder ? Ease.morph : Ease.morph-back;
+    }
+    changed folder-t => { }
+    property <bool> folder-moving: folder-go && (in-folder ? abs(folder-t - 1) > 0.002 : folder-t > 0.002);
     out property <length> gh: sheet-h;
     out property <length> gx: round((root.width - gw) / 2 / 1px) * 1px;
     out property <length> gy: round((root.height - cap-h) / 2 / 1px) * 1px - 40px;
@@ -226,7 +381,8 @@ export component LaunchpadPanel inherits Window {
                 height: Theme.material ? 56px : 36px;
                 y: 0;
                 // Glass: back (in a folder) and the folder's name
-                if !Theme.material && in-folder: Rectangle {
+                if !Theme.material && (in-folder || folder-moving): Rectangle {
+                    opacity: max(0, min(1, folder-t));
                     // (at the left, by the folder's name: with no x Slint
                     // centres it, which put it inside the search field: 22 Nov)
                     x: 0;
@@ -252,7 +408,8 @@ export component LaunchpadPanel inherits Window {
                         clicked => { back(); }
                     }
                 }
-                if !Theme.material && in-folder: Text {
+                if !Theme.material && (in-folder || folder-moving): Text {
+                    opacity: max(0, min(1, folder-t));
                     x: 44px;
                     text: folder-name;
                     color: Theme.label;
@@ -404,6 +561,61 @@ export component LaunchpadPanel inherits Window {
             }
 
             // ── The grid ──
+            // (a folder's card on its way: the tile's box to the grid's)
+            property <length> card-x: Theme.mix(tile-x, 0px, folder-t);
+            property <length> card-y: grid.y + Theme.mix(tile-y, 0px, folder-t);
+            property <length> card-w: max(1px, Theme.mix(188px, grid.width, folder-t));
+            property <length> card-h: max(1px, Theme.mix(188px, grid.height, folder-t));
+            property <length> card-r: max(0px, Theme.mix(Theme.radius-panel, 0px, folder-t));
+            property <float> card-k: card-w / max(1px, grid.width);
+            // (the tile's plate, melting out of the tile and into the page)
+            property <float> card-o: max(0, min(1, min(folder-t * 6, (1 - folder-t) * 1.6)));
+            if folder-moving && in-folder: Rectangle {
+                x: 0;
+                y: grid.y;
+                width: grid.width;
+                height: grid.height;
+                clip: true;
+                opacity: Theme.morph-out(folder-t);
+                LeavingPage {
+                    x: 0;
+                    y: 0;
+                    cells: leaving;
+                    folders: true;
+                    cols: cols-of(true);
+                    cell-w: cell-of(true);
+                    scroll: leaving-scroll;
+                    view-h: grid.height;
+                }
+            }
+            if folder-moving && in-folder: Rectangle {
+                x: card-x;
+                y: card-y;
+                width: card-w;
+                height: card-h;
+                border-radius: card-r;
+                background: Theme.platter;
+                border-width: 1px;
+                border-color: Theme.separator;
+                opacity: card-o;
+            }
+            property <bool> carded: folder-moving && in-folder;
+            Rectangle {
+                x: carded ? card-x : 0px;
+                y: carded ? card-y : grid.y;
+                width: carded ? card-w : grid.width;
+                height: carded ? card-h : grid.height;
+                border-radius: carded ? card-r : 0px;
+                clip: carded;
+                opacity: !folder-moving ? 1 : in-folder ? Theme.morph-in(folder-t, true) : Theme.morph-out(folder-t);
+            Rectangle {
+                // (as the header's box: the grid's own place in it is unchanged)
+                x: 0px;
+                y: -grid.y * (carded ? card-k : 1);
+                width: content.width;
+                height: content.height;
+                transform-scale: carded ? card-k : 1;
+                transform-origin: { x: 0px, y: 0px };
             grid := Flickable {
                 property <bool> titled: Theme.material && in-folder && field.text == "";
                 // (whether the index shows, judged at the full width: the grid's own width depends on it)
@@ -566,27 +778,7 @@ export component LaunchpadPanel inherits Window {
                                 border-radius: parent.border-radius;
                                 background: (cell.sel ? Theme.m3-on-secondary-container : Theme.m3-on-surface).with-alpha(ft.pressed ? 0.1 : ft.has-hover ? 0.08 : 0);
                             }
-                            // Material: a 2×2 preview; Glass: three large icons and a cluster of small ones
-                            for p[k] in c.previews: Image {
-                                property <bool> small: !Theme.material && c.previews.length > 4 && k >= 3;
-                                property <length> big: Theme.material ? 60px : 64px;
-                                property <length> gap: 16px;
-                                // (the icons as one centred grid, as the QML's: one app
-                                // sits in the middle, two side by side mid-height)
-                                property <int> n: min(4, c.previews.length);
-                                property <int> gc: n == 1 ? 1 : 2;
-                                property <int> gr: ceil(n / gc);
-                                property <length> x0: (188px - gc * big - (gc - 1) * gap) / 2;
-                                property <length> y0: (188px - gr * big - (gr - 1) * gap) / 2;
-                                property <int> slot: small ? 3 : k;
-                                property <int> sk: k - 3;
-                                x: x0 + mod(slot, 2) * (big + gap) + (small ? 2px + mod(sk, 2) * 31px : 0);
-                                y: y0 + floor(slot / 2) * (big + gap) + (small ? 2px + floor(sk / 2) * 31px : 0);
-                                width: small ? 27px : big;
-                                height: self.width;
-                                source: p;
-                                accessible-role: none;
-                            }
+                            FolderPictures { previews: c.previews; }
                             ft := TouchArea {
                                 mouse-cursor: Theme.material ? pointer : default;
                                 changed has-hover => {
@@ -638,6 +830,37 @@ export component LaunchpadPanel inherits Window {
                     content-y: grid.content-y;
                     content-height: grid.content-height;
                     view-height: grid.height;
+                }
+            }
+            }
+            }
+            if folder-moving && !in-folder: Rectangle {
+                x: card-x;
+                y: card-y;
+                width: card-w;
+                height: card-h;
+                border-radius: card-r;
+                clip: true;
+                Rectangle {
+                    border-radius: card-r;
+                    background: Theme.platter;
+                    border-width: 1px;
+                    border-color: Theme.separator;
+                    opacity: card-o;
+                }
+                LeavingPage {
+                    x: 0;
+                    y: 0;
+                    width: grid.width;
+                    height: grid.height;
+                    transform-scale: card-k;
+                    transform-origin: { x: 0px, y: 0px };
+                    opacity: Theme.morph-in(folder-t, false);
+                    cells: leaving;
+                    cols: cols-of(false);
+                    cell-w: cell-of(false);
+                    scroll: leaving-scroll;
+                    view-h: grid.height;
                 }
             }
 

@@ -137,6 +137,8 @@ struct Win {
     // Lists handed to the window once, changed in place (a cell that stays
     // keeps its element: its hover, press and corner springs, its picture)
     cells: Rows<ui::LpCell>,
+    /// the page it was on, while a folder opens or closes
+    leaving: Rows<ui::LpCell>,
     letters: Rows<ui::LpLetter>,
     fab: Rows<ui::LpFab>,
     menu_rows: Rows<ui::WMenuRow>,
@@ -194,11 +196,30 @@ pub struct Launchpad {
     menu: Option<Menu>,
     fab: bool,
     page: String,
+    /// the categories page last shown: a folder's, or all of them (None: it
+    /// wasn't on them, or hasn't been shown since it opened)
+    folder_page: Option<Option<usize>>,
+    /// where the folders were scrolled to when one was opened
+    folders_scroll: f32,
     held: Option<(i32, f32, f32)>,
     hold_fired: bool,
     glide: Option<Glide>,
     timers: [slint::Timer; 4],
     wheel: Wheel,
+}
+
+/// The most of a folder's icons drawn ahead (nine columns, five rows)
+const WARM_APPS: usize = 45;
+
+/// From one categories page to another: the folder opening out of its tile
+/// (true) or going back into it. None where nothing moves: the drawer just
+/// opened, a search, or the A–Z list on either side
+fn folder_move(was: Option<Option<usize>>, now: Option<Option<usize>>) -> Option<(usize, bool)> {
+    match (was?, now?) {
+        (None, Some(f)) => Some((f, true)),
+        (Some(f), None) => Some((f, false)),
+        _ => None,
+    }
 }
 
 fn send(st: &State) -> impl Fn(Box<dyn Any + Send>) + Clone + 'static {
@@ -273,12 +294,13 @@ impl Launchpad {
         on!(on_wheel, |d| M::Wheel(d));
         ui.show().expect("show launchpad");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
-        let (cells, letters, fab, menu_rows) = (Rows::new(), Rows::new(), Rows::new(), Rows::new());
+        let (cells, leaving, letters, fab, menu_rows) = (Rows::new(), Rows::new(), Rows::new(), Rows::new(), Rows::new());
+        ui.set_leaving(leaving.model());
         ui.set_cells(cells.model());
         ui.set_letters(letters.model());
         ui.set_fab_items(fab.model());
         ui.set_menu_rows(menu_rows.model());
-        self.win = Some(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), cells, letters, fab, menu_rows, previews: HashMap::new() });
+        self.win = Some(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), cells, leaving, letters, fab, menu_rows, previews: HashMap::new() });
         self.look(st);
         true
     }
@@ -321,6 +343,7 @@ impl Launchpad {
         st.set_input_region(&w.surface, None);
         w.surface.show(0, 0);
         self.page.clear();
+        self.folder_page = None;
         self.push(st);
     }
 
@@ -449,6 +472,25 @@ impl Launchpad {
         let w = self.win.as_ref().unwrap();
         let ui = &w.ui;
         let none = apps_view && !self.lib.query.is_empty() && cells.is_empty();
+        // A folder opened or closed: it comes out of its tile, or goes back
+        // into it (Glass, launchpad.slint). Said before the page changes
+        let now = (self.lib.view == 0 && self.lib.query.is_empty()).then_some(self.lib.folder);
+        let page = self.lib.page();
+        let mv = if m { None } else { folder_move(self.folder_page, now) };
+        self.folder_page = now;
+        if page != self.page {
+            let was = ui.get_scroll_y();
+            if let Some((f, opening)) = mv {
+                if opening {
+                    self.folders_scroll = was;
+                }
+                w.leaving.set((0..w.cells.len()).filter_map(|i| w.cells.get(i)).collect());
+                ui.set_leaving_scroll(was);
+                ui.set_folder_index(f as i32);
+                ui.set_folders_scroll(self.folders_scroll);
+            }
+            ui.set_folder_moves(mv.is_some());
+        }
         // (by place: a cell's place in the grid is its index, so the
         // element at a place takes the new app; nothing is made again)
         w.cells.set(cells);
@@ -460,7 +502,10 @@ impl Launchpad {
         let in_folder = self.lib.folder.is_some() && self.lib.query.is_empty();
         ui.set_in_folder(in_folder);
         let f = self.lib.folder.and_then(|f| self.lib.folders.get(f));
-        ui.set_folder_name(f.map(|f| f.name.clone()).unwrap_or_default().into());
+        // (kept while it goes back into its tile: it fades there)
+        if f.is_some() || m {
+            ui.set_folder_name(f.map(|f| f.name.clone()).unwrap_or_default().into());
+        }
         ui.set_folder_count(f.map(|f| format!("{} {}", f.apps.len(), if f.apps.len() == 1 { "app" } else { "apps" })).unwrap_or_default().into());
         ui.set_view(self.lib.view);
         ui.set_app_count(self.lib.apps.len() as i32);
@@ -491,10 +536,10 @@ impl Launchpad {
             None => ui.set_menu_shown(false),
         }
         // What the grid shows changed: its cells come in one after another (Material)
-        let page = self.lib.page();
         if page != self.page {
             self.page = page;
-            ui.set_scroll_y(0.0);
+            // (back out of a folder: the folders where they were)
+            ui.set_scroll_y(if let Some((_, false)) = mv { self.folders_scroll } else { 0.0 });
             self.glide = None;
             if m {
                 ui.invoke_start_intro();
@@ -504,6 +549,22 @@ impl Launchpad {
             }
         }
         self.key_ctx.set(KeyCtx { has_text: !self.text.is_empty(), menu: self.menu.is_some() });
+        self.warm_folder(st);
+    }
+
+    /// The selected folder's icons at the size it opens with, drawn ahead (it
+    /// is selected before it's opened, by the pointer or the keys): it comes
+    /// out of its tile with them. The first screenful
+    fn warm_folder(&mut self, st: &mut State) {
+        let Some(w) = self.win.as_ref().filter(|_| !st.shell.look.material && !self.lib.showing_apps()) else { return };
+        let scale = w.ui.window().scale_factor().max(1.0);
+        let Some(f) = self.lib.folders.get(self.lib.selected) else { return };
+        for &i in f.apps.iter().take(WARM_APPS) {
+            if let Some(a) = self.lib.apps.get(i) {
+                let _ = self.icons.get(st, &a.id, 56.0, scale, true);
+            }
+        }
+        self.icons.flush(send(st));
     }
 
     /// Glide the grid to `y` (the top of the view, in content px)
@@ -651,8 +712,11 @@ impl Launchpad {
             self.close(st, true);
         } else {
             self.push(st);
-            let s = self.lib.selected;
-            self.reveal(st, s);
+            // (Glass: the folders are back where they were already)
+            if st.shell.look.material {
+                let s = self.lib.selected;
+                self.reveal(st, s);
+            }
         }
     }
 
@@ -912,6 +976,7 @@ impl Part for Launchpad {
                         w.ui.set_selected(self.lib.selected as i32);
                         w.ui.set_picked(self.lib.picked.as_str().into());
                     }
+                    self.warm_folder(st);
                 }
             }
             M::Activate(i) => {
@@ -1089,6 +1154,17 @@ fn wglyph(name: &str, material: bool, bold: bool) -> ui::WGlyph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_opens_out_of_its_tile() {
+        assert_eq!(folder_move(Some(None), Some(Some(3))), Some((3, true)));
+        assert_eq!(folder_move(Some(Some(3)), Some(None)), Some((3, false)));
+        // the drawer just opened; a search from a folder; the A–Z list; the same page again
+        assert_eq!(folder_move(None, Some(None)), None);
+        assert_eq!(folder_move(Some(Some(3)), None), None);
+        assert_eq!(folder_move(None, Some(Some(3))), None);
+        assert_eq!(folder_move(Some(None), Some(None)), None);
+    }
 
     #[test]
     fn the_field_keeps_what_it_types() {
