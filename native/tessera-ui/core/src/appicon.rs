@@ -8,6 +8,7 @@
 //! CPU, once per icon and size, off the UI thread; the result is a plain
 //! image for Slint.
 
+use crate::iconmark::{self, Marks};
 use serde_json::Value;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::path::Path;
@@ -363,6 +364,14 @@ pub fn fit(info: &Info, mode: u8) -> Fit {
     place(info.bbox, false)
 }
 
+/// Where a logo told apart goes on its tile: as tall as half of it (wider
+/// ones held by their width)
+fn place_mark(m: &Marks) -> Fit {
+    let b = m.bbox;
+    let (w, h) = ((b[2] - b[0]).max(0.05), (b[3] - b[1]).max(0.05));
+    Fit { scale: (0.52 / h).min(0.7 / w).min(4.0), x: (b[0] + b[2]) / 2.0, y: (b[1] + b[3]) / 2.0, glass: true }
+}
+
 // ── Styling (icon.frag) ─────────────────────────────────────────────────────
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -396,12 +405,19 @@ pub fn tile_for(style: &Style, dominant: [f32; 3]) -> [f32; 3] {
 }
 
 /// The icon in its style, `size`×`size`, straight RGBA (icon.frag, pixel by pixel)
-pub fn style(src: &Img, info: &Info, s: &Style, size: usize) -> Vec<[u8; 4]> {
+/// (`marks`: the logo told apart, for Clear, Tinted and Themed; the others
+/// keep the icon's own picture)
+pub fn style(src: &Img, info: &Info, marks: Option<&Marks>, s: &Style, size: usize) -> Vec<[u8; 4]> {
     let dark = s.dark;
     let contrast = s.contrast as f32 / 100.0;
     let tint = rgb01(s.tint);
     let mode = s.mode;
-    let fit = fit(info, mode);
+    let marks = marks.filter(|_| mode >= 2);
+    let fit = match marks {
+        Some(m) => place_mark(m),
+        None => fit(info, mode),
+    };
+    let light = !dark && mode != 4;
     let tile_color = tile_for(s, info.dominant);
     let bg = info.bg_top.map(|v| v / 255.0);
     let bg2 = info.bg_bottom.map(|v| v / 255.0);
@@ -431,8 +447,18 @@ pub fn style(src: &Img, info: &Info, s: &Style, size: usize) -> Vec<[u8; 4]> {
                 } else {
                     let p = unpremul(t);
                     let rgb = [p[0], p[1], p[2]];
-                    let lum = luma3(rgb);
                     let mut a = p[3];
+                    let lum = luma3(rgb);
+                    let n = match marks {
+                        // (no tile: the plate stays, faint, under its mark)
+                        Some(m) if m.plated => {
+                            let (g, t) = m.look(u, v, rgb);
+                            a *= 0.35 + 0.65 * g;
+                            g * m.ink(t, light)
+                        }
+                        Some(m) => m.ink(m.look(u, v, rgb).1, light),
+                        None => shade(lum),
+                    };
                     let col = match mode {
                         1 => {
                             let sat = rgb[0].max(rgb[1]).max(rgb[2]) - rgb[0].min(rgb[1]).min(rgb[2]);
@@ -441,11 +467,11 @@ pub fn style(src: &Img, info: &Info, s: &Style, size: usize) -> Vec<[u8; 4]> {
                         }
                         2 => {
                             a *= 0.85 + 0.15 * contrast;
-                            clear_glyph(shade(lum))
+                            clear_glyph(n)
                         }
                         _ => {
                             a *= 0.85 + 0.15 * contrast;
-                            tint_glyph(shade(lum))
+                            tint_glyph(n)
                         }
                     };
                     [col[0] * a, col[1] * a, col[2] * a, a]
@@ -469,7 +495,13 @@ pub fn style(src: &Img, info: &Info, s: &Style, size: usize) -> Vec<[u8; 4]> {
                     let art_rgb = [art[0], art[1], art[2]];
                     let mut rgb = mix3(base, art_rgb, art[3]);
                     let mut glyph = art[3];
-                    if info.square || info.plate {
+                    let mut lum_n = shade(luma3(art_rgb));
+                    if let Some(m) = marks {
+                        let (su, sv) = ((u - 0.5) / fit.scale + fit.x, (v - 0.5) / fit.scale + fit.y);
+                        let (g, t) = m.look(su, sv, art_rgb);
+                        glyph *= g;
+                        lum_n = m.ink(t, light);
+                    } else if info.square || info.plate {
                         let behind = mix3(bg, bg2, vy.clamp(0.0, 1.0));
                         let dd = ((art_rgb[0] - behind[0]).powi(2) + (art_rgb[1] - behind[1]).powi(2) + (art_rgb[2] - behind[2]).powi(2)).sqrt();
                         glyph *= smoothstep(info.floor + 0.04, info.floor + (info.edge * 0.45).max(0.1), dd);
@@ -477,7 +509,6 @@ pub fn style(src: &Img, info: &Info, s: &Style, size: usize) -> Vec<[u8; 4]> {
                             glyph *= smoothstep(0.85, 0.98, art[3]);
                         }
                     }
-                    let lum_n = shade(luma3(art_rgb));
                     let rim_shade = 0.5 + 0.5 * ((-x - y) * 0.7).clamp(-1.0, 1.0);
                     let rim = smoothstep(0.86, 0.995, d) * rim_shade;
                     match mode {
@@ -572,7 +603,8 @@ pub fn render(path: &Path, size: u32, s: &Style, ink: Option<[u8; 3]>) -> Option
         let small: Vec<[u8; 4]> = small.px.iter().map(|c| if c[3] <= 0.0 { [0; 4] } else { [0, 1, 2, 3].map(|i| ((if i == 3 { c[3] } else { c[i] / c[3] }).clamp(0.0, 1.0) * 255.0).round() as u8) }).collect();
         let info = analyze(&small);
         let src = load(path, (size * 2).min(1024))?;
-        style(&src, &info, s, size as usize)
+        let marks = if s.mode >= 2 { Some(iconmark::separate(&load(path, iconmark::N as u32)?)) } else { None };
+        style(&src, &info, marks.as_ref(), s, size as usize)
     };
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(size, size);
     for (o, p) in buf.make_mut_slice().iter_mut().zip(pixels) {
@@ -658,14 +690,14 @@ mod tests {
         let src = Img { w: 64, h: 64, px: vec![[0.1, 0.2, 0.8, 1.0]; 64 * 64] };
         let info = analyze(&canvas(|_, _| [25, 51, 204, 255]));
         let clear = Style::from_settings(&json!({}), false, true, ACCENT, THEMED);
-        let out = style(&src, &info, &clear, 48);
+        let out = style(&src, &info, None, &clear, 48);
         // corners outside the squircle are clear; the middle is glass, see-through but there
         assert_eq!(out[0][3], 0);
         let mid = out[24 * 48 + 24];
         assert!(mid[3] > 90 && mid[3] < 255, "{mid:?}");
         // themed: an opaque circle in the tile colour
         let themed = Style::from_settings(&json!({}), true, true, ACCENT, THEMED);
-        let out = style(&src, &info, &themed, 48);
+        let out = style(&src, &info, None, &themed, 48);
         assert_eq!(out[24 * 48 + 24][3], 255);
         assert_eq!(out[2 * 48 + 2][3], 0); // (a circle leaves more of the corner out)
     }
