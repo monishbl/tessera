@@ -81,7 +81,7 @@ class CTesseraTag : public IHyprWindowDecoration {
         SDecorationPositioningInfo info;
         info.policy         = DECORATION_POSITION_ABSOLUTE;
         info.edges          = DECORATION_EDGE_TOP;
-        info.desiredExtents = {{0, kH / 2 + 1}, {0, 0}};
+        info.desiredExtents = {Vector2D(0.0, kH / 2.0 + 1), Vector2D(0.0, 0.0)};
         info.reserved       = false;
         return info;
     }
@@ -120,7 +120,6 @@ class CTesseraTag : public IHyprWindowDecoration {
         m_text.clear();
         damageEntire();
     }
-    void drop() { m_text.clear(); }
     PHLWINDOW window() { return m_window.lock(); }
 
     // Global logical box, following the window as drawn. Under the bar (a
@@ -174,7 +173,7 @@ class CTesseraTag : public IHyprWindowDecoration {
         // (the rim: a hair larger, under it)
         if (!material) {
             CBox rim = b.copy().expand(std::max(1.f, std::round(s * 0.5f)));
-            g_pHyprOpenGL->renderRect(TG_C_ rim, dark ? CHyprColor{1, 1, 1, 0.16 * a} : CHyprColor{0, 0, 0, 0.1 * a}, {.round = (int)(rim.h / 2), .roundingPower = 2.f});
+            g_pHyprOpenGL->renderRect(TG_C_ rim, dark ? CHyprColor{1, 1, 1, 0.16f * a} : CHyprColor{0, 0, 0, 0.1f * a}, {.round = (int)(rim.h / 2), .roundingPower = 2.f});
         }
         g_pHyprOpenGL->renderRect(TG_C_ b, bg, {.round = round, .roundingPower = 2.f, .blur = !material, .blurA = a});
         const auto& t = it->second;
