@@ -111,6 +111,15 @@ struct Win {
     a11y: Option<crate::a11y::A11y>,
 }
 
+/// A logo drawn: its file, its size in pixels and which look it's in
+fn logo_key(path: &str, px: u32, look: u32) -> String {
+    format!("{path}@{px}@{look}")
+}
+/// The file of a logo's key
+fn logo_file(key: &str) -> &str {
+    key.rsplitn(3, '@').last().unwrap_or(key)
+}
+
 #[derive(Default)]
 pub struct AppStore {
     win: Option<Win>,
@@ -129,6 +138,11 @@ pub struct AppStore {
     sections: Vec<(String, Vec<Value>)>,
     debounce: slint::Timer,
     images: HashMap<String, Option<slint::Image>>,
+    /// how many times the look has changed: a logo's key says which look it's in
+    look_no: u32,
+    /// each logo as last drawn, by its file, whatever its size and look (and
+    /// whether it's dark): shown until it's drawn as asked
+    last: HashMap<String, (slint::Image, bool)>,
     /// the logos drawn that are dark through and through (on a light backing; #260)
     dark: HashSet<String>,
     pending: HashSet<String>,
@@ -354,6 +368,7 @@ impl AppStore {
             st.drop_surface(&w.surface);
         }
         self.images.clear();
+        self.last.clear();
         self.pending.clear();
         self.misses.clear();
         self.flush.stop();
@@ -381,11 +396,16 @@ impl AppStore {
         self.failed.clear();
         self.apps.clear();
         self.sections.clear();
-        crate::shell::ask(NAME, json!(["load", self.token, self.view, self.category, self.query, self.filter]));
+        self.ask_list();
         if let Some(w) = &self.win {
             w.ui.set_list_y(0.0);
         }
         self.push(st);
+    }
+
+    /// Asks for the place shown; what's there stays until the answer
+    fn ask_list(&self) {
+        crate::shell::ask(NAME, json!(["load", self.token, self.view, self.category, self.query, self.filter]));
     }
 
     fn typed(&mut self, st: &mut State, text: String) {
@@ -465,7 +485,7 @@ impl AppStore {
         }
         let w = self.win.as_ref()?;
         let px = (size * w.ui.window().scale_factor().max(1.0)).ceil() as u32;
-        let key = format!("{path}@{px}");
+        let key = logo_key(&path, px, self.look_no);
         if let Some(i) = self.images.get(&key) {
             let stale = i.is_none() && self.misses.get(&key).is_some_and(|t| t.elapsed() >= MISS_RETRY);
             if !stale {
@@ -474,6 +494,7 @@ impl AppStore {
             self.images.remove(&key);
             self.misses.remove(&key);
         }
+        let file = path.clone();
         if self.pending.insert(key.clone()) {
             let style = Self::style(st, &w.ui.global::<ui::Theme>());
             let to = st.shell.sender(NAME);
@@ -488,7 +509,8 @@ impl AppStore {
                 to(Box::new(M::Image(key, px_buf)));
             });
         }
-        None
+        // (at another size, or in the look before: not its letter for a moment)
+        self.last.get(&file).cloned()
     }
 
     fn as_app(&mut self, st: &State, app: &Value, size: f32) -> ui::AsApp {
@@ -688,10 +710,12 @@ impl AppStore {
             self.apps.iter_mut().for_each(mark);
             self.sections.iter_mut().for_each(|(_, l)| l.iter_mut().for_each(mark));
             if self.view == "installed" {
-                self.load(st);
-            } else {
-                self.push(st);
+                // (read again with the list left as it is: cleared, it went
+                // blank and back to its top behind the app's page)
+                self.token += 1;
+                self.ask_list();
             }
+            self.push(st);
         }
         if let Some(app) = v.get("show") {
             if !app.is_null() && self.win.is_some() {
@@ -711,7 +735,9 @@ impl Part for AppStore {
             if let Some(w) = &self.win {
                 st.shell.apply_theme(&w.ui.global::<ui::Theme>());
             }
-            // (logos are drawn in the look's style)
+            // (logos are drawn in the look's style; one still being drawn in
+            // the last look lands under that look's key)
+            self.look_no += 1;
             self.images.clear();
             self.pending.clear();
         }
@@ -760,6 +786,11 @@ impl Part for AppStore {
                     let q = logic::strip_aur(&self.query);
                     self.set_field(&q);
                     self.typed(st, q);
+                }
+                // (words just typed are searched for now: the debounce behind
+                // them cleared these results and searched again)
+                if self.long_enough() {
+                    self.debounce.stop();
                 }
                 self.load(st);
             }
@@ -836,7 +867,11 @@ impl Part for AppStore {
                 } else {
                     self.dark.remove(&key);
                 }
-                self.images.insert(key, px.map(slint::Image::from_rgba8));
+                let img = px.map(slint::Image::from_rgba8);
+                if let Some(i) = &img {
+                    self.last.insert(logo_file(&key).to_string(), (i.clone(), self.dark.contains(&key)));
+                }
+                self.images.insert(key, img);
                 if !self.flush.running() {
                     let to = st.shell.sender(NAME);
                     self.flush.start(slint::TimerMode::SingleShot, Duration::from_millis(16), move || to(Box::new(M::Flush)));
@@ -902,6 +937,14 @@ mod tests {
         // (not a VecModel: a new one)
         let empty: ModelRc<i32> = ModelRc::default();
         assert_eq!(update(&empty, vec![4]).map(|n| n.row_count()), Some(1));
+    }
+
+    #[test]
+    fn a_logo_is_found_by_its_file_whatever_its_size_and_look() {
+        let k = logo_key("/icons/hicolor@2/app.svg", 96, 3);
+        assert_eq!(logo_file(&k), "/icons/hicolor@2/app.svg");
+        assert_eq!(logo_file(&logo_key("/a.png", 40, 0)), logo_file(&logo_key("/a.png", 128, 1)));
+        assert_ne!(logo_key("/a.png", 40, 0), logo_key("/a.png", 40, 1));
     }
 
     #[test]
