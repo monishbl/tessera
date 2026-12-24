@@ -53,7 +53,9 @@ STANDALONE_ONLY_SOURCES = ("surfaces/screenfx/", "surfaces/desktop/src/gallery.r
 # Rust surfaces) doesn't learn calls added since; in the fallback the QML
 # draws everything itself and none of these are asked. Listed one by one so
 # any other gap still fails.
-FROZEN_QML = {"loginBack", "loginSwitch",
+FROZEN_QML = {
+    "cc.state",  # (Control Center asks before its first opening, 24 Dec: the Rust host answers)
+    "loginBack", "loginSwitch",
     # (28-30 Nov: the unified assistant, read aloud, the tour, Welcome 2026.12,
     # automations, layouts and the digest are Rust only; QML stays frozen)
     "ai.append",
