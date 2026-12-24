@@ -5,7 +5,7 @@
 // Confirm asks, centred, with the countdown. Glass sits on the plugin's glass
 // (Rust sends the shape), Material is a tonal card that springs in.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { PillButton } from "@tessera/widgets.slint";
 
 // Material 3 Expressive's wavy bar (WavyProgress.qml; the same as the share
@@ -61,6 +61,12 @@ export component IdentifyGlass inherits Window {
     out property <float> card-y: m / 1px;
     out property <float> card-w: card.width / 1px;
     out property <float> card-h: card.height / 1px;
+    // (it grows out of the screen's corner, its glass with it, 24 Dec)
+    in property <bool> shown;
+    property <float> openness: shown ? 1 : 0;
+    animate openness { duration: Theme.time-pop; easing: Ease.pop; }
+    out property <float> card-scale: openness == 1 ? 1 : Theme.grow(Theme.pop-from, openness);
+    out property <float> card-opacity: Theme.pop-fade(openness, true);
     property <length> m: 24px;
     background: transparent;
     no-frame: true;
@@ -71,6 +77,9 @@ export component IdentifyGlass inherits Window {
         y: m;
         width: max(220px, info.preferred-width + 48px);
         height: 132px;
+        transform-scale: card-scale;
+        transform-origin: { x: 0px, y: 0px };
+        opacity: card-opacity;
         border-radius: 26px;
         background: on-glass ? transparent : Theme.panel;
         border-width: on-glass ? 0px : 0.5px;
@@ -192,6 +201,12 @@ export component ConfirmGlass inherits Window {
     out property <float> card-y: card.y / 1px;
     out property <float> card-w: 360;
     out property <float> card-h: 150;
+    // (it pops in the middle, its glass with it, 24 Dec)
+    in property <bool> shown;
+    property <float> openness: shown ? 1 : 0;
+    animate openness { duration: Theme.time-pop; easing: Ease.pop; }
+    out property <float> card-scale: openness == 1 ? 1 : Theme.grow(Theme.dialog-from, openness);
+    out property <float> card-opacity: Theme.pop-fade(openness, true);
     property <length> m: 24px;
     background: transparent;
     no-frame: true;
@@ -202,6 +217,8 @@ export component ConfirmGlass inherits Window {
         y: (root.height - self.height) / 2;
         width: 360px;
         height: 150px;
+        transform-scale: card-scale;
+        opacity: card-opacity;
         border-radius: 22px;
         background: on-glass ? transparent : Theme.panel;
         border-width: on-glass ? 0px : 0.5px;

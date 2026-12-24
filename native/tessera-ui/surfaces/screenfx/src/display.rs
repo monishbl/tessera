@@ -145,6 +145,7 @@ impl DisplayOverlay {
             u.set_detail(detail);
             u.set_on_glass(st.shell.plugin);
             u.show().expect("show identify");
+            u.set_shown(true);
             IdUi::Glass(u)
         };
         st.set_input_region(&surface, Some(&[]));
@@ -187,6 +188,7 @@ impl DisplayOverlay {
             u.on_revert(move || a(Box::new(Msg::Revert)));
             u.on_keep(move || b(Box::new(Msg::Keep)));
             u.show().expect("show confirm");
+            u.set_shown(true);
             (CfUi::Glass(u), (24, 24, 360, 150))
         };
         st.set_input_region(&surface, Some(&[region]));
@@ -372,7 +374,9 @@ impl Part for DisplayOverlay {
             if !glass_on || !w.surface.mapped.get() {
                 continue;
             }
-            let shape = theme::glass_shape(&st.shell.look, u.get_card_x(), u.get_card_y(), u.get_card_w(), u.get_card_h(), 26.0, 1.0, 1.0);
+            let s = u.get_card_scale();
+            let (x, y, cw, ch) = theme::grown(u.get_card_x(), u.get_card_y(), u.get_card_w(), u.get_card_h(), s, 0.0, 0.0);
+            let shape = theme::glass_shape(&st.shell.look, x, y, cw, ch, 26.0 * s, u.get_card_opacity(), 1.0);
             let key = tessera_core::theme::glass_key(&shape);
             if key != w.glass_sent {
                 st.shell.glass.set(&w.output, ID_NS, std::slice::from_ref(&shape));
@@ -388,7 +392,10 @@ impl Part for DisplayOverlay {
                     if !glass_on {
                         continue;
                     }
-                    let shape = theme::glass_shape(&st.shell.look, u.get_card_x(), u.get_card_y(), u.get_card_w(), u.get_card_h(), 22.0, 1.0, 1.0);
+                    let s = u.get_card_scale();
+                    let (cw, ch) = (u.get_card_w(), u.get_card_h());
+                    let (x, y, gw, gh) = theme::grown(u.get_card_x(), u.get_card_y(), cw, ch, s, cw / 2.0, ch / 2.0);
+                    let shape = theme::glass_shape(&st.shell.look, x, y, gw, gh, 22.0 * s, u.get_card_opacity(), 1.0);
                     let key = tessera_core::theme::glass_key(&shape);
                     if key != w.glass_sent {
                         st.shell.glass.set(&w.output, CF_NS, std::slice::from_ref(&shape));

@@ -5,7 +5,7 @@
 // (core/ui/oskgrid.slint), shared with the lock, which draws them on its own
 // surface (#763).
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { KeyGrid, OskRow } from "@tessera/oskgrid.slint";
 
 export component Keyboard inherits Window {
@@ -21,25 +21,40 @@ export component Keyboard inherits Window {
     title: "On-screen keyboard";
     default-font-family: Theme.font;
 
+    // Glass: it comes up from the screen's edge (24 Dec); Rust says when
+    // (`opened`), its glass follows. The keys work from the first frame
+    property <float> openness: Theme.material ? 1 : 0;
+    animate openness { duration: Theme.time-pop; easing: Ease.pop; }
+    public function opened() { openness = 1; }
+    out property <float> shown-scale: openness == 1 ? 1 : Theme.grow(Theme.dialog-from, openness);
+    out property <float> shown-opacity: Theme.pop-fade(openness, true);
+
     Rectangle {
-        x: m;
-        y: m;
-        width: root.width - 2 * m;
-        height: root.height - 2 * m;
-        border-radius: Theme.material ? 28px : 26px;
-        background: on-glass ? transparent : Theme.material ? Theme.panel.with-alpha(Theme.panel-alpha) : Theme.panel;
-        border-width: Theme.material || on-glass ? 0 : 0.5px;
-        border-color: Theme.separator;
-        drop-shadow-blur: 20px;
-        drop-shadow-offset-y: 6px;
-        // (none on the plugin's glass: Slint's shadow is a whole box under the
-        // see-through glass and darkened it; Glass.qml's is outside only)
-        drop-shadow-color: Theme.material ? (Theme.panel-alpha < 1 ? transparent : Theme.dark ? #0000003d : #0000001a) : on-glass ? transparent : (Theme.dark ? #00000031 : #00000015);
-    }
-    KeyGrid {
-        rows: root.rows;
-        unit: root.unit;
-        pressed(r, c) => { root.pressed(r, c); }
-        repeat(r, c) => { root.repeat(r, c); }
+        width: 100%;
+        height: 100%;
+        transform-scale: shown-scale;
+        transform-origin: { x: self.width / 2, y: self.height };
+        opacity: shown-opacity;
+        Rectangle {
+            x: m;
+            y: m;
+            width: root.width - 2 * m;
+            height: root.height - 2 * m;
+            border-radius: Theme.material ? 28px : 26px;
+            background: on-glass ? transparent : Theme.material ? Theme.panel.with-alpha(Theme.panel-alpha) : Theme.panel;
+            border-width: Theme.material || on-glass ? 0 : 0.5px;
+            border-color: Theme.separator;
+            drop-shadow-blur: 20px;
+            drop-shadow-offset-y: 6px;
+            // (none on the plugin's glass: Slint's shadow is a whole box under the
+            // see-through glass and darkened it; Glass.qml's is outside only)
+            drop-shadow-color: Theme.material ? (Theme.panel-alpha < 1 ? transparent : Theme.dark ? #0000003d : #0000001a) : on-glass ? transparent : (Theme.dark ? #00000031 : #00000015);
+        }
+        KeyGrid {
+            rows: root.rows;
+            unit: root.unit;
+            pressed(r, c) => { root.pressed(r, c); }
+            repeat(r, c) => { root.repeat(r, c); }
+        }
     }
 }
