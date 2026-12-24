@@ -243,25 +243,39 @@ pub struct Block {
     pub flag: bool,
     /// Gap: its height; Head: room above (1 small, 2 more)
     pub height: f32,
-    /// Graph: its line as Path commands in a 60 × 100 box
-    pub graph: String,
+    /// Graph: its readings, 0..1 (graph_paths draws them)
+    pub graph: Vec<f32>,
 }
 
-/// A graph's line from its readings (oldest first, the last 60) scaled to
-/// `max` (0: to the largest reading): Path commands in a 60 × 100 box
-pub fn graph_path(values: &[f64], max: f64) -> String {
-    if values.len() < 2 {
-        return String::new();
-    }
+/// A graph's readings (the last 60, oldest first) as levels 0..1 of `max`
+/// (0: of the largest reading)
+fn graph_levels(values: &[f64], max: f64) -> Vec<f32> {
     let v = &values[values.len().saturating_sub(60)..];
     let top = if max > 0.0 { max } else { v.iter().cloned().fold(0.0, f64::max).max(1e-9) };
-    let x0 = 60.0 - (v.len() - 1) as f64;
-    let mut out = String::new();
-    for (i, x) in v.iter().enumerate() {
-        let y = 100.0 - (x / top).clamp(0.0, 1.0) * 96.0 - 2.0;
-        out.push_str(&format!("{} {:.1} {:.1} ", if i == 0 { "M" } else { "L" }, x0 + i as f64, y));
+    v.iter().map(|x| (x / top).clamp(0.0, 1.0) as f32).collect()
+}
+
+/// A graph's height as drawn (controlcenter.slint's Block, kind 10)
+const GRAPH_H: f32 = 46.0;
+
+/// A graph's line and the area under it as Path commands in a `width` × 46
+/// box, its size on screen: a Path keeps its box's shape, so a 60 × 100 one
+/// drew the minute as a sliver in the middle. A minute fills the width; fewer
+/// readings start further right.
+pub fn graph_paths(levels: &[f32], width: f32) -> (String, String) {
+    if levels.len() < 2 {
+        return Default::default();
     }
-    out.trim_end().to_string()
+    let step = width / 59.0;
+    let x0 = width - (levels.len() - 1) as f32 * step;
+    let mut line = String::new();
+    for (i, l) in levels.iter().enumerate() {
+        let y = GRAPH_H - 1.0 - l * (GRAPH_H - 2.0);
+        line.push_str(&format!("{} {:.1} {:.1} ", if i == 0 { "M" } else { "L" }, x0 + i as f32 * step, y));
+    }
+    let line = line.trim_end().to_string();
+    let fill = format!("{line} L {width:.1} {GRAPH_H:.1} L {x0:.1} {GRAPH_H:.1} Z");
+    (line, fill)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -307,7 +321,7 @@ impl Page {
                             menu: menu(&x["menu"]),
                             flag: b(x, "flag"),
                             height: x["h"].as_f64().unwrap_or(if kind == BlockKind::Gap { 8.0 } else { 0.0 }) as f32,
-                            graph: x["values"].as_array().map(|a| graph_path(&a.iter().filter_map(Value::as_f64).collect::<Vec<_>>(), x["max"].as_f64().unwrap_or(1.0))).unwrap_or_default(),
+                            graph: x["values"].as_array().map(|a| graph_levels(&a.iter().filter_map(Value::as_f64).collect::<Vec<_>>(), x["max"].as_f64().unwrap_or(1.0))).unwrap_or_default(),
                         })
                     })
                     .collect()
@@ -516,6 +530,20 @@ pub fn local(page: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_graph_fills_its_box() {
+        // a minute of readings: from the left edge to the right one
+        let v: Vec<f64> = (0..80).map(f64::from).collect();
+        let (line, fill) = graph_paths(&graph_levels(&v, 0.0), 320.0);
+        assert!(line.starts_with("M 0.0 ") && line.ends_with("L 320.0 1.0"), "{line}");
+        assert!(fill.ends_with("L 320.0 46.0 L 0.0 46.0 Z"));
+        // fewer: they end at the right edge, and the area starts with them
+        let (line, fill) = graph_paths(&graph_levels(&[0.0, 1.0], 1.0), 368.0);
+        assert_eq!(line, "M 361.8 45.0 L 368.0 1.0");
+        assert!(fill.ends_with("L 361.8 46.0 Z"));
+        assert_eq!(graph_paths(&[0.5], 320.0), Default::default());
+    }
 
     #[test]
     fn modules_from_the_shell() {

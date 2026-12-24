@@ -239,6 +239,7 @@ fn block(b: &Block, first: bool, last: bool, material: bool, (caption, small): (
     if b.kind == BlockKind::Notice && !b.action.is_empty() {
         options = vec![b.action.as_str().into()];
     }
+    let (graph, graph_fill) = bridge::graph_paths(&b.graph, width);
     ui::CcBlock {
         kind: b.kind.code(),
         id: b.id.as_str().into(),
@@ -262,7 +263,9 @@ fn block(b: &Block, first: bool, last: bool, material: bool, (caption, small): (
         tw: width - 12.0,
         first,
         last,
-        graph: b.graph.as_str().into(),
+        graph: graph.into(),
+        graph_fill: graph_fill.into(),
+        graph_w: width,
     }
 }
 

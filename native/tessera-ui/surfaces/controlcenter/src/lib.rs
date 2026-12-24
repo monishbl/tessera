@@ -1677,6 +1677,8 @@ fn block(b: &Block, first: bool, last: bool, material: bool, (caption, small): (
     if b.kind == BlockKind::Notice && !b.action.is_empty() {
         options = vec![b.action.as_str().into()];
     }
+    let graph_w = width + 12.0;
+    let (graph, graph_fill) = bridge::graph_paths(&b.graph, graph_w);
     ui::CcBlock {
         kind: b.kind.code(),
         id: b.id.as_str().into(),
@@ -1700,7 +1702,9 @@ fn block(b: &Block, first: bool, last: bool, material: bool, (caption, small): (
         tw: width,
         first,
         last,
-        graph: b.graph.as_str().into(),
+        graph: graph.into(),
+        graph_fill: graph_fill.into(),
+        graph_w,
     }
 }
 
@@ -2060,7 +2064,9 @@ impl Part for ControlCenter {
                 if ui.get_battery() {
                     shapes.push(foot(gx, ui.get_battery_w()));
                 }
-                let done = if editing { 74.0 } else { 40.0 };
+                // (as wide as it's drawn: a guess put the glass 12 px beside
+                // the buttons while editing)
+                let done = ui.get_done_w();
                 let mut x = gx + GLASS_W - done;
                 shapes.push(foot(x, done));
                 for _ in 0..2 {
