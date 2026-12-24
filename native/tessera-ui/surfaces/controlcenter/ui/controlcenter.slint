@@ -2467,8 +2467,11 @@ export component ControlCenter inherits Window {
     out property <length> sub-dh: Theme.mix(from-w > 0px ? from-h : 0.88 * sub-h, sub-h, sub-shown);
     out property <length> sub-dr: Theme.mix(from-w > 0px ? from-r : 36px + pad, 36px + pad, sub-shown);
     out property <float> sub-opacity: (from-w > 0px ? 1 : Theme.pop-fade(sub-shown, paging)) * panel-opacity;
-    // the controls behind it
-    out property <float> body-opacity: panel-opacity * (Theme.material ? 1 : Theme.morph-out(sub-shown));
+    // Glass: how far a page or a control's menu is out over the controls.
+    // They stay where they are behind it, blurred and dimmed, as iOS's
+    // Control Center (they faded away and left a hole, 24 Dec)
+    out property <float> behind: Theme.material ? 0 : max(0, min(1, max(sub-shown, menu-t)));
+    out property <float> body-opacity: panel-opacity * (1 - 0.35 * behind);
     out property <length> footer-y: Theme.material ? 0 : g-grid-view + 12px;
     // Glass: the grid as scrolled, and the height of its view (lib.rs: the
     // chips' glass follows; #359)
@@ -3395,9 +3398,32 @@ export component ControlCenter inherits Window {
             }
         }
 
+        // ── Glass: the controls behind a page or a menu, blurred ──
+        // (over all the panel and a little past it, or the blur stopped in a
+        // line at its edge; only while there's something over them)
+        Rectangle {
+            visible: behind > 0.01;
+            x: max(0px, panel-x - 24px);
+            y: max(0px, panel-y - 24px);
+            width: root.width - self.x;
+            height: min(root.height - self.y, panel-h + 48px);
+            backdrop-blur: behind * 12px;
+        }
+        // under the page, more of it and the panel's colour: its glass is
+        // under this window, and the bright sliders read through its words
+        Rectangle {
+            visible: !Theme.material && sub-shown > 0.01;
+            x: sub-dx;
+            y: sub-dy;
+            width: sub-dw;
+            height: sub-dh;
+            border-radius: min(sub-dr, min(self.width, self.height) / 2);
+            backdrop-blur: max(0, min(1, sub-shown)) * 24px;
+            background: Theme.panel.with-alpha(0.62 * max(0, min(1, sub-shown)) * panel-opacity);
+        }
+
         // ── Glass: the page, grown out of its control ──
-        // (a click on what's left of the panel: back to the controls, which
-        // are there but not seen)
+        // (a click on what's left of the panel, the blurred controls: back to them)
         if paging && !Theme.material: TouchArea {
             x: panel-x;
             y: panel-y;

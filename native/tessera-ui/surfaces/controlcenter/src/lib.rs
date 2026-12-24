@@ -154,6 +154,18 @@ pub fn grid_height(rows: u8, material: bool) -> f32 {
     }
 }
 
+/// A control's glass behind a page or a menu (`t` 1: right behind it): its
+/// lens and bright rim go soft with the picture on it. A sharp rim round a
+/// blurred icon looked like a mistake
+fn set_back(mut s: theme::GlassShape, t: f32) -> theme::GlassShape {
+    let t = t.clamp(0.0, 1.0);
+    // (refraction, depth, chroma; the rim; the gloss: theme::glass_shape)
+    for (i, by) in [(6, 0.7), (7, 0.7), (10, 1.0), (11, 0.7), (18, 0.7)] {
+        s[i] *= 1.0 - by * t;
+    }
+    s
+}
+
 /// How much of a chip's glass shows at `y` (h tall) in the grid's view
 /// (`view` tall): whole inside, fading over 16 px as it goes under an edge
 pub fn grid_fade(y: f32, h: f32, view: f32) -> f32 {
@@ -2007,8 +2019,10 @@ impl Part for ControlCenter {
         let ui = &w.ui;
         let look = &st.shell.look;
         let whole = ui.get_panel_opacity();
-        // (the controls: gone while a page is over them)
-        let o = ui.get_body_opacity();
+        // (the controls: they stay behind a page or a menu, whole, their edges
+        // softer as the picture over them blurs)
+        let o = whole;
+        let behind = ui.get_behind();
         let (px, py, pw, ph) = (ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_w(), ui.get_panel_h());
         // (it grows out of its bar item: everything on it scales about that
         // point; first a piece's own part in the stagger (`coming`), about a point
@@ -2050,7 +2064,7 @@ impl Part for ControlCenter {
                     let (x, y, w, h) = theme::grown(gx + tx, gy + y, tw, th, own, tw / 2.0, th / 2.0);
                     let (x, y, w, h) = theme::grown(x, y, w, h, c, w / 2.0, h / 2.0 + rise);
                     let (x, y, w, h) = on_panel(x, y, w, h);
-                    shapes.push(theme::shadow_margin(theme::glass_shape(look, x, y, w, h, rad * own * c * s, o * fade, 1.0), 12.0));
+                    shapes.push(set_back(theme::shadow_margin(theme::glass_shape(look, x, y, w, h, rad * own * c * s, o * fade, 1.0), 12.0), behind));
                 }
                 let fy = gy + ui.get_footer_y();
                 // (the footer comes in as one piece, last)
@@ -2058,7 +2072,7 @@ impl Part for ControlCenter {
                 let foot = |x: f32, w: f32| {
                     let (x, y, w, h) = theme::grown(x, fy, w, 40.0, c, gx + GLASS_W / 2.0 - x, 20.0 + 0.5 * rise);
                     let (x, y, w, h) = on_panel(x, y, w, h);
-                    theme::shadow_margin(theme::glass_shape(look, x, y, w, h, 20.0 * c * s, o, 1.0), 12.0)
+                    set_back(theme::shadow_margin(theme::glass_shape(look, x, y, w, h, 20.0 * c * s, o, 1.0), 12.0), behind)
                 };
                 // (the battery first: no picture of you there since 16 Nov)
                 if ui.get_battery() {
@@ -2168,6 +2182,20 @@ fn page_nudge(b: &Block, sub: i32, level: f32, d: i32) -> Option<Nudge> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_behind_a_page_keeps_its_glass_and_loses_its_sharp_edge() {
+        let one = [1.0; 21];
+        assert_eq!(super::set_back(one, 0.0), one);
+        let back = super::set_back(one, 1.0);
+        // (where it is, its corner, frost, tint and opacity stay)
+        for i in [0, 1, 2, 3, 4, 9, 12, 15, 17] {
+            assert_eq!(back[i], 1.0, "{i}");
+        }
+        assert!(back[11] < 0.4 && back[6] < 0.4 && back[10] == 0.0);
+        // (a spring's overshoot changes nothing more)
+        assert_eq!(super::set_back(one, 1.2), back);
+    }
 
     #[test]
     fn a_page_s_keys_stop_on_its_switch_sliders_choices_and_buttons() {
