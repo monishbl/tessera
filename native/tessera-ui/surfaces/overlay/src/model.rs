@@ -162,6 +162,16 @@ pub fn patch(id: &str, p: &Value) -> Option<Value> {
     (!out.is_empty()).then(|| Value::Object(out))
 }
 
+/// The shell's widgets with one's place as it is here (it's being dragged)
+pub fn keep_place(widgets: &mut Value, id: &str, w: &Widget) {
+    if !widgets[id].is_object() {
+        widgets[id] = json!({});
+    }
+    for (k, v) in [("x", w.x), ("y", w.y), ("w", w.w), ("h", w.h)] {
+        widgets[id][k] = json!(v);
+    }
+}
+
 /// A change to the crosshair, checked (a swatch, the sliders' ranges, the switch)
 pub fn crosshair_patch(key: &str, v: &Value) -> Option<Value> {
     match key {
@@ -222,6 +232,16 @@ pub fn volume_icon(volume: f64, muted: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dragged_widget_stays_under_the_pointer() {
+        let mut told = json!({"notes": {"open": true, "pinned": true, "x": 80, "y": 120, "w": 340, "h": 300}, "mixer": {"x": 5}});
+        let here = Widget { x: 200.0, y: 210.0, w: 340.0, h: 300.0, ..default_widget("notes") };
+        keep_place(&mut told, "notes", &here);
+        let w = widget(&told, "notes");
+        assert_eq!((w.x, w.y, w.w, w.open, w.pinned), (200.0, 210.0, 340.0, true, true));
+        assert_eq!(widget(&told, "mixer").x, 5.0);
+    }
 
     #[test]
     fn widgets_from_the_shells_state() {

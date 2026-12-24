@@ -110,6 +110,9 @@ pub struct Overlay {
     /// UiState.data.overlay as the shell last said, with this part's own
     /// changes on top until it says again
     widgets: Value,
+    /// the widget being dragged or resized: its place is the pointer's, not
+    /// the shell's older one
+    moving: Option<String>,
     cross: Option<Crosshair>,
     image: String,
     image_stamp: Option<std::time::SystemTime>,
@@ -311,7 +314,9 @@ impl Overlay {
         }
         // (the mixer, from the sound server)
         let sliders = self.sliders(st);
-        win.sliders.set(sliders);
+        // (by stream: one that ends while another's slider is held must not
+        // hand the hold to the next app)
+        win.sliders.set_keyed(sliders, |s| s.id);
         // input and keyboard
         let rects = model::input_rects(open, &self.widgets, g, self.screen);
         let win = self.win.as_mut().unwrap();
@@ -366,10 +371,10 @@ impl Overlay {
     }
 
     fn sliders(&self, st: &State) -> Vec<ui::OvSlider> {
-        let Some(s) = st.shell.get::<Sound>() else { return vec![ui::OvSlider { label: "Output".into(), icon: gl("speaker-high"), value: 0.0 }] };
-        let mut out = vec![ui::OvSlider { label: "Output".into(), icon: gl(model::volume_icon(s.volume(), s.muted())), value: if s.muted() { 0.0 } else { s.volume() as f32 } }];
+        let Some(s) = st.shell.get::<Sound>() else { return vec![ui::OvSlider { id: -1, label: "Output".into(), icon: gl("speaker-high"), value: 0.0 }] };
+        let mut out = vec![ui::OvSlider { id: -1, label: "Output".into(), icon: gl(model::volume_icon(s.volume(), s.muted())), value: if s.muted() { 0.0 } else { s.volume() as f32 } }];
         for x in Self::mixer_streams(s) {
-            out.push(ui::OvSlider { label: x.name.clone().into(), icon: gl(if x.muted { "speaker-x" } else { "speaker-high" }), value: if x.muted { 0.0 } else { x.volume as f32 } });
+            out.push(ui::OvSlider { id: x.index as i32, label: x.name.clone().into(), icon: gl(if x.muted { "speaker-x" } else { "speaker-high" }), value: if x.muted { 0.0 } else { x.volume as f32 } });
         }
         out
     }
@@ -495,7 +500,11 @@ impl Overlay {
             return;
         }
         if s["widgets"].is_object() {
+            let held = self.moving.as_deref().map(|id| (id, self.widget(id)));
             self.widgets = s["widgets"].clone();
+            if let Some((id, w)) = held {
+                model::keep_place(&mut self.widgets, id, &w);
+            }
         }
         if s["crosshair"].is_object() {
             self.cross = Some(model::crosshair(&s["crosshair"]));
@@ -521,6 +530,7 @@ impl Overlay {
     fn close(&mut self, st: &mut State, tell_shell: bool) {
         if self.open {
             self.open = false;
+            self.moving = None;
             if tell_shell {
                 shell::closed(NAME);
             }
@@ -561,7 +571,7 @@ impl Part for Overlay {
         if what == TypeId::of::<Sound>() {
             if let Some(w) = &self.win {
                 let s = self.sliders(st);
-                w.sliders.set(s);
+                w.sliders.set_keyed(s, |s| s.id);
             }
         }
     }
@@ -593,10 +603,12 @@ impl Part for Overlay {
             Msg::Moved(id, x, y, w, h) => {
                 // (only the moved widget, per pointer move: the rest, the
                 // input region, the graphs and the picture wait for Saved, #405)
+                self.moving = Some(id.clone());
                 self.set_widget(&id, json!({"x": x, "y": y, "w": w, "h": h}), false);
                 self.push_moved(&id);
             }
             Msg::Saved(id) => {
+                self.moving = None;
                 let w = self.widget(&id);
                 shell::ask("overlay.widget", json!([id, model::patch(&id, &json!({"x": w.x, "y": w.y, "w": w.w, "h": w.h}))]));
                 self.push(st);
@@ -647,15 +659,15 @@ impl Part for Overlay {
                     self.push(st);
                 }
             }
-            Msg::Mixer(i, v) => {
+            Msg::Mixer(id, v) => {
                 let Some(s) = st.shell.get::<Sound>() else { return };
                 let v = (v as f64).clamp(0.0, 1.0);
-                if i == 0 {
+                if id < 0 {
                     if let Some(d) = s.sink() {
                         audio::send(audio::Cmd::SinkMute { index: d.index, muted: false });
                         audio::send(audio::Cmd::SinkVolume { index: d.index, channels: d.channels, volume: v });
                     }
-                } else if let Some(x) = usize::try_from(i - 1).ok().and_then(|i| Self::mixer_streams(s).get(i).copied()) {
+                } else if let Some(x) = Self::mixer_streams(s).into_iter().find(|x| x.index as i32 == id) {
                     audio::send(audio::Cmd::StreamMute { index: x.index, muted: false });
                     audio::send(audio::Cmd::StreamVolume { index: x.index, channels: x.channels, volume: v });
                 }
@@ -697,6 +709,13 @@ impl Part for Overlay {
             w.surface.hide(); // (unmapped now: dropping the window alone leaves it on screen)
             st.drop_surface(&w.surface);
             self.output = None;
+            self.ensure(st);
+        }
+    }
+
+    /// (its screen was away: pinned widgets and the crosshair are back with it)
+    fn output_added(&mut self, st: &mut State, _: &smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput, _: &str) {
+        if self.win.is_none() {
             self.ensure(st);
         }
     }

@@ -1214,6 +1214,11 @@ impl Part for Dock {
             let m = self.menu.take().unwrap();
             st.drop_surface(&m.surface);
         }
+        // (every dock is as large as the narrowest screen allows: with that
+        // one gone, the others are back to their size)
+        if !self.wins.is_empty() {
+            self.update(st);
+        }
     }
 
     fn config_changed(&mut self, st: &mut State, look: bool) {

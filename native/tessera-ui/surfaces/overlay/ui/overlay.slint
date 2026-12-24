@@ -41,6 +41,7 @@ export struct OvCross {
 }
 
 export struct OvSlider {
+    id: int, // the app's stream (-1 the output)
     label: string,
     icon: Gl,
     value: float,
@@ -508,7 +509,7 @@ export component OverlayUi inherits Window {
     callback fps(int);
     callback cross-set(string, float);
     callback cross-color(string);
-    callback mixer(int, float);
+    callback mixer(int, float); // (a slider's id)
     public function focus-keys() {
         keys.focus();
     }
@@ -830,9 +831,9 @@ export component OverlayUi inherits Window {
                     width: parent.width;
                     spacing: 12px;
                     alignment: start;
-                    for sl[i] in sliders: Level {
+                    for sl in sliders: Level {
                         s: sl;
-                        moved(v) => { root.mixer(i, v); }
+                        moved(v) => { root.mixer(sl.id, v); }
                     }
                 }
                 // (the kit's scroll indicator, held still over the list's right
