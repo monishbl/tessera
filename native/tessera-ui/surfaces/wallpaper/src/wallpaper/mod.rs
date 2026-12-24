@@ -486,7 +486,14 @@ impl Part for WallpaperPicker {
     fn command(&mut self, st: &mut State, cmd: &Command) {
         match cmd.cmd.as_str() {
             "open" => self.open(st, cmd.screen.clone()),
-            "close" => self.close(false),
+            "close" => {
+                self.close(false);
+                // (closed before its first frame: it never moved, so no closing
+                // animation will say Closed; it stayed mapped, taking clicks)
+                if self.win.as_ref().is_some_and(|w| w.ui.get_progress() <= 0.001) {
+                    self.closed(st);
+                }
+            }
             _ => {}
         }
     }

@@ -40,7 +40,7 @@ use nav::{Do, Key, Nav, Screen};
 use pick::{Action, Context, Rewrite};
 use route::{Engine, Facts, Route};
 use serde_json::{json, Value};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use smithay_client_toolkit::shell::WaylandSurface;
 use std::any::Any;
@@ -267,6 +267,10 @@ struct Win {
     surface: Rc<Surface>,
     ui: ui::TextActions,
     glass_sent: String,
+    /// the actions and the buttons, in place (rows.rs): remade at every
+    /// hover, a press just after the pointer came was lost
+    rows: tessera_core::rows::Rows<ui::TaRow>,
+    buttons: tessera_core::rows::Rows<SharedString>,
     /// the screen's origin and size (logical)
     screen: (f64, f64, f64, f64),
 }
@@ -360,8 +364,11 @@ impl TextActions {
         on!(on_back, | | M::Back);
         on!(on_dismissed, | | M::Dismissed);
         on!(on_closed, | | M::Closed);
+        let (rows, buttons) = (tessera_core::rows::Rows::new(), tessera_core::rows::Rows::new());
+        ui.set_rows(rows.model());
+        ui.set_buttons(buttons.model());
         ui.show().expect("show text actions");
-        self.win = Some(Win { output: output.into(), surface, ui, glass_sent: String::new(), screen: (ox as f64, oy as f64, sw as f64, sh as f64) });
+        self.win = Some(Win { output: output.into(), surface, ui, rows, buttons, glass_sent: String::new(), screen: (ox as f64, oy as f64, sw as f64, sh as f64) });
         true
     }
 
@@ -446,7 +453,7 @@ impl TextActions {
         } else {
             self.actions.iter().map(|a| ui::TaRow { text: pick::label(*a, &self.cx).into(), more: *a == Action::Rewrite }).collect()
         };
-        ui.set_rows(ModelRc::new(VecModel::from(rows)));
+        w.rows.set(rows);
         ui.set_hot(self.nav.hot as i32);
         match self.nav.screen {
             Screen::List => {}
@@ -468,7 +475,7 @@ impl TextActions {
         }
         ui.set_dont_ask(self.dont_ask);
         let b: Vec<SharedString> = self.buttons.iter().map(|b| SharedString::from(*b)).collect();
-        ui.set_buttons(ModelRc::new(VecModel::from(b)));
+        w.buttons.set(b);
         ui.set_button(self.nav.button as i32);
     }
 
@@ -776,7 +783,8 @@ impl TextActions {
             w.ui.set_shown(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             w.surface.layer.commit();
-            if never_shown {
+            // (or told to show, and closed before its first frame: it never moved)
+            if never_shown || w.ui.get_openness() <= 0.001 {
                 w.surface.hide();
             }
         }

@@ -239,6 +239,10 @@ impl MissionControl {
         w.drop_on = 0;
         w.landing = None;
         w.kbd.clear();
+        // (and in the window: last time's ring, or a space left mid-drag,
+        // showed until the pointer moved)
+        w.ui.set_drag_dx(0.0);
+        Self::push(w, "");
         w.ui.set_shown(true);
         w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         st.set_input_region(&w.surface, None);

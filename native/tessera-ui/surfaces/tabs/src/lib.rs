@@ -467,7 +467,8 @@ impl Part for Tabs {
             M::Query => self.query(st),
             M::Got(r) => {
                 let next = strips(&r.groups, &r.clients, &r.monitors);
-                if next != self.strips {
+                // (or one has no bar yet: its screen wasn't known when it came)
+                if next != self.strips || self.bars.len() < next.len() {
                     self.strips = next;
                     self.place(st);
                 }

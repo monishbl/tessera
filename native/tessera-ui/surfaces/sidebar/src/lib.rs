@@ -690,7 +690,9 @@ impl Sidebar {
                 }
             })
             .collect();
-        w.chats.set(entries);
+        // (by chat: a row keeps what's typed in it, a name being changed,
+        // when another chat goes above it)
+        w.chats.set_keyed(entries, |e| (e.id.clone(), e.header.clone()));
         w.ui.set_chats_none(self.chat.sessions.is_empty());
         w.ui.set_searching(self.searching);
     }
@@ -910,6 +912,12 @@ impl Sidebar {
             w.ui.set_shown(false); // (the slide out, then Closed hides it)
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             w.surface.wl.commit();
+            // (closed before its first frame: it never moved, so no closing
+            // animation will call closed(); it stayed mapped, an invisible
+            // layer taking every click)
+            if w.ui.get_progress() <= 0.001 {
+                w.surface.hide();
+            }
         }
         self.history_open = false;
         // (open() starts it again: closed, it only woke the loop each minute)
@@ -1093,8 +1101,15 @@ impl Sidebar {
     }
 
     fn open_chat(&mut self, id: &str) {
+        let other = self.chat.current_id != id;
         match self.chat.open_chat(id) {
             Ok(key) => {
+                // (another chat: rows of its own. Changed in place, an opened
+                // "Thought process" stayed open on its rows, and one as long
+                // as the last stayed scrolled where that one was)
+                if let Some(w) = self.win.as_ref().filter(|_| other) {
+                    w.rows.set_vec(vec![]);
+                }
                 if let Some(k) = key {
                     settings::write(&["ai", "model"], json!(k));
                 }

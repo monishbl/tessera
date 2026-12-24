@@ -1978,6 +1978,13 @@ impl Service for Assistant {
         });
         self.publish(h);
     }
+    /// The model picked in the centre's home is read back from the config a
+    /// moment after it's written: its button said the old one until then
+    fn config_changed(&mut self, h: &mut Host) {
+        if self.stage == Stage::Typing {
+            self.publish(h);
+        }
+    }
     fn call(&mut self, h: &mut Host, call: &str, args: &Value) {
         let f = call.strip_prefix("assistant.").unwrap_or("");
         let a: Vec<String> = args.as_array().map(|l| l.iter().map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).collect()).unwrap_or_default();

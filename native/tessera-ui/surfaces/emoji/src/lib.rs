@@ -638,7 +638,8 @@ impl Emoji {
             w.ui.set_tone_open(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             w.surface.layer.commit();
-            if never_shown {
+            // (or told to show, and closed before its first frame: it never moved)
+            if never_shown || w.ui.get_openness() <= 0.001 {
                 w.surface.hide();
             }
         }

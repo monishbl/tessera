@@ -21,6 +21,18 @@ macro_rules! asst_view {
         /// The card's view from the host's state; `here`: this screen takes the typing
         pub fn asst_view(a: &serde_json::Value, here: bool) -> $ui::AsstView {
             let d = $crate::assistant_ui::ViewData::of(a);
+            // (one model each, changed in place: new ones at every change of
+            // the shell's state made the chips and the open model menu again
+            // under the pointer, and a press on them was lost)
+            thread_local! {
+                static LISTS: ($crate::rows::Rows<$ui::AsstStarter>, $crate::rows::Rows<$ui::AsstRecent>, $crate::rows::Rows<$ui::AsstModel>) = Default::default();
+            }
+            let (starters, recent, models) = LISTS.with(|l| {
+                l.0.set(d.starters.iter().map(|(id, title, icon)| $ui::AsstStarter { id: id.as_str().into(), title: title.as_str().into(), icon: $crate::icons::glyph_or(icon, "sparkle").into() }).collect());
+                l.1.set(d.recent.iter().map(|(i, q, a)| $ui::AsstRecent { i: *i, question: q.as_str().into(), answer: a.as_str().into() }).collect());
+                l.2.set(d.models.iter().map(|(key, name, local, chosen)| $ui::AsstModel { key: key.as_str().into(), name: name.as_str().into(), local: *local, chosen: *chosen }).collect());
+                (l.0.model(), l.1.model(), l.2.model())
+            });
             $ui::AsstView {
                 stage: d.stage.into(),
                 request: d.request.into(),
@@ -53,13 +65,14 @@ macro_rules! asst_view {
                 icon_search: $crate::icons::glyph("magnifying-glass").into(),
                 pinned: d.pinned,
                 greeting: d.greeting.into(),
-                starters: slint::ModelRc::new(slint::VecModel::from(d.starters.iter().map(|(id, title, icon)| $ui::AsstStarter { id: id.as_str().into(), title: title.as_str().into(), icon: $crate::icons::glyph_or(icon, "sparkle").into() }).collect::<Vec<_>>())),
-                recent: slint::ModelRc::new(slint::VecModel::from(d.recent.iter().map(|(i, q, a)| $ui::AsstRecent { i: *i, question: q.as_str().into(), answer: a.as_str().into() }).collect::<Vec<_>>())),
-                models: slint::ModelRc::new(slint::VecModel::from(d.models.iter().map(|(key, name, local, chosen)| $ui::AsstModel { key: key.as_str().into(), name: name.as_str().into(), local: *local, chosen: *chosen }).collect::<Vec<_>>())),
+                starters,
+                recent,
+                models,
                 model_name: d.model_name.into(),
                 chat: d.chat,
                 partial: d.partial.into(),
                 mode: d.mode.into(),
+                run: d.run as i32,
             }
         }
 
@@ -174,6 +187,8 @@ pub struct ViewData {
     pub partial: String,
     /// the orb's and the composer's state: idle | listening | thinking | speaking (`voice_mode`)
     pub mode: String,
+    /// which question it is (the host's `run`)
+    pub run: u64,
 }
 
 /// The live status line while it works (the island's live activity, the
@@ -338,6 +353,7 @@ impl ViewData {
             chat: has_chat(a),
             partial: partial(a),
             mode: voice_mode(a).into(),
+            run: a["run"].as_u64().unwrap_or(0),
         }
     }
 }

@@ -109,7 +109,7 @@ impl ScreenSvc {
         if let (Some(f), Some(k), "translate" | "ask" | "circle") = (&frozen, kept, mode) {
             let _ = std::fs::remove_file(f);
             if mode == "translate" {
-                self.translation = Some(translation_card(&scr, rect));
+                self.new_translation(&scr, rect);
             }
             return self.kept_here(mode, k);
         }
@@ -129,7 +129,7 @@ impl ScreenSvc {
                 self.run(h, "ocr", c)
             }
             "translate" => {
-                self.translation = Some(translation_card(&scr, rect));
+                self.new_translation(&scr, rect);
                 let c = ocr(self);
                 if frozen.is_some() {
                     self.run(h, "translate", c);
@@ -144,6 +144,16 @@ impl ScreenSvc {
             },
             _ => {}
         }
+    }
+
+    fn new_translation(&mut self, scr: &Screen, r: (f64, f64, f64, f64)) {
+        self.translation_gen += 1;
+        self.translation = Some(translation_card(scr, r));
+    }
+
+    /// A job's end that isn't for the translation on show now
+    fn stale_translation(&self, kind: &str, gen: u64) -> bool {
+        matches!(kind, "translate" | "translated") && gen != self.translation_gen
     }
 
     /// An area screenshot from the frozen picture (a PNG): moved into Screenshots
@@ -214,14 +224,14 @@ impl ScreenSvc {
     // ── Jobs ────────────────────────────────────────────────────────────
     /// One shell job; its output handled by kind
     pub(super) fn run(&mut self, h: &mut Host, kind: &str, script: String) {
-        let (send, kind) = (h.sender("ScreenTools"), kind.to_string());
+        let (send, kind, gen) = (h.sender("ScreenTools"), kind.to_string(), self.translation_gen);
         std::thread::spawn(move || {
             let out = Command::new("sh").args(["-c", &script]).stdin(Stdio::null()).stderr(Stdio::null()).output();
             let (ok, text) = match out {
                 Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()),
                 Err(_) => (false, String::new()),
             };
-            send(Box::new(JobDone(kind, ok, text)));
+            send(Box::new(JobDone(kind, ok, text, gen)));
         });
     }
 
@@ -229,7 +239,7 @@ impl ScreenSvc {
     /// computer: the windows there looked at before and after it, its result
     /// only when none is private (on_screen)
     fn run_watched(&mut self, h: &mut Host, kind: &str, script: String, output: String, area: Area) {
-        let (send, kind, cfg) = (h.sender("ScreenTools"), kind.to_string(), h.cfg().clone());
+        let (send, kind, cfg, gen) = (h.sender("ScreenTools"), kind.to_string(), h.cfg().clone(), self.translation_gen);
         std::thread::spawn(move || {
             let before = on_screen::apps_now(&output);
             let out = Command::new("sh").args(["-c", &script]).stdin(Stdio::null()).stderr(Stdio::null()).output();
@@ -239,8 +249,8 @@ impl ScreenSvc {
                 Err(_) => (false, String::new()),
             };
             match on_screen::kept_here(&cfg, &apps, area).filter(|_| ok) {
-                Some(k) => send(Box::new(KeptHere(kind, text, k))),
-                None => send(Box::new(JobDone(kind, ok, text))),
+                Some(k) => send(Box::new(KeptHere(kind, text, k, gen))),
+                None => send(Box::new(JobDone(kind, ok, text, gen))),
             }
         });
     }
@@ -432,6 +442,9 @@ impl ScreenSvc {
         }
         // (one or the other: a failed Text Capture said "No text found" first)
         let msg = take!(JobDone, msg, |j: JobDone| {
+            if self.stale_translation(&j.0, j.3) {
+                return;
+            }
             if j.1 {
                 self.finish(h, &j.0, &j.2);
             } else {
@@ -445,7 +458,9 @@ impl ScreenSvc {
                     let _ = std::fs::remove_file(f);
                 }
             }
-            self.kept_here(&k.0, k.2)
+            if !self.stale_translation(&k.0, k.3) {
+                self.kept_here(&k.0, k.2)
+            }
         });
         let msg = take!(Shoot, msg, |s: Shoot| self.shoot(h, &s.0, false));
         let msg = take!(AskShoot, msg, |s: AskShoot| {
@@ -497,6 +512,21 @@ mod tests {
         assert_eq!(clip((-10.0, 5.0, 100.0, 50.0), 80.0, 40.0), (0.0, 5.0, 80.0 - 0.0, 35.0));
         assert_eq!(clip((0.0, 0.0, 10.0, 10.0), 0.0, 0.0), (0.0, 0.0, 0.0, 0.0));
         assert_eq!(integer_clip((1.5, 1.5, 2.0, 2.0), 100.0, 100.0), (1.0, 1.0, 3.0, 3.0));
+    }
+
+    #[test]
+    fn an_earlier_areas_translation_never_lands_on_the_next_ones_card() {
+        let scr = Screen { name: "DP-1".into(), x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let mut s = ScreenSvc::new();
+        s.new_translation(&scr, (0.0, 0.0, 100.0, 50.0));
+        let first = s.translation_gen;
+        assert!(!s.stale_translation("translated", first));
+        // (closed, and another area chosen before the first one's answer came)
+        s.new_translation(&scr, (300.0, 0.0, 100.0, 50.0));
+        assert!(s.stale_translation("translate", first) && s.stale_translation("translated", first));
+        assert!(!s.stale_translation("translate", s.translation_gen));
+        // (only translations: a text capture's end is always its own)
+        assert!(!s.stale_translation("ocr", first));
     }
 
     #[test]

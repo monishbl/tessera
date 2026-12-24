@@ -40,11 +40,12 @@ pub fn focused(h: &Host) -> Option<Screen> {
 }
 
 // ── Messages from its threads ───────────────────────────────────────────
-/// A shell job ended (ScreenTools.run): its kind, exit status, output
-pub(super) struct JobDone(pub String, pub bool, pub String);
+/// A shell job ended (ScreenTools.run): its kind, exit status, output, and
+/// which translation was on show as it began
+pub(super) struct JobDone(pub String, pub bool, pub String, pub u64);
 /// A picture of the screen that may not leave the computer: its job's kind,
-/// what the job wrote, and why
-pub(super) struct KeptHere(pub String, pub String, pub Kept);
+/// what the job wrote, why, and which translation (as JobDone)
+pub(super) struct KeptHere(pub String, pub String, pub Kept, pub u64);
 /// The recorder ended: run number, exit code, its stderr
 pub(super) struct RecExit(pub u64, pub i32, pub String);
 pub(super) struct Mics(pub Vec<Value>);
@@ -74,6 +75,8 @@ pub struct ScreenSvc {
     /// what opened the selection: "pointer" (a gesture) or "" (a key, a menu)
     pub(super) select_from: String,
     pub(super) translation: Option<Value>,
+    /// which one: an earlier area's answer never lands on a later one's card
+    pub(super) translation_gen: u64,
     pub(super) ocr_langs: String,
     pub(super) ocr_missing: Vec<String>,
     pub(super) ocr_languages: Vec<Value>,

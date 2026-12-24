@@ -399,12 +399,14 @@ impl Clipboard {
         // (closed before it showed: no closing animation will ever call
         // closed(), so it's hidden here; it stayed mapped, an invisible layer
         // taking every click; audit #136)
-        let never_shown = std::mem::take(&mut self.waiting);
+        let mut never_shown = std::mem::take(&mut self.waiting);
         self.show_timer.stop();
         if let Some(w) = &self.win {
             w.ui.set_shown(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             w.surface.layer.commit();
+            // (or told to show, and closed before its first frame: it never moved)
+            never_shown |= w.ui.get_openness() <= 0.001;
             if never_shown {
                 w.surface.hide();
             }
@@ -832,7 +834,14 @@ impl Part for Clipboard {
                 self.history = h.clone();
             }
             if self.open {
+                // (a copy just made comes in at the top: the chosen row stays
+                // the chosen one, Enter pasted the one above it)
+                let chosen = self.rows.get(self.sel).cloned().filter(|_| self.sel > 0);
+                let was = self.sel;
                 self.rebuild(st);
+                if let Some(i) = chosen.and_then(|c| row_of(&self.rows, &c)).filter(|i| *i != was) {
+                    self.select(st, i);
+                }
             }
         } else if what == TypeId::of::<Previews>() {
             if let Some(p) = st.shell.get::<Previews>() {
@@ -977,6 +986,15 @@ impl Part for Clipboard {
     }
 }
 
+/// Where this row is now: the same pin, or the same copy
+fn row_of(rows: &[Row], r: &Row) -> Option<usize> {
+    rows.iter().position(|n| match (&r.pin, &r.entry) {
+        (Some(p), _) => n.pin.as_ref() == Some(p),
+        (None, Some(e)) => n.entry.as_ref().is_some_and(|x| x.id == e.id),
+        _ => false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -984,6 +1002,18 @@ mod tests {
 
     fn row(section: &str, image: bool) -> Row {
         Row { pin: None, entry: None, text: "x".into(), image: image.then(|| PathBuf::from("/p.png")), section: section.into() }
+    }
+
+    #[test]
+    fn a_new_copy_leaves_the_chosen_row_chosen() {
+        let e = |id: &str| Row { entry: Some(clip::Entry { id: id.into(), text: "x".into(), image: None }), ..row("Today", false) };
+        let p = |t: &str| Row { pin: Some(clip::Pin { text: Some(t.into()), ..Default::default() }), ..row("Pinned", false) };
+        let rows = vec![p("a"), e("9"), e("8"), e("7")];
+        assert_eq!(row_of(&rows, &e("8")), Some(2));
+        assert_eq!(row_of(&rows, &p("a")), Some(0));
+        // gone (deleted, or pinned just now): the place stays, as it did
+        assert_eq!(row_of(&rows, &e("6")), None);
+        assert_eq!(row_of(&rows, &p("b")), None);
     }
 
     #[test]
