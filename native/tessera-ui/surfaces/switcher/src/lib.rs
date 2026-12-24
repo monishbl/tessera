@@ -54,6 +54,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const NAME: &str = "switcher";
+/// The most bytes of window pictures kept between openings (192x120 cards)
+const PICTURES: usize = 12 << 20;
 pub const NS: &str = "tessera:switcher";
 const HOLD_MS: u64 = 150;
 const MARGIN: f32 = 24.0;
@@ -310,7 +312,10 @@ impl Switcher {
         self.output = out;
         self.phase = Phase::Pending;
         self.alt_down = false;
-        self.thumbs.clear();
+        // (the last time's pictures show at once; each is taken again, 24 Dec)
+        // (first the windows as they are: news waits while something animates)
+        self.thumbs.follow(&wins.clients);
+        self.thumbs.reopen();
         self.layout(st);
         let w = self.win.as_ref().unwrap();
         w.ui.set_shown(false);
@@ -397,6 +402,7 @@ impl Switcher {
     fn finish(&mut self, st: &mut State) {
         self.hold.stop();
         self.phase = Phase::Idle;
+        self.thumbs.rest();
         if let Some(w) = &self.win {
             w.ui.set_shown(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -568,6 +574,7 @@ impl Part for Switcher {
         for s in ["clients", "hypr", "apps", "icons"] {
             st.shell.want(s);
         }
+        self.thumbs.keep = PICTURES;
         let to = send(st);
         self.later.start(slint::TimerMode::SingleShot, Duration::from_millis(1500), move || to(Box::new(M::Prepare)));
     }
@@ -605,6 +612,9 @@ impl Part for Switcher {
 
     fn data(&mut self, st: &mut State, what: std::any::TypeId) {
         if what == std::any::TypeId::of::<Windows>() {
+            if let Some(w) = st.shell.get::<Windows>() {
+                self.thumbs.follow(&w.clients);
+            }
             self.windows_changed(st);
         }
     }
@@ -683,7 +693,6 @@ impl Part for Switcher {
                         w.glass_sent.clear();
                         w.tiles.set(Vec::new());
                     }
-                    self.thumbs.clear();
                 }
             }
             M::Focus(a) => self.focus(st, &a),

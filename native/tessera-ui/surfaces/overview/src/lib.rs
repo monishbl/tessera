@@ -68,6 +68,7 @@ mod setups;
 tessera_spotlight::search_view!(ui, OverviewPanel);
 
 use tessera_core::services::apps::Apps;
+use tessera_core::services::bridge::ShellState;
 use tessera_core::services::capture::Shot;
 use tessera_core::services::clients::{Client, Windows};
 use tessera_core::services::hypr::{Glass, Snapshot};
@@ -95,11 +96,18 @@ const NAME: &str = "overview";
 
 /// The window pictures that arrived meanwhile are shown (one rebuild for them)
 struct ShotsDue;
+
+/// The most bytes of window pictures kept between openings (24 Dec)
+const PICTURES: usize = 48 << 20;
+/// How long after a window appears its first picture is taken, while closed
+const AHEAD: Duration = Duration::from_millis(1500);
 pub const NS: &str = "tessera:overview";
 /// how far the pointer goes before a press is a drag
 const DRAG: f32 = 10.0;
 
 enum M {
+    /// the wait for new windows' first pictures is over
+    Ahead,
     Pointer(String, f32, f32, bool),
     Press(String, f32, f32, i32),
     Release(String, f32, f32, i32),
@@ -366,7 +374,9 @@ pub struct Overview {
     thumbs: Thumbs,
     wall: Wall,
     info: spaces::Info,
-    capturing: bool,
+    /// windows waiting for their first picture, taken ahead by the timer
+    ahead: Vec<String>,
+    ahead_timer: slint::Timer,
     gone_win: String,
     space_gone: i32,
     gone_timer: slint::Timer,
@@ -576,10 +586,11 @@ impl Overview {
         let screen = screen.or_else(|| wins.focused_monitor().map(|m| m.name.clone())).or_else(|| st.outputs_now().first().map(|o| o.1.clone()));
         let Some(screen) = screen else { return };
         let outs: Vec<String> = if self.each(st, &wins) { self.displays(&wins) } else { vec![screen.clone()] };
-        if self.capturing {
-            self.thumbs.retake();
-        }
-        self.capturing = true;
+        // (the last opening's pictures show at once; each is taken again, 24 Dec)
+        // (first the windows as they are: news waits while something animates)
+        self.thumbs.follow(&wins.clients);
+        self.thumbs.reopen();
+        self.stop_ahead();
         self.open = true;
         self.refocus = true;
         self.key_out = screen.clone();
@@ -642,6 +653,7 @@ impl Overview {
             return;
         }
         self.open = false;
+        self.thumbs.rest();
         // (searching: it fades as it is, the spaces still away)
         self.search.deactivate();
         self.mode = Mode::default();
@@ -670,10 +682,64 @@ impl Overview {
             st.shell.glass.set(&w.output, NS, &[]);
             w.glass_sent.clear();
         }
-        // pictures are dropped once it's gone
-        if self.wins.iter().all(|w| !w.surface.mapped.get()) {
-            self.capturing = false;
-            self.thumbs.clear();
+        self.forget_rows();
+        self.arm_ahead(st);
+    }
+
+    /// Hidden, the rows let go of pictures that weren't kept (their windows
+    /// closed, or over the cap); the rest stay, ready for the next opening
+    fn forget_rows(&mut self) {
+        if self.open || self.wins.iter().any(|w| w.surface.mapped.get()) {
+            return;
+        }
+        let images = &self.thumbs.images;
+        for w in &self.wins {
+            for r in w.l_cell_wins.values() {
+                r.set_keyed((0..r.len()).filter_map(|i| r.get(i)).filter(|x| !x.has_picture || images.contains_key(x.address.as_str())).collect(), |x| x.address.clone());
+            }
+            for r in w.l_tile_minis.values() {
+                r.set_keyed((0..r.len()).filter_map(|i| r.get(i)).filter(|x| !x.has_picture || images.contains_key(x.address.as_str())).collect(), |x| x.address.clone());
+            }
+            w.ui.set_drag_copy(ui::OvWin::default());
+        }
+    }
+
+    /// Pictures may be taken ahead: closed, unlocked (known to be), no battery saver
+    fn may_ahead(&self, st: &State) -> bool {
+        !self.open && !tessera_core::saver::on() && st.shell.get::<ShellState>().is_some_and(|s| !s.bool("locked"))
+    }
+
+    fn stop_ahead(&mut self) {
+        self.ahead.clear();
+        self.ahead_timer.stop();
+    }
+
+    /// A window with no picture yet: its first one a moment from now, once,
+    /// so the next opening has it. Only an event brings this here: nothing
+    /// runs at rest
+    fn arm_ahead(&mut self, st: &State) {
+        let want: Vec<String> = if self.may_ahead(st) { self.thumbs.missing().into_iter().map(|w| w.address).collect() } else { Vec::new() };
+        if want.is_empty() {
+            return self.stop_ahead();
+        }
+        // (only a new window starts the wait again, not every title change)
+        if want != self.ahead {
+            self.ahead = want;
+            let to = send(st);
+            self.ahead_timer.start(slint::TimerMode::SingleShot, AHEAD, move || to(Box::new(M::Ahead)));
+        }
+    }
+
+    fn take_ahead(&mut self, st: &State) {
+        self.stop_ahead();
+        if !self.may_ahead(st) {
+            return;
+        }
+        let mac = Self::cfg(st).style == "macos";
+        let monitors = st.shell.get::<Windows>().map(|w| w.monitors.clone()).unwrap_or_default();
+        for w in self.thumbs.missing() {
+            let Some(m) = monitors.iter().find(|m| m.id == w.monitor) else { continue };
+            self.thumbs.ask(st, NAME, &w.address, layout::ahead(w.size, m.logical().0, m.scale, mac));
         }
     }
 
@@ -779,8 +845,9 @@ impl Overview {
                                 let icon = self.icons.get(st, &mi.class, 18f32.min(h4 * 0.6), scale, false);
                                 // the window as it last looked: one picture as the
                                 // Overview opens (a space not shown keeps its last
-                                // frame, from before you left it), never live here
-                                if self.capturing {
+                                // frame, from before you left it), never live here;
+                                // the last opening's until then
+                                if self.open {
                                     self.thumbs.ask(st, NAME, &mi.address, ((w4 * scale).ceil() as u32, (h4 * scale).ceil() as u32));
                                 }
                                 let pic = self.thumbs.images.get(&mi.address).cloned();
@@ -840,7 +907,7 @@ impl Overview {
                                 let icon = self.icons.get(st, &mi.class, mid, scale, true);
                                 let badge = self.icons.get(st, &mi.class, badge_s, scale, true);
                                 let max = (((r.w * scale).ceil()) as u32, ((r.h * scale).ceil()) as u32);
-                                if self.capturing {
+                                if self.open {
                                     self.thumbs.ask(st, NAME, &mi.address, max);
                                     if live_here {
                                         live.insert(mi.address.clone(), max);
@@ -930,7 +997,7 @@ impl Overview {
             Self::zones_into(&self.info, &snap, w, mac, m);
             Self::push_state(w, &self.gone_win, self.space_gone, &snap);
         }
-        if self.capturing {
+        if self.open {
             // (searching, the spaces are away: the live previews rest, their
             // pictures kept as they are)
             self.thumbs.set_live(st, NAME, if self.mode.on { HashMap::new() } else { live });
@@ -1101,7 +1168,7 @@ impl Overview {
         self.search.edited(st, t);
         self.wins[i].ui.set_searching(true);
         // (the live previews rest while the spaces are away; their pictures stay)
-        if self.capturing {
+        if self.open {
             self.thumbs.set_live(st, NAME, HashMap::new());
         }
     }
@@ -1822,6 +1889,7 @@ impl Part for Overview {
         for s in ["clients", "hypr", "apps", "icons"] {
             st.shell.want(s);
         }
+        self.thumbs.keep = PICTURES;
         self.search.start(st);
         self.info.count = wm::workspace_count(&st.shell.cfg);
         self.info.open = wm::spaces_open(&st.shell.cfg);
@@ -1851,6 +1919,8 @@ impl Part for Overview {
         for w in &self.wins {
             w.view.set_placeholder(Self::placeholder(st));
         }
+        // (battery saver went off)
+        self.arm_ahead(st);
         if self.open {
             if Self::cfg(st).wallpapers {
                 self.wall.want(st, NAME, (400, 250));
@@ -1877,6 +1947,13 @@ impl Part for Overview {
             if !self.gone_win.is_empty() && wins.clients.iter().all(|c| c.address != self.gone_win || c.workspace.id != 0) {
                 self.gone_win.clear();
             }
+            self.thumbs.follow(&wins.clients);
+            self.forget_rows();
+            self.arm_ahead(st);
+        }
+        // (unlocked)
+        if what == std::any::TypeId::of::<ShellState>() {
+            self.arm_ahead(st);
         }
         if self.open && (what == std::any::TypeId::of::<Windows>() || what == std::any::TypeId::of::<Snapshot>() || what == std::any::TypeId::of::<Icons>() || what == std::any::TypeId::of::<Apps>()) {
             // (not mid-drag: the layout under the pointer stays put)
@@ -1910,7 +1987,10 @@ impl Part for Overview {
         };
         let msg = match msg.downcast::<Shot>() {
             Ok(s) => {
-                if self.thumbs.got(*s) && self.open && !self.shots_due {
+                let new = self.thumbs.got(*s);
+                // (taken ahead: it may have pushed an older one over the cap)
+                self.forget_rows();
+                if new && self.open && !self.shots_due {
                     self.shots_due = true;
                     let to = st.shell.sender(NAME);
                     self.shots_timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(50), move || to(Box::new(ShotsDue)));
@@ -1966,6 +2046,7 @@ impl Part for Overview {
         };
         let Ok(m) = msg.downcast::<M>() else { return };
         match *m {
+            M::Ahead => self.take_ahead(st),
             M::Pointer(o, x, y, inside) => self.pointer(st, &o, x, y, inside),
             M::Press(o, x, y, b) => self.press(st, &o, x, y, b),
             M::Release(o, x, y, b) => self.release(st, &o, x, y, b),

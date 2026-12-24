@@ -288,7 +288,7 @@ export component MissionControlPanel inherits Window {
                     width: 100%;
                     height: 100%;
                     source: t.picture;
-                    image-fit: fill;
+                    image-fit: cover; // (a kept picture of another shape is cropped, never stretched)
                     visible: t.has-picture;
                     accessible-role: none;
                 }

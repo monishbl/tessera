@@ -55,7 +55,7 @@ export component WPreview inherits Rectangle {
             width: 100%;
             height: 100%;
             source: picture;
-            image-fit: fill;
+            image-fit: cover; // (a kept picture of another shape is cropped, never stretched)
             opacity: shown;
             accessible-role: none;
         }

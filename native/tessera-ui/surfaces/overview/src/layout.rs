@@ -194,6 +194,15 @@ pub fn mac(w: f32, h: f32, rows: &[(String, Vec<i32>, f32)], rows_mode: bool, ma
     Mac { bar_h: y - 16.0 + 20.0, rows: out }
 }
 
+/// The size a window's picture is taken at ahead of an opening (device
+/// pixels): as wide as a space is drawn at most (300 in the grid, 170 in the
+/// strip), `screen_w` its display's logical width
+pub fn ahead(size: (i32, i32), screen_w: f32, scale: f32, mac: bool) -> (u32, u32) {
+    let k = if mac { 170.0 } else { 300.0 } / screen_w.max(1.0) * scale.max(1.0);
+    let px = |v: i32| (v as f32 * k).ceil().max(4.0) as u32;
+    (px(size.0), px(size.1))
+}
+
 /// One edge zone's pill: where, its head's height, its chips' grid
 #[derive(Clone, Debug, PartialEq)]
 pub struct ZoneBox {
@@ -642,5 +651,13 @@ mod tests {
         assert_eq!((d.row, d.before), (1, 102));
         let (px, py) = plus[1].center();
         assert_eq!(new_space_drop(&cells, &plus, m.bar_h, px, py).map(|d| (d.row, d.before)), Some((1, 0)));
+    }
+
+    #[test]
+    fn pictures_taken_ahead_are_as_large_as_drawn() {
+        assert_eq!(ahead((1920, 1200), 1920.0, 1.0, false), (300, 188));
+        assert_eq!(ahead((960, 1200), 1920.0, 2.0, true), (170, 213));
+        // (a sliver still has a picture)
+        assert_eq!(ahead((10, 10), 1920.0, 1.0, true), (4, 4));
     }
 }

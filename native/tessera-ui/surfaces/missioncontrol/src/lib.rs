@@ -56,6 +56,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 const NAME: &str = "missioncontrol";
+/// The most bytes of window pictures kept between openings (they're large:
+/// the current space's windows fill the screen)
+const PICTURES: usize = 32 << 20;
 pub const NS: &str = "tessera:missioncontrol";
 
 enum M {
@@ -217,7 +220,10 @@ impl MissionControl {
         let Some(i) = self.window(st, &out) else { return };
         self.open = Some(out);
         self.expose = self.told.clone();
-        self.thumbs.retake();
+        // (the last opening's pictures show at once; each is taken again, 24 Dec)
+        // (first the windows as they are: news waits while something animates)
+        self.thumbs.follow(&wins.clients);
+        self.thumbs.reopen();
         self.want_wallpaper(st);
         let w = &mut self.wins[i];
         w.press = Press::None;
@@ -243,6 +249,7 @@ impl MissionControl {
 
     fn close(&mut self, st: &mut State, tell: bool) {
         let Some(out) = self.open.take() else { return };
+        self.thumbs.rest();
         if let Some(w) = self.wins.iter().find(|w| w.output == out) {
             w.ui.set_shown(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -260,6 +267,11 @@ impl MissionControl {
             w.surface.hide();
             st.shell.glass.set(&w.output, NS, &[]);
             w.glass_sent.clear();
+            // (its rows let go of the pictures: the store keeps what it may)
+            w.l_tiles.set(Vec::new());
+            for r in w.l_minis.values() {
+                r.set(Vec::new());
+            }
         }
     }
 
@@ -268,9 +280,6 @@ impl MissionControl {
             return;
         }
         self.hide_now(st, out);
-        if self.open.is_none() {
-            self.thumbs.clear();
-        }
     }
 
     fn rebuild(&mut self, st: &mut State) {
@@ -578,6 +587,7 @@ impl Part for MissionControl {
         for s in ["clients", "hypr", "apps", "icons"] {
             st.shell.want(s);
         }
+        self.thumbs.keep = PICTURES;
         self.info.count = wm::workspace_count(&st.shell.cfg);
         self.info.open = wm::spaces_open(&st.shell.cfg);
     }
@@ -615,6 +625,11 @@ impl Part for MissionControl {
     }
 
     fn data(&mut self, st: &mut State, what: std::any::TypeId) {
+        if what == std::any::TypeId::of::<Windows>() {
+            if let Some(w) = st.shell.get::<Windows>() {
+                self.thumbs.follow(&w.clients);
+            }
+        }
         let busy = self.wins.iter().any(|w| !matches!(w.press, Press::None));
         if self.open.is_some() && !busy && (what == std::any::TypeId::of::<Windows>() || what == std::any::TypeId::of::<Snapshot>() || what == std::any::TypeId::of::<Icons>() || what == std::any::TypeId::of::<Apps>()) {
             self.rebuild(st);
