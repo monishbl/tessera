@@ -27,8 +27,12 @@ export component StIcon {
     preferred-width: size;
     preferred-height: size;
     Text {
-        width: 100%;
-        height: 100%;
+        // (a Material symbol is drawn 1.2x the box: a Text no wider than the
+        // box cut its right side off)
+        width: max(parent.width, self.font-size);
+        height: max(parent.height, self.preferred-height);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
         transform-rotation: turn;
         text: icon.t;
         color: root.color;
@@ -560,7 +564,7 @@ component StToolButton inherits Rectangle {
     // the options open: where the Options button is in the window
     callback opening(length, length);
     changed options-open => {
-        if options-open && t.kind == 2 && shown { root.opening(root.absolute-position.x + 2px, root.absolute-position.y + 2px); }
+        if options-open && t.kind == 2 && shown { root.opening(root.absolute-position.x + 2px, root.absolute-position.y + (Theme.material ? 2px : 4px)); }
     }
     property <bool> active: tt.pressed || (t.kind == 2 && options-open);
     width: !shown ? 0 : (t.kind == 1 ? 17px : t.kind == 2 ? opt-w : compact ? 56px : 104px) + 4px;
@@ -575,10 +579,13 @@ component StToolButton inherits Rectangle {
             background: Theme.material ? Theme.m3-on-primary-container.with-alpha(0.24) : Theme.separator;
         }
         face := Rectangle {
+            // (Glass: 8 px inside the bar on every side, corners concentric with
+            // its 22; it was 4 over and under, 12 at the side)
+            height: Theme.material ? parent.height : 48px;
             visible: t.kind != 1;
             // Material: round, squaring off while pressed; the
             // picked one filled in primary
-            border-radius: Theme.material ? (tt.pressed ? 16px : t.picked ? 20px : self.height / 2) : 12px;
+            border-radius: Theme.material ? (tt.pressed ? 16px : t.picked ? 20px : self.height / 2) : 14px;
             // (MaterialSpring "fast": springFast 12.8 / 0.54 → ω 28.3, ζ 0.60)
             animate border-radius { duration: Theme.move-spatial; easing: spring(0.4); }
             background: Theme.material ? (t.picked ? Theme.m3-primary : Theme.m3-on-primary-container.with-alpha(root.active ? 0.1 : tt.has-hover ? 0.08 : 0))
@@ -824,8 +831,8 @@ export component ScreenToolbar inherits Window {
                 from-x: opt-from-x;
                 from-y: opt-from-y;
                 from-w: opt-bw;
-                from-h: 52px;
-                from-r: 12px;
+                from-h: Theme.material ? 52px : 48px;
+                from-r: Theme.material ? 12px : 14px;
                 // (Material: there at once, gone at once)
                 material-t: options-open ? 1 : 0;
                 material-from: 1;
@@ -914,7 +921,10 @@ export component ScreenToolbar inherits Window {
                             vertical-alignment: center;
                         }
                         folder-row := HorizontalLayout {
-                            x: parent.width - self.preferred-width;
+                            // (its own width: left out it's the row's, which put
+                            // the buttons past the panel's edge)
+                            x: parent.width - self.width;
+                            width: self.preferred-width;
                             spacing: 2px;
                             alignment: end;
                             if custom-folder: IconButton {
@@ -955,7 +965,8 @@ export component ScreenToolbar inherits Window {
             // ── The bar ──
             bar := Rectangle {
                 // (each button carries 4 px of the old spacing: 20 + 4 = the 24 px of room)
-                width: rows.preferred-width + 20px;
+                // (Glass: 6 + 2 = the 8 px over and under a button)
+                width: rows.preferred-width + (Theme.material ? 20px : 12px);
                 height: two-rows ? 124px : 64px;
                 x: (root.width - self.width) / 2;
                 y: root.height - bottom - self.height;
@@ -1018,11 +1029,11 @@ export component ScreenToolbar inherits Window {
                         // Recording only: Record (Material: a split button whose menu
                         // records the other areas straight away)
                         if record-only && !Theme.material: Rectangle {
-                            width: rec-label.preferred-width + 44px;
+                            width: rec-label.preferred-width + 48px;
                             height: 56px;
                             Rectangle {
                                 x: 4px;
-                                width: parent.width - 4px;
+                                width: parent.width - 8px;
                                 height: 36px;
                                 border-radius: 18px;
                                 background: !available ? Theme.fill : rt.pressed ? Theme.danger.darker(0.2) : rt.has-hover ? Theme.danger.darker(0.08) : Theme.danger;
@@ -1156,7 +1167,7 @@ export component ScreenToolbar inherits Window {
                 opacity: menu-open ? 1 : 0;
                 animate opacity { duration: menu-open ? Theme.popover : Theme.hover; }
                 width: 200px;
-                height: menu-col.preferred-height + 16px;
+                height: menu-col.preferred-height + 8px;
                 // (the split button: 12 in from the bar's end and 8 in its slot; 12 below the bar's top)
                 x: max(8px, min(root.width - self.width - 8px, bar.x + bar.width - 20px - self.width));
                 y: bar.y + 12px - self.height - 8px + (menu-open ? 0 : 6px);
@@ -1168,7 +1179,7 @@ export component ScreenToolbar inherits Window {
                 accessible-role: AccessibleRole.list;
                 TouchArea { }
                 menu-col := VerticalLayout {
-                    y: 8px;
+                    y: 4px;
                     height: self.preferred-height;
                     for it[i] in [
                         { text: "Record entire screen", area: "screen", icon: ic-monitor },
@@ -1176,7 +1187,14 @@ export component ScreenToolbar inherits Window {
                         { text: "Record a region", area: "region", icon: ic-selection },
                     ]: Rectangle {
                         height: 44px;
-                        background: mt.has-hover ? Theme.m3-on-surface.with-alpha(mt.pressed ? 0.1 : 0.08) : transparent;
+                        // (the highlight inside the menu, 4 px off its edge, corners concentric with its 16)
+                        Rectangle {
+                            x: 4px;
+                            width: parent.width - 8px;
+                            border-radius: 12px;
+                            background: Theme.m3-on-surface.with-alpha(mt.pressed ? 0.1 : mt.has-hover ? 0.08 : 0);
+                            animate background { duration: Theme.hover; }
+                        }
                         accessible-role: AccessibleRole.list-item;
                         accessible-label: it.text;
                         accessible-action-default => { root.record-area(it.area); }
@@ -1202,8 +1220,10 @@ export component ScreenToolbar inherits Window {
                             clicked => { root.record-area(it.area); }
                         }
                         KeyStop {
+                            x: 4px;
+                            width: parent.width - 8px;
                             enabled: menu-open;
-                            radius: 4px;
+                            radius: 12px;
                             activated => { root.record-area(it.area); }
                         }
                     }
@@ -1330,7 +1350,7 @@ export component TranslationCard inherits Window {
             height: self.preferred-height;
             spacing: 8px;
             Rectangle {
-                height: Theme.material ? 32px : 22px;
+                height: Theme.material ? 32px : 28px;
                 Text {
                     x: 0;
                     // (Material: a label in primary, sentence case)
@@ -1341,17 +1361,18 @@ export component TranslationCard inherits Window {
                     vertical-alignment: center;
                 }
                 HorizontalLayout {
-                    x: parent.width - self.preferred-width;
+                    x: parent.width - self.width;
+                    width: self.preferred-width;
                     spacing: 4px;
                     for b[i] in [{ icon: ic-copy, label: "Copy" }, { icon: ic-close, label: "Close" }]: Rectangle {
-                        width: Theme.material ? 32px : 22px;
+                        width: Theme.material ? 32px : 28px;
                         height: self.width;
                         border-radius: Theme.material && bt.pressed ? 8px : self.width / 2;
                         // (ElasticControl, Material: the press swell on springPress)
                         transform-scale: Theme.material && bt.pressed ? 1.06 : 1;
                         animate transform-scale { duration: Theme.motion(290ms); easing: spring(0.57); }
                         background: Theme.material ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, bt.pressed ? 0.9 : bt.has-hover ? 0.92 : 1)
-                            : bt.has-hover ? Theme.fill-hover : transparent;
+                            : bt.pressed ? Theme.fill-pressed : bt.has-hover ? Theme.fill-hover : transparent;
                         accessible-role: button;
                         accessible-label: b.label;
                         accessible-action-default => { if i == 0 { root.copy(); } else { root.dismiss(); } }

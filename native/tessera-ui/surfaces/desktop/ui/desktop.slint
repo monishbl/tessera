@@ -22,6 +22,9 @@ export global Desk {
     in property <color> red: #FF453A;
     in property <color> yellow: #FFD60A;
     in property <color> accent-ink: #0A84FF; // Theme.accentInk
+    // the day over a calendar and the clock: on Glass nearer the words' ink (the
+    // plain blue all but vanished on its grey)
+    out property <color> day-ink: Theme.material ? accent-ink : accent-ink.mix(Theme.label, 0.45);
     in property <color> m3-on-tertiary: #ffffff;
     in property <color> m3-secondary: #ffffff;
     in property <length> tile: 36px; // Theme.radius.tile
@@ -111,9 +114,11 @@ component Header inherits Rectangle {
     }
     T {
         x: 34px;
+        width: parent.width - 34px;
         height: 26px;
         vertical-alignment: center;
         text: title;
+        overflow: elide;
         color: title-color;
         font-size: Theme.body;
         font-weight: 600;
@@ -127,7 +132,8 @@ component Analog inherits Rectangle {
     in property <string> cookie; // Material's outline
     property <color> face: Theme.material ? (c.night ? Theme.m3-tertiary-container : Theme.m3-primary-container) : c.night ? #1C1C1E : #F5F5F7;
     property <color> ink: Theme.material ? (c.night ? Theme.m3-on-tertiary-container : Theme.m3-on-primary-container) : c.night ? #F5F5F7 : #1C1C1E;
-    property <color> hour-ink: Theme.material ? (c.night ? Theme.m3-tertiary : Theme.m3-primary) : ink;
+    // (night: the tertiary was the face's own colour, the hour hand all but gone)
+    property <color> hour-ink: Theme.material ? (c.night ? ink.with-alpha(0.7) : Theme.m3-primary) : ink;
     property <float> ah: c.angle-h;
     property <float> am: c.angle-m;
     animate ah, am { duration: Theme.motion(400ms); easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
@@ -341,7 +347,7 @@ component ClockW inherits Rectangle {
     }
     if w.size != "s": VerticalLayout {
         alignment: center;
-        T { text: w.t1; color: Desk.accent-ink; font-weight: 700; letter-spacing: 1px; }
+        T { text: w.t1; color: Desk.day-ink; font-weight: 700; letter-spacing: 1px; }
         // (tnum: each digit in a slot as wide as a 0, so the time doesn't
         // shift as its digits change; Slint can't turn on font features)
         HorizontalLayout {
@@ -397,6 +403,9 @@ component WorldW inherits Rectangle {
 component WeatherW inherits Rectangle {
     in property <DeskWidget> w;
     property <bool> m-small: Theme.material && w.size == "s";
+    // (in a stack the circle is smaller: what's in it with it, or its curve
+    // cut the last line)
+    property <float> fit: min(1, min(root.width, root.height) / 148px);
     if m-small: Path {
         width: min(root.width, root.height);
         height: self.width;
@@ -408,8 +417,8 @@ component WeatherW inherits Rectangle {
     if m-small && w.on: VerticalLayout {
         width: min(root.width, root.height) * 0.72;
         alignment: center;
-        SymIcon { text: w.g1; fill: true; font-size: 22px; color: Theme.m3-tertiary; }
-        T { text: w.t6; horizontal-alignment: center; color: Theme.m3-on-tertiary-container; font-size: 46px; font-weight: 500; }
+        SymIcon { text: w.g1; fill: true; font-size: round(22 * fit) * 1px; color: Theme.m3-on-tertiary-container; }
+        T { text: w.t6; horizontal-alignment: center; color: Theme.m3-on-tertiary-container; font-size: round(46 * fit) * 1px; font-weight: 500; }
         T { text: w.t1; horizontal-alignment: center; overflow: elide; color: Theme.m3-on-tertiary-container; font-weight: 500; }
         T { text: w.t4; horizontal-alignment: center; color: Theme.m3-on-tertiary-container.with-alpha(0.75); font-size: Theme.caption; }
     }
@@ -542,7 +551,7 @@ component CalendarW inherits Rectangle {
         y: 0;
         width: wide ? root.width * 0.42 : root.width;
         height: self.preferred-height;
-        T { text: w.t1; color: Desk.accent-ink; font-weight: 700; letter-spacing: 0.5px; }
+        T { text: w.t1; color: Desk.day-ink; font-weight: 700; letter-spacing: 0.5px; }
         if w.on && !Theme.material: T { text: w.t2; font-size: 40px; }
         if w.on && Theme.material: Rectangle {
             width: 64px;
@@ -597,7 +606,7 @@ component CalendarW inherits Rectangle {
         height: root.height;
         property <length> cw: self.width / 7;
         property <length> ch: self.height / (2 + w.n1);
-        T { x: 0; y: 0; text: w.t4; color: Desk.accent-ink; font-size: Theme.caption; font-weight: 700; }
+        T { x: 0; y: 0; text: w.t4; color: Desk.day-ink; font-size: Theme.caption; font-weight: 700; }
         for l[i] in w.chars: T {
             x: i * cw;
             y: ch;
@@ -651,8 +660,8 @@ component RemindersW inherits Rectangle {
     in property <DeskWidget> w;
     callback act(string, string);
     comes := Comes { }
-    Header { x: 0; y: 0; width: root.width; glyph: "\u{eadc}"; title: "Reminders"; }
-    T { x: root.width - self.width; y: 0; text: w.t1; font-size: 24px; font-weight: 600; }
+    Header { x: 0; y: 0; width: root.width - count.width - 6px; glyph: "\u{eadc}"; title: "Reminders"; }
+    count := T { x: root.width - self.width; y: 0; text: w.t1; font-size: 24px; font-weight: 600; }
     VerticalLayout {
         x: 0;
         y: 38px;
@@ -810,7 +819,7 @@ component BatteriesW inherits Rectangle {
         y: (root.height - self.preferred-height) / 2;
         height: self.preferred-height;
         for g in w.gauges: VerticalLayout {
-            width: root.width / max(2, w.gauges.length);
+            width: root.width / max(1, w.gauges.length); // (one alone: in the middle)
             spacing: 6px;
             HorizontalLayout {
                 alignment: center;
@@ -1146,11 +1155,14 @@ component ShortcutsW inherits Rectangle {
         accessible-role: button;
         accessible-label: b.title;
         accessible-action-default => { root.act("shortcut", b.title); }
+        // (the icon at the top, the name at the bottom: a name of two lines
+        // no longer lifts its icon over the next button's)
         VerticalLayout {
             x: 8px;
+            y: 8px;
             width: parent.width - 14px;
-            alignment: center;
-            spacing: 4px;
+            height: parent.height - 14px;
+            alignment: space-between;
             HorizontalLayout { alignment: start; SymIcon { text: b.glyph; fill: true; font-size: 20px; color: Theme.material ? b.ink : b.tint; } }
             T { text: b.label; wrap: word-wrap; overflow: elide; color: Theme.material ? b.ink : Theme.label; font-size: Theme.caption; font-weight: 500; }
         }
@@ -1241,8 +1253,9 @@ component ScreenTimeW inherits Rectangle {
 // in an n1 × n2 box), t2 the left label, on there's history
 component BatteryHistoryW inherits Rectangle {
     in property <DeskWidget> w;
-    Header { x: 0; y: 0; width: root.width; glyph: w.g1; title: "Battery"; tint: w.alert ? Desk.red : Desk.green; alert: w.alert; }
-    T { x: root.width - self.width; y: 0; text: w.t1; font-size: 24px; font-weight: 600; }
+    Header { x: 0; y: 0; width: root.width - charge.width - 6px; glyph: w.g1; title: "Battery"; tint: w.alert ? Desk.red : Desk.green; alert: w.alert; }
+    // (small: beside the title, whose end a 24 px percentage covered)
+    charge := T { x: root.width - self.width; y: 0; height: w.size == "s" ? 26px : self.preferred-height; vertical-alignment: center; text: w.t1; font-size: w.size == "s" ? 15px : 24px; font-weight: 600; }
     Rectangle {
         y: 38px;
         height: root.height - 38px - 18px;
@@ -1282,10 +1295,11 @@ component StocksW inherits Rectangle {
     Header { x: 0; y: 0; width: root.width; glyph: "\u{e156}"; title: "Stocks"; }
     VerticalLayout {
         x: 0;
-        y: 36px;
+        // (medium: three rows end where the card's padding starts)
+        y: w.size == "m" ? 32px : 36px;
         width: root.width;
         height: self.preferred-height;
-        spacing: w.size == "s" ? 8px : 6px;
+        spacing: w.size == "s" ? 8px : w.size == "m" ? 2px : 6px;
         if w.flag: T { text: w.t1; wrap: word-wrap; color: Theme.secondary; }
         for s in w.stocks: Rectangle {
             height: w.size == "s" ? 30px : 32px;
@@ -1904,7 +1918,7 @@ export component Desktop inherits Window {
                 width: 92px;
                 height: 92px;
                 border-radius: Theme.material ? 16px : 10px;
-                background: fa.has-hover ? (Theme.material ? Theme.m3-on-surface.with-alpha(fa.pressed ? 0.1 : 0.08) : Theme.fill) : transparent;
+                background: fa.has-hover ? (Theme.material ? Theme.m3-on-surface.with-alpha(fa.pressed ? 0.1 : 0.08) : fa.pressed ? Theme.fill-pressed : Theme.fill) : transparent;
             }
             Image { x: 24px; y: 10px; width: 48px; height: 48px; source: f.icon; image-fit: contain; }
             T { x: 4px; y: parent.height - 8px - self.height; width: parent.width - 8px; horizontal-alignment: center; overflow: elide; text: f.name; }
@@ -1932,7 +1946,7 @@ export component Desktop inherits Window {
                 width: 92px;
                 height: 92px;
                 border-radius: Theme.material ? 16px : 10px;
-                background: ma.has-hover ? (Theme.material ? Theme.m3-on-surface.with-alpha(ma.pressed ? 0.1 : 0.08) : Theme.fill) : (Theme.material ? Theme.m3-on-surface.with-alpha(0.05) : Theme.fill.with-alpha(Theme.fill.alpha * 0.5));
+                background: ma.has-hover ? (Theme.material ? Theme.m3-on-surface.with-alpha(ma.pressed ? 0.1 : 0.08) : ma.pressed ? Theme.fill-pressed : Theme.fill) : (Theme.material ? Theme.m3-on-surface.with-alpha(0.05) : Theme.fill.with-alpha(Theme.fill.alpha * 0.5));
             }
             T { x: 4px; y: 22px; width: parent.width - 8px; horizontal-alignment: center; text: "+\{stack-more}"; font-size: Theme.title; font-weight: 600; }
             T { x: 4px; y: parent.height - 8px - self.height; width: parent.width - 8px; horizontal-alignment: center; overflow: elide; text: "more"; }
@@ -2170,15 +2184,15 @@ export component Gallery inherits Window {
                     height: Theme.material ? 40px : 36px;
                     border-radius: Theme.material ? self.height / 2 : 10px;
                     background: Theme.material ? (chosen ? Theme.m3-secondary-container : rowt.pressed ? Theme.m3-on-surface.with-alpha(0.1) : rowt.has-hover ? Theme.m3-on-surface.with-alpha(0.08) : transparent)
-                        : chosen ? Theme.fill : rowt.has-hover ? Theme.fill-hover : transparent;
+                        : rowt.pressed ? Theme.fill-pressed : chosen ? Theme.fill : rowt.has-hover ? Theme.fill-hover : transparent;
                     accessible-role: button;
                     accessible-label: k.label;
                     accessible-action-default => { root.pick(i); }
                     SymIcon {
-                        x: Theme.material ? 14px : 10px;
-                        y: (parent.height - 18px) / 2;
-                        width: 18px;
-                        height: 18px;
+                        // (centred on an 18 px box, as wide as it draws: Material's
+                        // symbols are 1.2x, and lost their right edge in the box)
+                        x: (Theme.material ? 14px : 10px) + (18px - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
                         text: k.icon;
                         font-size: 18px;
                         fill: Theme.material && chosen;
@@ -2234,7 +2248,7 @@ export component Gallery inherits Window {
                     border-radius: Theme.material && dt.pressed ? 8px : self.height / 2;
                     animate border-radius { duration: Theme.move-fast; }
                     background: Theme.material ? Theme.m3-primary.mix(Theme.m3-on-primary, dt.pressed ? 0.9 : dt.has-hover ? 0.92 : 1)
-                        : dt.pressed ? Theme.accent.darker(0.15) : Theme.accent;
+                        : dt.pressed ? Theme.accent.darker(0.15) : dt.has-hover ? Theme.accent.brighter(0.08) : Theme.accent;
                     accessible-role: button;
                     accessible-label: "Done";
                     accessible-action-default => { root.done(); }

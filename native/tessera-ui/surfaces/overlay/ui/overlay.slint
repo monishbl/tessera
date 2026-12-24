@@ -79,6 +79,9 @@ component Frame inherits Rectangle {
     in property <float> pop-scale: 1;
     in property <float> pop-fade: 1;
     property <length> m: 18px;
+    // the body's size, for what's laid out in it (`parent` there is this frame)
+    out property <length> body-w: self.width - 2 * m - 24px;
+    out property <length> body-h: self.height - 2 * m - 34px - 12px;
     visible: st.shown;
     transform-scale: pop-scale;
     // (kept on the screen: after a monitor or scale change at least its
@@ -130,8 +133,9 @@ component Frame inherits Rectangle {
             }
         }
         GIcon {
-            x: 12px;
-            width: 14px;
+            // (wide enough for Material's 1.2x symbol, centred where 14 px was)
+            x: 10px;
+            width: 18px;
             height: parent.height;
             g: icon;
             fill: true;
@@ -200,12 +204,18 @@ component Frame inherits Rectangle {
     }
 
     Rectangle {
-        x: m + 12px;
+        // (4 px wider than its content each side: what's drawn just past a
+        // control, the chosen colour's ring and the keyboard's, isn't cut)
+        x: m + 8px;
         y: m + 34px;
-        width: parent.width - 2 * m - 24px;
+        width: parent.width - 2 * m - 16px;
         height: parent.height - 2 * m - 34px - 12px;
         clip: true;
-        @children
+        Rectangle {
+            x: 4px;
+            width: body-w;
+            @children
+        }
     }
 
     // Resize grip (4 px in from the corner: inside the card's rounding)
@@ -260,7 +270,8 @@ component Level inherits Rectangle {
         accessible-role: none;
     }
     track := Rectangle {
-        y: parent.height - self.height;
+        // (Material: its handle stands 4 px past the track)
+        y: parent.height - self.height - (Theme.material ? 4px : 0px);
         height: Theme.material ? 40px : 26px;
         border-radius: Theme.material ? 12px : self.height / 2;
         background: Theme.material ? transparent : Theme.toggle-off;
@@ -305,8 +316,8 @@ component Level inherits Rectangle {
         // handle in the track's ink, as Control Center's QsSlider)
         property <bool> icon-inside: clamp(s.value, 0, 1) * (self.width - 4px) - 6px >= 12px + 16px + 4px;
         GIcon {
-            x: Theme.material ? (icon-inside ? 12px : clamp(s.value, 0, 1) * (parent.width - 4px) + 14px) : 8px;
-            width: 16px;
+            x: Theme.material ? (icon-inside ? 9px : clamp(s.value, 0, 1) * (parent.width - 4px) + 11px) : 8px;
+            width: Theme.material ? 22px : 16px; // (its symbol draws 22 wide)
             g: s.icon;
             fill: true;
             size: Theme.material ? 18px : 14px;
@@ -555,7 +566,9 @@ export component OverlayUi inherits Window {
         // The toolbar
         toolbar := Rectangle {
             visible: open;
-            property <length> pad: Theme.material ? 24px : 20px;
+            // (Glass: 6 px round the 40 px buttons, as over and under them: the
+            // pill's ends are round with the buttons)
+            property <length> pad: Theme.material ? 24px : 12px;
             width: row.preferred-width + pad + 40px;
             height: (Theme.material ? 64px : 52px) + 40px;
             x: (root.width - self.width) / 2;
@@ -835,7 +848,7 @@ export component OverlayUi inherits Window {
             }
         }
 
-        if gaming: Frame {
+        if gaming: image-f := Frame {
             area-w: root.width;
             area-h: root.height;
             st: image-w;
@@ -847,8 +860,10 @@ export component OverlayUi inherits Window {
             saved => { root.saved("image"); }
             flag(f) => { root.flag("image", f); }
             if has-image: Image {
-                width: parent.width;
-                height: parent.height - (open ? 36px : 0);
+                x: 0;
+                y: 0;
+                width: image-f.body-w;
+                height: image-f.body-h - (open ? 36px : 0);
                 source: picture;
                 image-fit: contain;
                 accessible-role: image;
@@ -862,8 +877,8 @@ export component OverlayUi inherits Window {
                 font-size: Theme.small;
             }
             if open: PillButton {
-                x: (parent.width - self.width) / 2;
-                y: parent.height - self.height;
+                x: (image-f.body-w - self.width) / 2;
+                y: image-f.body-h - self.height;
                 text: "Paste image";
                 kind: 0;
                 capsule: true;

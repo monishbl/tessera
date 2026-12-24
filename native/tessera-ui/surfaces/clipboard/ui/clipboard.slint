@@ -350,7 +350,8 @@ export component ClipboardPanel inherits Window {
                             x: 8px;
                             height: 152px;
                             width: pic-w;
-                            border-radius: Theme.radius-control;
+                            // (concentric with the row, 8 px inside its corners)
+                            border-radius: Theme.material ? 8px : 4px;
                             background: Theme.fill;
                             clip: true;
                             if it.has-image: Image {
@@ -672,13 +673,13 @@ export component ClipboardPanel inherits Window {
                     height: Theme.material ? 32px : 28px;
                     border-radius: Theme.material ? self.height / 2 : Theme.radius-control - 2px;
                     background: Theme.material ? (confirm-clear ? Theme.m3-error : Theme.m3-error.with-alpha(clearTa.pressed ? 0.1 : clearTa.has-hover ? 0.08 : 0))
-                        : confirm-clear ? Theme.danger : clearTa.has-hover ? Theme.fill : transparent;
+                        : confirm-clear ? Theme.danger.mix(#000000, clearTa.pressed ? 0.85 : 1) : clearTa.pressed ? Theme.fill-pressed : clearTa.has-hover ? Theme.fill : transparent;
                     accessible-role: button;
                     accessible-label: clearText.text;
                     accessible-action-default => { clear-clicked(); }
                     clearText := Text {
                         text: confirm-clear ? "Clear " + history-count + " items" : "Clear history";
-                        color: confirm-clear ? (Theme.material ? Theme.m3-on-error : #ffffff) : Theme.danger;
+                        color: confirm-clear ? (Theme.material ? Theme.m3-on-error : #ffffff) : Theme.material ? Theme.danger : Theme.danger.mix(Theme.label, 0.5); // (Glass: as Shut down's, the plain red was too pale on it)
                         font-size: Theme.small;
                         font-weight: 500;
                         accessible-role: none;

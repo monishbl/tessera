@@ -307,7 +307,7 @@ export component SessionDialog inherits Window {
                     property <bool> danger: i == 1;
                     height: Theme.material ? 40px : 30px;
                     width: max(Theme.material ? 96px : 84px, txt.preferred-width + (Theme.material ? 48px : 28px));
-                    border-radius: Theme.material ? self.height / 2 : 8px;
+                    border-radius: self.height / 2; // (a capsule in both looks, as the other dialogs')
                     // Material: Cancel a text button, Anyway filled in the error colours;
                     // Glass: Cancel quiet, Anyway red. The chosen one carries a ring.
                     background: Theme.material

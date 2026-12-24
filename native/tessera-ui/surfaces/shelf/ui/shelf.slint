@@ -36,14 +36,15 @@ component ShelfRow inherits Rectangle {
     accessible-role: list-item;
     accessible-label: entry.label + (entry.detail != "" ? ", " + entry.detail : "");
 
-    // (Material: rows 2 apart, the group's outer corners 16, inner 4)
+    // (Material: rows 2 apart, the group's outer corners 16, inner 4; Glass:
+    // 8, concentric with the card's 20, 12 px inside it)
     Rectangle {
         y: Theme.material && !entry.first ? 1px : 0;
         height: parent.height - (Theme.material && !entry.first ? 1px : 0) - (Theme.material && !entry.last ? 1px : 0);
-        border-top-left-radius: !Theme.material ? 10px : entry.first ? 16px : 4px;
-        border-top-right-radius: !Theme.material ? 10px : entry.first ? 16px : 4px;
-        border-bottom-left-radius: !Theme.material ? 10px : entry.last ? 16px : 4px;
-        border-bottom-right-radius: !Theme.material ? 10px : entry.last ? 16px : 4px;
+        border-top-left-radius: !Theme.material ? Theme.radius-menu-row : entry.first ? 16px : 4px;
+        border-top-right-radius: !Theme.material ? Theme.radius-menu-row : entry.first ? 16px : 4px;
+        border-bottom-left-radius: !Theme.material ? Theme.radius-menu-row : entry.last ? 16px : 4px;
+        border-bottom-right-radius: !Theme.material ? Theme.radius-menu-row : entry.last ? 16px : 4px;
         background: Theme.material ? Theme.m3-surface-container-high.mix(Theme.m3-on-surface, grab.pressed ? 0.9 : grab.has-hover ? 0.92 : 1)
             : grab.pressed ? Theme.fill-pressed : grab.has-hover ? Theme.fill : transparent;
     }
@@ -488,10 +489,10 @@ export component ShelfZone inherits Window {
         }
 
         SymIcon {
-            x: 16px + 4px;
-            y: 16px;
-            width: 18px;
-            height: 22px;
+            // (centred on its 18 x 22 box, as wide as it draws: Material's
+            // symbols are 1.2x, and lost their right edge in the box)
+            x: 16px + 4px + (18px - self.width) / 2;
+            y: 16px + (22px - self.height) / 2;
             text: g-head;
             fill: true;
             font-size: 18px;
@@ -526,8 +527,8 @@ export component ShelfZone inherits Window {
             height: 28px;
             border-radius: 14px;
             // (Material: a standard icon button, its state layer)
-            background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(closeTa.has-hover ? 0.08 : 0)
-                : closeTa.has-hover ? #ffffff33 : #ffffff1a;
+            background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(closeTa.pressed ? 0.1 : closeTa.has-hover ? 0.08 : 0)
+                : closeTa.pressed ? #ffffff47 : closeTa.has-hover ? #ffffff33 : #ffffff1a;
             animate background { duration: Theme.hover; }
             accessible-role: button;
             accessible-label: "Close";

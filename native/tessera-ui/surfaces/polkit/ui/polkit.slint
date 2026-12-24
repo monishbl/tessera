@@ -299,7 +299,10 @@ export component PolkitDialog inherits Window {
                         }
                     }
                     if root.text == "": Text {
-                        x: 0;
+                        // (2px in: the caret at x 0 stays off the first letter, as SearchField's)
+                        x: 2px;
+                        width: parent.width - 2px;
+                        overflow: elide;
                         height: parent.height;
                         vertical-alignment: center;
                         text: prompt;
@@ -348,6 +351,10 @@ export component PolkitDialog inherits Window {
                         : off ? Theme.m3-on-surface.with-alpha(0.38) : b.p ? Theme.m3-on-primary : Theme.m3-on-secondary-container;
                     property <color> base: off ? Theme.m3-on-surface.with-alpha(0.12) : b.p ? Theme.m3-primary : Theme.m3-secondary-container;
                     height: Theme.material ? 40px : 34px;
+                    // (both as wide, whatever their words: a row shares out only
+                    // the room left over, and Cancel came out wider than Allow)
+                    min-width: 0px;
+                    preferred-width: 0px;
                     horizontal-stretch: 1;
                     // (ElasticControl: ~6 %, ≤ 10 px, on springPress)
                     transform-scale: ta.pressed && !off ? (Theme.material ? 1 + min(0.06, 10px / max(1px, max(self.width, self.height))) : Theme.press-to) : 1;

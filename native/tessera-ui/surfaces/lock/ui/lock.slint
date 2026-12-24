@@ -2284,10 +2284,14 @@ component MaterialLock inherits Rectangle {
                     x: 16px;
                     y: 10px;
                     width: parent.width - 32px;
+                    // (its own height: left out it's the pill's, which put the
+                    // icon and the words 10 px low, at different heights)
+                    height: parent.height - 20px;
                     spacing: 8px;
                     SymIcon { text: "\u{e4e2}"; fill: true; font-size: 18px; color: Theme.m3-error; }
                     Text {
                         max-width: 434px;
+                        vertical-alignment: center;
                         text: LockData.error;
                         wrap: word-wrap;
                         color: Theme.m3-error;
@@ -2417,7 +2421,7 @@ component MaterialLock inherits Rectangle {
                         }
                     }
                     if LockData.password == "": Text {
-                        x: 0;
+                        x: 2px; // (the caret stays off the first letter)
                         height: parent.height;
                         vertical-alignment: center;
                         text: "Enter password";

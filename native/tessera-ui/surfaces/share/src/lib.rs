@@ -930,7 +930,13 @@ impl Share {
                 shape: outline(device_shape(d)).into(),
             })
             .collect();
-        let ways: Vec<ui::ShareWay> = s.ways().into_iter().map(|(l, g, _)| ui::ShareWay { label: l.into(), glyph: glyph(g) }).collect();
+        let ways: Vec<ui::ShareWay> = s.ways().into_iter().map(|(l, g, _)| ui::ShareWay {
+                label: l.into(),
+                glyph: glyph(g),
+                // (Phosphor gives folder-open and folder-notch-open one glyph, so
+                // icons::symbol leaves it: Material drew a thin, smaller folder)
+                symbol: if g == "folder-open" { "\u{e2c8}".into() } else { SharedString::default() },
+            }).collect();
         let help = format!(
             "Phones show up with Quick Share open and visible to everyone; computers with LocalSend open.{}",
             if s.ports_error.is_empty() { String::new() } else { format!(" {}", s.ports_error) }
