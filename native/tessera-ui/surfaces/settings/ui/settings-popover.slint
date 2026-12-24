@@ -34,7 +34,7 @@ export component SettingsPopover inherits Window {
     keys := FocusScope {
         // (any key: the focus rings show again, audit #932)
         capture-key-pressed(e) => {
-            SBus.by-keys = true;
+            if !SBus.bare-modifier(e.text) { SBus.by-keys = true; }
             reject
         }
         key-pressed(e) => {

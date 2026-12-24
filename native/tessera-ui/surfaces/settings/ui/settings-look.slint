@@ -70,7 +70,7 @@ component LookPreview {
         opacity: selected ? 1 : ta.has-hover ? 0.35 : 0;
         animate opacity { duration: SM.hover; }
     }
-    SFocusRing { shown: fs.has-focus; radius: (mat ? 16px : 12px) + 4px; }
+    SFocusRing { shown: fs.has-focus; radius: mat ? 16px : 12px; }
     frame := Rectangle {
         x: ta.pressed ? parent.width * 0.01 : 0;
         y: ta.pressed ? parent.height * 0.01 : 0;
@@ -722,13 +722,16 @@ component BootCards inherits Rectangle {
     in property <SetRow> r;
     property <length> pad: Theme.material ? 20px : 14px;
     property <int> cols: max(1, floor((self.width - 2 * pad + 12px) / 148px));
-    property <length> card-h: 85px + 8px + 18px;
+    // (they share the row, as the icon sets do: a fixed width left a strip at its end)
+    property <length> card-w: floor((self.width - 2 * pad - (cols - 1) * 12px) / cols / 1px) * 1px;
+    property <length> pic-h: round(card-w * 0.625 / 1px) * 1px;
+    property <length> card-h: pic-h + 8px + 18px;
     height: ceil(r.data.length / cols) * (card-h + 12px) - 12px + 2 * pad;
     for c[i] in r.data: Rectangle {
         property <bool> usable: !c.off;
-        x: pad + mod(i, cols) * 148px;
+        x: pad + mod(i, cols) * (card-w + 12px);
         y: pad + floor(i / cols) * (card-h + 12px);
-        width: 136px;
+        width: card-w;
         height: card-h;
         opacity: usable || c.on ? 1 : 0.45;
         accessible-role: AccessibleRole.radio-button;
@@ -745,20 +748,20 @@ component BootCards inherits Rectangle {
                 reject
             }
         }
-        SFocusRing { y: 0; height: 85px; shown: cfs.has-focus; radius: Theme.material ? 16px : Theme.radius-control; }
+        SFocusRing { y: 0; height: pic-h; shown: cfs.has-focus; radius: Theme.material ? 16px : Theme.radius-control; }
         // the chosen one: a ring outside the picture
         if c.on: Rectangle {
             x: Theme.material ? -5px : -4px;
             y: self.x;
-            width: 136px - 2 * self.x;
-            height: 85px - 2 * self.y;
+            width: card-w - 2 * self.x;
+            height: pic-h - 2 * self.y;
             border-radius: (Theme.material ? 16px : Theme.radius-control) - self.x;
             border-width: Theme.material ? 3px : 2px;
             border-color: Theme.material ? Theme.m3-primary : Theme.accent;
         }
         Rectangle {
             y: 0;
-            height: 85px;
+            height: pic-h;
             border-radius: Theme.material ? 16px : Theme.radius-control;
             background: #0A0A0B;
             border-width: 1px;
@@ -810,7 +813,7 @@ component BootCards inherits Rectangle {
             }
         }
         Text {
-            y: 85px + 8px;
+            y: pic-h + 8px;
             width: parent.width;
             horizontal-alignment: center;
             overflow: elide;
@@ -1304,10 +1307,11 @@ export component LookCtl inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             adv := Rectangle {
-                width: al.preferred-width + 20px;
+                // (as the kit's small button)
+                width: al.preferred-width + 24px;
                 height: 28px;
-                border-radius: 14px;
-                background: ata.has-hover || r.on ? Theme.fill-hover : Theme.fill;
+                border-radius: Theme.radius-control;
+                background: ata.pressed ? Theme.fill-pressed : ata.has-hover || r.on ? Theme.fill-hover : Theme.fill;
                 accessible-role: AccessibleRole.button;
                 accessible-label: "Advanced…";
                 accessible-action-default => {

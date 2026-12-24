@@ -152,6 +152,12 @@ export global SBus {
     // ring shows only while moving with the keyboard (audit #932); true
     // where nothing sets it
     in-out property <bool> by-keys: true;
+    // a modifier on its own (Shift, or Super for a shortcut) moves nothing:
+    // it brings no ring
+    public pure function bare-modifier(t: string) -> bool {
+        t == Key.Shift || t == Key.ShiftR || t == Key.Control || t == Key.ControlR || t == Key.Alt || t == Key.AltGr
+            || t == Key.Meta || t == Key.MetaR || t == Key.CapsLock
+    }
     // the window's width for the page (custom views size from it)
     in-out property <length> page-width: 600px;
     // the page's visible area in the window (the scroller's edges): a
@@ -268,6 +274,39 @@ export component SFocusRing inherits Rectangle {
     background: transparent;
     SFocusReport { shown: root.shown; }
     FocusRing { shown: root.shown && SBus.by-keys; radius: root.radius; }
+}
+
+// The highlight of a whole row in a group's card, and its focus ring: Glass
+// 4 px inside the card with the corner that nests in it (12 - 4); Material
+// the row's own tile, by its place in the group. `layer`: Material's state
+// layer too (off where the tile itself changes)
+export component SRowHi inherits Rectangle {
+    in property <bool> first;
+    in property <bool> last;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> chosen;
+    in property <bool> focused;
+    in property <bool> layer: true;
+    background: transparent;
+    SFocusReport { shown: root.focused; }
+    Rectangle {
+        x: Theme.material ? 0 : 4px;
+        y: self.x;
+        width: parent.width - 2 * self.x;
+        height: parent.height - 2 * self.y;
+        border-top-left-radius: !Theme.material ? Theme.radius-menu-row : root.first ? 24px : 4px;
+        border-top-right-radius: self.border-top-left-radius;
+        border-bottom-left-radius: !Theme.material ? Theme.radius-menu-row : root.last ? 24px : 4px;
+        border-bottom-right-radius: self.border-bottom-left-radius;
+        background: root.chosen ? Theme.accent-tint
+            : Theme.material ? Theme.m3-on-surface.with-alpha(!root.layer ? 0 : root.pressed ? 0.1 : root.hovered ? 0.08 : 0)
+            : root.pressed ? Theme.fill-pressed : root.hovered ? Theme.fill : transparent;
+        animate background { duration: SM.hover; }
+        // (inside the row: outside it, it ran over the card's edge and the rows beside)
+        border-width: root.focused && SBus.by-keys ? (Theme.material ? 3px : 2px) : 0;
+        border-color: Theme.material ? Theme.m3-secondary : Theme.accent;
+    }
 }
 
 // Makes a link or a small pointer-only button a Tab stop (@tessera/focus.slint's
@@ -496,9 +535,9 @@ export component SWordSlider inherits VerticalLayout {
         released(v) => { root.released(v); }
     }
     HorizontalLayout {
-        Text { text: root.low; color: Theme.tertiary; font-size: Theme.caption; accessible-role: AccessibleRole.none; }
+        Text { text: root.low; color: Theme.secondary; font-size: Theme.caption; accessible-role: AccessibleRole.none; }
         Rectangle { horizontal-stretch: 1; }
-        Text { text: root.high; color: Theme.tertiary; font-size: Theme.caption; accessible-role: AccessibleRole.none; }
+        Text { text: root.high; color: Theme.secondary; font-size: Theme.caption; accessible-role: AccessibleRole.none; }
     }
 }
 
@@ -1002,6 +1041,7 @@ export component SWrap {
     in property <color> color;
     in property <length> font-size;
     in property <int> font-weight: 400;
+    in property <length> letter-spacing;
     in property <length> avail;
     min-height: mt.preferred-height;
     preferred-height: mt.preferred-height;
@@ -1016,6 +1056,7 @@ export component SWrap {
         color: root.color;
         font-size: root.font-size;
         font-weight: root.font-weight;
+        letter-spacing: root.letter-spacing;
     }
     mt := Text {
         visible: false;
@@ -1024,6 +1065,7 @@ export component SWrap {
         wrap: word-wrap;
         font-size: root.font-size;
         font-weight: root.font-weight;
+        letter-spacing: root.letter-spacing;
         accessible-role: none;
     }
 }

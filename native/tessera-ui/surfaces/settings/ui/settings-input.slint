@@ -9,7 +9,7 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { Keycap } from "@tessera/widgets.slint";
-import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SKeyStop, SSwitch, SSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled, STip } from "settings-kit.slint";
+import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SRowHi, SKeyStop, SSwitch, SSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled, STip } from "settings-kit.slint";
 
 global IG {
     out property <SIc> arrow-right: { p: "\u{e06c}", m: "\u{e5c8}" };
@@ -18,8 +18,8 @@ global IG {
 // Material's tile behind a custom row (Group.qml's), corners by its place
 component Tile inherits Rectangle {
     in property <float> place;
-    property <bool> top: place == 1 || place == 3;
-    property <bool> bottom: place == 2 || place == 3;
+    out property <bool> top: place == 1 || place == 3;
+    out property <bool> bottom: place == 2 || place == 3;
     background: Theme.material ? Theme.m3-surface-container-high : transparent;
     border-top-left-radius: Theme.material ? (top ? 24px : 4px) : 0;
     border-top-right-radius: Theme.material ? (top ? 24px : 4px) : 0;
@@ -47,7 +47,7 @@ component InField {
         background: ta.has-hover && !input.has-focus ? Theme.fill-hover : Theme.fill;
         animate background { duration: SM.hover; }
         border-width: 1px;
-        border-color: input.has-focus ? Theme.accent : transparent; // (Slint draws it over the fill: a rim the QML hasn't)
+        border-color: input.has-focus ? Theme.accent : Theme.separator; // (the kit's TextField)
     }
     ta := TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -157,15 +157,7 @@ component BindRow inherits Tile {
     accessible-description: r.detail;
     accessible-action-default => { dots.open(); }
     // (hover: Glass a fill; Material an 8 % state layer, Group.qml 73–83)
-    Rectangle {
-        border-top-left-radius: root.border-top-left-radius;
-        border-top-right-radius: root.border-top-right-radius;
-        border-bottom-left-radius: root.border-bottom-left-radius;
-        border-bottom-right-radius: root.border-bottom-right-radius;
-        background: Theme.material ? Theme.m3-on-surface.with-alpha(ta.pressed ? 0.1 : ta.has-hover ? 0.08 : 0)
-            : ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill : transparent;
-        animate background { duration: SM.hover; }
-    }
+    SRowHi { first: root.top; last: root.bottom; hovered: ta.has-hover; pressed: ta.pressed; focused: fs.has-focus; }
     // Keyboard: a Tab stop; Return, Enter, Space or the Menu key open its menu
     fs := FocusScope {
         // (a click goes to what's under it: keys only; it covered link rows and choices, which then took two clicks or none)
@@ -175,7 +167,6 @@ component BindRow inherits Tile {
             reject
         }
     }
-    SFocusRing { shown: fs.has-focus; radius: Theme.material ? 4px : 8px; }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => {
@@ -190,7 +181,7 @@ component BindRow inherits Tile {
     }
     HorizontalLayout {
         padding-left: Theme.material ? 20px : 14px;
-        padding-right: Theme.material ? 12px : 8px;
+        padding-right: 14px; // (Glass: the card's own; Material: the dots' ink at its 20)
         spacing: 8px;
         VerticalLayout {
             horizontal-stretch: 1;
@@ -241,7 +232,7 @@ component GestureRow inherits Tile {
     property <bool> two-lines: SBus.page-width < (Theme.material ? 620px : 580px);
     HorizontalLayout {
         padding-left: Theme.material ? 20px : 14px;
-        padding-right: Theme.material ? 12px : 8px;
+        padding-right: 14px; // (Glass: the card's own; Material: the dots' ink at its 20)
         padding-top: r.id == "" ? (Theme.material ? 16px : 12px) : (Theme.material ? 12px : 10px);
         padding-bottom: r.id == "" ? 8px : (Theme.material ? 12px : 10px);
         spacing: 8px;
@@ -442,15 +433,7 @@ component AppRow inherits Tile {
     accessible-label: r.label;
     accessible-checked: r.on;
     accessible-action-default => { SBus.act(r.id, 0, 0, ""); }
-    Rectangle {
-        border-top-left-radius: root.border-top-left-radius;
-        border-top-right-radius: root.border-top-right-radius;
-        border-bottom-left-radius: root.border-bottom-left-radius;
-        border-bottom-right-radius: root.border-bottom-right-radius;
-        // (Material: the 8 % state layer on hover, Group.qml)
-        background: r.on ? Theme.accent-tint : Theme.material ? Theme.m3-on-surface.with-alpha(ta.pressed ? 0.1 : ta.has-hover ? 0.08 : 0) : ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill : transparent;
-        animate background { duration: SM.hover; }
-    }
+    SRowHi { first: root.top; last: root.bottom; chosen: r.on; hovered: ta.has-hover; pressed: ta.pressed; focused: afs.has-focus; }
     // Keyboard: a Tab stop; Space or Return choose it (shortcuts.qml 542–562)
     afs := FocusScope {
         // (a click goes to what's under it: keys only; it covered link rows and choices, which then took two clicks or none)
@@ -460,7 +443,6 @@ component AppRow inherits Tile {
             reject
         }
     }
-    SFocusRing { shown: afs.has-focus; radius: Theme.material ? 4px : 8px; }
     Image {
         x: Theme.material ? 20px : 14px;
         y: (parent.height - self.height) / 2;

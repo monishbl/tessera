@@ -1299,6 +1299,8 @@ export component SplitButton inherits Rectangle {
     width: lead.width + 2px + (m3 ? 40px : 32px);
     horizontal-stretch: 0;
     lead := FocusScope {
+        // (said: a narrower child is centred, and it slid under the other half)
+        x: 0;
         width: row.preferred-width + (m3 ? 32px : 24px);
         height: parent.height;
         focus-on-click: false;

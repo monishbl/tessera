@@ -31,7 +31,7 @@ component SyncField {
         background: ta.has-hover && !input.has-focus ? Theme.fill-hover : Theme.fill;
         animate background { duration: SM.hover; }
         border-width: 1px;
-        border-color: input.has-focus ? Theme.accent : transparent; // (Slint draws it over the fill: a rim the QML hasn't)
+        border-color: input.has-focus ? Theme.accent : Theme.separator; // (the kit's TextField)
     }
     ta := TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -206,7 +206,7 @@ export component AccountsCtl inherits VerticalLayout {
     // The AI note: a few lines in the field's fill and hairline (Glass) or
     // its pill (Material), in the group's tile
     if r.sub == "note": Rectangle {
-        height: 112px;
+        height: Theme.material ? 128px : 124px;
         // (the page cut what was typed: the field shows it)
         property <float> rev: root.r.step;
         changed rev => { note.text = root.r.text; }
@@ -220,22 +220,22 @@ export component AccountsCtl inherits VerticalLayout {
         }
         box := Rectangle {
             x: Theme.material ? 20px : 14px;
-            y: 0;
+            y: Theme.material ? 16px : 12px;
             width: parent.width - 2 * self.x;
-            height: parent.height - (Theme.material ? 16px : 12px);
+            height: parent.height - 2 * self.y;
             border-radius: Theme.material ? 20px : Theme.radius-control - 2px;
             background: Theme.material ? (note.has-focus ? Theme.m3-surface-container-highest : Theme.m3-surface-container-highest) : Theme.fill;
             border-width: Theme.material ? (note.has-focus ? 2px : 0) : 1px;
-            border-color: Theme.material ? Theme.m3-primary : note.has-focus ? Theme.accent : transparent;
+            border-color: Theme.material ? Theme.m3-primary : note.has-focus ? Theme.accent : Theme.separator;
             TouchArea {
                 mouse-cursor: MouseCursor.text;
                 clicked => { note.focus(); }
             }
             note-scroll := Flickable {
-                x: 10px;
-                y: 8px;
-                width: parent.width - 20px;
-                height: parent.height - 16px;
+                x: Theme.material ? 16px : 10px;
+                y: Theme.material ? 12px : 8px;
+                width: parent.width - 2 * self.x;
+                height: parent.height - 2 * self.y;
                 content-height: max(self.height, note.preferred-height);
                 note := TextInput {
                     width: parent.width;
@@ -261,6 +261,7 @@ export component AccountsCtl inherits VerticalLayout {
                     }
                 }
                 if note.text == "" && !note.has-focus: Text {
+                    y: 0; // (where the first line is typed)
                     width: parent.width;
                     text: root.r.placeholder;
                     wrap: word-wrap;
