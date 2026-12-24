@@ -750,7 +750,8 @@ impl Displays {
                 entries.retain(|(e, _)| e != n);
             }
         }
-        if let Some(name) = keep_one_on(&self.outs, &entries, self.lit_tries) {
+        // (a sandbox's own display isn't among them: its host window stayed off for a reason)
+        if let Some(name) = keep_one_on(&self.outs, &entries, self.lit_tries).filter(|_| !Self::sandbox()) {
             // (live only: the saved "off" stays, for when another display is back)
             entries.retain(|(n, _)| *n != name);
             if !self.outs.iter().any(|o| o.name == name && o.on) && self.lit_tries < 6 {

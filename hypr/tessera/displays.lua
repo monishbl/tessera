@@ -41,6 +41,7 @@ end
 
 -- Never none: the built-in display first, else the first there is
 local function keep_one_on()
+    if (os.getenv("TESSERA_SANDBOX") or "") ~= "" then return end -- (its display isn't a real one)
     local list, pick = outputs(), nil
     for _, m in ipairs(list) do
         if m.on then return end

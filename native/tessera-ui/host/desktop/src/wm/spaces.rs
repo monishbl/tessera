@@ -665,11 +665,10 @@ impl Spaces {
         }
         if std::mem::take(&mut self.display_left) {
             match stray_focus(&f).as_deref() {
-                Some("") => {
-                    if let Some(name) = f.focused_monitor().and_then(|m| m["name"].as_str()) {
-                        hx::dispatch(format!("hl.dsp.focus({{ monitor = {} }})", q(name)));
-                    }
-                }
+                // (an empty space in front, and focusing its display again
+                // changes nothing: the window you were in comes to the front
+                // with its space, so what you type goes where you see it)
+                Some("") => hx::focus_window(&f.active),
                 Some(a) => hx::focus_window(a),
                 None => {}
             }
