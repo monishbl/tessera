@@ -1387,12 +1387,16 @@ component GlassLock inherits Rectangle {
         }
     }
     Timer {
-        interval: 280ms;
+        interval: 440ms;
         running: root.shaking;
         triggered => { root.shaking = false; }
     }
     property <float> sk: shaking ? (animation-tick() - shake-t0) / 1ms : 1000;
-    property <length> shake-x: !shaking ? 0px : sk < 50 ? 10px * sk / 50 : sk < 130 ? 10px - 20px * (sk - 50) / 80 : sk < 200 ? -10px + 16px * (sk - 130) / 70 : sk < 260 ? 6px - 6px * (sk - 200) / 60 : 0px;
+    // (as iOS's: three and a half quick swings dying away over 420 ms; one
+    // and a half barely read as a no, 24 Dec. Only the drawing moves: the
+    // field takes keys all along)
+    property <float> sp: min(1, sk / 420);
+    property <length> shake-x: !shaking || sp >= 1 ? 0px : 13px * (1 - sp) * sin(sp * 1260deg);
 
     // (the error runs on one line, as wide as it is, as the QML's Column does:
     // the column is that wide then, centred the same)
