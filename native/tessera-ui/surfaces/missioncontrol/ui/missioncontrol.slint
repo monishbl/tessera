@@ -128,7 +128,8 @@ export component MissionControlPanel inherits Window {
         background: Theme.m3-scrim.with-alpha(0.5 * veil);
     }
     if !Theme.material: Rectangle {
-        background: #000000.with-alpha(0.18 * veil);
+        // (light glass: a light veil under its dark words, as the Overview's)
+        background: Theme.dark ? #000000.with-alpha(0.18 * veil) : #ffffff.with-alpha(0.45 * veil);
     }
 
     keys := FocusScope {

@@ -318,7 +318,10 @@ export component OverviewPanel inherits Window {
     Rectangle {
         // (Material's strip: as dim as the grid, so the desktop's widgets
         // recede under the bar's faded edge rather than show through it)
-        background: Theme.material ? scrim.with-alpha(0.4 * min(1, openness)) : #000000.with-alpha((mac ? 0.12 : 0.2) * min(1, openness));
+        background: Theme.material ? scrim.with-alpha(0.4 * min(1, openness))
+            // (light glass: a light veil under its dark words, which sank into
+            // a dimmed grey over dark windows)
+            : Theme.dark ? #000000.with-alpha((mac ? 0.12 : 0.2) * min(1, openness)) : #ffffff.with-alpha(0.45 * min(1, openness));
     }
 
     content := Rectangle {
