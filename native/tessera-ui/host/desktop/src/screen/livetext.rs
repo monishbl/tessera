@@ -155,7 +155,7 @@ pub fn may_index(on_battery: bool, percent: i32, saver: bool) -> bool {
 }
 
 /// The battery and power mode, read now (Power.onBattery / percent / mode)
-fn power_now() -> (bool, i32, bool) {
+pub(super) fn power_now() -> (bool, i32, bool) {
     // (the computer's own batteries, all of them: not a mouse's, whichever
     // the folder lists first)
     let ps = tessera_core::power_supply::summary(&tessera_core::power_supply::read(std::path::Path::new(tessera_core::power_supply::CLASS)));
@@ -208,6 +208,8 @@ impl ScreenSvc {
         if !self.indexing(h) {
             Self::remove_index();
         }
+        // (Search's index of your files takes the words from here)
+        h.ask("index.shots", json!([]));
     }
 
     /// It may not run now (battery, saver): one look again in 5 minutes,

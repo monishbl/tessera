@@ -420,6 +420,8 @@ for d in "$DATA/tessera" "$DATA/$OLD_NAME"; do
     run rm -rf "$d/hypr-base" "$d/hypr-base.old"
 done
 run rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/tessera/config-sync.json"
+# (Search's index: the words of your files, no use to anything else)
+run rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/tessera/search"
 # The tessera command, and starting Hyprland from tty1
 run rm -f "$HOME/.local/bin/tessera" \
     "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/tessera.fish" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/tessera-start-hyprland.fish"

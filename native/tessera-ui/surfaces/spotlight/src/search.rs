@@ -19,7 +19,7 @@
 //! that crate's `ui` module.
 
 use crate::layout::{self, Entry};
-use crate::{providers, reading, web};
+use crate::{local, providers, reading, web};
 use slint::platform::Key;
 use slint::{Color, Image, SharedPixelBuffer, SharedString};
 use std::any::Any;
@@ -644,6 +644,8 @@ pub enum Msg {
     /// Search extensions: run them now; their results for a query
     FindExtensions,
     Extended(String, Vec<tessera_core::search_ext::Hit>),
+    /// what your own files, screenshots and copies have for a question (its number)
+    Local(u64, Vec<local::Hit>),
     Contents(String, Vec<String>),
     Hold,
     IntroEnd,
@@ -760,6 +762,8 @@ pub(crate) struct Inputs {
     pub(crate) reading: Vec<tessera_core::readlist::Item>,
     /// Search extensions' rows for this very text
     pub(crate) extensions: Vec<Row>,
+    /// your files', screenshots' and copies' rows for this very text (local.rs)
+    pub(crate) local: Vec<Row>,
 }
 
 /// The rows for one ranking, laid out
@@ -793,6 +797,7 @@ impl Inputs {
         };
         let (mut rows, wants) = rank::query(&self.text, &k);
         reading::merge(&self.text, &self.reading, &mut rows, tessera_core::util::now_ms());
+        local::merge(&self.text, &self.local, &mut rows);
         providers::merge_extensions(&self.extensions, &mut rows);
         let (entries, content_h) = if self.material { layout::material(&rows) } else { layout::glass(&rows) };
         Ranked { rows, wants, have_extras: self.extras.is_some(), entries, content_h, material: self.material }
@@ -826,6 +831,8 @@ pub struct KeyCtx {
     /// the arrow keys are in the web results' chips or cards (Left and
     /// Right move along them)
     pub web_side: bool,
+    /// the selected row's text can be copied (local.rs: Ctrl+Shift+C)
+    pub copies: bool,
 }
 
 /// The keys Search takes from the field (the field gets the rest)
@@ -841,6 +848,9 @@ pub fn handles(c: KeyCtx, text: &str, shift: bool, ctrl: bool) -> bool {
         return true;
     }
     if c.reading && ctrl && (text.eq_ignore_ascii_case("d") || is(Key::Delete)) {
+        return true;
+    }
+    if c.copies && ctrl && shift && text.eq_ignore_ascii_case("c") {
         return true;
     }
     if c.web_side && (is(Key::LeftArrow) || is(Key::RightArrow)) {
@@ -1053,6 +1063,13 @@ pub struct Search {
     ext_programs: Vec<PathBuf>,
     ext_query: String,
     ext: Vec<Row>,
+    /// your own files, screenshots and copies (local.rs): the helper, the
+    /// question asked last, and the rows for it
+    finder: local::Finder,
+    local_query: String,
+    local: Vec<Row>,
+    /// the words found in each of their files (what the preview marks)
+    local_words: HashMap<String, String>,
     qalc: bool,
     plocate: bool,
     rg: bool,
@@ -1117,6 +1134,10 @@ impl Search {
             ext_programs: Vec::new(),
             ext_query: String::new(),
             ext: Vec::new(),
+            finder: local::Finder::default(),
+            local_query: String::new(),
+            local: Vec::new(),
+            local_words: HashMap::new(),
             qalc: false,
             plocate: false,
             rg: false,
@@ -1260,6 +1281,12 @@ impl Search {
         self.contents.clear();
         self.ext_query.clear();
         self.ext.clear();
+        // (the index's helper, ready before the first letter; none with it off)
+        if tessera_core::search_index::on(&st.shell.cfg) {
+            let to = self.send(st);
+            self.finder.start(move |id, hits| to(Box::new(Msg::Local(id, hits))));
+            tessera_core::shell::ask("index.opened", serde_json::json!([]));
+        }
         // (your programs in spotlight.d, when it's on: none, nothing runs)
         self.ext_programs = if tessera_core::search_ext::enabled(&st.shell.cfg) { tessera_core::search_ext::programs() } else { Vec::new() };
         st.shell.want("apps");
@@ -1363,6 +1390,11 @@ impl Search {
             }
             self.timers[t].stop();
         }
+        // (nothing of your files stays in memory after it closes)
+        self.finder.stop();
+        self.local_query.clear();
+        self.local.clear();
+        self.local_words.clear();
         // (a ranking on its way is for what was shown: not drawn now)
         self.drop_rankings();
     }
@@ -1404,6 +1436,7 @@ impl Search {
             engine: tessera_core::weblink::search::engine(&st.shell.cfg),
             reading: self.reading.clone(),
             extensions: if tessera_core::search_ext::query_for(&self.text).is_some_and(|q| q == self.ext_query) { self.ext.clone() } else { Vec::new() },
+            local: if local::question(&self.text).is_some_and(|q| q == self.local_query) { self.local.clone() } else { Vec::new() },
         }
     }
 
@@ -1721,7 +1754,8 @@ impl Search {
         let has_path = !in_web && self.rows.get(self.sel).is_some_and(|r| !r.path.is_empty());
         let reading = !in_web && self.rows.get(self.sel).is_some_and(|r| reading::url_of(r).is_some());
         let web_side = in_web && !self.web.hits.is_empty();
-        self.key_ctx.set(KeyCtx { material: m, has_path, focus: if m { 0 } else { self.focus }, reading, web_side });
+        let copies = !in_web && self.rows.get(self.sel).is_some_and(|r| r.kind.starts_with("index-"));
+        self.key_ctx.set(KeyCtx { material: m, has_path, focus: if m { 0 } else { self.focus }, reading, web_side, copies });
         let Some(v) = &self.view else { return };
         let shown = !self.quick.answer.is_empty() || !self.quick.error.is_empty();
         let short = rank::ai_row("", Some(&self.ai)).title;
@@ -2128,6 +2162,8 @@ impl Search {
             Run::Shell(k) => tessera_core::shell::ask("search.run", json!([k])),
             Run::SetupAi => tessera_core::shell::ask("panels.openSettings", json!(["ai", "Your models"])),
             Run::Read(u) => tessera_core::weblink::reader(u),
+            Run::Preview(p, words) => tessera_core::shell::ask("index.preview", json!([p, words])),
+            Run::Paste(id, text) => tessera_core::shell::ask("index.paste", json!([id, text])),
         }
     }
 
@@ -2177,6 +2213,14 @@ impl Search {
         let has_text = !self.text.is_empty();
         if is(Key::Escape) {
             self.close_self();
+        } else if is(Key::Return) && ctrl && self.key_ctx.get().has_path && self.focus == 0 {
+            // (the file in its folder)
+            if let Some(p) = self.rows.get(self.sel).map(|r| r.path.clone()).filter(|p| !p.is_empty()) {
+                self.close_self();
+                tessera_core::shell::ask("files.reveal", serde_json::json!([p]));
+            }
+        } else if ctrl && shift && text.eq_ignore_ascii_case("c") {
+            self.copy_text(self.sel);
         } else if is(Key::Return) || (self.focus != 0 && text == " ") {
             match self.focus {
                 1 => {
@@ -2245,9 +2289,30 @@ impl Search {
                 self.refresh(st, false);
             }
         } else if (text == " " && shift) || (ctrl && text.eq_ignore_ascii_case("y")) {
-            if let Some(p) = self.rows.get(self.sel).map(|r| r.path.clone()).filter(|p| !p.is_empty()) {
-                tessera_core::shell::ask("panels.quickLook", serde_json::json!([p]));
-            }
+            self.quick_look(self.sel);
+        }
+    }
+
+    /// Quick Look at a row's file (one found by what it says: the words marked)
+    fn quick_look(&self, i: usize) {
+        let Some(r) = self.rows.get(i).filter(|r| !r.path.is_empty()) else { return };
+        if r.kind.starts_with("index-") {
+            let words = self.local_words.get(&r.path).cloned().unwrap_or_default();
+            tessera_core::shell::ask("index.preview", serde_json::json!([r.path, words]));
+        } else {
+            tessera_core::shell::ask("panels.quickLook", serde_json::json!([r.path]));
+        }
+    }
+
+    /// The text of a row from the index, copied (a file's, a screenshot's,
+    /// something copied before)
+    fn copy_text(&mut self, i: usize) {
+        use serde_json::json;
+        let Some(r) = self.rows.get(i).filter(|r| r.kind.starts_with("index-")).cloned() else { return };
+        self.close_self();
+        match &r.run {
+            Run::Paste(id, text) => tessera_core::shell::ask("index.copyClip", json!([id, text])),
+            _ => tessera_core::shell::ask("index.copy", json!([r.path])),
         }
     }
 
@@ -2261,9 +2326,25 @@ impl Search {
         self.text = t;
         self.web.sel = None;
         self.web.chip = None;
+        self.local_typed();
         self.refresh(st, true);
         self.web_typed(st);
         self.ext_typed(st);
+    }
+
+    /// Your files for what's typed: asked at once (the helper answers the
+    /// newest question alone); the last one's rows never show under this one
+    fn local_typed(&mut self) {
+        let q = local::question(&self.text).unwrap_or_default();
+        if q == self.local_query {
+            return;
+        }
+        self.local.clear();
+        self.local_words.clear();
+        if !q.is_empty() {
+            self.finder.ask(&q);
+        }
+        self.local_query = q;
     }
 
     /// Search extensions for what's typed: asked after a pause in typing
@@ -2398,11 +2479,7 @@ impl Search {
             Msg::Key(t, shift, ctrl) => self.key(st, &t, shift, ctrl),
             Msg::Edited(t) => self.edited(st, t),
             Msg::Activate(i) => self.run(st, i.max(0) as usize),
-            Msg::Look(i) => {
-                if let Some(p) = self.rows.get(i.max(0) as usize).map(|r| r.path.clone()) {
-                    tessera_core::shell::ask("panels.quickLook", serde_json::json!([p]));
-                }
-            }
+            Msg::Look(i) => self.quick_look(i.max(0) as usize),
             Msg::Cleared => self.edited(st, String::new()),
             Msg::Ask => self.ask_button(st),
             Msg::Back => self.back(st),
@@ -2460,6 +2537,16 @@ impl Search {
                 if q == self.ext_query {
                     self.ext = providers::extension_rows(&hits);
                     if self.active && !self.answering {
+                        self.refresh(st, false);
+                    }
+                }
+            }
+            Msg::Local(id, hits) => {
+                if id == self.finder.id && self.active && !hits.is_empty() {
+                    let hm = if tessera_core::locale::clock24(&st.shell.cfg) { "%H:%M" } else { "%-I:%M %p" };
+                    self.local = local::rows(&hits, &self.home, |t| tessera_core::util::strftime(&format!("%-d %b %Y, {hm}"), t));
+                    self.local_words = hits.iter().filter(|h| !h.path.is_empty()).map(|h| (h.path.clone(), h.words())).collect();
+                    if !self.answering {
                         self.refresh(st, false);
                     }
                 }
@@ -2650,6 +2737,7 @@ impl Search {
     /// The process is ending
     pub fn quit(&mut self) {
         self.answerer.stop();
+        self.finder.stop();
         self.web_stop();
     }
 }
@@ -2684,6 +2772,7 @@ mod tests {
             engine: "",
             reading: Vec::new(),
             extensions: Vec::new(),
+            local: Vec::new(),
         };
         let r = std::thread::spawn(move || inputs.rank()).join().unwrap();
         let k = Known { apps: &apps, actions: &actions, ai: Some(&AiMeta::default()), home: "/home/x", ..Default::default() };
@@ -2714,6 +2803,9 @@ mod tests {
         let file = KeyCtx { has_path: true, ..Default::default() };
         assert!(handles(file, " ", true, false) && handles(file, "y", false, true));
         assert!(!handles(file, " ", false, false));
+        // the text of one of your files copied; Ctrl+C alone stays the field's
+        let mine = KeyCtx { copies: true, ..Default::default() };
+        assert!(handles(mine, "C", true, true) && !handles(mine, "c", false, true) && !handles(glass, "C", true, true));
         // a focused button takes Space
         assert!(handles(KeyCtx { focus: 2, ..Default::default() }, " ", false, false));
     }

@@ -7,9 +7,14 @@
 //! file's details. Space or Esc closes it, Return opens the file in its app.
 //! Closing itself asks the shell (`panels.quickLook` with no path).
 //!
+//! Opened from Search for something a document says (`query`): the lines that
+//! say it, the words marked (file-index.py passages), over the preview; T goes
+//! between them and the file.
+//!
 //! Its toolbar: Close, the name, then Live Text and Mark up (a picture), Copy
 //! (Ctrl+C: the picture, a text file's text, else the file), Share, Move to
-//! Trash (Delete: at once, with Undo in its notification), and Open. Ctrl+W
+//! Trash (Delete: at once, with Undo in its notification), Show in folder
+//! (Ctrl+Return), and Open. Ctrl+W
 //! and the mouse's Back button close it too; Super+Q and Alt+F4 reach it
 //! through the shell (`panels.closeFront`, hypr/tessera/keybinds.lua), not
 //! the window under it.
@@ -145,12 +150,61 @@ pub fn wave(value: f32) -> String {
     d
 }
 
+/// A line that says what was searched for, and which letters of it do
+pub type Passage = (String, Vec<(usize, usize)>);
+
+/// file-index.py passages' answer
+pub fn parse_passages(out: &str) -> Vec<Passage> {
+    let v: Value = serde_json::from_str(out).unwrap_or_default();
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let marks = p["marks"].as_array().into_iter().flatten().filter_map(|m| Some((m[0].as_u64()? as usize, m[1].as_u64()? as usize))).collect();
+            Some((p["text"].as_str()?.to_string(), marks))
+        })
+        .collect()
+}
+
+/// Where a file says the words (none: it doesn't, or can't be read); the
+/// helper has its own limits on time and size
+fn passages(path: &str, query: &str) -> Vec<Passage> {
+    use std::io::Write;
+    let Some(script) = tessera_core::search_index::script() else { return Vec::new() };
+    let Ok(mut c) = std::process::Command::new("python3").arg("-I").arg(script).arg("passages").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return Vec::new() };
+    if let Some(mut i) = c.stdin.take() {
+        let _ = i.write_all(json!({"path": path, "q": query}).to_string().as_bytes());
+    }
+    c.wait_with_output().map(|o| parse_passages(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+}
+
+/// A line as Markdown, its words in `color` and underlined (not by colour
+/// alone); everything else as it's written
+pub fn marked(text: &str, marks: &[(usize, usize)], color: &str) -> String {
+    let mut o = String::with_capacity(text.len() * 2);
+    for (i, c) in text.chars().enumerate() {
+        if marks.iter().any(|m| m.0 == i && m.1 > i) {
+            o += &format!("<u><font color=\"{color}\">");
+        }
+        if c.is_ascii_punctuation() {
+            o.push('\\');
+        }
+        o.push(c);
+        if marks.iter().any(|m| m.1 == i + 1 && m.0 <= i) {
+            o += "</font></u>";
+        }
+    }
+    o
+}
+
 type Px = (u32, u32, Vec<u8>);
 
 enum Q {
     Probed(String, String, u64, String),
     Picture(String, Option<(Px, f32, f32)>),
     Text(String, String),
+    /// the lines that say what was searched for
+    Found(String, Vec<Passage>),
     /// a folder's entries (name, its icon's theme name), at once, and how
     /// many it has (the rows stop at FOLDER_ROWS)
     Folder(String, Vec<(String, &'static str)>, usize),
@@ -164,6 +218,7 @@ enum Q {
     Key(String, bool),
     Close,
     OpenIt,
+    Reveal,
     Share,
     Copy,
     /// Copy's check goes
@@ -288,6 +343,8 @@ struct Win {
     input_on: Option<bool>,
     /// a folder's entries, handed to the window once (changed in place)
     rows: Rows<ui::QlRow>,
+    /// the lines that say what was searched for
+    found: Rows<ui::QlFound>,
 }
 
 pub struct QuickLook {
@@ -303,6 +360,7 @@ pub struct QuickLook {
     picture_ready: bool,
     live: Rc<RefCell<Live>>,
     query: String,
+    found: Vec<Passage>,
     text_mode: bool,
     ocr: Rc<RefCell<Ocr>>,
     player: Player,
@@ -335,6 +393,7 @@ impl Default for QuickLook {
             picture_ready: false,
             live: Rc::new(RefCell::new(Live::new())),
             query: String::new(),
+            found: Vec::new(),
             text_mode: false,
             ocr: Rc::new(RefCell::new(Ocr::default())),
             player: Player::default(),
@@ -384,6 +443,7 @@ impl QuickLook {
         }
         on!(on_close_it, | | Q::Close);
         on!(on_open_it, | | Q::OpenIt);
+        on!(on_reveal, | | Q::Reveal);
         on!(on_share, | | Q::Share);
         on!(on_copy_it, | | Q::Copy);
         on!(on_markup, | | Q::Markup);
@@ -403,7 +463,7 @@ impl QuickLook {
                 let is = |k: Key| text == SharedString::from(k);
                 let image = ui.get_kind() == "image";
                 let ready = ui.get_text_mode() && live.borrow().status == "ready";
-                let ours = (image && !ctrl && text.eq_ignore_ascii_case("t"))
+                let ours = ((image || ui.get_has_found()) && !ctrl && text.eq_ignore_ascii_case("t"))
                     || (ready && ctrl && text.eq_ignore_ascii_case("a"))
                     || (ctrl && (text.eq_ignore_ascii_case("c") || text.eq_ignore_ascii_case("w")))
                     || is(Key::Delete)
@@ -456,9 +516,11 @@ impl QuickLook {
         ui.set_press_shape(crate::surfaces::shapes::outline("cookie9").into());
         let rows = Rows::new();
         ui.set_rows(rows.model());
+        let found = Rows::new();
+        ui.set_found(found.model());
         ui.show().expect("show quick look");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
-        self.win = Some(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), input_on: None, rows });
+        self.win = Some(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), input_on: None, rows, found });
         true
     }
 
@@ -467,6 +529,15 @@ impl QuickLook {
         if let Some(w) = &self.win {
             w.rows.set(self.folder.iter().map(|(n, i)| ui::QlRow { icon: self.folder_icons.get(i).cloned().unwrap_or_default(), name: n.as_str().into() }).collect());
         }
+    }
+
+    /// The lines found, in the look's colours (again when it changes)
+    fn found_rows(&self) {
+        let Some(w) = &self.win else { return };
+        let a = w.ui.global::<ui::Theme>().get_accent();
+        let color = format!("#{:02x}{:02x}{:02x}", a.red(), a.green(), a.blue());
+        w.found.set(self.found.iter().map(|(t, m)| ui::QlFound { text: slint::StyledText::from_markdown(&marked(t, m, &color)).unwrap_or_else(|_| slint::StyledText::from_plain_text(t)), plain: t.as_str().into() }).collect());
+        w.ui.set_has_found(!self.found.is_empty());
     }
 
     fn open(&mut self, st: &mut State, path: &str, query: &str, screen: Option<String>) {
@@ -488,6 +559,8 @@ impl QuickLook {
         self.count = 0;
         self.folder.clear();
         self.folder_icons.clear();
+        self.found.clear();
+        self.found_rows();
         self.picture_ready = false;
         self.kind = kind_of("", &self.ext);
         {
@@ -546,6 +619,14 @@ impl QuickLook {
     fn load(&mut self, st: &State) {
         let Some(tx) = self.tx.clone() else { return };
         let p = self.path.clone();
+        // (opened from Search: where it says what was looked for)
+        if !self.query.is_empty() && self.found.is_empty() && matches!(self.kind, "text" | "pdf" | "other") {
+            let (p, q, tx) = (p.clone(), self.query.clone(), tx.clone());
+            std::thread::spawn(move || {
+                let f = passages(&p, &q);
+                send(&tx, Q::Found(p, f));
+            });
+        }
         let (sw, sh) = self.win.as_ref().and_then(|w| st.output_named(&w.output)).and_then(|o| st.outputs.info(&o)).and_then(|i| i.logical_size).map_or((1920.0, 1080.0), |s| (s.0 as f32, s.1 as f32));
         match self.kind {
             "image" => {
@@ -841,7 +922,7 @@ impl QuickLook {
 
     fn key(&mut self, text: &str, ctrl: bool) {
         let is = |k: Key| text == SharedString::from(k).as_str();
-        if self.kind == "image" && !ctrl && text.eq_ignore_ascii_case("t") {
+        if (self.kind == "image" || !self.found.is_empty()) && !ctrl && text.eq_ignore_ascii_case("t") {
             self.text_mode = !self.text_mode;
             self.live_on();
             self.push();
@@ -875,7 +956,7 @@ impl QuickLook {
         } else if text == " " || is(Key::Escape) || (ctrl && text.eq_ignore_ascii_case("w")) {
             self.close(true);
         } else if is(Key::Return) {
-            crate::shell::ask("files.open", json!([self.path]));
+            crate::shell::ask(if ctrl { "files.reveal" } else { "files.open" }, json!([self.path]));
             self.close(true);
         }
     }
@@ -962,6 +1043,8 @@ fn push_live(live: &Live, ocr: &Ocr, ui: &ui::QuickLook) {
 /// The look's icons (again when the look changes: the window is kept)
 fn icons(ui: &ui::QuickLook, m: bool) {
     ui.set_ic_x(ic("x", m));
+    ui.set_ic_found(ic("magnifying-glass", m));
+    ui.set_ic_folder(ic("folder-open", m));
     ui.set_ic_markup(ic("pencil-simple", m));
     ui.set_ic_share(ic("share-network", m));
     ui.set_ic_trash(ic("trash", m));
@@ -1006,6 +1089,7 @@ impl Part for QuickLook {
                 w.glass_sent.clear();
                 icons(&w.ui, st.shell.look.material);
             }
+            self.found_rows();
         }
     }
 
@@ -1093,6 +1177,12 @@ impl Part for QuickLook {
                     w.ui.set_text_body(t.into());
                 }
             }
+            Q::Found(p, f) => {
+                if p == self.path && self.open {
+                    self.found = f;
+                    self.found_rows();
+                }
+            }
             Q::Folder(p, rows, total) => {
                 if p == self.path && self.win.is_some() {
                     self.count = total;
@@ -1172,6 +1262,10 @@ impl Part for QuickLook {
             Q::Close => self.close(true),
             Q::OpenIt => {
                 crate::shell::ask("files.open", json!([self.path]));
+                self.close(true);
+            }
+            Q::Reveal => {
+                crate::shell::ask("files.reveal", json!([self.path]));
                 self.close(true);
             }
             Q::Share => {
@@ -1310,6 +1404,17 @@ mod tests {
         assert_eq!(kind_of("application/x-sharedlib", "so"), "other");
         assert_eq!(kind_of("", "so"), "");
         assert_eq!(kind_of("", "rs"), "text");
+    }
+
+    #[test]
+    fn lines_found_with_their_words_marked() {
+        let p = parse_passages(r#"[{"text": "…the café *bill*", "marks": [[5, 9]]}, {"marks": []}]"#);
+        assert_eq!(p, vec![("…the café *bill*".to_string(), vec![(5, 9)])]);
+        // (nothing in the file is markup)
+        assert_eq!(marked(&p[0].0, &p[0].1, "#112233"), "…the <u><font color=\"#112233\">café</font></u> \\*bill\\*");
+        assert_eq!(marked("<b>a", &[(3, 4), (9, 12)], "#0"), "\\<b\\><u><font color=\"#0\">a</font></u>");
+        assert!(slint::StyledText::from_markdown(&marked("1. a <b> & [x](y) `c` #d", &[(3, 4)], "#112233")).is_ok());
+        assert!(parse_passages("nonsense").is_empty());
     }
 
     #[test]

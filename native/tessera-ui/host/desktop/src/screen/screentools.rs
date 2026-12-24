@@ -57,8 +57,7 @@ fn translation_card(scr: &Screen, r: (f64, f64, f64, f64)) -> Value {
 
 impl ScreenSvc {
     pub(super) fn shots_dir() -> String {
-        // (Pictures in your language: user-dirs.dirs, ~/Bilder…)
-        tessera_core::util::user_dir("PICTURES", "Pictures").join("Screenshots").to_string_lossy().into_owned()
+        tessera_core::search_index::shots_folder().to_string_lossy().into_owned()
     }
 
     // ── Selecting ───────────────────────────────────────────────────────

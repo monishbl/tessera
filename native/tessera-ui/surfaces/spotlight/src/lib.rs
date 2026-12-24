@@ -49,6 +49,7 @@ tessera_core::theme_global!(ui);
 use tessera_core::*;
 
 pub mod layout;
+pub mod local;
 pub mod providers;
 pub mod web;
 pub mod reading;

@@ -618,6 +618,11 @@ pub fn watch_dir(dir: PathBuf, retry: std::time::Duration, on_change: impl Fn() 
 /// taking a reference to the 4-aligned struct in it is undefined (it
 /// panicked in debug builds, 18 Nov; audit #49)
 pub fn inotify_events(buf: &[u8]) -> Vec<(u32, &[u8])> {
+    inotify_events_of(buf).into_iter().map(|(_, m, n)| (m, n)).collect()
+}
+
+/// The same, with which watch each is of (one fd watching many folders)
+pub fn inotify_events_of(buf: &[u8]) -> Vec<(i32, u32, &[u8])> {
     let size = std::mem::size_of::<libc::inotify_event>();
     let mut out = Vec::new();
     let mut off = 0usize;
@@ -628,7 +633,7 @@ pub fn inotify_events(buf: &[u8]) -> Vec<(u32, &[u8])> {
         let end = start.saturating_add(ev.len as usize).min(buf.len());
         let raw = &buf[start..end];
         let name = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
-        out.push((ev.mask, name));
+        out.push((ev.wd, ev.mask, name));
         off = start.saturating_add(ev.len as usize);
     }
     out

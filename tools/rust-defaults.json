@@ -138,6 +138,7 @@
  "screentime.keepDays": 30,
  "search.engine": "google",
  "search.extensions": true,
+ "search.index": true,
  "search.webResults": true,
  "sharing.name": "",
  "sharing.quickSharePhotos": "none",

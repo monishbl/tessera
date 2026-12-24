@@ -274,7 +274,11 @@ impl SearchSvc {
                 }
                 let mut found: Vec<(i64, String, String)> = self.notes.as_ref().map(|(_, _, l)| l.iter().filter(|(_, name, _)| name.to_lowercase().contains(&q)).cloned().collect()).unwrap_or_default();
                 found.sort_by(|a, b| b.0.cmp(&a.0));
-                let list = found.into_iter().take(4).map(|(m, name, path)| (Self::row("Notes", &note_title(&name), &tessera_core::util::strftime("%-d %b %Y", m), "note"), Run::OpenFile(path))).collect();
+                let list = found.into_iter().take(4).map(|(m, name, path)| {
+                    let mut row = Self::row("Notes", &note_title(&name), &tessera_core::util::strftime("%-d %b %Y", m), "note");
+                    row["path"] = json!(path); // (previewed, and not a second time among Search's files)
+                    (row, Run::OpenFile(path))
+                }).collect();
                 out["notes"] = json!(self.pack(list, &mut n));
                 // Screenshots by the words in them: the words around the match, the shot as the picture
                 if h.cfg()["screenshot"]["textSearch"].as_bool().unwrap_or(true) {
