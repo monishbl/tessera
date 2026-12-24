@@ -85,6 +85,7 @@
  "findPointer.enabled": true,
  "findPointer.style": "ring",
  "hotCorners.delay": 200,
+ "island.activities": true,
  "island.enabled": true,
  "island.fullscreen": "show",
  "island.hotTemp": 90,

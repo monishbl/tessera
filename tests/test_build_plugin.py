@@ -253,6 +253,16 @@ class AfterASystemUpdate(unittest.TestCase):
         self.m.glass_step(str(self.d))
         self.assertNotIn("glass", self.m.state)
 
+    def test_a_tests_system_never_reaches_the_real_plugin(self):
+        self.tools(0, "")
+        self.m.SYSTEM = str(self.d)
+        self.m.glass_source = lambda: str(self.d)
+        self.m.glass_step()
+        self.assertFalse((self.d / "args").exists())
+        self.m.SYSTEM = "/"
+        self.m.glass_step()
+        self.assertTrue((self.d / "args").exists())
+
     def test_a_bundles_plugin_isnt_built_here(self):
         self.tools(0, "")
         (self.d / "shell").mkdir()

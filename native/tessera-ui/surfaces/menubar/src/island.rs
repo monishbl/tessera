@@ -110,9 +110,17 @@ pub struct Activity {
     pub app_icon: String,
     pub lines: Vec<String>,
     pub fine: Option<(i64, bool)>,
+    /// a build's drawing: 0 none, 1 going, 2 done, 3 failed; and how far (-1: not known)
+    pub build: i32,
+    pub built: f32,
 }
 
 impl Activity {
+    /// The open card's words: the title over the detail (what someone else
+    /// says is going on), not a caption over a big number
+    pub fn wordy(&self) -> bool {
+        self.kind.starts_with("act:") || matches!(self.kind.as_str(), "transfer" | "call" | "screenShare" | "sysupdate")
+    }
     pub fn from_json(v: &Value) -> Activity {
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
         Activity {
@@ -140,6 +148,8 @@ impl Activity {
             app_icon: s("appIcon"),
             lines: v["lines"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
             fine: v["fine"].is_object().then(|| (v["fine"]["ms"].as_i64().unwrap_or(0), v["fine"]["running"].as_bool().unwrap_or(false))),
+            build: v["build"].as_i64().unwrap_or(0).clamp(0, 3) as i32,
+            built: v["built"].as_f64().unwrap_or(-1.0) as f32,
         }
     }
 }
@@ -333,7 +343,8 @@ impl Island {
     pub fn set_activities(&mut self, acts: Vec<Activity>) {
         let kinds: Vec<String> = acts.iter().map(|a| a.kind.clone()).collect();
         if let Some(added) = kinds.iter().find(|k| !self.last_kinds.contains(k)) {
-            let captions_read = added == "music" && self.focus_kind == "captions" && kinds.iter().any(|k| k == "captions");
+            // (nor does what a script or a download says)
+            let captions_read = (added == "music" || added.starts_with("act:")) && self.focus_kind == "captions" && kinds.iter().any(|k| k == "captions");
             if !captions_read {
                 self.focus_kind = added.clone();
             }
@@ -672,6 +683,15 @@ mod tests {
         i.dismiss(400.0);
         assert_eq!(i.alerts.len(), 1);
         assert_eq!(i.alerts[0].event["title"], "Connecting…");
+    }
+
+    #[test]
+    fn a_posted_activity_and_a_builds_drawing() {
+        let a = Activity::from_json(&serde_json::json!({"kind": "act:backup", "title": "Backing up", "progress": 0.4}));
+        assert!(a.wordy() && a.build == 0 && a.built < 0.0);
+        let b = Activity::from_json(&serde_json::json!({"kind": "sysupdate", "build": 1, "built": 0.62}));
+        assert_eq!((b.wordy(), b.build), (true, 1));
+        assert!(!Activity::from_json(&serde_json::json!({"kind": "timer"})).wordy());
     }
 
     fn act(k: &str) -> Activity {

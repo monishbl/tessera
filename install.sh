@@ -1589,6 +1589,8 @@ install_files() {
         [[ $DRY == 1 ]] || printf '%s\n' "$ROOT" >"$DATA/tessera/source"
     fi
     run install -m 755 "$ROOT/tools/tessera" "$BIN/tessera"
+    # (tessera-run <command>: a command as a live activity in the island)
+    run install -m 755 "$ROOT/tools/tessera-run" "$BIN/tessera-run"
     case ":$PATH:" in
         *":$BIN:"*) ;;
         *) add_to_path ;;

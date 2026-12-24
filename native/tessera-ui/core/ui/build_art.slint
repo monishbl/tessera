@@ -1,0 +1,95 @@
+// Something being built (24 Dec): four panes that come together as it gets
+// further, and are one piece when it's done. Glass: small panes sliding into
+// a finished sheet, its light across it. Material: four dots that open into
+// tiles and join, their corners morphing. The island's pill, card and rows,
+// and Settings' Glass and Software Update rows.
+//
+// It's a drawing of `at` (0 to 1; -1: not known, the panes half way in), so
+// nothing moves on its own but the pane being made, which breathes slowly
+// while `ticking` and seen; still with Reduce motion (`Theme.still`), and a
+// change of `at` then snaps (Theme.motion).
+
+import { Theme, Ease } from "theme.slint";
+import { SymIcon } from "symbols.slint";
+
+export component BuildArt inherits Rectangle {
+    in property <length> size: 40px;
+    in property <float> at: -1;
+    in property <int> state: 1; // 1 going, 2 done, 3 failed (0: as going)
+    in property <color> tint: Theme.accent;
+    in property <bool> ticking: true; // false: no frames of its own (the bar's pill)
+    in property <bool> hold; // nobody sees it
+    width: size;
+    height: size;
+    accessible-role: none; // (what it draws is said by the words beside it)
+
+    property <float> target: state == 2 ? 1 : state == 3 ? 0.55 : at < 0 ? 0.5 : max(0, min(1, at));
+    property <float> made: target;
+    animate made { duration: Theme.motion(700ms); easing: Ease.out-cubic; }
+    // (the last seam closes only at the end)
+    property <float> joined: max(0, min(1, (made - 0.9) / 0.1));
+
+    property <bool> breathing: ticking && !hold && !Theme.still && state < 2;
+    property <float> u: breathing ? Math.mod(animation-tick() / 2400ms, 1) : 0;
+    // 0 to 1 and back; all four in turn when how far isn't known
+    pure function breath(n: int) -> float {
+        return at < 0 ? max(0, Math.cos((u - n * 0.25) * 360deg)) : 0.5 - 0.5 * Math.cos(u * 360deg);
+    }
+    // how far pane n (0 to 3) is in
+    pure function pane(n: int) -> float {
+        return max(0, min(1, made * 4 - n));
+    }
+
+    property <length> full: size * 0.88;
+    property <length> gap: size * 0.09 * (1 - joined);
+    property <length> tile: (full - gap) / 2;
+    property <color> paint: Theme.material ? (state == 3 ? Theme.m3-error : Theme.m3-primary) : tint;
+
+    // (clockwise from the top left)
+    for q[n] in [{ r: false, b: false }, { r: true, b: false }, { r: true, b: true }, { r: false, b: true }]: Rectangle {
+        property <float> p: root.pane(n);
+        property <length> away: root.size * 0.06 * (1 - p);
+        // Material: a dot (round) that opens into a tile; Glass: a small pane
+        property <length> outer: Theme.material ? root.tile * (0.5 - 0.06 * p) : root.size * 0.2;
+        property <length> inner: (Theme.material ? root.tile * (0.5 - 0.36 * p) : root.size * 0.07) * (1 - root.joined);
+        width: root.tile * (Theme.material ? 0.62 + 0.38 * p : 1);
+        height: self.width;
+        x: (root.width - root.full) / 2 + (q.r ? root.tile + root.gap + away + (root.tile - self.width) / 2 : -away + (root.tile - self.width) / 2);
+        y: (root.height - root.full) / 2 + (q.b ? root.tile + root.gap + away + (root.tile - self.height) / 2 : -away + (root.tile - self.height) / 2);
+        border-top-left-radius: !q.r && !q.b ? outer : inner;
+        border-top-right-radius: q.r && !q.b ? outer : inner;
+        border-bottom-right-radius: q.r && q.b ? outer : inner;
+        border-bottom-left-radius: !q.r && q.b ? outer : inner;
+        opacity: min(1, 0.26 + 0.74 * p + (root.breathing && p < 1 && (root.at < 0 || p > 0 || root.pane(n - 1) >= 1) ? 0.4 * root.breath(n) : 0));
+        background: Theme.material ? root.paint : root.paint.with-alpha(0.35 + 0.5 * p);
+    }
+
+    // Glass: the light across the finished sheet, coming in as it joins
+    if !Theme.material && root.joined > 0: Rectangle {
+        width: root.full;
+        height: root.full;
+        border-radius: root.size * 0.2;
+        opacity: root.joined;
+        background: @linear-gradient(135deg, #ffffff73 0%, #ffffff1a 42%, #ffffff00 60%);
+    }
+
+    // how it ended, popping in over the panes
+    if root.state >= 2: Rectangle {
+        property <float> o;
+        width: root.size;
+        height: root.size;
+        init => { o = 1; }
+        animate o { duration: Theme.time-pop; easing: Ease.pop; }
+        opacity: Theme.pop-fade(o, true);
+        transform-scale: Theme.grow(0.5, o);
+        SymIcon {
+            width: 100%;
+            height: 100%;
+            text: root.state == 3 ? "\u{e4e0}" : "\u{e182}"; // warning, check
+            fill: root.state == 3;
+            bold: root.state == 2;
+            font-size: root.size * 0.5;
+            color: Theme.material ? (root.state == 3 ? Theme.m3-on-error : Theme.m3-on-primary) : white;
+        }
+    }
+}

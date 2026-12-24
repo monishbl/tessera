@@ -64,6 +64,10 @@ fn shows_piece(list: &Value, kind: &str, piece: &str) -> bool {
 
 /// Which pieces of a collapsed live activity are on by default (Island.liveDefaults)
 fn live_defaults(kind: &str) -> Option<&'static [&'static str]> {
+    // (activity.rs's: each its own kind, "act:<key>")
+    if kind.starts_with("act:") {
+        return Some(&["icon", "name", "time"]);
+    }
     Some(match kind {
         "transfer" => &["icon", "name", "time", "open", "cancel"],
         "call" => &["icon", "name", "time", "mute"],
@@ -120,6 +124,8 @@ pub struct Island {
     /// `island demo live-<kind>`: live activities the host's services would
     /// make (a call, a transfer, a recording…), held until `island demo live-clear`
     demo_live: BTreeMap<String, Value>,
+    /// activity.rs's, in the order they came (after LIVE_ORDER's own)
+    acts: Vec<String>,
     live_sent: String,
     // the temperature watch
     temps: Vec<(f64, i64)>,
@@ -702,6 +708,17 @@ impl Island {
                 }
             }
         }
+        // (activity.rs's: scripts', builds', notifications' with progress)
+        for k in std::mem::take(&mut self.acts) {
+            self.live.remove(&k);
+        }
+        let now = now_ms();
+        for e in h.state("activities").as_array().into_iter().flatten() {
+            let (kind, a) = crate::activity::live(e, now, dark);
+            self.live.insert(kind.clone(), a);
+            self.acts.push(kind);
+        }
+        self.acts.extend(self.demo_live.keys().filter(|k| k.starts_with("act:")).cloned());
         // (a demo's kinds no service here derives, a call: as they were set)
         for (k, a) in &self.demo_live {
             self.live.insert(k.clone(), a.clone());
@@ -711,9 +728,9 @@ impl Island {
     /// RustBridge.pushLive: the activities as the pill shows them
     fn push_live(&mut self, h: &mut Host) {
         let mut acts = Vec::new();
-        for kind in LIVE_ORDER {
-            let Some(a) = self.live.get(*kind) else { continue };
-            let music = *kind == "music";
+        for kind in LIVE_ORDER.iter().copied().chain(self.acts.iter().map(String::as_str)) {
+            let Some(a) = self.live.get(kind) else { continue };
+            let music = kind == "music";
             let controls: Vec<Value> = if music {
                 vec![]
             } else {
@@ -736,9 +753,12 @@ impl Island {
                 "appIcon": a["appIcon"].as_str().unwrap_or(""),
                 "lines": a["lines"].clone(),
                 "fine": a["fine"].clone(),
+                // (the building animation: 0 none, 1 going, 2 done, 3 failed; and how far)
+                "build": a["build"].as_i64().unwrap_or(0),
+                "built": a["built"].as_f64().unwrap_or(-1.0),
                 "all": all,
                 "lead": self.shows(h, kind, if music { "art" } else { "icon" }),
-                "name": self.shows(h, kind, if music { "title" } else if *kind == "timer" { "label" } else { "name" }),
+                "name": self.shows(h, kind, if music { "title" } else if kind == "timer" { "label" } else { "name" }),
                 "clock": !music && self.shows(h, kind, "time"),
                 "controls": controls
             }));
@@ -1046,11 +1066,23 @@ impl Island {
                         "controls": [c("stop", "stop", true, true, "Stop sharing")]})),
                     "sysupdate" => Some(json!({"icon": "arrow-circle-up", "color": "#0A84FF", "title": "Updating · System", "time": "64%", "detail": "Installing 23 of 41 · linux-firmware", "progress": 0.64,
                         "controls": [c("details", "terminal-window", false, false, "Show the update's details"), c("cancel", "x", false, false, "Cancel the update")]})),
+                    // (activity.rs's: a build half way, done and failed; a script's)
+                    "build" | "build-done" | "build-failed" => {
+                        let n = match k { "build" => 1, "build-done" => 2, _ => 3 };
+                        Some(json!({"icon": match n { 1 => "hammer", 2 => "check", _ => "warning" }, "color": if n == 3 { "#FF453A" } else { "#0A84FF" },
+                            "title": match n { 1 => "Building the glass plugin", 2 => "Glass is ready", _ => "The glass plugin didn't build" }, "time": if n == 1 { "62%" } else { "" },
+                            "detail": match n { 1 => "0:31 · less than a minute left", 2 => "Used from your next login: Hyprland was updated", _ => "main.cpp:412:18: error: no member named 'renderTextureWithBlur'" },
+                            "progress": if n == 1 { 0.62 } else { -1.0 }, "build": n, "built": 0.62,
+                            "controls": if n == 3 { json!([c("act0", "arrow-clockwise", false, false, "Try again"), c("act1", "terminal-window", false, false, "Show log"), c("dismiss", "x", false, false, "Dismiss")]) } else { json!([c("act0", "terminal-window", false, false, "Show log")]) }}))
+                    }
+                    "activity" => Some(json!({"icon": "hammer", "color": "#FF9F0A", "title": "Rendering holiday.mp4", "time": "42%", "detail": "Pass 1 of 2 · about 4 min left", "progress": 0.42,
+                        "controls": [c("act0", "x", false, true, "Stop")]})),
                     _ => None,
                 };
+                let own = k.starts_with("build") || k == "activity";
                 match a {
                     Some(a) => {
-                        self.demo_live.insert(k.to_string(), a);
+                        self.demo_live.insert(if own { "act:demo".to_string() } else { k.to_string() }, a);
                     }
                     None => {
                         for k in self.demo_live.keys() {

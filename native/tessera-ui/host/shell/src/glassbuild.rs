@@ -148,6 +148,21 @@ pub fn build_of(snap: &Value, now: f64, alive: bool) -> Value {
     }
 }
 
+/// Any build, as the island's activity shows it (the state `build`; Null:
+/// none): how far it is, else how the last one ended
+fn any_build(snap: &Value, now: f64, alive: bool) -> Value {
+    let glass = snap["label"] == LABEL;
+    match tessera_core::build_progress::view(snap, now, alive) {
+        Some(v) => json!({"active": v.active, "failed": v.failed, "id": v.id, "title": v.title, "step": v.step, "time": v.time, "fraction": v.fraction.map_or(-1.0, |f| f as f64), "glass": glass}),
+        None if snap["phase"] == "done" => {
+            let t = snap["title"].as_str().unwrap_or("");
+            let title = if glass { "Glass is ready".to_string() } else { format!("Built {t}") };
+            json!({"done": true, "id": snap["started_at"], "title": title, "glass": glass})
+        }
+        None => Value::Null,
+    }
+}
+
 /// Another build running (the shell's, an update's): one at a time
 fn other_of(snap: &Value, now: f64, alive: bool) -> bool {
     snap["label"] != LABEL && tessera_core::build_progress::view(snap, now, alive).is_some_and(|v| v.active)
@@ -249,6 +264,7 @@ fn read_files(running: &str, headers: &str, stale: bool) -> Value {
     let fake = if sandboxed() { std::fs::read_to_string(runtime_dir().join("tessera-fake-glass")).map(|t| t.trim().to_string()).unwrap_or_default() } else { String::new() };
     let login = needs_login();
     json!({
+        "any": any_build(&snap, now, alive),
         "stale": stale,
         "waiting": login && !stale && newer_than_session(),
         "running": running, "headers": headers, "builtFor": built_for,
@@ -500,7 +516,12 @@ impl Service for GlassBuild {
     fn message(&mut self, h: &mut Host, msg: Box<dyn Any + Send>) {
         let Ok(m) = msg.downcast::<Msg>() else { return };
         let v = match *m {
-            Msg::Read(v) => v,
+            Msg::Read(mut v) => {
+                // (its own state: Settings' feed doesn't hear of every step)
+                let any = v.as_object_mut().and_then(|o| o.remove("any")).unwrap_or(Value::Null);
+                h.set_state("build", any);
+                v
+            }
             Msg::Stale => {
                 self.rebuild = true;
                 return self.rebuild_stale(h);
@@ -582,6 +603,16 @@ mod tests {
         assert_eq!(build_of(&f, 1016.0, false), json!({"active": false, "failed": false, "done": true, "id": 1000.0}));
         // (an old snapshot without a label, or none)
         assert_eq!(build_of(&Value::Null, 1016.0, false), Value::Null);
+    }
+
+    #[test]
+    fn any_build_for_the_island() {
+        let mut s = json!({"phase": "compile", "label": "tessera-ui", "title": "the shell", "step": "Compiling slint (212 of 431)", "fraction": 0.4, "elapsed_s": 16.0, "started_at": 9.0, "updated_at": 1016.0, "pid": 1});
+        let b = any_build(&s, 1016.0, true);
+        assert_eq!((b["active"].clone(), b["title"].as_str(), b["glass"].clone()), (json!(true), Some("Building the shell"), json!(false)));
+        s["phase"] = json!("done");
+        assert_eq!(any_build(&s, 1016.0, false), json!({"done": true, "id": 9.0, "title": "Built the shell", "glass": false}));
+        assert_eq!(any_build(&Value::Null, 0.0, false), Value::Null);
     }
 
     #[test]

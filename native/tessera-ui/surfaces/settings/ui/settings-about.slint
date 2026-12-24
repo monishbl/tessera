@@ -12,6 +12,7 @@
 // Markdown shows as plain text (links not clickable).
 
 import { Theme } from "@tessera/theme.slint";
+import { BuildArt } from "@tessera/build_art.slint";
 import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SKeyStop, SSwitch, SSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled, STip, SWavy, SWrap, SWrapStyled } from "settings-kit.slint";
 
 // A sheet's head (Software Update's sheets, in the page's place: a log,
@@ -483,10 +484,16 @@ export component AboutCtl {
 
         // ── Progress (WavyProgress.qml) and how far ──
         if whole && r.sub == "progress": HorizontalLayout {
-            height: 32px;
+            height: r.busy ? 48px : 32px;
             padding-left: pad;
             padding-right: pad;
             spacing: 12px;
+            // (a build: its panes coming together, r.busy)
+            if r.busy: VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                BuildArt { size: 32px; at: r.num; }
+            }
             // Material: the wavy bar
             if Theme.material: VerticalLayout {
                 horizontal-stretch: 1;
@@ -499,7 +506,7 @@ export component AboutCtl {
                 property <float> v: max(0, min(1, r.num));
                 // (not known yet: a short stretch slides there and back,
                 // InOutCubic 900 ms each way, WavyProgress.qml)
-                property <float> u: mod(animation-tick() / 1800ms, 1);
+                property <float> u: Theme.still ? 0.25 : mod(animation-tick() / 1800ms, 1);
                 property <float> half: u < 0.5 ? u * 2 : 2 - u * 2;
                 property <float> eased: half < 0.5 ? 4 * half * half * half : 1 - (2 - 2 * half) * (2 - 2 * half) * (2 - 2 * half) / 2;
                 Rectangle {
@@ -545,6 +552,12 @@ export component AboutCtl {
             spacing: 6px;
             HorizontalLayout {
                 spacing: 8px;
+                // (while this part builds something: r.busy)
+                if r.busy: VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    BuildArt { size: 24px; at: r.num; }
+                }
                 Text {
                     horizontal-stretch: 1;
                     text: r.label;
@@ -577,7 +590,7 @@ export component AboutCtl {
                     horizontal-stretch: 1;
                     property <float> v: max(0, min(1, r.num));
                     // (not known yet: a short stretch slides there and back)
-                    property <float> u: mod(animation-tick() / 1800ms, 1);
+                    property <float> u: Theme.still ? 0.25 : mod(animation-tick() / 1800ms, 1);
                     property <float> half: u < 0.5 ? u * 2 : 2 - u * 2;
                     property <float> eased: half < 0.5 ? 4 * half * half * half : 1 - (2 - 2 * half) * (2 - 2 * half) * (2 - 2 * half) / 2;
                     Rectangle {

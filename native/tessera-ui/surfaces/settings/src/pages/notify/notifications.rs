@@ -451,7 +451,12 @@ pub fn island(cx: &mut Ctx, p: &mut Page) {
                 cx.set("island.playerLayout", "overlay");
             }
         });
+        let acts = cx.toggle("island.activities");
         let mut rows = vec![
+            Row::new("Live activities from apps, builds and commands")
+                .visible(on)
+                .detail("What a download, a build or tessera-run says is going on, and how far it is")
+                .switch(cx.b("island.activities"), acts),
             Row::new("When several are live")
                 .visible(on)
                 .detail(if mode == "all" { "The open island lists them all" } else { "One at a time; scroll over the island to switch" })

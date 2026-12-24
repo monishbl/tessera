@@ -11,6 +11,7 @@
 //!   island      Island and IslandCycle
 //!   bridges     Welcome, Overlay, Lock and the login intro, hot corners, OSD and
 //!               Polkit IPC, Launch/FilePicker/Wallpaper calls, Settings' look and notify groups
+//!   activity    live activities anyone can post (`ipc call activity …`), builds, notifications with progress
 //!   appearance  CoolDown and the glass line
 //!   glassbuild  Settings' "Glass effect is off": the plugin's build state, and building it
 //!   events      Events, EventWatch, Startup, StartupSounds
@@ -22,6 +23,7 @@
 //!   automations Shortcuts automations: the engine (the rules are tessera_core::automations)
 //!   ipc         the socket and the client
 
+pub mod activity;
 pub mod appearance;
 pub mod automations;
 pub mod bridges;
@@ -49,6 +51,8 @@ pub fn services() -> Vec<Box<dyn Service>> {
         Box::new(events::Events::default()),
         Box::new(events::Startup::default()),
         Box::new(panels::Panels::new()),
+        // (before the island: it draws what this says, in the same turn)
+        Box::new(activity::Activities::default()),
         Box::new(island::Island::default()),
         Box::new(appearance::Appearance::default()),
         Box::new(glassbuild::GlassBuild::default()),

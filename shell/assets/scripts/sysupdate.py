@@ -382,6 +382,10 @@ def glass_step(source=None):
     the old one. status.json's "glass": {"built", "error", "login", "why"}"""
     if HEALTH_FAKE["on"] or not authed or "glass" in state:
         return
+    # (a made-up system root, the tests': its update changed nothing here, and
+    # the plugin it would look at is your real one)
+    if source is None and os.path.realpath(SYSTEM) != "/":
+        return
     source = glass_source() if source is None else source
     abi = os.path.join(source, "tools", "glass-abi.py")
     if not source or subprocess.run([sys.executable, "-I", abi, "stale"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode != 0:

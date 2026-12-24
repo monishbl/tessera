@@ -421,7 +421,7 @@ for d in "$DATA/tessera" "$DATA/$OLD_NAME"; do
 done
 run rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/tessera/config-sync.json"
 # The tessera command, and starting Hyprland from tty1
-run rm -f "$HOME/.local/bin/tessera" \
+run rm -f "$HOME/.local/bin/tessera" "$HOME/.local/bin/tessera-run" \
     "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/tessera.fish" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/tessera-start-hyprland.fish"
 # (and what the old name left: its command, glass plugin, events helper…)
 while IFS= read -r p; do

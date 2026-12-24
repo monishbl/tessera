@@ -177,7 +177,7 @@ pub fn top(cx: &mut Ctx, p: &mut Page) {
     let g = p.group("");
     g.row(Row::new(pr.title).icon(if pr.busy || pr.kind == "waiting" { "sparkle" } else { "warning" }).detail(pr.detail.clone()).buttons(b, act));
     if pr.busy {
-        g.row(Row::custom("about", "progress").num(if pr.fraction >= 0.0 { pr.fraction.max(0.02) as f32 } else { -1.0 }).text_value(String::new()));
+        g.row(Row::custom("about", "progress").num(if pr.fraction >= 0.0 { pr.fraction.max(0.02) as f32 } else { -1.0 }).text_value(String::new()).busy(true));
         // (the percent or the time is in the row's detail: not said twice)
     }
 }
