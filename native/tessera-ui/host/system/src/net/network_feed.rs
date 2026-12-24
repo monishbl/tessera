@@ -93,6 +93,12 @@ pub fn parse_list(text: &str) -> Vec<Ap> {
     out
 }
 
+/// What nmcli said, or None when it didn't answer in time (or couldn't
+/// start): nothing learnt, not "no networks"
+fn answered(r: Option<(i32, String)>) -> Option<String> {
+    r.filter(|(code, _)| *code != -1).map(|x| x.1)
+}
+
 /// The saved Wi-Fi profiles, (UUID, profile name) (`nmcli -t -f UUID,TYPE,NAME connection show`)
 pub fn parse_known(text: &str) -> Vec<(String, String)> {
     text.lines().filter_map(|l| {
@@ -289,7 +295,8 @@ pub fn notice(unmanaged: bool, backends: &Value) -> Value {
 
 enum M {
     Tick,
-    Listed(String, BTreeSet<String>),
+    /// the networks around and the saved ones (None: nmcli didn't answer)
+    Listed(Option<String>, Option<BTreeSet<String>>),
     Connected(String, bool),
     /// a disconnect ended (the network, whether it went down)
     Down(String, bool),
@@ -383,9 +390,9 @@ impl NetworkFeed {
         let send = h.sender(NAME);
         std::thread::spawn(move || {
             let t = Duration::from_secs(8);
-            let a = crate::util::capture(&["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "no"], t).map(|x| x.1).unwrap_or_default();
-            let k = crate::util::capture(&["nmcli", "-t", "-f", "UUID,TYPE,NAME", "connection", "show"], t).map(|x| x.1).unwrap_or_default();
-            send(Box::new(M::Listed(a, known_ssids(&parse_known(&k)))));
+            let a = crate::util::capture(&["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "no"], t);
+            let k = crate::util::capture(&["nmcli", "-t", "-f", "UUID,TYPE,NAME", "connection", "show"], t);
+            send(Box::new(M::Listed(answered(a), answered(k).map(|k| known_ssids(&parse_known(&k))))));
         });
     }
 
@@ -600,8 +607,14 @@ impl Service for NetworkFeed {
             }
             M::Listed(a, k) => {
                 self.listing = false;
-                self.aps = parse_list(&a);
-                self.known = k;
+                // (no answer, NetworkManager busy: the last one stands; the
+                // whole list went and came back 4 s later)
+                if let Some(a) = a {
+                    self.aps = parse_list(&a);
+                }
+                if let Some(k) = k {
+                    self.known = k;
+                }
                 // not while the pointer is over the menu or a password is being typed
                 if !self.hovered && !self.asking {
                     self.refresh(false);
@@ -646,6 +659,14 @@ impl Service for NetworkFeed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_answer_is_not_an_empty_list() {
+        assert_eq!(answered(Some((0, String::new()))), Some(String::new()));
+        assert_eq!(answered(Some((10, "x".into()))), Some("x".into()));
+        assert_eq!(answered(Some((-1, String::new()))), None);
+        assert_eq!(answered(None), None);
+    }
 
     #[test]
     fn nmcli_escapes_are_undone_once() {

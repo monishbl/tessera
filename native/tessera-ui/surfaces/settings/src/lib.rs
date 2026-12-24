@@ -684,13 +684,15 @@ impl Settings {
     /// Clicks go through it at once; it goes when it's back in its control
     /// (Material's now, as the QML's)
     fn leave(&mut self, st: &mut State, l: Leaving) {
-        let s = match &l {
-            Leaving::Menu(m) => &m.surface,
-            Leaving::Popover(p) => &p.surface,
+        let (s, t) = match &l {
+            Leaving::Menu(m) => (&m.surface, m.ui.get_t()),
+            Leaving::Popover(p) => (&p.surface, p.ui.get_t()),
         };
         st.set_input_region(s, Some(&[]));
         self.leaving.push(l);
-        if st.shell.look.material {
+        // (closed before its first frame: it never moved, so nothing will
+        // say it's back; unseen, it kept the keys and took the next click)
+        if st.shell.look.material || t <= 0.001 {
             self.drop_leaving(st);
         }
     }
@@ -749,11 +751,7 @@ impl Settings {
             // window is made anew each time)
             self.forget_page_state();
             // (what was read once is read again: audit #111)
-            if let Some(Value::Object(keys)) = self.local.remove(model::ONCE_KEYS) {
-                for k in keys.keys() {
-                    self.local.remove(k);
-                }
-            }
+            model::read_again(&mut self.local);
             self.query.clear();
             self.results.clear();
             if let Some(w) = &self.win {
@@ -771,6 +769,7 @@ impl Settings {
         } else {
             self.arrival = arrival("", &self.page, target, None);
             self.target = target.to_string();
+            self.flashing.clear();
             self.rebuild(st);
         }
         if reopened {
@@ -891,6 +890,7 @@ impl Settings {
         self.arrival = arrival(&self.page, &page, &target, step);
         self.page = page.clone();
         self.target = target;
+        self.flashing.clear();
         if changed {
             // (another page: a reveal on the last one holds nothing now)
             self.hold_timer.stop();
@@ -904,7 +904,7 @@ impl Settings {
             // (a picture that couldn't be read is tried again on the next
             // page, and a long browse never keeps more than a few hundred)
             self.pictures.retain(|_, p| p.is_some());
-            if self.pictures.len() > 600 {
+            if self.pictures.keys().filter(|k| !model::last_look(k)).count() > 600 {
                 self.pictures.clear();
             }
         }
@@ -1000,11 +1000,12 @@ impl Settings {
                 self.local.insert(key, Value::Bool(true));
                 return self.rebuild(st);
             }
-            if self.target == self.flashing {
-                page.mark(&self.target);
-            } else {
-                reveal = true;
-            }
+            reveal = self.target != self.flashing;
+        }
+        // (until M::Unflash: a build for something else meanwhile, a service's
+        // update, took the mark off again at once)
+        if !self.flashing.is_empty() {
+            page.mark(&self.flashing);
         }
         for s in std::mem::take(&mut out.want) {
             st.shell.want(s);
@@ -1443,7 +1444,7 @@ impl Part for Settings {
             M::Icon(key, px) => {
                 self.decoding.remove(&key);
                 self.running = self.running.saturating_sub(1);
-                self.pictures.insert(key, px.map(slint::Image::from_rgba8));
+                model::keep_icon(&mut self.pictures, key, px.map(slint::Image::from_rgba8));
                 self.decode_next(st);
                 // (one build for a batch of icons: the next one when the
                 // queue is empty, or now and then while it drains)

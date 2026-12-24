@@ -115,6 +115,8 @@ pub struct Welcome {
     /// the end card was put away; the state still says the end until it hears so
     gone: bool,
     clip_key: String,
+    /// the wallpaper's own colour as last measured (Glass: `pictures`)
+    wall_seed: Option<String>,
     clip_gen: u64,
     player: Option<clip::Player>,
     /// the intro's variant (welcome.intro: one per person) and its dots' timer
@@ -259,7 +261,11 @@ impl Welcome {
         if let Some(w) = &self.win {
             let look = &st.shell.look;
             let style = st.shell.cfg["appearance"]["materialStyle"].as_str().unwrap_or("tonalSpot");
-            let seed = if look.material || hexseed { look.seed.clone() } else { "#6750A4".into() };
+            let seed = if look.material || hexseed { look.seed.clone() } else {
+                // (the last one until this one is measured: light and dark
+                // turned the Material preview purple for a moment)
+                self.wall_seed.clone().unwrap_or_else(|| "#6750A4".into())
+            };
             w.ui.set_mini(mini_colors(&seed, look.dark, style));
             if !look.material && !hexseed {
                 let tx = st.tx.clone();
@@ -294,6 +300,14 @@ impl Welcome {
             return;
         };
         let Some(w) = &self.win else { return };
+        // (a window just made has no size yet: the clip was decoded for the
+        // smallest box and shown blurred; after_frame starts it)
+        if w.surface.logical_size().0 <= 1 {
+            self.player = None;
+            self.clip_gen += 1;
+            self.clip_key.clear();
+            return;
+        }
         let look = if st.shell.look.material { "material" } else { "glass" };
         let scale = w.surface.window().scale_factor().max(1.0);
         let size = clip::decode_size(w.ui.get_clip_w(), w.ui.get_clip_h(), scale);
@@ -782,6 +796,7 @@ impl Part for Welcome {
             }
             Msg::Seed(gen, s) => {
                 if gen == self.gen {
+                    self.wall_seed = Some(s.clone());
                     if let Some(w) = &self.win {
                         let style = st.shell.cfg["appearance"]["materialStyle"].as_str().unwrap_or("tonalSpot");
                         w.ui.set_mini(mini_colors(&s, st.shell.look.dark, style));
@@ -875,6 +890,9 @@ impl Part for Welcome {
     fn after_frame(&mut self, st: &mut State) {
         let kbd = st.keyboard_surface();
         self.glass(st);
+        if self.clip_key.is_empty() {
+            self.load_clip(st);
+        }
         let tour_card = self.scene.card;
         let Some(w) = self.win.as_mut() else { return };
         tessera_core::picture::second_frame(&w.surface, &mut w.settled);

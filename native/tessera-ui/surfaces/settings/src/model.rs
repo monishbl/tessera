@@ -357,13 +357,15 @@ impl<'a> Ctx<'a> {
             let _ = tx.send(crate::Msg::Part(super::NAME, Box::new(super::M::Local(key, v))));
         });
     }
-    /// Read once while Settings is open: `local[key]`, spawning `f` the first time
+    /// Read once while Settings is open: `local[key]`, spawning `f` the first
+    /// time. What the last opening read shows until `f` has answered
     pub fn once(&mut self, key: &str, f: impl FnOnce() -> Value + Send + 'static) -> Value {
-        if let Some(v) = self.local.get(key) {
-            return v.clone();
-        }
+        let old = self.local.get(key).cloned();
         if indexing() {
-            return Value::Null;
+            return old.unwrap_or_default();
+        }
+        if !unread(self.local, key) {
+            return old.unwrap_or_default();
         }
         // (noted, so opening Settings again reads it afresh: it was kept for
         // the whole shell session, a new wallpaper or icon theme never
@@ -372,7 +374,7 @@ impl<'a> Ctx<'a> {
             o.insert(key.to_string(), Value::Bool(true));
         }
         self.spawn(key, f);
-        Value::Null
+        old.unwrap_or_default()
     }
 
     /// A picture from a file, decoded off the UI thread to cover a `w`×`h`
@@ -397,12 +399,15 @@ impl<'a> Ctx<'a> {
     /// page of apps drew every icon before it showed): None until it's ready
     /// (the page is built again then), and None for good when it can't be read
     pub fn icon(&mut self, path: &std::path::Path, px: u32, style: crate::appicon::Style) -> Option<Image> {
-        let key = format!("icon:{}@{px}:{style:?}", path.display());
+        let last = format!("icon:{}@{px}:{}", path.display(), style.tiled);
+        let key = format!("{last}{STYLED}{style:?}");
         match self.pictures.get(&key) {
             Some(i) => i.clone(),
             None => {
                 self.out.icons.push((key, path.to_path_buf(), px, style));
-                None
+                // (dark or another icon style just chosen: as it was until
+                // it's drawn again, not a page of empty places)
+                self.pictures.get(&last).cloned().flatten()
             }
         }
     }
@@ -558,8 +563,13 @@ pub fn btn(text: impl Into<String>) -> Opt {
     Opt::new(text)
 }
 
+/// A row's own list: `keep` changes it in place, so it is never one two rows
+/// share (`rows::shared`'s: one row's button greyed greyed every row's)
 fn opts(v: &[Opt]) -> ModelRc<ui::SOpt> {
-    tessera_core::rows::shared(v.iter().map(Opt::to_ui).collect::<Vec<_>>())
+    if v.is_empty() {
+        return ModelRc::default();
+    }
+    ModelRc::new(VecModel::from(v.iter().map(Opt::to_ui).collect::<Vec<_>>()))
 }
 
 // ── Rows ────────────────────────────────────────────────────────────────
@@ -1433,8 +1443,36 @@ fn came_keys(old: &[(ui::SBlock, Vec<ui::SetRow>)], new: &[(ui::SBlock, Vec<ui::
     out
 }
 
-/// `local`'s note of the keys `once` read, cleared when Settings opens again
-pub const ONCE_KEYS: &str = "once.keys";
+/// `local`'s note of the keys `once` read since Settings opened
+const ONCE_KEYS: &str = "once.keys";
+
+/// Settings opens again: what `once` read is read again when next asked for
+pub fn read_again(local: &mut HashMap<String, Value>) {
+    local.remove(ONCE_KEYS);
+}
+
+/// Whether `once` has to read `key`: nothing there, or only what an earlier
+/// opening read
+fn unread(local: &HashMap<String, Value>, key: &str) -> bool {
+    !local.contains_key(key) || !local.get(ONCE_KEYS).is_some_and(|o| o[key] == true)
+}
+
+/// Between an icon's own part of its key and the style it's drawn in
+const STYLED: &str = "\n";
+
+/// An icon's last look (`keep_icon`), the same picture as its styled one's
+pub fn last_look(key: &str) -> bool {
+    key.starts_with("icon:") && !key.contains(STYLED)
+}
+
+/// An icon drawn: kept under its key, and as its last look whatever the style
+/// (`Ctx::icon` shows that while another style is drawn)
+pub fn keep_icon(pictures: &mut HashMap<String, Option<Image>>, key: String, img: Option<Image>) {
+    if let (Some((last, _)), Some(_)) = (key.split_once(STYLED), &img) {
+        pictures.insert(last.to_string(), img.clone());
+    }
+    pictures.insert(key, img);
+}
 
 pub const KEPT: usize = 8;
 
@@ -1611,6 +1649,7 @@ mod tests {
     }
 
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn only_my_own_tilde_is_expanded() {
@@ -1727,6 +1766,63 @@ mod tests {
         let mut other = vec![block("B", &["x"])];
         assert!(!p.mark_came("b", &mut other, true));
         assert!(came(&other).is_empty());
+    }
+
+    #[test]
+    fn rows_alike_have_lists_of_their_own() {
+        let buttons = |down: bool| opts(&[Opt::new("Up"), Opt::new("Down").off(!down)]);
+        let (a, b) = (buttons(true), buttons(true));
+        // (the first row becomes the last one: its Down greys, only its own)
+        let a2 = keep(&a, buttons(false));
+        assert!(a2.row_data(1).unwrap().off);
+        assert!(!b.row_data(1).unwrap().off);
+        assert!(!buttons(true).row_data(1).unwrap().off);
+    }
+
+    #[test]
+    fn a_page_built_again_the_same_keeps_every_list() {
+        let page = || {
+            let mut p = Page::default();
+            p.custom("g", "view").data(vec![Opt::new("One"), Opt::new("Two")]);
+            p.group("Apps").row(Row::new("a").buttons(vec![btn("Up"), btn("Down")], "x".into()));
+            to_ui(&p, false)
+        };
+        let mut m = Models::default();
+        m.apply(page(), true);
+        let before: Vec<ui::SBlock> = m.blocks.iter().collect();
+        m.apply(page(), false);
+        // (equal: the very same lists, so nothing is made again)
+        assert!(m.blocks.iter().collect::<Vec<_>>() == before);
+        assert!(before.iter().all(|b| b.rows.row_count() + b.data.row_count() > 0));
+    }
+
+    #[test]
+    fn what_was_read_shows_until_it_is_read_again() {
+        let mut local = HashMap::new();
+        assert!(unread(&local, "k"));
+        local.insert("k".to_string(), json!("old"));
+        local.insert(ONCE_KEYS.to_string(), json!({"k": true}));
+        assert!(!unread(&local, "k"));
+        // (opened again: read once more, the old value still there meanwhile)
+        read_again(&mut local);
+        assert!(unread(&local, "k"));
+        assert_eq!(local["k"], "old");
+        // (dropped on purpose: read again)
+        local.insert(ONCE_KEYS.to_string(), json!({"k": true}));
+        local.remove("k");
+        assert!(unread(&local, "k"));
+    }
+
+    #[test]
+    fn an_icon_in_another_style_leaves_its_last_look() {
+        let mut pics = HashMap::new();
+        keep_icon(&mut pics, format!("icon:/a.svg@32:true{STYLED}light"), Some(Image::default()));
+        assert!(pics["icon:/a.svg@32:true"].is_some());
+        assert_eq!(pics.keys().filter(|k| last_look(k)).count(), 1);
+        // (one that can't be drawn leaves the last one)
+        keep_icon(&mut pics, format!("icon:/a.svg@32:true{STYLED}dark"), None);
+        assert!(pics["icon:/a.svg@32:true"].is_some());
+        assert!(pics[&format!("icon:/a.svg@32:true{STYLED}dark")].is_none());
     }
 
     #[test]
