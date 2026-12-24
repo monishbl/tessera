@@ -36,6 +36,9 @@ pub struct Names {
     /// space only took another number (it says so after)
     #[serde(skip)]
     leaving: BTreeSet<i32>,
+    /// numbers spaces moved to a moment ago (until `settle`)
+    #[serde(skip)]
+    moved: BTreeSet<i32>,
 }
 
 /// One line, trimmed, not longer than MAX ("" none)
@@ -79,13 +82,17 @@ impl Names {
     }
     /// A space came: a new one never takes the name of the one before it
     pub fn space_new(&mut self, id: i32) -> bool {
-        self.leaving.remove(&id) && self.spaces.remove(&id).is_some()
+        // (a space moved here a moment ago: Hyprland says its number went and
+        // came again only now, and the name is the moved one's)
+        self.leaving.remove(&id) && !self.moved.contains(&id) && self.spaces.remove(&id).is_some()
     }
-    /// The spaces that went are really gone
-    pub fn settle(&mut self) -> bool {
-        let gone = std::mem::take(&mut self.leaving);
+    /// The spaces that went, or moved, a moment ago: only those still there
+    /// (`live`) keep a name
+    pub fn settle(&mut self, live: &BTreeSet<i32>) -> bool {
+        let mut look = std::mem::take(&mut self.leaving);
+        look.append(&mut self.moved);
         let n = self.spaces.len();
-        self.spaces.retain(|id, _| !gone.contains(id));
+        self.spaces.retain(|id, _| !look.contains(id) || live.contains(id));
         n != self.spaces.len()
     }
     /// Spaces took other numbers, all at once: each name goes with its space,
@@ -98,6 +105,7 @@ impl Names {
             self.leaving.remove(from);
             self.leaving.remove(to);
             self.spaces.remove(to);
+            self.moved.insert(*to);
             if let Some(n) = n {
                 self.spaces.insert(*to, n);
             }
@@ -192,7 +200,10 @@ mod tests {
         // 3 emptied and went; 4 closes up to 3
         assert!(n.space_gone(3));
         assert!(n.renumbered(&[(4, 3)]));
-        assert!(!n.settle(), "3 is Invoices now, and stays");
+        // (said late: 3 went and came again as 4's windows moved in)
+        n.space_gone(3);
+        assert!(!n.space_new(3));
+        assert!(!n.settle(&BTreeSet::from([1, 3])), "3 is Invoices now, and stays");
         assert_eq!(n.spaces, BTreeMap::from([(3, "Invoices".to_string())]));
         // an unnamed one takes its number: no name
         assert!(n.renumbered(&[(5, 3)]));
@@ -210,7 +221,7 @@ mod tests {
         n.set_space(3, "Thesis");
         assert!(!n.space_gone(2), "no name, nothing to do");
         assert!(n.space_gone(3));
-        assert!(n.settle());
+        assert!(n.settle(&BTreeSet::from([1])));
         assert!(n.is_empty());
         // a new space 3, made at once: not named either
         n.set_space(3, "Thesis");

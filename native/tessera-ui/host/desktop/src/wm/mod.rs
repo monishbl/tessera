@@ -285,6 +285,7 @@ impl Wm {
             if self.names.renumbered(&pairs) {
                 self.names_changed(h);
             }
+            io.arm("names.settle", 1500);
         }
     }
 
@@ -355,11 +356,13 @@ impl Wm {
             "focus.tick" => self.modes.tick(h, io),
             "focus.save" => self.modes.save(),
             "findptr.done" => self.findp.tick_done(h),
-            "names.settle" => {
-                if self.names.settle() {
-                    self.names_changed(h);
+            "names.settle" => io.fetch_then(|wm, h, _io, f| {
+                let live = f.workspaces.iter().filter_map(|w| w["id"].as_i64().map(|i| i as i32)).collect();
+                // (no spaces at all: no answer)
+                if !f.workspaces.is_empty() && wm.names.settle(&live) {
+                    wm.names_changed(h);
                 }
-            }
+            }),
             "reopen.look" => self.reopen.look(io),
             "reopen.timeout" => self.reopen.rule_off(io),
             "feed.send" => {
@@ -652,7 +655,9 @@ impl Service for Wm {
             io.fetch_then(|wm, h, _io, f| {
                 let windows = f.clients.iter().map(|c| (c.address.clone(), c.pid)).collect();
                 let spaces = f.workspaces.iter().filter_map(|w| w["id"].as_i64().map(|i| i as i32)).collect();
-                wm.names.only(&windows, &spaces);
+                if !f.workspaces.is_empty() {
+                    wm.names.only(&windows, &spaces);
+                }
                 wm.names_changed(h);
             });
         }
