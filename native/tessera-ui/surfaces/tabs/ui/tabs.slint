@@ -105,7 +105,7 @@ export component TabBar inherits Window {
                 }
             }
             // Close, on hover: where the icon is (a narrow tab, with no
-            // icon: at its left end); a 20 px target that shows its press
+            // icon: at its left end); 20 px that show its press, 24 to hit
             Rectangle {
                 opacity: hot ? 1 : 0;
                 x: iconed ? row.x + 7px - self.width / 2 : 2px;
@@ -127,6 +127,10 @@ export component TabBar inherits Window {
                     tint: Theme.material && t.front ? Theme.m3-on-secondary-container : Theme.secondary;
                 }
                 xa := TouchArea {
+                    x: -2px;
+                    y: -2px;
+                    width: parent.width + 4px;
+                    height: parent.height + 4px;
                     clicked => { close-tab(i); }
                 }
             }
