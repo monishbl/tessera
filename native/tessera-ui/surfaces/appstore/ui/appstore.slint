@@ -8,7 +8,7 @@
 // segmented list). Rust (src/surfaces/appstore) keeps the window's state
 // (the place, the search, the filter, the page) and the texts; this draws.
 
-import { Theme, Icon } from "@tessera/theme.slint";
+import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { SymIcon, Symbols } from "@tessera/symbols.slint";
 import { Spinner, ScrollIndicator, PillButton, IconButton, SearchField, Chip, SplitButton } from "@tessera/widgets.slint";
 
@@ -190,6 +190,9 @@ component AppCard inherits FocusScope {
         reject
     }
     bg := Rectangle {
+        // (Glass showed no press at all; half the usual give, it's wide, 24 Dec)
+        transform-scale: !Theme.material && touch.pressed ? 1 - (1 - Theme.press-to) / 2 : 1;
+        animate transform-scale { duration: touch.pressed ? Theme.time-press-in : Theme.time-press; easing: touch.pressed ? linear : Ease.press; }
         border-radius: Theme.material ? 20px : Theme.radius-module - 6px;
         background: Theme.material ? Theme.m3-surface-container.mix(Theme.m3-on-surface, touch.pressed ? 0.9 : touch.has-hover ? 0.92 : 1)
             : touch.has-hover ? Theme.fill-hover : Theme.fill;
@@ -519,6 +522,23 @@ export component AppStoreWindow inherits Window {
         width: parent.width - sidebar.width;
         height: parent.height;
         background: Theme.material ? Theme.m3-surface : Theme.dark ? #1E1E21 : #F5F5F7;
+        // An app's page comes in from the right and the list back from the
+        // left, as iOS pushes and pops (Glass, 24 Dec)
+        clip: true;
+        property <float> arrived: 1;
+        property <bool> snap;
+        property <length> from;
+        animate arrived { duration: snap ? 0ms : Theme.time-settle; easing: Ease.settle; }
+        property <bool> on-page: root.detail;
+        changed on-page => {
+            if !Theme.material {
+                from = on-page ? 64px : -64px;
+                snap = true;
+                arrived = 0;
+                snap = false;
+                arrived = 1;
+            }
+        }
         property <length> gap: Theme.material ? 12px : 16px;
         // (380 px cards at least, both looks: 4 a row at 1920 px, 3 from
         // about 1490; logic.rs's columns() is the same rule)
@@ -527,6 +547,8 @@ export component AppStoreWindow inherits Window {
 
         list := Flickable {
             visible: !detail;
+            x: (1 - content.arrived) * content.from;
+            opacity: Theme.pop-fade(content.arrived, true);
             width: parent.width;
             height: parent.height;
             content-height: col.preferred-height + 48px;
@@ -699,6 +721,8 @@ export component AppStoreWindow inherits Window {
         // ── An app's page ────────────────────────────────────────────────
         page := Flickable {
             visible: detail;
+            x: (1 - content.arrived) * content.from;
+            opacity: Theme.pop-fade(content.arrived, true);
             width: parent.width;
             height: parent.height;
             content-height: pcol.preferred-height + 48px;
