@@ -59,6 +59,9 @@ elseif TESSERA_GLASS_PLUGIN then
 end
 table.insert(candidates, data .. "/tessera/tessera-glass.so")
 
+local config = (os.getenv("XDG_CONFIG_HOME") ~= nil and os.getenv("XDG_CONFIG_HOME") ~= "") and os.getenv("XDG_CONFIG_HOME") or ((os.getenv("HOME") or "") .. "/.config")
+local refused = (os.getenv("TESSERA_ROOT") and os.getenv("TESSERA_ROOT") .. "/shell" or config .. "/quickshell/tessera") .. "/assets/scripts/glass-refused.sh"
+
 local pid = (line(proc .. "/self/stat") or ""):match("^%d+") or "0"
 -- (all of it at the start only: this file runs again on every config reload,
 -- where nothing is loaded)
@@ -84,7 +87,9 @@ hl.on("hyprland.start", function()
                 write(trying)
                 -- (it goes only while this Hyprland still runs, and only if
                 -- it's still this start's: after a crash this shell lives on)
-                hl.exec_cmd("hyprctl plugin load '" .. plugin .. "'; sleep 30; " ..
+                -- (refused: a library of Hyprland's was updated since it was
+                -- built. glass-refused.sh builds it again, once per update)
+                hl.exec_cmd("hyprctl plugin load '" .. plugin .. "' 2>&1 | grep -qi mismatch && bash '" .. refused .. "' & sleep 30; " ..
                     "kill -0 " .. pid .. " && grep -qxF '" .. trying .. "' '" .. mark .. "' && rm -f '" .. mark .. "'")
             end
             return

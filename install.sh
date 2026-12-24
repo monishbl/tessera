@@ -1897,7 +1897,13 @@ verify() {
     local so="$DATA/tessera/tessera-glass.so"
     if [[ -f "$so" ]] && [[ -n "$(nm -D "$so" 2>/dev/null | grep -E "pluginInit|PLUGIN_INIT")" ]]; then
         if [[ "$(cat "$DATA/tessera/tessera-glass.built-for" 2>/dev/null)" == "$hv" ]]; then
-            ok "Glass plugin built for Hyprland $hv"
+            # (the same version isn't enough: Hyprland refuses it after an update
+            # of one of its libraries too, 24 Dec)
+            if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null && [[ "$(timeout 3 hyprctl plugin list 2>/dev/null)" == *"no plugins loaded"* ]]; then
+                meh "The glass plugin is built, but this session's Hyprland hasn't loaded it" "tessera rebuild, then log out and back in"
+            else
+                ok "Glass plugin built for Hyprland $hv"
+            fi
         else
             meh "The glass plugin was built for another Hyprland version" "tessera rebuild (until then glass looks frosted)"
         fi

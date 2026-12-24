@@ -87,6 +87,60 @@ class GlassLoading(unittest.TestCase):
         self.mark.write_text("99\n")
         self.assertEqual(self.session(10, "a"), "load")
 
+    def test_a_refused_plugin_is_built_again_once(self):
+        d = self.d
+        bin_, calls = d / "bin", d / "calls"
+        bin_.mkdir()
+        (d / "root/shell/assets/scripts").mkdir(parents=True)
+        (d / "root/tools").mkdir()
+        (d / "root/hypr/plugin/tessera-glass").mkdir(parents=True)
+        script = d / "root/shell/assets/scripts/glass-refused.sh"
+        shutil.copy(ROOT / "shell/assets/scripts/glass-refused.sh", script)
+        (d / "root/tools/build-plugin.sh").write_text(f'echo "$1" >> {calls}\n')
+        (d / "graphics").write_text("0.7.0\n")
+        for name, body in {"pkg-config": f'case "$2" in hyprgraphics) cat {d}/graphics;; *) echo 0.57.2;; esac', "pacman": "echo hyprland 0.57.2-5"}.items():
+            (bin_ / name).write_text("#!/bin/sh\n" + body + "\n")
+            (bin_ / name).chmod(0o755)
+
+        def run():
+            env = {"PATH": f"{bin_}:/usr/bin:/bin", "HOME": str(d), "XDG_DATA_HOME": str(d / "data")}
+            self.assertEqual(subprocess.run(["bash", str(script)], env=env, timeout=30).returncode, 0)
+            return calls.read_text().split() if calls.exists() else []
+        self.assertEqual(run(), ["--load"])
+        self.assertEqual(run(), ["--load"])  # (the same Hyprland: not at every login)
+        (d / "graphics").write_text("0.8.0\n")
+        self.assertEqual(run(), ["--load", "--load"])
+        # a bundle holds its own Hyprland: never built here
+        (d / "root/bundle.json").write_text("{}")
+        (d / "graphics").write_text("0.9.0\n")
+        self.assertEqual(run(), ["--load", "--load"])
+
+
+@unittest.skipUnless(shutil.which("make"), "requires make")
+class BuiltAgain(unittest.TestCase):
+    def test_a_library_of_hyprlands_counts(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            src = d / "src"
+            shutil.copytree(ROOT / "hypr/plugin/tessera-glass", src, ignore=shutil.ignore_patterns("*.so", ".built-against"))
+            (d / "graphics").write_text("0.7.0\n")
+            (d / "bin").mkdir()
+            for name, body in {"pkg-config": f'case "$*" in *hyprgraphics) cat {d}/graphics;; *--modversion*) echo 0.57.2;; esac',
+                               "g++": f'case "$*" in *" -dM "*) exit;; esac; echo built >> {d}/calls; for a; do case $a in *.new) echo so > "$a";; esac; done'}.items():
+                (d / "bin" / name).write_text("#!/bin/sh\n" + body + "\n")
+                (d / "bin" / name).chmod(0o755)
+
+            def make():
+                env = {"PATH": f"{d}/bin:/usr/bin:/bin", "HOME": str(d)}
+                r = subprocess.run(["make", "-C", str(src), "-s"], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return (d / "calls").read_text().count("built")
+            self.assertEqual(make(), 1)
+            self.assertEqual(make(), 1)
+            (d / "graphics").write_text("0.8.0\n")
+            self.assertEqual(make(), 2)
+            self.assertEqual(make(), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

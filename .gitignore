@@ -28,3 +28,6 @@ native/tessera-ui/review/
 # personal helpers and editor settings, never part of Tessera
 /t.sh
 /.vscode/
+
+# what the glass plugin was built against (its Makefile)
+/hypr/plugin/tessera-glass/.built-against
