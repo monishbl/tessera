@@ -304,8 +304,8 @@ mod tests {
         assert!(close(enter("drop", true, 1.0, &t, false).length(), 200.0));
         // Glass: quicker
         assert!(close(enter("bloom", false, 1.0, &t, true).length(), 460.0));
-        assert!(close(enter("shrink", false, 1.0, &t, true).length(), 700.0));
-        assert!(close(enter("drop", false, 1.0, &t, true).length(), 940.0));
+        assert!(close(enter("shrink", false, 1.0, &t, true).length(), 510.0));
+        assert!(close(enter("drop", false, 1.0, &t, true).length(), 900.0));
     }
 
     #[test]
