@@ -86,46 +86,65 @@ impl<T: Clone + PartialEq + 'static> Rows<T> {
     /// key went are removed, new keys inserted where they belong
     pub fn set_keyed<K: PartialEq>(&self, new: Vec<T>, key: impl Fn(&T) -> K) -> bool {
         let m = &self.model;
+        let old: Vec<K> = m.iter().map(|v| key(&v)).collect();
+        // each new row's old one (the same key twice: the first not taken yet)
+        let mut taken = vec![false; old.len()];
+        let from: Vec<Option<usize>> = new
+            .iter()
+            .map(|v| {
+                let k = key(v);
+                let at = (0..old.len()).find(|&j| !taken[j] && old[j] == k)?;
+                taken[at] = true;
+                Some(at)
+            })
+            .collect();
+        // those that keep their element; one that moved past them is taken
+        // out and put back (Slint has no move)
+        let stays = staying(&from);
+        let mut keep = vec![false; old.len()];
+        for (f, _) in from.iter().zip(&stays).filter(|(_, s)| **s) {
+            keep[f.unwrap()] = true;
+        }
         let mut changed = false;
-        // rows whose key isn't wanted any more
-        let mut i = 0;
-        while i < m.row_count() {
-            let k = key(&m.row_data(i).unwrap());
-            if new.iter().any(|v| key(v) == k) {
-                i += 1;
-            } else {
-                m.remove(i);
+        for j in (0..old.len()).rev().filter(|&j| !keep[j]) {
+            m.remove(j);
+            changed = true;
+        }
+        for (want, (v, stays)) in new.into_iter().zip(stays).enumerate() {
+            if !stays {
+                m.insert(want, v);
+                changed = true;
+            } else if m.row_data(want).as_ref() != Some(&v) {
+                m.set_row_data(want, v);
                 changed = true;
             }
         }
-        for (want, v) in new.iter().enumerate() {
-            let k = key(v);
-            let at = (want..m.row_count()).find(|&j| key(&m.row_data(j).unwrap()) == k);
-            match at {
-                Some(j) if j == want => {
-                    if m.row_data(j).as_ref() != Some(v) {
-                        m.set_row_data(j, v.clone());
-                        changed = true;
-                    }
-                }
-                Some(j) => {
-                    // moved up to here: taken out and put back (Slint has no move)
-                    m.remove(j);
-                    m.insert(want, v.clone());
-                    changed = true;
-                }
-                None => {
-                    m.insert(want, v.clone());
-                    changed = true;
-                }
-            }
-        }
-        while m.row_count() > new.len() {
-            m.remove(m.row_count() - 1);
-            changed = true;
-        }
         changed
     }
+}
+
+/// Which rows stay where they are when a list takes a new order (`from`: each
+/// new row's old place, None for a new one): as many as can, so the one row
+/// that moved down is the one made again, not every row it passed. (Of
+/// equally many, those further down.)
+fn staying(from: &[Option<usize>]) -> Vec<bool> {
+    // the longest run of old places going up, ending at each row
+    let mut best: Vec<(usize, Option<usize>)> = Vec::with_capacity(from.len());
+    for (i, f) in from.iter().enumerate() {
+        let Some(f) = f else {
+            best.push((0, None));
+            continue;
+        };
+        let before = (0..i).filter(|&j| from[j].is_some_and(|p| p < *f)).max_by_key(|&j| (best[j].0, j));
+        best.push((before.map_or(0, |j| best[j].0) + 1, before));
+    }
+    let mut stays = vec![false; from.len()];
+    let mut at = (0..from.len()).filter(|&i| from[i].is_some()).max_by_key(|&i| (best[i].0, i));
+    while let Some(i) = at {
+        stays[i] = true;
+        at = best[i].1;
+    }
+    stays
 }
 
 /// A list inside a row (a card's buttons, a block's options): the same model
@@ -189,6 +208,41 @@ mod tests {
         assert_eq!(all(&r), vec![(1, "a"), (2, "B"), (3, "c")]);
         assert!(r.set(vec![(1, "a")]));
         assert_eq!(all(&r), vec![(1, "a")]);
+    }
+
+    #[test]
+    fn only_the_row_that_moved_is_made_again() {
+        let f = |v: &[i32]| staying(&v.iter().map(|&i| usize::try_from(i).ok()).collect::<Vec<_>>());
+        // the first to the end: the others stay (they were all made again)
+        assert_eq!(f(&[1, 2, 0]), [true, true, false]);
+        // the last to the top
+        assert_eq!(f(&[2, 0, 1]), [false, true, true]);
+        // two that swap: the one now below stays
+        assert_eq!(f(&[1, 0]), [false, true]);
+        // a new one among them
+        assert_eq!(f(&[0, -1, 1]), [true, false, true]);
+        assert!(f(&[]).is_empty());
+    }
+
+    #[test]
+    fn every_order_comes_out_as_asked() {
+        // all lists of up to four rows out of three keys (some twice, some gone)
+        let mut lists: Vec<Vec<(u32, &'static str)>> = vec![vec![]];
+        let mut last = lists.clone();
+        for _ in 0..4 {
+            last = last.iter().flat_map(|l| (0..3).map(move |k| [l.clone(), vec![(k, "a")]].concat())).collect();
+            lists.extend(last.clone());
+        }
+        for a in &lists {
+            for b in &lists {
+                let r = Rows::new();
+                r.set(a.clone());
+                let b: Vec<_> = b.iter().map(|x| (x.0, "b")).collect();
+                r.set_keyed(b.clone(), |v| v.0);
+                assert_eq!(all(&r), b, "from {a:?}");
+                assert!(!r.set_keyed(b, |v| v.0));
+            }
+        }
     }
 
     #[test]
