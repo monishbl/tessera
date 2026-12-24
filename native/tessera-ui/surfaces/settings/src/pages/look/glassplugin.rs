@@ -11,6 +11,10 @@
 //!   build              {active, failed, fraction (-1: unknown), time, error}
 //!   other              another build (the shell, an update) is running
 //!   starting, skipped  Build was just pressed; it was skipped (a sandbox)
+//!   stale, waiting     the plugin there is for another Hyprland than the
+//!                      installed one; it was rebuilt, for the next login
+//! Glass can be on while one of those is true: the row says so then too, with
+//! another title ("Glass is rebuilt"), before a login finds it gone (24 Dec).
 
 use super::super::super::model::{btn, Ctx, Page, Row};
 use super::feed;
@@ -19,7 +23,8 @@ use serde_json::{json, Value};
 /// What the row says and offers (None: the plugin works, or there's no glass)
 #[derive(Clone, Debug, PartialEq)]
 pub struct Problem {
-    /// one of: missing, updated, outdated, unloaded, failed, building
+    pub title: &'static str,
+    /// one of: missing, updated, outdated, unloaded, failed, building, login, waiting
     pub kind: &'static str,
     pub detail: String,
     /// "Build glass", "Rebuild glass", "Try again" (empty while building)
@@ -78,18 +83,25 @@ pub fn problem(glass: bool, loaded: bool, version: i64, st: &Value) -> Option<Pr
     }
     let build = &st["build"];
     let other = st["other"] == true;
-    let p = |kind, detail: String, button| Problem { kind, detail, button, busy: false, log: false, fraction: -1.0, progress: String::new(), blocked: other };
+    let p = |kind, detail: String, button| Problem { title: if loaded { "Glass needs rebuilding" } else { TITLE }, kind, detail, button, busy: false, log: false, fraction: -1.0, progress: String::new(), blocked: other };
     if st["starting"] == true || build["active"] == true {
         let fraction = build["fraction"].as_f64().unwrap_or(-1.0);
         let how = if build["active"] == true { super::super::about::update::build_progress_text(fraction, s(&build["time"])) } else { String::new() };
         let detail = if how.is_empty() { "Building…".to_string() } else { format!("Building… {how}") };
-        return Some(Problem { busy: true, fraction, progress: how, blocked: false, ..p("building", detail, "Building…") });
+        return Some(Problem { title: if loaded { "Rebuilding glass" } else { "Building glass" }, busy: true, fraction, progress: how, blocked: false, ..p("building", detail, "Building…") });
     }
     // (5: glass fades with its layer; what health-check.py's PLUGIN_VERSION
     // also calls current. A build from before 22 Nov whose pointer hook
     // failed answered 2: rebuilding it gives the true answer)
     let outdated = loaded && version < 5;
     if loaded && !outdated {
+        // (glass is on now, and wouldn't be after the next login)
+        if st["stale"] == true && build["failed"] == true {
+            return Some(Problem { log: true, ..p("failed", format!("Hyprland was updated and glass couldn't be rebuilt for it: {}. It's gone after you log out", failure_reason(st)), "Try again") });
+        }
+        if st["waiting"] == true {
+            return Some(Problem { title: "Glass is rebuilt", blocked: false, ..p("waiting", "Hyprland was updated since you logged in. Log out and back in to use the new one, glass included".into(), "Log out…") });
+        }
         return None;
     }
     // (Hyprland was replaced under this session: nothing loads until the
@@ -138,7 +150,7 @@ pub fn current(cx: &Ctx) -> Option<Problem> {
 fn actions(cx: &mut Ctx, pr: &Problem) -> (Vec<super::super::super::model::Opt>, String) {
     let log = pr.log;
     let update = pr.button == "Software Update";
-    let login = pr.kind == "login";
+    let login = pr.kind == "login" || pr.kind == "waiting";
     let act = cx.on(move |cx, a| {
         if log && a.i == 0 {
             cx.ask("look", "glassBuildLog", Value::Null);
@@ -163,7 +175,7 @@ pub fn top(cx: &mut Ctx, p: &mut Page) {
     let Some(pr) = current(cx) else { return };
     let (b, act) = actions(cx, &pr);
     let g = p.group("");
-    g.row(Row::new(TITLE).icon("warning").detail(pr.detail.clone()).buttons(b, act));
+    g.row(Row::new(pr.title).icon(if pr.busy || pr.kind == "waiting" { "sparkle" } else { "warning" }).detail(pr.detail.clone()).buttons(b, act));
     if pr.busy {
         g.row(Row::custom("about", "progress").num(if pr.fraction >= 0.0 { pr.fraction.max(0.02) as f32 } else { -1.0 }).text_value(String::new()));
         // (the percent or the time is in the row's detail: not said twice)
@@ -244,6 +256,17 @@ mod tests {
         // (glass still running: nothing to say; none built yet: build it)
         assert!(problem(true, true, 6, &st(v)).is_none());
         assert_eq!(problem(true, false, 0, &st(json!({"needsLogin": true}))).unwrap().kind, "missing");
+    }
+
+    #[test]
+    fn rebuilt_for_the_next_login() {
+        // (24 Dec: a proactive rebuild said nothing at all while the old glass still ran)
+        let p = problem(true, true, 6, &st(json!({"built": true, "needsLogin": true, "waiting": true}))).unwrap();
+        assert_eq!((p.title, p.kind, p.button), ("Glass is rebuilt", "waiting", "Log out…"));
+        let p = problem(true, true, 6, &st(json!({"built": true, "stale": true, "build": {"failed": true, "error": "main.cpp:1: error: x"}}))).unwrap();
+        assert_eq!((p.title, p.kind, p.button, p.log), ("Glass needs rebuilding", "failed", "Try again", true));
+        assert!(problem(true, true, 6, &st(json!({"built": true, "stale": true}))).is_none());
+        assert_eq!(problem(true, true, 6, &st(json!({"build": {"active": true, "fraction": 0.2, "time": ""}}))).unwrap().title, "Rebuilding glass");
     }
 
     #[test]

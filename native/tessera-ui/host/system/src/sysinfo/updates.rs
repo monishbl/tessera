@@ -32,6 +32,21 @@ pub fn check_failed(code: i32) -> bool {
     code == 4 || code == 5 || code < 0
 }
 
+/// What a finished update says about glass (sysupdate.py's glass_step):
+/// None when the plugin didn't need building again
+pub fn glass_words(g: &Value) -> Option<String> {
+    if !g.is_object() {
+        return None;
+    }
+    Some(if g["built"] != true {
+        "Glass couldn't be rebuilt for the new Hyprland: Settings → Appearance says why".to_string()
+    } else if g["login"] == true {
+        "Glass is rebuilt too. Log out and back in to use the new Hyprland with it".to_string()
+    } else {
+        "Glass is rebuilt too".to_string()
+    })
+}
+
 pub struct Updates {
     pub count: usize,
     pub list: Vec<Value>, // [{ name, from, to }]
@@ -387,7 +402,7 @@ impl Updates {
             } else if back {
                 if n == 1 { "1 package went back".to_string() } else { format!("{n} packages went back") }
             } else {
-                "Your system is up to date".to_string()
+                glass_words(&j["glass"]).unwrap_or_else(|| "Your system is up to date".to_string())
             }
         } else {
             let e = j["error"].as_str().unwrap_or("");
@@ -421,6 +436,13 @@ mod tests {
     fn a_failed_check_is_not_up_to_date() {
         assert!(check_failed(4) && check_failed(5) && check_failed(-1));
         assert!(!check_failed(0) && !check_failed(3));
+    }
+    #[test]
+    fn glass_after_an_update() {
+        assert_eq!(glass_words(&Value::Null), None);
+        assert!(glass_words(&json!({"built": true, "login": true})).unwrap().contains("Log out and back in"));
+        assert_eq!(glass_words(&json!({"built": true, "login": false})).unwrap(), "Glass is rebuilt too");
+        assert!(glass_words(&json!({"built": false, "error": "x", "login": true})).unwrap().contains("couldn't be rebuilt"));
     }
     #[test]
     fn lists() {
