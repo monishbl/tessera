@@ -272,15 +272,17 @@ export global Theme {
     // with the rectangle's width. Back the same way on Ease.morph-back, with
     // no bounce, into the control.
     out property <duration> time-morph: reduce-motion ? 0ms : snappy ? 340ms : expressive ? 430ms : 380ms;
-    out property <duration> time-morph-back: reduce-motion ? 0ms : 250ms;
+    out property <duration> time-morph-back: reduce-motion ? 0ms : 280ms;
     public pure function mix(a: length, b: length, t: float) -> length {
         return a + (b - a) * t;
     }
     public pure function morph-out(t: float) -> float {
-        return max(0, min(1, 1 - t / 0.4));
+        return max(0, min(1, 1 - t / 0.55));
     }
-    public pure function morph-in(t: float) -> float {
-        return max(0, min(1, (t - 0.25) / 0.4));
+    // (going back it's gone early: the glass, a frame ahead of the picture
+    // over it, had shrunk past its rows)
+    public pure function morph-in(t: float, shown: bool) -> float {
+        return max(0, min(1, shown ? (t - 0.25) / 0.4 : (t - 0.55) / 0.4));
     }
 }
 
@@ -297,7 +299,7 @@ export global Ease {
     out property <easing> press: Theme.snappy ? spring(0.35) : spring(0.55);
     // a control becoming its panel, and back (Theme.time-morph)
     out property <easing> morph: Theme.snappy ? spring(0.08) : Theme.expressive ? spring(0.24) : spring(0.16);
-    out property <easing> morph-back: cubic-bezier(0.32, 0, 0.16, 1);
+    out property <easing> morph-back: cubic-bezier(0.4, 0, 0.2, 1);
     // leaving: quick, no spring
     out property <easing> leave: cubic-bezier(0.4, 0, 1, 1);
     // Material 3's standard and emphasized enter / exit

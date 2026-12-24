@@ -3393,7 +3393,7 @@ export component ControlCenter inherits Window {
             y: 0;
             width: sub-w;
             height: sub-h;
-            opacity: Theme.morph-in(sub-shown);
+            opacity: Theme.morph-in(sub-shown, paging);
             transform-scale: sub-dw / sub-w;
             transform-origin: { x: 0px, y: 0px };
             sub-page := PageView {
