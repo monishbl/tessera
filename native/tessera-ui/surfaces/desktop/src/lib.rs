@@ -218,7 +218,81 @@ struct Photo {
     bad: HashSet<String>,
 }
 
+/// How long a tick made here is kept over lists that don't have it yet
+const HOLD_TICK_MS: i64 = 10_000;
+
+/// The reminders ticked here (by key: ticked or not, and when) over a list
+/// from the shell: one sent before it heard of the tick put the reminder
+/// back for a moment
+fn hold_ticks(held: &mut HashMap<String, (bool, i64)>, todos: &mut [feed::Todo], now: i64) {
+    held.retain(|_, (_, at)| now - *at < HOLD_TICK_MS);
+    for t in todos {
+        match held.get(&t.key) {
+            Some((done, _)) if *done == t.done => {
+                held.remove(&t.key);
+            }
+            Some((done, _)) => t.done = *done,
+            None => {}
+        }
+    }
+}
+
+/// Which photo shows (true: a): the one whose turn it is once its picture is
+/// there; until then the other stays (it faded to nothing, and the new one
+/// popped in when it was decoded)
+fn photo_front(front_a: bool, a_there: bool, b_there: bool) -> bool {
+    match (front_a, a_there, b_there) {
+        (true, false, true) => false,
+        (false, true, false) => true,
+        _ => front_a,
+    }
+}
+
 impl Photo {
+    /// The photo whose turn it is
+    fn front(&self) -> &str {
+        if self.front_a { &self.a } else { &self.b }
+    }
+
+    /// `next`'s turn. `there`: the front one's picture is decoded; while it
+    /// isn't the other one is still on screen, and the front gives way
+    fn turn(&mut self, next: String, there: bool) {
+        if there {
+            self.front_a = !self.front_a;
+        }
+        if self.front_a {
+            self.a = next;
+        } else {
+            self.b = next;
+        }
+    }
+
+    /// The folder read (again). None: its drive hasn't answered, so the
+    /// pictures known stay
+    fn relist(&mut self, list: Option<Vec<String>>, folder: &str, now: i64, key: &str) {
+        let moved = self.folder != folder;
+        if moved {
+            self.bad.clear();
+        }
+        match list {
+            Some(l) => self.list = l,
+            None if moved => self.list.clear(),
+            None => {}
+        }
+        self.list.retain(|x| !self.bad.contains(x));
+        self.folder = folder.to_string();
+        self.listed_at = now;
+        // (another folder, or the shown picture gone: start again from this list)
+        if moved || !self.list.iter().any(|x| x == self.front()) {
+            self.a.clear();
+            self.b.clear();
+        }
+        if !self.list.is_empty() && self.front().is_empty() {
+            self.a = self.list[pick(key, self.list.len())].clone();
+            self.front_a = true;
+        }
+    }
+
     /// A picture wouldn't decode: another takes its place. True if it was
     /// one of the two shown
     fn failed(&mut self, path: &str, key: &str) -> bool {
@@ -267,6 +341,8 @@ pub struct Desktop {
     /// notes typed in and not sent yet, by note id (one slot for all lost
     /// note A's last edit when note B was typed in within the 500 ms)
     note_pending: std::collections::BTreeMap<String, String>,
+    /// reminders ticked here that the shell's list may not have yet (hold_ticks)
+    ticked: HashMap<String, (bool, i64)>,
     note_timer: slint::Timer,
     // data read here
     images: HashMap<String, slint::Image>,
@@ -569,7 +645,14 @@ impl Desktop {
     /// widgets and files through config_changed, #499)
     fn grid_now(&self, st: &State) -> Grid {
         let (w, h) = self.win.as_ref().map(|w| w.surface.logical_size()).unwrap_or((1920, 1080));
-        let (w, h) = if w == 0 || h == 0 { (1920, 1080) } else { (w, h) };
+        // (not on the screen yet: its display's size, or everything was placed
+        // for 1920×1080 first and slid from there)
+        let (w, h) = if w == 0 || h == 0 {
+            let out = self.win.as_ref().and_then(|w| st.output_named(&w.output));
+            out.and_then(|o| st.outputs.info(&o)).and_then(|i| i.logical_size).map_or((1920, 1080), |s| (s.0.max(1) as u32, s.1.max(1) as u32))
+        } else {
+            (w, h)
+        };
         Grid::new(w as f32, h as f32, grid::dock_room(&st.shell.cfg, st.shell.look.material))
     }
 
@@ -1112,23 +1195,8 @@ impl Desktop {
                 let now = crate::util::now_ms();
                 // (an empty folder is listed again once a minute, not on every update)
                 if (p.list.is_empty() && now - p.listed_at > 60_000) || p.folder != c.photos || now - p.listed_at > 15 * 60_000 {
-                    let moved = p.folder != c.photos;
-                    p.list = tessera_core::away::known("photos", std::path::Path::new(&c.photos), |d| files::pictures(&d.to_string_lossy())).unwrap_or_default();
-                    if moved {
-                        p.bad.clear();
-                    }
-                    p.list.retain(|x| !p.bad.contains(x));
-                    p.folder = c.photos.clone();
-                    p.listed_at = now;
-                    // (another folder, or the shown picture gone: start again from this list)
-                    if moved || !p.list.contains(&p.a) {
-                        p.a.clear();
-                        p.b.clear();
-                    }
-                    if !p.list.is_empty() && p.a.is_empty() {
-                        p.a = p.list[pick(key, p.list.len())].clone();
-                        p.front_a = true;
-                    }
+                    let list = tessera_core::away::known("photos", std::path::Path::new(&c.photos), |d| files::pictures(&d.to_string_lossy()));
+                    p.relist(list, &c.photos, now, key);
                 }
                 let (a, b, front_a, n) = (p.a.clone(), p.b.clone(), p.front_a, p.list.len());
                 // Material, small: cut to a clover (MaterialShape "clover4")
@@ -1157,7 +1225,7 @@ impl Desktop {
                 if shaped {
                     r.shape = crate::surfaces::shapes::outline("clover4").into();
                 }
-                r.front = front_a;
+                r.front = photo_front(front_a, ia.is_some(), ib.is_some());
                 r.img = ia.unwrap_or_default();
                 r.img2 = ib.unwrap_or_default();
                 r.on = n > 1;
@@ -1331,7 +1399,15 @@ impl Desktop {
         let w = self.win.as_ref()?;
         let t = w.ui.global::<ui::Theme>();
         let style = Style::from_settings(&st.shell.cfg, st.shell.look.material, st.shell.look.dark, rgb(t.get_accent()), (rgb(t.get_m3_primary_container()), rgb(t.get_m3_on_primary_container())));
-        self.image(st, format!("app:{}@{px}", path.display()), move || appicon::render(&path, px, &style, None))
+        let key = format!("app:{}@{px}", path.display());
+        match self.image(st, key.clone(), move || appicon::render(&path, px, &style, None)) {
+            Some(i) => {
+                self.last_icon.insert(key, i.clone());
+                Some(i)
+            }
+            // (drawn again for a new look: the last one until it's there)
+            None => self.last_icon.get(&key).cloned(),
+        }
     }
 
     // ── What's read here, now and then ───────────────────────────────────
@@ -1430,12 +1506,9 @@ impl Desktop {
         }
         let n = pick(&format!("{key}{}", crate::util::now_ms()), p.list.len());
         let next = p.list[n].clone();
-        if p.front_a {
-            p.b = next;
-        } else {
-            p.a = next;
-        }
-        p.front_a = !p.front_a;
+        let front = format!("photo:{}@", p.front());
+        let there = self.images.keys().any(|k| k.starts_with(&front));
+        p.turn(next, there);
     }
 
     // ── Smart Stacks ─────────────────────────────────────────────────────
@@ -1510,6 +1583,7 @@ impl Desktop {
                 // (ticked at once here; the shell's list follows)
                 if let Some(t) = self.feed.todos.iter_mut().find(|t| t.key == arg) {
                     t.done = !t.done;
+                    self.ticked.insert(arg.to_string(), (t.done, crate::util::now_ms()));
                 }
                 ask("todo", vec![json!(arg)]);
             }
@@ -1568,6 +1642,10 @@ impl Desktop {
             } else if w.kind == "stack" {
                 let kinds = self.stack_kinds(w);
                 let at = keys.get(i).and_then(|k| self.stack_at.get(k)).copied().unwrap_or(0).min(kinds.len().saturating_sub(1));
+                // (turned away for now: its picture stays for when it's back)
+                if kinds.iter().any(|k| k == "webClip") {
+                    on_desktop.push(self.clip_id(w, ""));
+                }
                 kinds.get(at).is_some_and(|k| k == "webClip")
             } else {
                 false
@@ -2004,10 +2082,25 @@ fn view_shape(name: &str) -> String {
 
 /// A clock face's hands (angles that only ever grow, so a hand never runs
 /// backward over 12)
+/// The hands' angles (hour, minute) for h:m at `now`: they only go forward,
+/// past the zone's own midnight and past UTC's. (Counted by UTC's day with
+/// the local time, they spun back a whole day at midnight and forward again
+/// at UTC's, 5:30 in India.) Counted from `day0`, a day (since 1970) near
+/// now: from 1970 the angles are so large that an f32 moves the minute hand
+/// 16° at a time
+fn clock_angles(h: i64, m: i64, now: i64, day0: i64) -> (f32, f32) {
+    let utc = now.div_euclid(60_000);
+    // the zone's distance from UTC, the same all day long (a time read a
+    // few minutes ago, the world clocks', still counts as the same day)
+    let zone = (h * 60 + m - utc.rem_euclid(1440) + 727).rem_euclid(1440) - 727;
+    let mins = (utc + zone - day0 * 1440) as f32;
+    (mins * 0.5, mins * 6.0)
+}
+
 fn clock(h: i64, m: i64, name: String, sub: String, now: i64) -> ui::DClock {
-    let days = (now / 86_400_000) as f32;
-    let mins = (h * 60 + m) as f32;
-    ui::DClock { angle_h: days * 720.0 + mins * 0.5, angle_m: days * 8640.0 + mins * 6.0, night: !(6..18).contains(&h), name: name.into(), sub: sub.into() }
+    static DAY0: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    let (angle_h, angle_m) = clock_angles(h, m, now, *DAY0.get_or_init(|| now.div_euclid(86_400_000)));
+    ui::DClock { angle_h, angle_m, night: !(6..18).contains(&h), name: name.into(), sub: sub.into() }
 }
 
 /// Album art: a file, or fetched (http)
@@ -2293,6 +2386,7 @@ impl Part for Desktop {
                     for (id, text) in &self.note_pending {
                         f.notes.insert(id.clone(), text.clone());
                     }
+                    hold_ticks(&mut self.ticked, &mut f.todos, crate::util::now_ms());
                     self.feed = f;
                     if !self.feed.editing && editing_was {
                         self.ghost = None;
@@ -2691,6 +2785,84 @@ mod tests {
         assert_eq!(elide_middle("short.txt", 14), "short.txt");
         assert_eq!(elide_middle("a-very-long-file-name.pdf", 14), "a-very…ame.pdf");
         assert_eq!(elide_middle("a-very-long-file-name.pdf", 14).chars().count(), 14);
+    }
+
+    #[test]
+    fn hands_go_on_past_every_midnight() {
+        const DAY: i64 = 86_400_000;
+        let day0 = 20_811;
+        // (each zone's offset in minutes, a minute at a time over two days)
+        for zone in [0, 330, -480, 720, -720, 765, 840] {
+            let at = |min: i64| {
+                let local = (min + zone).rem_euclid(1440);
+                clock_angles(local / 60, local % 60, day0 * DAY + min * 60_000, day0)
+            };
+            for min in 1..2880 {
+                let (was, now) = (at(min - 1), at(min));
+                assert_eq!((now.0 - was.0, now.1 - was.1), (0.5, 6.0), "zone {zone}, minute {min}");
+            }
+            // and they point at the time
+            let local = (77 + zone).rem_euclid(1440) as f32;
+            assert_eq!(at(77).1.rem_euclid(360.0), (local * 6.0).rem_euclid(360.0));
+            assert_eq!(at(77).0.rem_euclid(360.0), (local * 0.5).rem_euclid(360.0));
+        }
+    }
+
+    #[test]
+    fn a_photo_shows_once_its_picture_is_there() {
+        // front a, b still decoding: a stays; b there: b
+        assert!(photo_front(false, true, false));
+        assert!(!photo_front(false, true, true));
+        assert!(!photo_front(true, false, true));
+        assert!(photo_front(true, false, false), "nothing there yet: as asked");
+        let mut p = Photo { list: vec!["/a".into(), "/b".into(), "/c".into()], a: "/a".into(), front_a: true, ..Default::default() };
+        p.turn("/b".into(), true);
+        assert_eq!((p.a.as_str(), p.b.as_str(), p.front_a), ("/a", "/b", false));
+        // tapped again before b is there: b gives way, a (on screen) stays
+        p.turn("/c".into(), false);
+        assert_eq!((p.a.as_str(), p.b.as_str(), p.front_a), ("/a", "/c", false));
+    }
+
+    #[test]
+    fn a_folder_read_again_keeps_the_photo_shown() {
+        let l = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let new = || Photo { list: l(&["/a", "/b"]), a: "/a".into(), b: "/b".into(), front_a: false, folder: "/p".into(), ..Default::default() };
+        // the hidden one deleted: the one shown stays
+        let mut p = new();
+        p.relist(Some(l(&["/b", "/c"])), "/p", 5, "k");
+        assert_eq!((p.b.as_str(), p.front_a, p.list.len(), p.listed_at), ("/b", false, 2, 5));
+        // the one shown deleted: another
+        let mut p = new();
+        p.relist(Some(l(&["/a"])), "/p", 5, "k");
+        assert_eq!((p.a.as_str(), p.b.as_str(), p.front_a), ("/a", "", true));
+        // a drive that doesn't answer: as it was
+        let mut p = new();
+        p.relist(None, "/p", 5, "k");
+        assert_eq!((p.b.as_str(), p.front_a, p.list.len()), ("/b", false, 2));
+        // but another folder's pictures aren't these
+        p.relist(None, "/q", 6, "k");
+        assert!(p.list.is_empty() && p.a.is_empty() && p.b.is_empty());
+    }
+
+    #[test]
+    fn a_tick_stays_until_the_list_has_it() {
+        let list = |done: bool| vec![feed::Todo { key: "a".into(), done, ..Default::default() }];
+        let mut held: HashMap<String, (bool, i64)> = HashMap::from([("a".into(), (true, 1_000))]);
+        // a list from before the tick
+        let mut t = list(false);
+        hold_ticks(&mut held, &mut t, 2_000);
+        assert!(t[0].done && held.len() == 1);
+        // it has the tick: from here on the list is right
+        hold_ticks(&mut held, &mut list(true), 3_000);
+        assert!(held.is_empty());
+        let mut t = list(false);
+        hold_ticks(&mut held, &mut t, 4_000);
+        assert!(!t[0].done);
+        // never taken: given up after a while
+        held.insert("a".into(), (true, 1_000));
+        let mut t = list(false);
+        hold_ticks(&mut held, &mut t, 1_000 + HOLD_TICK_MS);
+        assert!(!t[0].done && held.is_empty());
     }
 
     #[test]
