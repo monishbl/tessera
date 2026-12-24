@@ -20,7 +20,7 @@ git -C csrc checkout -q --force --detach "$C"; git -C csrc clean -qfdx
 run() { # name command: no privileges, only these folders
     docker run --rm --name "tessera-$1" --cpus "$CPUS" --cpu-shares 256 --memory "$MEM" --memory-swap "$MEM" --pids-limit 4096 \
         --cap-drop ALL --security-opt no-new-privileges -v "$PWD/csrc:/src" -v "$PWD/repo.git:$PWD/repo.git:ro" -v "$PWD/cargo:/cargo" \
-        -v "$PWD/ctarget:/target" -v "$PWD/out/$C:/out" -e CARGO_BUILD_JOBS="$CPUS" -e RUSTFLAGS="-C target-cpu=x86-64-v3" \
+        -v "$PWD/ctarget:/target" -v "$PWD/out/$C:/out" -e CARGO_HOME=/cargo -e CARGO_BUILD_JOBS="$CPUS" -e RUSTFLAGS="-C target-cpu=x86-64-v3" \
         -e TESSERA_BUILD_GENTLE=0 -e TESSERA_CARGO_PROFILE="${TESSERA_PROFILE:-local}" -e TESSERA_BUILD_VARIANT=x86-64-v3 -e TESSERA_BUILD_KIND=local \
         -e TESSERA_BUILD_CHANNEL="${TESSERA_CHANNEL:-beta}" -e TESSERA_BUILD_COMMIT="$C" -e TESSERA_CARGO_TARGET=/target -e CARGO_TARGET_DIR=/target \
         $IMG bash -c "$2"
