@@ -237,6 +237,13 @@ fn box_of(v: &serde_json::Value) -> [f32; 3] {
     }
 }
 
+/// A file's picture in the Glass card at `card` (stack.slint: cells of 96 px,
+/// 8 px between the rows, 12 px in; the 48 px picture 8 px down): x, y,
+/// width, height, corners
+fn file_box([x, y]: [f32; 2], i: usize) -> [f32; 5] {
+    [x + 12.0 + (i % 4) as f32 * 96.0 + 24.0, y + 12.0 + (i / 4) as f32 * 104.0 + 8.0, 48.0, 48.0, 10.0]
+}
+
 fn set_from(u: &ui::StackGlass, [x, bottom, size]: [f32; 3]) {
     u.set_from_x(x);
     u.set_from_bottom(bottom);
@@ -309,6 +316,11 @@ impl Part for DownloadsStack {
             }
             S::Quick(i) => {
                 if let Some(p) = path(&self.win, i) {
+                    // (Glass: it grows out of the file's icon)
+                    if let Some(StackWin { ui: StackUi::Glass(u), output, .. }) = &self.win {
+                        let b = file_box([u.get_at_x(), u.get_at_y()], i.max(0) as usize);
+                        st.shell.sender("quicklook")(Box::new(serde_json::json!({"quickLookFrom": b, "path": p, "output": output})));
+                    }
                     crate::shell::ask("panels.quickLook", serde_json::json!([p]));
                 }
             }
@@ -406,6 +418,12 @@ impl Part for DownloadsStack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_files_picture_in_the_stack() {
+        assert_eq!(file_box([700.0, 500.0], 0), [736.0, 520.0, 48.0, 48.0, 10.0]);
+        assert_eq!(file_box([700.0, 500.0], 5), [832.0, 624.0, 48.0, 48.0, 10.0]);
+    }
 
     #[test]
     fn the_icon_it_grows_out_of() {
