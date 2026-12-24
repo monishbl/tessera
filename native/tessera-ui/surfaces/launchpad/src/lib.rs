@@ -64,6 +64,7 @@ enum M {
     CellMenu(i32, f32, f32),
     CellDown(i32, f32, f32),
     CellUp,
+    CellMoved(f32, f32),
     Hold,
     Back,
     View(i32),
@@ -250,6 +251,15 @@ impl Launchpad {
         on!(on_cell_menu, |i, x, y| M::CellMenu(i, x, y));
         on!(on_cell_down, |i, x, y| M::CellDown(i, x, y));
         on!(on_cell_up, | | M::CellUp);
+        on!(on_cell_moved, |x, y| M::CellMoved(x, y));
+        {
+            let ui = ui.as_weak();
+            tessera_core::touch::watch_finger(move |on| {
+                if let Some(ui) = ui.upgrade() {
+                    ui.set_by_finger(on);
+                }
+            });
+        }
         on!(on_back, | | M::Back);
         on!(on_view_chosen, |i| M::View(i));
         on!(on_jump, |k| M::Jump(k));
@@ -640,6 +650,26 @@ impl Launchpad {
     }
 
     /// AppLibraryModel.menuItems: its shortcuts, then Open and Keep in Dock
+    /// An app dragged with the mouse: out of the drawer, which closes so the
+    /// dock is there to drop it on (24 Dec). It carries its .desktop file, so
+    /// other apps can take it too; the dock is told which app it is
+    fn drag_out(&mut self, st: &mut State, dx: f32, dy: f32) {
+        if dx.hypot(dy) < 10.0 || !self.lib.showing_apps() || !st.shell.cfg["dock"]["enabled"].as_bool().unwrap_or(true) {
+            return;
+        }
+        let Some((i, _, _)) = self.held else { return };
+        let Some(id) = self.lib.visible().get(i.max(0) as usize).map(|&a| self.lib.apps[a].id.clone()) else { return };
+        let Some(file) = model::desktop_file(&id) else { return };
+        let Some(surface) = self.win.as_ref().map(|w| w.surface.clone()) else { return };
+        self.held = None;
+        self.timers[0].stop();
+        let uri = format!("{}\r\n", apps::file_uri(&file.to_string_lossy()));
+        if st.start_drag(&surface, vec![("text/uri-list".into(), uri.into_bytes()), (apps::DRAG_MIME.into(), id.clone().into_bytes())]) {
+            st.shell.sender("dock")(Box::new(serde_json::json!({"appDrag": id})));
+            self.close(st, true);
+        }
+    }
+
     fn menu_for(&mut self, st: &State, i: usize, x: f32, y: f32) {
         if !self.lib.showing_apps() {
             return;
@@ -907,6 +937,7 @@ impl Part for Launchpad {
                 self.timers[0].stop();
                 self.held = None;
             }
+            M::CellMoved(x, y) => self.drag_out(st, x, y),
             M::Hold => {
                 // press and hold: its menu
                 if let Some((i, x, y)) = self.held.take() {

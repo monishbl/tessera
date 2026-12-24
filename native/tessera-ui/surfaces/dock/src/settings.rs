@@ -84,6 +84,21 @@ pub fn pinned_with(pinned: &[String], id: &str, keep: bool) -> Vec<String> {
     p
 }
 
+/// An app put at a place in the dock: AT counts the pinned apps shown (SHOWN,
+/// without this one). A pinned app that isn't installed isn't shown and
+/// keeps its place
+pub fn pinned_at(pinned: &[String], shown: &[String], id: &str, at: usize) -> Vec<String> {
+    let mut p: Vec<String> = pinned.iter().filter(|x| !x.eq_ignore_ascii_case(id)).cloned().collect();
+    let place = |s: &String| p.iter().position(|x| x.eq_ignore_ascii_case(s));
+    let i = match shown.get(at) {
+        Some(next) => place(next),
+        None => shown.last().and_then(place).map(|i| i + 1),
+    };
+    let i = i.unwrap_or(p.len());
+    p.insert(i, id.to_string());
+    p
+}
+
 /// Write a dock setting into config.json (in place, as one write: the shell
 /// watches the file and reloads it, and so does this process; a rename
 /// would leave a watcher on the old file)
@@ -165,6 +180,20 @@ mod tests {
         assert!(s.pinned.is_empty() && s.magnification && !s.trash);
         assert_eq!((s.icon_size, s.auto_hide), (64.0, AutoHide::Windows));
         assert_eq!(Settings::read(&json!({"dock": {"autoHide": "always"}})).auto_hide, AutoHide::Always);
+    }
+
+    #[test]
+    fn an_app_dropped_at_a_place() {
+        let v = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        // (gone isn't installed: not shown, and not lost)
+        let p = v("a gone b c");
+        assert_eq!(pinned_at(&p, &v("a b"), "c", 0), v("c a gone b"));
+        assert_eq!(pinned_at(&p, &v("a b"), "c", 1), v("a gone c b"));
+        assert_eq!(pinned_at(&p, &v("b c"), "a", 2), v("gone b c a"));
+        // a new one, and one written in other letters
+        assert_eq!(pinned_at(&p, &v("a b c"), "new", 9), v("a gone b c new"));
+        assert_eq!(pinned_at(&v("Firefox a"), &v("a"), "firefox", 1), v("a firefox"));
+        assert_eq!(pinned_at(&[], &[], "a", 0), v("a"));
     }
 
     #[test]

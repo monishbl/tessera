@@ -46,7 +46,7 @@ pub enum Drag {
 }
 
 /// The kinds of data taken, best first: files, then text
-const URIS: &str = "text/uri-list";
+pub const URIS: &str = "text/uri-list";
 const TEXTS: &[&str] = &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT", "STRING"];
 
 /// The mime type to accept from what a drag offers (None: nothing taken here)

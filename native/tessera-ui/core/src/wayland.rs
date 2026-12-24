@@ -1714,6 +1714,7 @@ impl State {
                     }
                     if let PointerEventKind::Press { serial, .. } = e.kind {
                         self.note_press(serial, &s);
+                        crate::touch::by_finger(false);
                     }
                     if matches!(e.kind, PointerEventKind::Press { .. }) {
                         if wakes_on() {

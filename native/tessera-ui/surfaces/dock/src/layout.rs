@@ -192,6 +192,33 @@ pub fn hit(m: &Metrics, dividers: &[bool], pointer: Pointer, settled: bool, menu
     Hit { placed, pill_w, hovered, hot }
 }
 
+/// Where an app dragged along the dock would go
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum To {
+    /// among the pinned apps: before the one with this place
+    Row(usize),
+    /// off the dock: no longer kept in it
+    Away,
+    /// where it was
+    Back,
+}
+
+/// This far above the pill it's dragged off (within the window's own room)
+pub const AWAY: f32 = 40.0;
+
+/// `others`: the other pinned apps' centres at rest, from the dock's middle;
+/// `own`: the left edge of a running or recent app's own place (from there
+/// on it isn't among the pinned ones)
+pub fn drag_to(m: &Metrics, others: &[f32], pinned: bool, own: Option<f32>, (x, y): (f32, f32)) -> To {
+    if y < -(m.bottom_gap + m.bar_h + AWAY) {
+        return if pinned { To::Away } else { To::Back };
+    }
+    if own.is_some_and(|l| x >= l) {
+        return To::Back;
+    }
+    To::Row(others.iter().filter(|c| **c < x).count())
+}
+
 /// A rectangle in window (or screen) coordinates: x, y, w, h
 pub type Rect = (f32, f32, f32, f32);
 
@@ -450,6 +477,28 @@ mod tests {
         let m = Metrics::new(&Settings::read(&json!({})), true);
         assert!(!hit(&m, &d, Some((0.0, -(m.bottom_gap + m.bar_h + 10.0))), true, false).hovered);
         assert!(hit(&m, &d, Some((0.0, -(m.bottom_gap + 2.0))), true, false).hovered);
+    }
+
+    #[test]
+    fn where_a_dragged_app_goes() {
+        let g = glass(json!({}));
+        let y = -(g.bottom_gap + g.bar_h / 2.0);
+        let others = [-60.0, 0.0, 60.0];
+        assert_eq!(drag_to(&g, &others, true, None, (-90.0, y)), To::Row(0));
+        assert_eq!(drag_to(&g, &others, true, None, (10.0, y)), To::Row(2));
+        assert_eq!(drag_to(&g, &others, true, None, (500.0, y)), To::Row(3));
+        // off the top: a pinned app goes, another one just goes back
+        let up = -(g.bottom_gap + g.bar_h + 41.0);
+        assert_eq!(drag_to(&g, &others, true, None, (0.0, up)), To::Away);
+        assert_eq!(drag_to(&g, &others, false, Some(90.0), (0.0, up)), To::Back);
+        // a running app nudged in its own place isn't pinned
+        assert_eq!(drag_to(&g, &others, false, Some(90.0), (95.0, y)), To::Back);
+        assert_eq!(drag_to(&g, &others, false, Some(90.0), (70.0, y)), To::Row(3));
+        // the window has the room for it, in both looks
+        let m = Metrics::new(&Settings::read(&json!({})), true);
+        for m in [g, m] {
+            assert!(m.window_height() as f32 >= m.bottom_gap + m.bar_h + AWAY);
+        }
     }
 
     #[test]

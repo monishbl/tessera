@@ -142,6 +142,8 @@ export component LaunchpadPanel inherits Window {
     callback cell-menu(int, length, length); // right-click, or press and hold
     callback cell-down(int, length, length);
     callback cell-up();
+    callback cell-moved(length, length); // the pointer, a cell held down: from where it went down
+    in property <bool> by-finger; // a finger's drag scrolls; the mouse drags an app out
     callback back();
     callback view-chosen(int);
     callback jump(int); // a letter on the index
@@ -401,6 +403,7 @@ export component LaunchpadPanel inherits Window {
                 height: parent.height - self.y;
                 content-height: max(self.height, content-h);
                 content-y <=> scroll-y;
+                mouse-drag-pan-enabled: root.by-finger;
                 // Scrolling is Rust's (Momentum.qml): every scroll moves the grid
                 // at once, and a touchpad run that ends still moving glides on
                 // as the QML's Flickable flicks. (Slint's own wheel handling
@@ -522,6 +525,7 @@ export component LaunchpadPanel inherits Window {
                                     cell-up();
                                 }
                             }
+                            moved => { if !root.by-finger { cell-moved(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
                             clicked => { activate(i); }
                         }
                     }

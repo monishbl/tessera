@@ -231,18 +231,19 @@ pub fn dock(cx: &mut Ctx, p: &mut Page) {
     let apps_list = shell.get::<crate::services::apps::Apps>();
     let name_of = |id: &str| -> Option<String> { apps_list.and_then(|a| a.by_id(id)).map(|e| e.name.clone()) };
     let mut rows = Vec::new();
-    for id in &pinned {
+    let n = pinned.len();
+    for (i, id) in pinned.iter().enumerate() {
         let name = name_of(id);
         let idc = id.clone();
-        let rm = cx.on(move |cx, _| {
-            let next: Vec<Value> = cx.list("dock.pinned").into_iter().filter(|p| *p != idc).map(Value::from).collect();
+        let edit = cx.on(move |cx, a| {
+            let next: Vec<Value> = edited(&cx.list("dock.pinned"), &idc, a.i).into_iter().map(Value::from).collect();
             cx.set("dock.pinned", Value::Array(next));
         });
-        rows.push(Row::new(name.clone().unwrap_or_else(|| id.clone())).detail(if name.is_some() { "" } else { "Not installed" }).buttons(vec![btn("").icon("minus")], rm));
+        rows.push(Row::new(name.clone().unwrap_or_else(|| id.clone())).detail(if name.is_some() { "" } else { "Not installed" }).buttons(vec![btn("").icon("arrow-up").detail("Move up").off(i == 0), btn("").icon("arrow-down").detail("Move down").off(i + 1 >= n), btn("").icon("minus").detail("Remove from Dock")], edit));
     }
     cx.want("apps");
     let g = p.group("Kept in Dock");
-    g.dim(!on).footer("Running apps that aren't kept appear after the divider.");
+    g.dim(!on).footer("The order here is the dock's, from the left. You can also drag an icon along the dock, off it to remove it, or an app out of the App Drawer onto it.");
     for r in rows {
         g.row(r);
     }
@@ -336,9 +337,36 @@ pub fn controlcenter(cx: &mut Ctx, p: &mut Page) {
         .row(Row::new("Reset to the default layout").visible(n > 0).button("Reset", reset).text_link());
 }
 
+/// A list after one of an item's buttons: 0 up, 1 down, 2 remove
+fn edited(list: &[String], id: &str, button: i32) -> Vec<String> {
+    let mut l = list.to_vec();
+    let Some(i) = l.iter().position(|x| x == id) else { return l };
+    match button {
+        0 if i > 0 => l.swap(i, i - 1),
+        1 if i + 1 < l.len() => l.swap(i, i + 1),
+        2 => {
+            l.remove(i);
+        }
+        _ => {}
+    }
+    l
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_apps_buttons() {
+        let l: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        assert_eq!(edited(&l, "b", 0), ["b", "a", "c"]);
+        assert_eq!(edited(&l, "b", 1), ["a", "c", "b"]);
+        assert_eq!(edited(&l, "b", 2), ["a", "c"]);
+        // at an end, or gone meanwhile: as it was
+        assert_eq!(edited(&l, "a", 0), l);
+        assert_eq!(edited(&l, "c", 1), l);
+        assert_eq!(edited(&l, "x", 1), l);
+    }
 
     #[test]
     fn lists_toggle_an_item() {

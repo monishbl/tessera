@@ -62,6 +62,25 @@ thread_local! {
     static AT_ONCE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    static BY_FINGER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static WATCHERS: RefCell<Vec<Box<dyn Fn(bool)>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Told whether presses come from a finger (true) or the mouse, as that
+/// changes and before the press: a list a finger scrolls by dragging is one
+/// the mouse drags things out of (the App Drawer, 24 Dec)
+pub fn watch_finger(f: impl Fn(bool) + 'static) {
+    f(BY_FINGER.get());
+    WATCHERS.with(|w| w.borrow_mut().push(Box::new(f)));
+}
+
+pub(crate) fn by_finger(on: bool) {
+    if BY_FINGER.replace(on) != on {
+        WATCHERS.with(|w| w.borrow().iter().for_each(|f| f(on)));
+    }
+}
+
 /// A finger on this surface (by its layer namespace) presses at once and
 /// lets go as it lifts: no tap, no drag slop, no long press
 pub fn press_at_once(namespace: &str) {
@@ -190,6 +209,7 @@ impl TouchHandler for State {
             q.get()
         });
         self.note_press(serial, &s);
+        by_finger(true);
         send(&s, WindowEvent::PointerMoved { position: pos(position) });
         if pressed_at_once(&s.namespace) {
             self.finger_pressed(&s);
