@@ -618,3 +618,4 @@ Removed: the passkeys daemon, its Settings group, its polkit-dialog requests and
 | All Windows: a space's windows are sharp once you go to it (the strip's small pictures were blown up until it closed) | 24 Dec | done (unit tests, sandbox) | this branch |
 | Icons, Clear, Tinted and Themed: the logo told apart from its plate by the picture alone, for any app and no theme (core/src/iconmark.rs; examples/icon_sheet.rs draws a contact sheet); a plate with its own shape stays, the mark cut out of it; drawings keep their parts apart by hue and light | 24 Dec | done (unit tests, contact sheets of 160 icons) | this branch |
 | App windows open and resize without going past their size (bounce 0 in hypr/tessera/look.lua): Hyprland smeared their edges into a border | 24 Dec | done (sandbox film) | this branch |
+| Island: a recent alert's highlight keeps its 8 px of padding and round corners (its scrolling list cut them off) | 24 Dec | done | this branch |

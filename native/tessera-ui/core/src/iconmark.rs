@@ -376,7 +376,9 @@ fn on_plate(px: &[[f32; 3]], on: &[bool], area: &[usize]) -> Option<(Vec<bool>, 
         steps.push(m);
     }
     steps.sort_unstable_by(f32::total_cmp);
-    if steps.get(steps.len() / 3).is_none_or(|s| *s < 0.09) || full > 0.93 && mn * 4 > n && unevenness(px, &mark) < 0.05 {
+    // (filling nearly all of it: what a frame goes round, not a logo)
+    let inside = (mbx[2] + 1 - mbx[0]) as f32 > 0.85 * w && (mbx[3] + 1 - mbx[1]) as f32 > 0.85 * h;
+    if steps.get(steps.len() / 3).is_none_or(|s| *s < 0.09) || full > 0.93 && mn * 4 > n && (inside || unevenness(px, &mark) < 0.05) {
         return None;
     }
     let (mw, mh) = ((mbx[2] + 1 - mbx[0]) as f32 / w, (mbx[3] + 1 - mbx[1]) as f32 / h);
@@ -580,7 +582,7 @@ mod tests {
     #[test]
     fn a_plate_with_its_own_shape_stays_with_the_mark_cut_out() {
         // (Stremio: a play triangle alone could be any player)
-        let i = icon(|x, y| ((x - 0.5).abs() + (y - 0.5).abs() < 0.46).then(|| if x > 0.4 && (y - 0.5).abs() < (0.64 - x) * 0.7 { WHITE } else { [0.35, 0.2 + 0.2 * y, 0.9] }));
+        let i = icon(|x, y| ((x - 0.5).abs() + (y - 0.5).abs() < 0.46).then(|| if x > 0.36 && (y - 0.5).abs() < (0.7 - x) * 0.7 { WHITE } else { [0.35, 0.2 + 0.2 * y, 0.9] }));
         let m = separate(&i);
         assert!(m.plated && m.cut);
         assert!(there(&m, &i, 0.45, 0.5) < 0.1 && there(&m, &i, 0.25, 0.5) > 0.9);
