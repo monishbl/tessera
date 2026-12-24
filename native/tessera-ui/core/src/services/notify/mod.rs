@@ -21,6 +21,7 @@
 
 pub mod digest;
 pub mod live;
+pub mod manners;
 pub mod markup;
 pub mod model;
 
@@ -460,7 +461,14 @@ pub fn spawn(tx: Sender<Msg>) {
         if let Ok(mut f) = facts.lock() {
             f.0 = bus.clone();
         }
-        let kept = std::fs::read_to_string(history_path()).map(|t| model::history_read(&t, &bus)).unwrap_or_default();
+        let text = std::fs::read_to_string(history_path()).unwrap_or_default();
+        let kept = model::history_read(&text, &bus);
+        if !text.is_empty() && model::history_stale(&text, &bus) {
+            let _ = std::fs::remove_file(history_path());
+        }
+        // (and the half-written ones an older version could leave beside it)
+        let _ = std::fs::remove_file(history_path().with_extension("json.tmp"));
+        drop(text);
         if let Ok(mut i) = ids.lock() {
             i.next = kept.next_id();
             i.live = kept.list.iter().map(|n| n.id).collect();

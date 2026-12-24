@@ -42,7 +42,9 @@
 //!                    (panel.rs; host-desktop today/digest.rs)
 //!       {"to":"notifications","do":"shell","covered":bool,"osd":bool}
 //!                    Notification Center or Control Center is open on the
-//!                    banners' screen (they hide), the OSD shows (they move down)
+//!                    banners' screen (they hide), the OSD shows (they move down);
+//!                    with "game", "sharing", "recording", "mirroring": what's
+//!                    going on (core notify/manners.rs)
 //! The list is also kept in $XDG_STATE_HOME/tessera/notifications.json for
 //! the next run on the same bus (model.rs, History).
 //!
@@ -69,7 +71,7 @@ const MAX_BUTTONS: usize = 3;
 pub mod center;
 pub mod stack;
 /// (in tessera-core: the notification server, services::notify, keeps them)
-pub use tessera_core::services::notify::{markup, model};
+pub use tessera_core::services::notify::{manners, markup, model};
 mod panel;
 mod stable;
 
@@ -107,6 +109,10 @@ enum M {
     ReplyOpen(u32),
     ReplyCancel(u32),
     ReplySend(u32, String),
+    /// its menu asked for (a right click, the dots), and an answer to what
+    /// the banner asks (Ask)
+    MenuOpen(u32),
+    Choice(u32, String),
     Draft(u32, String),
     SentDone(u32),
     DismissAfterReply(u32),
@@ -148,6 +154,20 @@ fn write_private(p: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     f.write_all(data)
 }
 
+/// The list to its file, whole. On the files lane: one after another, the
+/// newest last (24 Dec: a thread a save, all through one temporary file, so
+/// two could mix or the older one win)
+fn save_history(json: String) {
+    tessera_core::cfgfile::FILES.run(move || save_history_at(&notify::history_path(), json.as_bytes()));
+}
+
+fn save_history_at(p: &std::path::Path, json: &[u8]) {
+    let tmp = p.with_extension("json.tmp");
+    if write_private(&tmp, json).is_ok() {
+        let _ = std::fs::rename(&tmp, p);
+    }
+}
+
 fn decode_image(path: &str, picture: bool) -> Option<Decoded> {
     let p = std::path::Path::new(path);
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -182,6 +202,34 @@ struct Shown {
     error: String,
     /// where it was last laid out (a leaving card stays there as it fades)
     place: Option<Place>,
+    ask: Ask,
+}
+
+/// What a banner asks in place of its buttons
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Ask {
+    #[default]
+    Nothing,
+    /// its menu: turn the app off
+    Menu,
+    /// stay quiet while this goes on (manners::SITUATIONS)?
+    Quiet(&'static str),
+    /// the app was just turned off: Undo
+    Off,
+}
+
+/// The least a banner stays while it asks something (ms: time to read and answer)
+const ASK_MS: u64 = 10_000;
+
+/// What a banner asks, in words, and its answers
+fn asked(ask: Ask, n: &Note) -> (String, Vec<(&'static str, &'static str)>) {
+    let app = manners::app_name(n).unwrap_or("this app");
+    match ask {
+        Ask::Nothing => (String::new(), vec![]),
+        Ask::Menu => (format!("Banners from {app}"), vec![("off", "Turn off for this app"), ("cancel", "Cancel")]),
+        Ask::Quiet(kind) => (manners::question(kind).to_string(), vec![("quiet", "Hide them"), ("no", "No, don't ask again")]),
+        Ask::Off => (format!("Banners from {app} are off. Settings, Notifications & Island turns them back on."), vec![("undo", "Undo")]),
+    }
 }
 
 struct Win {
@@ -206,6 +254,10 @@ pub struct Notifications {
     shell: bool,
     covered: bool,
     osd: bool,
+    /// what's going on, as the shell last said it (full screen is read here)
+    going_on: manners::Now,
+    /// quiet offered in this run (the settings hear of it a moment later)
+    offered: std::collections::HashSet<&'static str>,
     /// on screen, the front (newest) first
     banners: Vec<Shown>,
     expanded: bool,
@@ -612,16 +664,13 @@ impl Notifications {
         }
         let json = model::history_json(&self.bus_id(), &self.store);
         // (written off the UI thread, whole, then renamed into place)
-        self.save.start(slint::TimerMode::SingleShot, Duration::from_millis(400), move || {
-            let json = json.clone();
-            std::thread::spawn(move || {
-                let p = notify::history_path();
-                let tmp = p.with_extension("json.tmp");
-                if write_private(&tmp, json.as_bytes()).is_ok() {
-                    let _ = std::fs::rename(&tmp, &p);
-                }
-            });
-        });
+        self.save.start(slint::TimerMode::SingleShot, Duration::from_millis(400), move || save_history(json.clone()));
+    }
+
+    /// What's going on now, where the banners show
+    fn now(&self, st: &State) -> manners::Now {
+        let on = self.win.as_ref().map_or(self.focused.as_str(), |w| w.output.as_str());
+        manners::Now { fullscreen: st.shell.get::<Snapshot>().is_some_and(|s| manners::fullscreen_on(s, on)), ..self.going_on }
     }
 
     fn bus_id(&self) -> String {
@@ -646,8 +695,12 @@ impl Notifications {
             let (n, again) = model::merge(&old, n);
             let id = n.id;
             self.store.add(n);
-            if again && old.route != Route::Quiet.name() {
-                let route = model::route(self.store.get(id).unwrap(), &st.shell.cfg, &focus_json(), now_ms(), self.shell);
+            if again {
+                // (where it goes now, not where it went first: one a Focus
+                // held stayed silent even when it turned critical, and the
+                // sound of an app turned off since still played; 24 Dec)
+                let route = model::route(self.store.get(id).unwrap(), &st.shell.cfg, &focus_json(), &self.now(st), now_ms(), self.shell);
+                self.store.set_route(id, route);
                 if route == Route::Banner {
                     self.show_banner(st, id);
                 }
@@ -656,7 +709,11 @@ impl Notifications {
             self.refresh(st);
             return;
         }
-        let route = model::route(&n, &st.shell.cfg, &focus_json(), now_ms(), self.shell);
+        let now = self.now(st);
+        let route = model::route(&n, &st.shell.cfg, &focus_json(), &now, now_ms(), self.shell);
+        // quiet while this goes on? Asked once, on the first banner it would
+        // have helped with; nothing changes until you say so
+        let offer = manners::offer(&n, &st.shell.cfg, &now).filter(|k| route == Route::Banner && !model::is_call(&n) && !self.offered.contains(k));
         n.route = route.name().into();
         let id = n.id;
         if let model::Added::New(gone) = self.store.add(n) {
@@ -667,6 +724,11 @@ impl Notifications {
         }
         if route == Route::Banner {
             self.show_banner(st, id);
+            if let Some(kind) = offer {
+                self.offered.insert(kind);
+                manners::change_list("quietOffered", vec![kind.to_string()], vec![]);
+                self.ask(id, Ask::Quiet(kind));
+            }
         }
         self.changed(st);
         self.refresh(st);
@@ -740,9 +802,45 @@ impl Notifications {
             return;
         }
         self.banners.retain(|s| s.id != id);
-        self.banners.insert(0, Shown { id, entered: false, leaving: false, wait: 0, deadline: None, replying: false, sent: false, error: String::new(), place: None });
+        self.banners.insert(0, Shown { id, entered: false, leaving: false, wait: 0, deadline: None, replying: false, sent: false, error: String::new(), place: None, ask: Ask::Nothing });
         // the entrance starts once the card is there to animate
         self.arm(st, &self.enter, 40, || M::Enter);
+    }
+
+    /// A banner asks something (or stops asking), its time from the start
+    fn ask(&mut self, id: u32, ask: Ask) {
+        for s in self.banners.iter_mut().filter(|s| s.id == id && !s.leaving) {
+            s.ask = ask;
+            s.deadline = None;
+        }
+    }
+
+    /// An answer to what the banner asks (asked's keys)
+    fn choose(&mut self, st: &mut State, id: u32, key: &str) {
+        let Some(n) = self.store.get(id).cloned() else { return self.leave(st, id) };
+        let was = self.banners.iter().find(|s| s.id == id).map(|s| s.ask).unwrap_or_default();
+        match (key, was) {
+            ("off", _) => {
+                manners::change_list("off", manners::off_entries(&n), vec![]);
+                self.ask(id, Ask::Off);
+            }
+            ("undo", _) => {
+                manners::change_list("off", vec![], manners::off_entries(&n));
+                self.ask(id, Ask::Nothing);
+            }
+            ("quiet", Ask::Quiet(kind)) => {
+                manners::change_list("quietWhile", vec![kind.to_string()], vec![]);
+                return self.leave(st, id);
+            }
+            // (no: none of the others is offered either)
+            ("no", _) => {
+                manners::change_list("quietOffered", manners::SITUATIONS.iter().map(|(k, _)| k.to_string()).collect(), vec![]);
+                self.offered.extend(manners::SITUATIONS.iter().map(|(k, _)| *k));
+                self.ask(id, Ask::Nothing);
+            }
+            _ => self.ask(id, Ask::Nothing),
+        }
+        self.refresh(st);
     }
 
     fn leave(&mut self, st: &mut State, id: u32) {
@@ -771,7 +869,7 @@ impl Notifications {
         let mut next: Option<Instant> = None;
         for s in &mut self.banners {
             let Some(n) = self.store.get(s.id) else { continue };
-            let ms = model::banner_ms(n);
+            let ms = model::banner_ms(n, &st.shell.cfg).map(|ms| if s.ask == Ask::Nothing { ms } else { ms.max(ASK_MS) });
             let runs = ms.is_some() && !held && !s.replying && !s.sent && !s.leaving;
             if !runs {
                 s.deadline = None;
@@ -823,8 +921,18 @@ impl Notifications {
     }
 
     fn row(&mut self, st: &State, s: &Shown, place: Place, index: usize) -> ui::Banner {
-        let n = self.store.get(s.id).cloned().unwrap_or_default();
+        let mut n = self.store.get(s.id).cloned().unwrap_or_default();
+        let (question, answers) = asked(s.ask, &n);
+        let choices = self.buttons.get(&format!("ask{}", n.id), answers.into_iter().map(|(k, t)| ui::NoteButton { key: k.into(), text: t.into() }).collect::<Vec<_>>());
+        let has_menu = manners::app_name(&n).is_some() && !manners::vital(&n) && s.ask == Ask::Nothing && !s.replying;
+        // (others can see the screen: only which app it's from)
+        if manners::hides(&n, &st.shell.cfg, &self.now(st)) {
+            n = manners::hidden(&n);
+        }
         ui::Banner {
+            question: question.into(),
+            choices,
+            has_menu,
             index: index as i32,
             ty: place.y,
             tscale: place.scale,
@@ -1071,6 +1179,10 @@ impl Notifications {
         let t = to.clone();
         ui.on_reply_send(move |i, s| t(Box::new(M::ReplySend(id(i), s.to_string()))));
         let t = to.clone();
+        ui.on_menu_open(move |i| t(Box::new(M::MenuOpen(id(i)))));
+        let t = to.clone();
+        ui.on_choice(move |i, k| t(Box::new(M::Choice(id(i), k.to_string()))));
+        let t = to.clone();
         ui.on_draft(move |i, s| t(Box::new(M::Draft(id(i), s.to_string()))));
         let t = to.clone();
         ui.on_link(move |u| t(Box::new(M::Link(u.to_string()))));
@@ -1117,6 +1229,7 @@ impl Notifications {
             "shell" => {
                 self.covered = c["covered"].as_bool().unwrap_or(false);
                 self.osd = c["osd"].as_bool().unwrap_or(false);
+                self.going_on = manners::Now::from_shell(c);
                 self.refresh(st);
             }
             _ => {}
@@ -1363,6 +1476,13 @@ impl Part for Notifications {
             }
             M::Close(id) => self.leave(st, id),
             M::Action(id, k) => self.invoke(st, id, &k),
+            M::MenuOpen(id) => {
+                if self.store.get(id).is_some_and(|n| manners::app_name(n).is_some() && !manners::vital(n)) {
+                    self.ask(id, Ask::Menu);
+                    self.refresh(st);
+                }
+            }
+            M::Choice(id, k) => self.choose(st, id, &k),
             M::ReplyOpen(id) => {
                 if self.store.get(id).is_some_and(|n| n.has_inline_reply) {
                     for s in self.banners.iter_mut().filter(|s| s.id == id) {
@@ -1520,17 +1640,42 @@ impl Part for Notifications {
         // (the list as it is now, for the next run: the timer may not have fired)
         let json = model::history_json(&self.bus_id(), &self.store);
         if self.restored {
-            let p = notify::history_path();
-            let tmp = p.with_extension("json.tmp");
-            if write_private(&tmp, json.as_bytes()).is_ok() {
-                let _ = std::fs::rename(&tmp, &p);
-            }
+            save_history(json);
+            tessera_core::cfgfile::flush();
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_history_is_whole_and_private_and_the_newest_wins() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("tessera-notif-{}", std::process::id()));
+        let p = dir.join("notifications.json");
+        for i in 0..40 {
+            let (p, text) = (p.clone(), format!("{i}").repeat(2000));
+            tessera_core::cfgfile::FILES.run(move || super::save_history_at(&p, text.as_bytes()));
+        }
+        tessera_core::cfgfile::flush();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "39".repeat(2000));
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_a_banner_asks() {
+        let n = Note { app_name: "Chat".into(), ..Default::default() };
+        assert!(super::asked(super::Ask::Nothing, &n).1.is_empty());
+        let (q, a) = super::asked(super::Ask::Menu, &n);
+        assert!(q.contains("Chat") && a[0] == ("off", "Turn off for this app") && a[1].0 == "cancel");
+        for (k, q) in super::manners::SITUATIONS {
+            let (said, a) = super::asked(super::Ask::Quiet(k), &n);
+            assert_eq!((said.as_str(), a[0].0, a[1].0), (q, "quiet", "no"));
+        }
+        assert_eq!(super::asked(super::Ask::Off, &n).1[0].0, "undo");
+    }
+
     #[test]
     fn tessera_battery_notices_draw_the_shells_symbol() {
         let mut n = Note { app_icon: "battery-full-charged".into(), ..Default::default() };

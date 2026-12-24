@@ -149,6 +149,9 @@ fn seconds_row(cx: &mut Ctx, label: &str, detail: &str, key: &str) -> Row {
     Row::new(label).detail(detail).choice(&labels, index, id).width(160.0)
 }
 
+/// Which screens the idle dim reaches (host brightness.rs)
+const DIM_WHICH: &str = "Other displays dim too when Tessera can set their brightness (Settings, Displays)";
+
 /// The lid's choice (power.qml's Lid)
 fn lid_row(cx: &mut Ctx, label: &str, detail: &str, key: &str) -> Row {
     let path = format!("power.{key}");
@@ -275,7 +278,7 @@ pub fn power(cx: &mut Ctx, p: &mut Page) {
     if !own {
         let k = |a: &str, b: &str| if battery { a.to_string() } else { b.to_string() };
         let rows = vec![
-            seconds_row(cx, "Dim the screen after", "", &k("idleDimBattery", "idleDimAc")),
+            seconds_row(cx, "Dim the screen after", DIM_WHICH, &k("idleDimBattery", "idleDimAc")),
             seconds_row(cx, "Turn the screen off after", "", &k("idleOffBattery", "idleOffAc")),
             seconds_row(cx, "Lock after", "The password is needed from then on", &k("idleLockBattery", "idleLockAc")),
             seconds_row(cx, "Sleep after", "", &k("idleSleepBattery", "idleSleepAc")),
@@ -307,10 +310,12 @@ pub fn power(cx: &mut Ctx, p: &mut Page) {
     // ── Lid and password ──
     if battery {
         let rows = vec![
-            lid_row(cx, "Closing the lid on battery", "", "lidBattery"),
+            // (always, on purpose: power_policy.rs lid_action. The choice
+            // that was here did nothing; 24 Dec)
+            Row::new("Closing the lid on battery").detail("Always, even with Caffeine on: awake in a bag it would overheat and run flat").value("Sleeps"),
             lid_row(cx, "Closing the lid on the charger", "", "lidAc"),
             lid_row(cx, "With another display connected", "On the charger", "lidExternal"),
-            lid_row(cx, "With Caffeine on", "Instead of sleeping", "lidCaffeine"),
+            lid_row(cx, "With Caffeine on", "On the charger, instead of sleeping", "lidCaffeine"),
         ];
         let g = p.group("Lid and waking");
         g.footer("Lock and Do nothing keep the computer running with the lid closed (Wi-Fi, downloads and music carry on; the built-in screen goes off); with another display, it carries on there. A critically low battery still sleeps. If Tessera isn't running, closing the lid sleeps, as it always has.");

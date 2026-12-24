@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use tessera_core::host::Host;
 use tessera_core::services::apps::Apps;
 use tessera_core::services::calendar::{self as cal, Calendar};
-use tessera_core::services::notify::{markup, model::Note};
+use tessera_core::services::notify::{manners, markup, model::Note};
 
 /// What an island alert's buttons do (the island's `islandAct uid which`)
 #[derive(Clone, Debug, Default)]
@@ -65,7 +65,7 @@ pub struct Notif {
     pub dismissed_here: HashSet<u32>,
     pub acts: HashMap<i64, Acts>,
     pub center_open: bool,
-    pub last_shell: (bool, bool),
+    pub last_shell: Value,
     pub last_widgets: String,
     pub last_calendar: String,
     /// the calendar range Notification Center asked for: (from, to, day) as "y-m-d"
@@ -115,22 +115,36 @@ fn key_of(ms: i64) -> String {
     format!("{}-{:02}-{:02}", t.y, t.mo + 1, t.d)
 }
 
+/// What's going on that banners can stay quiet for (manners::Now's shell part)
+fn going_on(h: &Host) -> Value {
+    json!({
+        "game": h.state("gameMode.on") == true,
+        "sharing": manners::display_shared(h.state("privacy.screen")),
+        "recording": h.state("recording")["on"] == true,
+        "mirroring": h.state("mirroring")["active"] == true,
+    })
+}
+
 impl Notif {
     pub fn start(&mut self, h: &mut Host) {
         self.primed = false;
         h.tell("notifications", json!({"do": "hello"}));
-        self.last_shell = (false, false);
+        self.last_shell = Value::Null;
         self.tell_shell(h);
     }
 
-    /// Its banners hide under Notification Center and Control Center, and
-    /// move down while the OSD shows
+    /// Its banners hide under Notification Center and Control Center, move
+    /// down while the OSD shows, and hear what's going on: a game, the
+    /// screen shared, recorded or mirrored (core notify/manners.rs)
     pub fn tell_shell(&mut self, h: &mut Host) {
         let open = h.state("open").as_str().unwrap_or("").to_string();
-        let shell = (open == "notificationCenter" || open == "controlCenter", h.state("panels.osdVisible").as_bool().unwrap_or(false));
+        let mut shell = going_on(h);
+        shell["do"] = json!("shell");
+        shell["covered"] = json!(open == "notificationCenter" || open == "controlCenter");
+        shell["osd"] = json!(h.state("panels.osdVisible").as_bool().unwrap_or(false));
         if shell != self.last_shell {
-            self.last_shell = shell;
-            h.tell("notifications", json!({"do": "shell", "covered": shell.0, "osd": shell.1}));
+            self.last_shell = shell.clone();
+            h.tell("notifications", shell);
         }
     }
 
@@ -188,6 +202,7 @@ impl Notif {
         let notes: Vec<Value> = self
             .list
             .iter()
+            .filter(|n| !manners::app_off(n, h.cfg())) // (turned off: not there either)
             .map(|n| {
                 let key = [&n.app_name, &n.desktop_entry].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_else(|| n.id.to_string());
                 let icon = [&n.image, &n.app_icon, &n.desktop_entry].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default();
@@ -213,7 +228,8 @@ impl Notif {
     /// What the shell does for a new one the surface received: the bell,
     /// and its sound, island card or call card (the banner is the surface's)
     fn arrived(&mut self, h: &mut Host, n: &Note, calls: &mut super::calls::Calls) {
-        if !self.center_open {
+        // (an app you turned off doesn't light the bell either)
+        if !self.center_open && !manners::app_off(n, h.cfg()) {
             self.unread += 1;
             self.publish_unread(h);
         }
@@ -244,6 +260,9 @@ impl Notif {
 
     /// Notifications.toIsland: the notification as a card in the island
     fn to_island(&mut self, h: &mut Host, n: &Note) {
+        // (others can see the screen: only which app it's from; 24 Dec)
+        let shown = if manners::hides(n, h.cfg(), &manners::Now::from_shell(&going_on(h))) { manners::hidden(n) } else { n.clone() };
+        let n = &shown;
         let name = if n.summary.is_empty() { n.app_name.clone() } else { n.summary.clone() };
         let apps = h.st.shell.get::<Apps>();
         let entry_icon = apps.and_then(|a| a.entry_for(if n.desktop_entry.is_empty() { &n.app_name } else { &n.desktop_entry })).map(|e| e.icon.clone());

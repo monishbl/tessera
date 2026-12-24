@@ -117,6 +117,7 @@
  "network.ooklaAccepted": false,
  "network.portalAuto": true,
  "notificationCenter.background": false,
+ "notifications.hideShared": true,
  "overlays.gaming": false,
  "overview.wallpapers": false,
  "phone.mirrorNotifications": true,

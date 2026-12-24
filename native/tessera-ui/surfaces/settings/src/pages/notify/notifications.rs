@@ -101,6 +101,107 @@ fn sound_row(cx: &mut Ctx, key: &'static str, label: &str, custom: bool, always:
     r
 }
 
+/// How long banners stay: the choices (seconds, 0 until dismissed)
+const BANNER_SECONDS: [(i64, &str); 6] = [(3, "3 seconds"), (5, "5 seconds"), (10, "10 seconds"), (20, "20 seconds"), (60, "1 minute"), (0, "Until dismissed")];
+
+/// What banners can stay quiet for (core notify/manners.rs SITUATIONS)
+const QUIET: [(&str, &str); 5] = [
+    ("fullscreen", "While an app is full screen"),
+    ("game", "During Game Mode"),
+    ("sharing", "While you share your screen"),
+    ("mirroring", "While your screen is mirrored"),
+    ("recording", "While you record the screen"),
+];
+
+/// Banners: how long they stay, when they keep quiet, and the apps turned off
+fn banners(cx: &mut Ctx, p: &mut Page) {
+    let labels: Vec<String> = BANNER_SECONDS.iter().map(|b| b.1.to_string()).collect();
+    let now = tessera_core::services::notify::model::banner_seconds(&json!({"notifications": {"bannerSeconds": cx.f("notifications.bannerSeconds")}})) as i64;
+    let at = BANNER_SECONDS.iter().position(|b| b.0 == now).map_or(-1, |i| i as i32);
+    let id = cx.pick_values("notifications.bannerSeconds", BANNER_SECONDS.iter().map(|b| Value::from(b.0)).collect());
+    let mut stay = Row::new("Banners stay for").detail("An app may ask for its own time. Critical ones always wait for you.").choice(&labels, at, id).width(180.0);
+    if at < 0 {
+        stay = stay.placeholder(format!("{now} seconds"));
+    }
+    let hide = sw(cx, "notifications.hideShared", "Hide what they say while your screen is shared", "Only the app's name shows while the whole screen is shared or mirrored");
+    p.group("Banners").row(stay).row(hide);
+
+    let list = cx.list("notifications.quietWhile");
+    let mut rows = Vec::new();
+    for (kind, label) in QUIET {
+        let on = list.iter().any(|x| x == kind);
+        let id = cx.on(move |cx, _| {
+            let mut l = cx.list("notifications.quietWhile");
+            let had = l.iter().any(|x| x == kind);
+            l.retain(|x| x != kind);
+            if !had {
+                l.push(kind.to_string());
+            }
+            cx.set("notifications.quietWhile", strings(l));
+        });
+        rows.push(Row::new(label).switch(on, id));
+    }
+    let g = p.group("Hide banners");
+    g.footer("They wait in Notification Center, without a sound. Critical ones and a low battery still show.");
+    for r in rows {
+        g.row(r);
+    }
+    apps_off(cx, p);
+}
+
+/// The apps turned off (a banner's menu, or here), each with Turn on
+fn apps_off(cx: &mut Ctx, p: &mut Page) {
+    use super::super::ai::privacy;
+    use tessera_core::services::ai::private;
+    const KEY: &str = "notifications.off";
+    cx.want("apps");
+    let list = cx.list(KEY);
+    let shell = cx.shell;
+    let apps = shell.get::<crate::services::apps::Apps>();
+    let name_of = |e: &str| apps.and_then(|a| a.by_id(e).or_else(|| a.entry_for(e))).map(|x| x.name.clone());
+    let mut rows = Vec::new();
+    for l in privacy::grouped(&list, name_of) {
+        let gone = l.entries.clone();
+        let id = cx.on(move |cx, _| {
+            let now = private::removed(&cx.list(KEY), &gone);
+            cx.set(KEY, strings(now));
+        });
+        rows.push(Row::new(l.name.clone()).buttons(vec![btn("Turn on")], id));
+    }
+    let q = cx.local_s("notifications.appq");
+    let known: Vec<(String, String)> = apps.map(|a| a.entries.iter().filter(|e| !e.no_display && !e.id.is_empty()).map(|e| (e.id.clone(), e.name.clone())).collect()).unwrap_or_default();
+    let found = privacy::matches(&known, &q, &list, 6);
+    let add = |cx: &mut Ctx, entries: &[String]| {
+        let now = private::added(&cx.list(KEY), entries);
+        cx.set(KEY, strings(now));
+        cx.local_set("notifications.appq", "");
+    };
+    let first = found.first().cloned();
+    let enter = super::super::accounts::action(move |cx, a| {
+        let entries = match &first {
+            Some((app, name)) => private::entries_for(app, name),
+            None => private::entries_for(a.s.trim(), ""),
+        };
+        if !entries.is_empty() {
+            add(cx, &entries);
+        }
+    });
+    rows.push(super::super::accounts::field(cx, "notifications.appq", "Turn off an app", "Mail, Slack…", 220.0, false, Some(enter)).detail("Type its name, then pick it"));
+    for (app, name) in &found {
+        let entries = private::entries_for(app, name);
+        let id = cx.on(move |cx, _| add(cx, &entries));
+        rows.push(Row::new(name.clone()).buttons(vec![btn("Turn off")], id));
+    }
+    let g = p.group("Turned off apps");
+    g.footer("No banners and no sounds; what they send is still in Notification Center. Critical ones always show. A banner's own menu (right-click it) turns its app off too.");
+    if list.is_empty() {
+        g.row(Row::text("None: every app shows banners."));
+    }
+    for r in rows {
+        g.row(r);
+    }
+}
+
 pub fn notifications(cx: &mut Ctx, p: &mut Page) {
     // (another program showing them, or nothing receiving them: Health's row)
     super::super::about::health::problems(cx, p, &["notifications"], "notifications");
@@ -136,6 +237,8 @@ pub fn notifications(cx: &mut Ctx, p: &mut Page) {
             .value(if digest_on { "On" } else { "Off" })
             .id(dlink),
     );
+
+    banners(cx, p);
 
     // Sound effects: one choice, off or the style they play in (Material
     // also offers its own sounds: materialSounds wins over the pack)
@@ -561,6 +664,19 @@ mod tests {
         }
         assert_eq!(find_startup("glass-bell").name, "Wind Chime");
         assert_eq!(find_startup("nothing").name, "Tessera");
+    }
+
+    #[test]
+    fn every_quiet_a_banner_can_offer_has_its_row() {
+        let sorted = |mut v: Vec<&'static str>| {
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(QUIET.iter().map(|q| q.0).collect()), sorted(tessera_core::services::notify::manners::SITUATIONS.iter().map(|s| s.0).collect()));
+        // (each time offered is one the banners take as it is)
+        for (v, _) in BANNER_SECONDS {
+            assert_eq!(tessera_core::services::notify::model::banner_seconds(&json!({"notifications": {"bannerSeconds": v}})), v as u64);
+        }
     }
 
     #[test]

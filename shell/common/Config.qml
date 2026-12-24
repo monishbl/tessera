@@ -282,6 +282,15 @@ Singleton {
                 property bool background: false
             }
 
+            // (Rust shell) Banners, beyond Focus (core notify/manners.rs; 24 Dec)
+            property JsonObject notifications: JsonObject {
+                property int bannerSeconds: 5 // 0 = until dismissed
+                property list<string> off: [] // apps turned off: their names and desktop entries
+                property list<string> quietWhile: [] // sharing | mirroring | recording | game | fullscreen: no banners then
+                property list<string> quietOffered: [] // those a banner has asked about already (once each)
+                property bool hideShared: true // only the app's name while the whole screen is shared or mirrored
+            }
+
             // (Rust shell) Notification digest: quiet messages and mail summed up
             // by AI in the island and Notification Center (host-desktop today/digest.rs)
             property JsonObject digest: JsonObject {

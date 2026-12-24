@@ -372,8 +372,14 @@ impl ScreenSvc {
         self.mic_was_muted = !mic.is_empty() && source_muted(h, &mic);
         self.mic_muted = self.mic_was_muted;
         self.started = tessera_core::util::now_ms();
+        // (24 Dec: wf-recorder takes one source; with the microphone on, the
+        // computer's sound was missing and nothing said so)
+        let lost = lost_sound(self.gsr(), &mic, cfg["systemAudio"].as_bool().unwrap_or(true));
         if self.island_says(h) {
-            util::island_post(h, json!({"kind": "recording", "icon": "record", "title": "Recording", "subtitle": "Stop it here or with Super+Shift+R", "color": "danger"}), 3000);
+            let (sub, ms) = if lost { (LOST_SOUND, 7000) } else { ("Stop it here or with Super+Shift+R", 3000) };
+            util::island_post(h, json!({"kind": "recording", "icon": "record", "title": "Recording", "subtitle": sub, "color": "danger"}), ms);
+        } else if lost {
+            tessera_core::util::notify("Screen Recording", "", "normal", "Recording the microphone only", LOST_SOUND);
         }
         let send = h.sender("ScreenTools");
         std::thread::spawn(move || {
@@ -585,9 +591,24 @@ pub(super) fn saved_title(by_lock: bool) -> &'static str {
     if by_lock { "Recording saved \u{2014} the screen locked" } else { "Recording saved" }
 }
 
+/// Both the microphone and the computer's sound are wanted, but the recorder
+/// (wf-recorder) can take only one: the microphone is
+fn lost_sound(gsr: bool, mic: &str, system: bool) -> bool {
+    !gsr && !mic.is_empty() && system
+}
+
+const LOST_SOUND: &str = "Only the microphone: install gpu-screen-recorder to record the computer's sound with it";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recorder_that_drops_the_computers_sound_says_so() {
+        assert!(lost_sound(false, "default", true));
+        // gpu-screen-recorder mixes both; one source alone loses nothing
+        assert!(!lost_sound(true, "default", true) && !lost_sound(false, "", true) && !lost_sound(false, "default", false));
+    }
 
     #[test]
     fn the_lock_stops_a_running_recording_once() {

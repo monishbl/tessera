@@ -39,6 +39,11 @@ export struct Banner {
     sent: bool, // "Sent", for a moment
     error: string, // why a reply didn't go
     draft: string,
+    // what the banner asks in place of its buttons (its menu, an offer to
+    // stay quiet), its answers, and whether it has a menu
+    question: string,
+    choices: [NoteButton],
+    has-menu: bool,
     progress: float, // 0..1, -1 none (the "value" hint)
     // Where it sits (Rust's stack maths, NotificationPopups.qml's)
     index: int, // 0 the front (newest)
@@ -308,6 +313,8 @@ export component GlassCard {
     callback reply-send(string);
     callback draft(string);
     callback link(string);
+    callback menu-open();
+    callback choice(string);
     width: 360px;
     // (each action at most an equal share of the row)
     property <int> action-count: b.buttons.length + (b.can-reply && !b.sent ? 1 : 0);
@@ -325,6 +332,9 @@ export component GlassCard {
         mouse-cursor: tap-expands ? pointer : default;
         clicked => {
             if tap-expands { group-toggled(); } else { activated(); }
+        }
+        pointer-event(e) => {
+            if b.has-menu && e.button == PointerEventButton.right && e.kind == PointerEventKind.down { menu-open(); }
         }
     }
     if b.has-icon: Image {
@@ -384,6 +394,27 @@ export component GlassCard {
                 color: Theme.tertiary;
                 font-size: Theme.caption;
                 accessible-role: none;
+            }
+            // (while pointed at: the banner's menu, a right click's too)
+            if hovered && b.has-menu: Rectangle {
+                width: 18px;
+                accessible-role: button;
+                accessible-label: "Options for " + b.app;
+                accessible-action-default => { menu-open(); }
+                Icon {
+                    text: "\u{e1fe}"; // dots-three
+                    bold: true;
+                    font-size: 14px;
+                    color: gdots.has-hover ? Theme.label : Theme.secondary;
+                }
+                gdots := TouchArea {
+                    x: -4px;
+                    y: -5px;
+                    width: parent.width + 8px;
+                    height: parent.height + 10px;
+                    mouse-cursor: pointer;
+                    clicked => { menu-open(); }
+                }
             }
         }
         if b.summary != "": Text {
@@ -469,7 +500,28 @@ export component GlassCard {
         // (the kit's pill, Glass's compact capsule on the fill; each at most
         // an equal share of the row, so three actions or a long one elide
         // instead of running past the card; audit #35)
-        if (b.buttons.length > 0 || b.can-reply) && !b.replying: HorizontalLayout {
+        if b.question != "": Text {
+            width: root.width - 70px;
+            text: b.question;
+            color: Theme.label;
+            font-size: Theme.small;
+            font-weight: 500;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        if b.question != "": HorizontalLayout {
+            padding-top: 6px;
+            spacing: 6px;
+            alignment: start;
+            for a in b.choices: PillButton {
+                text: a.text;
+                compact: true;
+                capsule: true;
+                limit: 180px;
+                clicked => { choice(a.key); }
+            }
+        }
+        if (b.buttons.length > 0 || b.can-reply) && !b.replying && b.question == "": HorizontalLayout {
             padding-top: 6px;
             spacing: 6px;
             alignment: start;
@@ -633,6 +685,8 @@ export component MaterialCard {
     callback reply-send(string);
     callback draft(string);
     callback link(string);
+    callback menu-open();
+    callback choice(string);
     width: 360px;
     // (each action at most an equal share of the row)
     property <int> action-count: b.buttons.length + (b.can-reply && !b.sent ? 1 : 0);
@@ -647,6 +701,9 @@ export component MaterialCard {
         enabled: !b.replying;
         clicked => {
             if tap-expands { group-toggled(); } else { activated(); }
+        }
+        pointer-event(e) => {
+            if b.has-menu && e.button == PointerEventButton.right && e.kind == PointerEventKind.down { menu-open(); }
         }
     }
     // The app's icon on a tonal circle, or the sender's picture filling it
@@ -703,6 +760,27 @@ export component MaterialCard {
             clicked => { close(); }
         }
     }
+    // (left of the X: the banner's menu, a right click's too)
+    if hovered && b.has-menu: Rectangle {
+        x: parent.width - 12px - 28px - 30px;
+        y: 12px;
+        width: 28px;
+        height: 28px;
+        border-radius: 14px;
+        background: mdots.pressed ? Theme.m3-on-surface.with-alpha(0.1) : mdots.has-hover ? Theme.m3-on-surface.with-alpha(0.08) : transparent;
+        accessible-role: button;
+        accessible-label: "Options for " + b.app;
+        accessible-action-default => { menu-open(); }
+        Icon {
+            text: "\u{e1fe}"; // dots-three
+            font-size: 18px;
+            color: Theme.m3-on-surface-variant;
+        }
+        mdots := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { menu-open(); }
+        }
+    }
     mmeasure := Text {
         property <length> line: self.font-size * 1.2;
         visible: false;
@@ -720,7 +798,7 @@ export component MaterialCard {
         spacing: 2px;
         // App · time (beside the corner button)
         HorizontalLayout {
-            padding-right: (hovered ? 32px : 0) + (group-count > 1 ? (group-open ? 38px : 56px) : 0);
+            padding-right: (hovered ? (b.has-menu ? 62px : 32px) : 0) + (group-count > 1 ? (group-open ? 38px : 56px) : 0);
             Text {
                 height: 20px;
                 text: b.app + (b.time != "" ? " · " + b.time : "");
@@ -804,7 +882,28 @@ export component MaterialCard {
             }
         }
         // (the kit's tonal pill, 32 px as the card's actions are)
-        if (b.buttons.length > 0 || b.can-reply) && !b.replying: HorizontalLayout {
+        if b.question != "": Text {
+            width: root.width - 84px;
+            text: b.question;
+            color: Theme.m3-on-surface;
+            font-size: 14px;
+            font-weight: 500;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        if b.question != "": HorizontalLayout {
+            padding-top: 10px;
+            spacing: 8px;
+            alignment: start;
+            for a in b.choices: PillButton {
+                text: a.text;
+                height: 32px;
+                compact: true;
+                limit: 190px;
+                clicked => { choice(a.key); }
+            }
+        }
+        if (b.buttons.length > 0 || b.can-reply) && !b.replying && b.question == "": HorizontalLayout {
             padding-top: 10px;
             spacing: 8px;
             alignment: start;
@@ -920,6 +1019,8 @@ export component Banners inherits Window {
     callback reply-open(int);
     callback reply-cancel(int);
     callback reply-send(int, string);
+    callback menu-open(int);
+    callback choice(int, string);
     callback draft(int, string);
     callback link(string);
     callback pill(string);
@@ -1060,6 +1161,8 @@ export component Banners inherits Window {
                     reply-send(t) => { root.reply-send(b.id, t); }
                     draft(t) => { root.draft(b.id, t); }
                     link(u) => { root.link(u); }
+                    menu-open => { root.menu-open(b.id); }
+                    choice(k) => { root.choice(b.id, k); }
                 }
                 mcard := MaterialCard {
                     visible: Theme.material;
@@ -1073,6 +1176,8 @@ export component Banners inherits Window {
                     reply-send(t) => { root.reply-send(b.id, t); }
                     draft(t) => { root.draft(b.id, t); }
                     link(u) => { root.link(u); }
+                    menu-open => { root.menu-open(b.id); }
+                    choice(k) => { root.choice(b.id, k); }
                 }
             }
             }
