@@ -668,7 +668,7 @@ impl Notifications {
             };
         }
         let n = self.store.get(e.item as u32).cloned().unwrap_or_default();
-        let r = self.nc.replies.get(&n.id).map(|s| Shown { id: s.id, entered: true, leaving: false, wait: 0, deadline: None, replying: s.replying, sent: s.sent, error: s.error.clone(), place: None });
+        let r = self.nc.replies.get(&n.id).map(|s| Shown { id: s.id, entered: true, leaving: false, wait: 0, deadline: None, replying: s.replying, sent: s.sent, error: s.error.clone(), place: None, ask: Default::default() });
         self.card(st, &n, r.as_ref())
     }
 
@@ -962,7 +962,7 @@ impl Notifications {
             },
             C::ReplyOpen(i) if i >= 0 => {
                 let id = i as u32;
-                self.nc.replies.insert(id, Shown { id, entered: true, leaving: false, wait: 0, deadline: None, replying: true, sent: false, error: String::new(), place: None });
+                self.nc.replies.insert(id, Shown { id, entered: true, leaving: false, wait: 0, deadline: None, replying: true, sent: false, error: String::new(), place: None, ask: Default::default() });
                 self.nc_refresh(st);
             }
             C::ReplyCancel(i) => {
