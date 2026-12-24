@@ -10,7 +10,7 @@
 // out. Enter continues, Esc goes back, Tab moves between the choices.
 // Reduce motion: no travel, fades only.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Gl, GIcon } from "@tessera/small-icons.slint";
 import { PillButton } from "@tessera/widgets.slint";
 import { SymIcon } from "@tessera/symbols.slint";
@@ -175,8 +175,9 @@ component LookMini inherits Rectangle {
         border-radius: mat ? 16px : 12px;
         background: #000000;
         clip: true;
-        transform-scale: t.pressed && focusable ? 0.98 : 1;
-        animate transform-scale { duration: Theme.motion(100ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+        // (Glass: a springy press; half the usual give, it's a big one, 24 Dec)
+        transform-scale: !(t.pressed && focusable) ? 1 : Theme.material ? 0.98 : 1 - (1 - Theme.press-to) / 2;
+        animate transform-scale { duration: Theme.material ? Theme.motion(100ms) : t.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material || t.pressed ? Ease.out-cubic : Ease.press; }
         Image {
             width: 100%;
             height: 100%;
@@ -596,8 +597,8 @@ component BigChoice inherits Rectangle {
     background: primary ? (Theme.material ? Theme.m3-primary-container : Theme.accent-tint) : Theme.fill;
     border-width: Theme.material ? 0 : 1px;
     border-color: primary ? Theme.accent.with-alpha(0.55) : Theme.separator;
-    transform-scale: t.pressed ? 0.98 : t.has-hover ? 1.01 : 1;
-    animate transform-scale { duration: Theme.motion(160ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+    transform-scale: t.pressed ? (Theme.material ? 0.98 : 1 - (1 - Theme.press-to) / 2) : t.has-hover ? 1.01 : 1;
+    animate transform-scale { duration: Theme.material ? Theme.motion(160ms) : t.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material || t.pressed ? Ease.out-cubic : Ease.press; }
     accessible-role: button;
     accessible-label: title + ". " + line;
     accessible-action-default => { chosen(); }
@@ -885,15 +886,17 @@ export component Welcome inherits Window {
     property <float> fade: 1;
     property <duration> slide-d: 250ms;
     property <duration> fade-d: 200ms;
-    animate slide { duration: Theme.motion(slide-d); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-    animate fade { duration: fade-d; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+    // (Glass: they settle as pages do in Settings, the body travelling a
+    // little further than the words, 24 Dec)
+    animate slide { duration: Theme.motion(slide-d); easing: Theme.material ? Ease.out-cubic : Ease.settle; }
+    animate fade { duration: fade-d; easing: Ease.out-cubic; }
     function slide-in(dir: int) {
         if still { return; }
         slide-d = 0ms;
         fade-d = 0ms;
-        slide = 24px * dir;
+        slide = (Theme.material ? 24px : 40px) * dir;
         fade = 0;
-        slide-d = 250ms;
+        slide-d = Theme.material ? 250ms : Theme.time-settle;
         fade-d = 200ms;
         slide = 0;
         fade = 1;
@@ -1063,7 +1066,7 @@ export component Welcome inherits Window {
 
                 // the step's body
                 stage := Rectangle {
-                    x: slide;
+                    x: Theme.material ? slide : slide * 1.6;
                     y: head.height + 28px;
                     width: parent.width;
                     height: parent.height - self.y - 44px - 24px;
