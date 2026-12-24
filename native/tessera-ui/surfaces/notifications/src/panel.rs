@@ -41,6 +41,7 @@ use serde_json::{json, Value};
 use slint::{ComponentHandle, Model};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use smithay_client_toolkit::shell::WaylandSurface;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -81,7 +82,6 @@ pub enum C {
     CalRestore,
     FocusMode(i32),
     Act(String),
-    Card(i32, [f32; 7]),
     Minute,
     /// a group's fold is over (its number): it closes
     Folded(u64),
@@ -93,8 +93,14 @@ pub enum C {
     ShowGroup(String),
 }
 
-/// How long Clear all's cards take to go (Center's `sweep`, 340 ms, and a frame)
-const SWEEP_MS: u64 = 356;
+/// How long Clear all's cards take to go (Center's `sweep`: the cascade, and a frame)
+const SWEEP_MS: u64 = stack::CASCADE_MS + 16;
+
+/// Each row's card as drawn (its place in the list, height, width, its
+/// stack's peek, scale, opacity, how far it's swiped), written straight from
+/// its row: by message the glass drew a frame behind the card, as a second
+/// outline round it (24 Dec)
+type Cards = Rc<RefCell<HashMap<i32, [f32; 7]>>>;
 
 struct Win {
     output: String,
@@ -138,9 +144,10 @@ pub struct Panel {
     /// what the shell last said: the widgets, the calendar's days
     widgets: Value,
     calendar: Value,
-    /// each row's card as drawn (its place in the list, height, width, its
-    /// stack's peek, scale, opacity, how far it's swiped)
-    cards: HashMap<i32, [f32; 7]>,
+    /// the last it said with today picked, and which day that was: what the
+    /// next opening shows till it hears anew (not the day picked last time)
+    calendar_today: Option<(Day, Value)>,
+    cards: Cards,
     /// a finger is pulling the panel down or pushing it up (swipe.rs)
     pull: Option<swipe::Held>,
     /// the pull counts as let go when nothing is heard of it (swipe::LOST)
@@ -182,7 +189,8 @@ impl Default for Panel {
             week_start: tessera_core::locale::system_week_start(),
             widgets: Value::Null,
             calendar: Value::Null,
-            cards: HashMap::new(),
+            calendar_today: None,
+            cards: Cards::default(),
             pull: None,
             pull_lost: slint::Timer::default(),
             minute: slint::Timer::default(),
@@ -208,6 +216,11 @@ pub fn title_dark(wall: Option<&crate::services::wallpaper::WallTop>, screen: (f
 impl Panel {
     pub(super) fn output(&self) -> Option<String> {
         self.win.as_ref().map(|w| w.output.clone())
+    }
+
+    /// The alerts' pictures: (file, a picture)
+    pub(super) fn alert_pictures(&self) -> Vec<(String, bool)> {
+        self.alerts.iter().filter(|a| !a.picture.is_empty()).map(|a| (a.picture.trim_start_matches("file://").to_string(), true)).collect()
     }
 
     pub(super) fn win_a11y(&mut self) -> Option<&mut crate::a11y::A11y> {
@@ -297,9 +310,31 @@ fn row_fan(e: &Entry, n: usize, material: bool) -> Fan {
         (Kind::Header, _) => Fan { from: 0.0, shrink: 1.0, dim: 0.0, delay: 0 },
         (_, k) => {
             let (shrink, dim) = stack::fan_start(w, k);
-            Fan { from: stack::fan_from(k), shrink, dim, delay: stack::stagger_ms(k, n, e.fold) }
+            Fan { from: stack::fan_from(k), shrink, dim, delay: stack::stagger_ms(k, n, e.fold, material) }
         }
     }
+}
+
+/// What an open group's front card has as it folds back, from the start: the
+/// gap above it and "2 more" it ends up with, so nothing jumps when the group
+/// closes (Glass; Center's row moves both at the fold's pace). Else its own
+fn front_as_folded(e: &Entry, i: usize, n: usize, folding: bool, gap: f32) -> (f32, usize) {
+    if !e.open {
+        return (gap, n.saturating_sub(1));
+    }
+    if folding && e.fan == 0 {
+        // (its header, the row above it, goes: its place in the list is that one's)
+        return (if i <= 1 { 0.0 } else { 8.0 }, n.saturating_sub(1));
+    }
+    (gap, 0)
+}
+
+/// The clock's box in the menu bar on `output` (x, y, w, h, corners; its
+/// highlight, as the bar draws it), which the panel grows out of when it has a
+/// ground. None: it pops out under the clock, as before. The bar tells only
+/// where its clock starts yet (surfaces::anchors)
+fn clock_box(_output: &str) -> Option<[f32; 5]> {
+    None
 }
 
 /// A card's act, for the timing log (its kind and id only)
@@ -411,7 +446,10 @@ impl Notifications {
         on!(on_focus_mode_set, |i| C::FocusMode(i));
         on!(on_act, |a| C::Act(a.to_string()));
         on!(on_digest_line, |i| C::DigestLine(i));
-        on!(on_card, |i, y, h, w, e, s, o, dx| C::Card(i, [y, h, w, e, s, o, dx]));
+        let cards = self.nc.cards.clone();
+        ui.on_card(move |i, y, h, w, e, s, o, dx| {
+            cards.borrow_mut().insert(i, [y, h, w, e, s, o, dx]);
+        });
         ui.global::<ui::Swipe>().bind();
         let weak = ui.as_weak();
         swipe::watch_up(&surface, st.tx.clone(), NAME, move || weak.upgrade().is_some_and(|u| u.get_empty_pressed()));
@@ -432,10 +470,10 @@ impl Notifications {
         ui.set_laps(laps.model());
         ui.set_cal_targets(targets.model());
         ui.set_digest_lines(self.nc.digest_lines.model());
+        // (a new window's rows say their places as they're made)
+        self.nc.cards.borrow_mut().clear();
         ui.show().expect("show notification center");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
-        // (a new window's rows say their places as they're made)
-        self.nc.cards.clear();
         self.nc.sweep = None;
         self.nc.win = Some(Win { output: output.into(), surface, ui, rows, days, day_items, todos, laps, targets, a11y, glass_sent: String::new(), region: (0, 0), letters_for: std::cell::Cell::new(u32::MAX) });
         true
@@ -463,7 +501,10 @@ impl Notifications {
             self.nc.week = false;
             self.nc.focus_mode = 0;
             self.nc.week_start = tessera_core::locale::week_start(&st.shell.cfg);
+            self.nc.calendar = self.nc.calendar_today.as_ref().filter(|(d, _)| *d == t).map_or(Value::Null, |(_, v)| v.clone());
             self.nc_ask_calendar();
+            // (the cards' pictures, all of them: a group fanned out has its own)
+            self.warm(st, usize::MAX);
             if let Some(app) = self.nc.digest_open.take() {
                 self.nc_open_group(st, &app);
             }
@@ -481,6 +522,7 @@ impl Notifications {
         w.surface.layer.set_keyboard_interactivity(keys);
         w.surface.show(0, 0);
         self.nc_refresh(st);
+        self.nc_from();
         let ui = &self.nc.win.as_ref().unwrap().ui;
         ui.set_shown(true);
         if !was {
@@ -495,6 +537,17 @@ impl Notifications {
         });
         // (the banners hide under it)
         self.refresh(st);
+    }
+
+    /// Where its panel grows from, or goes back to (asked anew each time)
+    fn nc_from(&self) {
+        let Some(w) = &self.nc.win else { return };
+        let [x, y, bw, bh, r] = clock_box(&w.output).unwrap_or_default();
+        w.ui.set_from_x(x);
+        w.ui.set_from_y(y);
+        w.ui.set_from_w(bw);
+        w.ui.set_from_h(bh);
+        w.ui.set_from_r(r);
     }
 
     /// A finger pulls it down (from the menu bar, or on the touchpad) or
@@ -597,6 +650,7 @@ impl Notifications {
         }
         self.nc_open = false;
         self.nc.minute.stop();
+        self.nc_from();
         if let Some(w) = &self.nc.win {
             w.ui.set_shown(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -668,7 +722,7 @@ impl Notifications {
             };
         }
         let n = self.store.get(e.item as u32).cloned().unwrap_or_default();
-        let r = self.nc.replies.get(&n.id).map(|s| Shown { id: s.id, entered: true, leaving: false, wait: 0, deadline: None, replying: s.replying, sent: s.sent, error: s.error.clone(), place: None, ask: Default::default() });
+        let r = self.nc.replies.get(&n.id).map(|s| Shown { id: s.id, entered: true, leaving: false, wait: 0, since: std::time::Instant::now(), deadline: None, replying: s.replying, sent: s.sent, error: s.error.clone(), place: None, ask: Default::default() });
         self.card(st, &n, r.as_ref())
     }
 
@@ -699,7 +753,9 @@ impl Notifications {
             let app = self.nc.groups[e.group].app.clone();
             let gkey = self.nc.groups[e.group].key();
             let b = self.nc_banner(st, e);
-            let f = row_fan(e, self.nc.groups[e.group].items.len(), material);
+            let size = self.nc.groups[e.group].items.len();
+            let f = row_fan(e, size, material);
+            let (gap, more) = if material { (gap, 0) } else { front_as_folded(e, i, size, self.nc.stacks.is_folding(&gkey), gap) };
             rows.push(ui::NcRow {
                 kind: match e.kind {
                     Kind::Note => 0,
@@ -712,6 +768,7 @@ impl Notifications {
                 open: e.open,
                 edges: e.edges as i32,
                 peek: stack::peek(e.edges),
+                more: more as i32,
                 fan: e.fan as i32,
                 fold: e.fold,
                 from: f.from,
@@ -727,7 +784,7 @@ impl Notifications {
         let anything = !rows.is_empty();
         // (places of rows no longer there)
         let n = rows.len() as i32;
-        self.nc.cards.retain(|i, _| *i < n);
+        self.nc.cards.borrow_mut().retain(|i, _| *i < n);
         let h24 = tessera_core::locale::clock24(&st.shell.cfg);
         let today = today();
         // (Week starts on changed while it's open: the new days asked for)
@@ -854,10 +911,20 @@ impl Notifications {
                 if let Some(t) = v["tab"].as_i64() {
                     self.nc.tab = t as i32;
                 }
+                let new = self.nc.alerts != alerts;
                 self.nc.alerts = alerts;
                 self.nc.widgets = v.clone();
+                if new {
+                    self.warm(st, super::WARM);
+                }
             }
-            "calendar" => self.nc.calendar = v.clone(),
+            "calendar" => {
+                self.nc.calendar = v.clone();
+                let t = today();
+                if self.nc.selected == t && !self.nc.week && self.nc.shown == (t.0, t.1) {
+                    self.nc.calendar_today = Some((t, v.clone()));
+                }
+            }
             "digest" => self.nc.digest = v.clone(),
             // (the island's line: its group, once the panel opens)
             "digestOpen" => {
@@ -926,7 +993,7 @@ impl Notifications {
                 if let Some(w) = &self.nc.win {
                     w.ui.invoke_fan();
                 }
-                if let stack::Toggled::Folding(generation, ms) = self.nc.stacks.toggle(&key, n, still) {
+                if let stack::Toggled::Folding(generation, ms) = self.nc.stacks.toggle(&key, n, still, st.shell.look.material) {
                     let to = st.shell.sender(NAME);
                     slint::Timer::single_shot(Duration::from_millis(ms), move || to(Box::new(C::Folded(generation))));
                 }
@@ -962,7 +1029,7 @@ impl Notifications {
             },
             C::ReplyOpen(i) if i >= 0 => {
                 let id = i as u32;
-                self.nc.replies.insert(id, Shown { id, entered: true, leaving: false, wait: 0, deadline: None, replying: true, sent: false, error: String::new(), place: None, ask: Default::default() });
+                self.nc.replies.insert(id, Shown { id, entered: true, leaving: false, wait: 0, since: std::time::Instant::now(), deadline: None, replying: true, sent: false, error: String::new(), place: None, ask: Default::default() });
                 self.nc_refresh(st);
             }
             C::ReplyCancel(i) => {
@@ -1088,9 +1155,6 @@ impl Notifications {
                 self.nc_refresh(st);
             }
             C::Act(a) => nc(&a, json!({})),
-            C::Card(i, g) => {
-                self.nc.cards.insert(i, g);
-            }
             C::Minute => self.nc_refresh(st),
             C::DigestLine(i) => {
                 let app = self.nc.digest["lines"][i.max(0) as usize]["app"].as_str().unwrap_or("").to_string();
@@ -1103,7 +1167,7 @@ impl Notifications {
                 let Some(w) = &self.nc.win else { return };
                 let rows = w.ui.get_rows();
                 let at = (0..rows.row_count()).find(|&i| rows.row_data(i).is_some_and(|r| r.gkey.as_str() == key.as_str()));
-                if let Some(y) = at.and_then(|i| self.nc.cards.get(&(i as i32))).map(|c| c[0]) {
+                if let Some(y) = at.and_then(|i| self.nc.cards.borrow().get(&(i as i32)).map(|c| c[0])) {
                     // (its header's room above the first card)
                     w.ui.invoke_scroll_list((y - 32.0).max(0.0));
                 }
@@ -1122,7 +1186,7 @@ impl Notifications {
             if let Some(w) = &self.nc.win {
                 w.ui.invoke_fan();
             }
-            self.nc.stacks.toggle(&key, g.items.len(), still);
+            self.nc.stacks.toggle(&key, g.items.len(), still, st.shell.look.material);
         }
         let to = st.shell.sender(NAME);
         slint::Timer::single_shot(Duration::from_millis(80), move || to(Box::new(C::ShowGroup(key))));
@@ -1205,6 +1269,7 @@ impl Notifications {
     /// and the widgets' card, following the list's scroll; accessibility
     pub(super) fn nc_after_frame(&mut self, st: &mut State) {
         let kbd = st.keyboard_surface();
+        let cards = self.nc.cards.clone();
         let Some(w) = &mut self.nc.win else { return };
         let f = kbd.as_ref().is_some_and(|k| Rc::ptr_eq(k, &w.surface));
         if let Some(a) = w.a11y.as_mut() {
@@ -1234,10 +1299,11 @@ impl Notifications {
         let mut shapes = Vec::new();
         if o > 0.002 {
             if !ui.get_bare() {
-                // (growing out of the clock, as the panel)
+                // (as the panel: its own rectangle and corners on the way out of
+                // the clock's box, or grown about the clock)
                 let s = ui.get_body_scale();
                 let (x, y, w, h) = theme::grown(bx, by, bw, bh, s, ui.get_body_ox(), 0.0);
-                shapes.push(theme::glass_shape(look, x, y, w, h, ui.get_radius() * s, o, 1.0));
+                shapes.push(theme::glass_shape(look, x, y, w, h, ui.get_body_radius() * s, o, 1.0));
             } else {
                 let pad = 16.0;
                 let x = bx + pad;
@@ -1256,14 +1322,14 @@ impl Notifications {
                         if r.kind == 2 {
                             continue;
                         }
-                        let Some(&[y, h, cw, peek, sc, op, dx]) = self.nc.cards.get(&(i as i32)) else { continue };
+                        let Some([y, h, cw, peek, sc, op, dx]) = cards.borrow().get(&(i as i32)).copied() else { continue };
                         // (8 px of room above the list for the close badges)
                         let v = 8.0 + y - scroll;
                         if op <= 0.002 || top + v > hi || top + v + h + peek < lo {
                             continue;
                         }
-                        // (its turn as the panel opens, or going with Clear
-                        // all: the card and its stack about their middle)
+                        // (its turn as the panel opens; going with Clear all,
+                        // the card and its stack about their middle)
                         let (dy, cs, cf) = (ui.invoke_row_y(i as i32), ui.invoke_row_scale(i as i32), ui.invoke_row_fade(i as i32));
                         if cf <= 0.002 {
                             continue;
@@ -1289,10 +1355,11 @@ impl Notifications {
                         shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * op * cf, 1.0));
                     }
                 } else {
-                    let (w, y) = (bw - 2.0 * pad, ui.get_list_top() + ui.invoke_piece_y(0));
-                    let b = stack::RBox::new(x, y, w, 84.0, 18.0).scaled(ui.invoke_piece_scale(0), x + w / 2.0, y + 42.0);
+                    // (the empty card: the piece before the widgets')
+                    let n = ui.get_widgets_piece() - 1;
+                    let b = stack::RBox::new(x, ui.get_list_top() + ui.invoke_piece_y(n), bw - 2.0 * pad, 84.0, 18.0);
                     if let Some((b, fade)) = b.clipped(by + pad, by + bh - pad) {
-                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * ui.invoke_piece_fade(0), 1.0));
+                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * ui.invoke_piece_fade(n), 1.0));
                     }
                 }
                 // the digest's card, and Summarise's chip beside Clear all
@@ -1300,17 +1367,18 @@ impl Notifications {
                 // the column scrolls, and empty glass stuck out of it; 24 Dec)
                 let (lo, hi) = (by + pad, by + bh - pad);
                 if ui.get_digest_shown() && ui.get_digest_h() > 0.0 {
-                    let (w, h, y) = (bw - 2.0 * pad, ui.get_digest_h(), ui.get_col_top() + ui.get_digest_y() + ui.invoke_piece_y(0));
-                    let card = stack::RBox::new(x, y, w, h, 18.0).scaled(ui.invoke_piece_scale(0), x + w / 2.0, y + h / 2.0);
+                    let card = stack::RBox::new(x, ui.get_col_top() + ui.get_digest_y() + ui.invoke_digest_rise(), bw - 2.0 * pad, ui.get_digest_h(), 18.0);
                     if let Some((b, fade)) = card.clipped(lo, hi) {
-                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * ui.invoke_piece_fade(0), 1.0));
+                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * ui.invoke_digest_fade(), 1.0));
                     }
                 }
+                // (the chips come with the title: clear-top has its rise)
+                let title = o * ui.invoke_piece_fade(0);
                 if ui.get_anything() && ui.get_digest_offer() {
                     let (cy, sw) = (ui.get_clear_top(), ui.get_summ_w());
                     let fade = ((cy - (by + pad) + 26.0) / 26.0).clamp(0.0, 1.0);
                     if fade > 0.0 {
-                        shapes.push(theme::glass_shape(look, ui.get_summ_left(), cy, sw, 26.0, 13.0, o * fade, 1.0));
+                        shapes.push(theme::glass_shape(look, ui.get_summ_left(), cy, sw, 26.0, 13.0, title * fade, 1.0));
                     }
                 }
                 // Clear all's chip (fading as the list scrolls it away under the top)
@@ -1318,13 +1386,13 @@ impl Notifications {
                     let (cx, cy, cw) = (ui.get_clear_left(), ui.get_clear_top(), ui.get_clear_w());
                     let fade = ((cy - (by + pad) + 26.0) / 26.0).clamp(0.0, 1.0);
                     if fade > 0.0 {
-                        shapes.push(theme::glass_shape(look, cx, cy, cw, 26.0, 13.0, o * fade, 1.0));
+                        shapes.push(theme::glass_shape(look, cx, cy, cw, 26.0, 13.0, title * fade, 1.0));
                     }
                 }
                 let (wy, ww, wh) = (ui.get_widgets_y(), bw - 2.0 * pad, ui.get_widgets_h());
                 if wh > 0.0 {
                     let n = ui.get_widgets_piece();
-                    let card = stack::RBox::new(x, by + wy, ww, wh, 36f32.min(ww.min(wh) / 2.0)).scaled(ui.invoke_piece_scale(n), x + ww / 2.0, by + wy + wh / 2.0);
+                    let card = stack::RBox::new(x, by + wy, ww, wh, 36f32.min(ww.min(wh) / 2.0));
                     if let Some((b, fade)) = card.clipped(lo, hi) {
                         shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * ui.invoke_piece_fade(n), 1.0));
                     }
@@ -1445,11 +1513,27 @@ mod tests {
         assert_eq!(c.iter().map(|f| f.from).collect::<Vec<_>>(), vec![8.0, 6.0, 0.0]);
         assert!((340.0 * c[0].shrink - 324.0).abs() < 1e-3 && (340.0 * c[1].shrink - 308.0).abs() < 1e-3);
         assert_eq!(c.iter().map(|f| f.dim).collect::<Vec<_>>(), vec![0.8, 0.6, 0.6]);
-        assert_eq!(c.iter().map(|f| f.delay).collect::<Vec<_>>(), vec![0, 30, 60]);
+        assert_eq!(c.iter().map(|f| f.delay).collect::<Vec<_>>(), vec![0, 24, 48]);
         // Material's list is 360 wide; folding, the last card goes first
         assert!((360.0 * row_fan(&e(Kind::Alert, 1, false), 4, true).shrink - 344.0).abs() < 1e-3);
         let f: Vec<i32> = (1..4).map(|k| row_fan(&e(Kind::Note, k, true), 4, false).delay).collect();
+        assert_eq!(f, vec![48, 24, 0]);
+        // (Material's own)
+        let f: Vec<i32> = (1..4).map(|k| row_fan(&e(Kind::Note, k, true), 4, true).delay).collect();
         assert_eq!(f, vec![40, 20, 0]);
+    }
+
+    #[test]
+    fn the_front_card_folds_to_where_it_ends_up() {
+        let e = |open, fan| Entry { kind: Kind::Note, group: 0, item: 0, count: if open { 1 } else { 4 }, open, edges: 0, fan, fold: false, first: false, last: false };
+        // folded: the count, its own gap; open: neither
+        assert_eq!(front_as_folded(&e(false, 0), 2, 4, false, 8.0), (8.0, 3));
+        assert_eq!(front_as_folded(&e(true, 0), 3, 4, false, 6.0), (6.0, 0));
+        // folding: as it will be, the list's first card with no gap
+        assert_eq!(front_as_folded(&e(true, 0), 3, 4, true, 6.0), (8.0, 3));
+        assert_eq!(front_as_folded(&e(true, 0), 1, 4, true, 6.0), (0.0, 3));
+        // the cards behind it go into the stack with their own
+        assert_eq!(front_as_folded(&e(true, 2), 5, 4, true, 6.0), (6.0, 0));
     }
 
     #[test]

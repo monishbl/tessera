@@ -81,7 +81,7 @@ enum M {
     ReadOpen(String),
     ReadDone(String),
     ReadRemove(String),
-    Backdrop(String, Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>),
+    Backdrop(String, Option<std::time::SystemTime>, Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>),
 }
 
 struct Win {
@@ -121,6 +121,10 @@ pub struct Today {
     weather_wanted: bool,
     tick: tessera_core::pacing::FrameTimer,
     minute: slint::Timer,
+    /// the frost's picture, kept: its screen, the file's time, the picture
+    /// (an eighth of the screen, half a MB: core wallpaper::backdrop_image).
+    /// Read at each opening, it came into the frost late (24 Dec)
+    frost: Option<(String, Option<std::time::SystemTime>, slint::Image)>,
 }
 
 impl Default for Today {
@@ -143,6 +147,7 @@ impl Default for Today {
             weather_wanted: true,
             tick: tessera_core::pacing::FrameTimer::default(),
             minute: slint::Timer::default(),
+            frost: None,
         }
     }
 }
@@ -315,11 +320,11 @@ impl Today {
         }
         self.push_frame();
         self.refresh(st);
+        self.backdrop(st, &output);
         let w = self.win.as_ref().unwrap();
         w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
         w.surface.show(0, 0);
         w.ui.invoke_focus_day();
-        self.backdrop(st, &output);
         let to = Self::send(st);
         self.tick.start(move || to(Box::new(M::Tick)));
         let to = Self::send(st);
@@ -329,6 +334,15 @@ impl Today {
     /// Your wallpaper, blurred (the shell bakes it per display), read off the UI thread
     fn backdrop(&self, st: &State, output: &str) {
         let path = cache_dir().join(format!("backdrop-{output}.png"));
+        // (the one kept, unless the wallpaper has changed since)
+        let made = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let kept = self.frost.as_ref().filter(|(o, t, _)| o == output && *t == made && made.is_some());
+        if let Some(w) = &self.win {
+            w.ui.set_backdrop(kept.map(|k| k.2.clone()).unwrap_or_default());
+        }
+        if kept.is_some() {
+            return;
+        }
         let to = Self::send(st);
         let output = output.to_string();
         std::thread::spawn(move || {
@@ -336,7 +350,7 @@ impl Today {
                 let i = i.to_rgba8();
                 slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(i.as_raw(), i.width(), i.height())
             });
-            to(Box::new(M::Backdrop(output, px)));
+            to(Box::new(M::Backdrop(output, made, px)));
         });
     }
 
@@ -374,9 +388,6 @@ impl Today {
             w.surface.hide();
             st.shell.glass.set(&w.output, NS, &[]);
             w.glass_sent.clear();
-            // (the full-size wallpaper picture, ~33 MB at 4K, isn't kept for
-            // the rest of the day: each open decodes it again)
-            w.ui.set_backdrop(slint::Image::default());
         }
     }
 
@@ -506,6 +517,13 @@ impl Today {
 impl Part for Today {
     fn name(&self) -> &'static str {
         NAME
+    }
+
+    /// The frost's picture, for the first opening
+    fn prewarm(&mut self, st: &mut State) {
+        if let Some(o) = st.likely_output() {
+            self.backdrop(st, &o);
+        }
     }
 
     fn start(&mut self, st: &mut State) {
@@ -643,10 +661,12 @@ impl Part for Today {
                 }
             }
             M::Chime(on) => self.set(st, "chime", serde_json::json!(on)),
-            M::Backdrop(output, px) => {
+            M::Backdrop(output, made, px) => {
+                let img = px.map(slint::Image::from_rgba8).unwrap_or_default();
                 if let Some(w) = self.win.as_ref().filter(|w| w.output == output) {
-                    w.ui.set_backdrop(px.map(slint::Image::from_rgba8).unwrap_or_default());
+                    w.ui.set_backdrop(img.clone());
                 }
+                self.frost = Some((output, made, img));
             }
         }
     }

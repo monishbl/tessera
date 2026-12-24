@@ -216,15 +216,13 @@ export component CalendarTab {
     callback join(string);
 
     // Glass: the day's events and to-dos come in one after another, off one clock (24 Dec):
-    // started as the view opens, and by a pick of another day, month or view, never by
+    // started by a pick of another day, month or view, and as its tab opens, never by
     // the rows (the data comes a moment later, and again by itself)
     property <float> come: 1;
     property <bool> come-snap;
-    property <duration> come-wait; // (while the panel's own cards come in)
-    animate come { duration: come-snap ? 0ms : Theme.time-cascade; delay: come-snap || Theme.reduce-motion ? 0ms : come-wait; easing: linear; }
-    public function replay(wait: duration) {
+    animate come { duration: come-snap ? 0ms : Theme.time-cascade; easing: linear; }
+    public function replay() {
         if Theme.material { return; }
-        come-wait = wait;
         come-snap = true;
         come = 0;
         come-snap = false;
@@ -233,17 +231,14 @@ export component CalendarTab {
     pure function turn(i: int) -> float {
         return Theme.material ? 1 : Theme.cascade(come, i);
     }
-    pure function turn-scale(i: int) -> float {
-        return turn(i) == 1 ? 1 : Theme.grow(Theme.cascade-from, turn(i));
-    }
     pure function turn-fade(i: int) -> float {
         return i >= 12 ? 1 : Theme.pop-fade(turn(i), true);
     }
-    // (off while the panel round it is opening: that has started it already)
+    // (off while the panel round it is opening: they come in with their card)
     in property <bool> live: true;
-    changed day-key => { if live { replay(0ms); } }
-    changed title => { if live { replay(0ms); } }
-    changed week => { if live { replay(0ms); } }
+    changed day-key => { if live { replay(); } }
+    changed title => { if live { replay(); } }
+    changed week => { if live { replay(); } }
 
     // The wheel (CalendarWidget 273-283): it adds up, one step per notch
     // (a notch is 15 px here, Qt's 120), months or weeks; a touchpad's
@@ -676,7 +671,6 @@ export component CalendarTab {
                     if self.drop-here { root.drop-key = d.key; } else if root.drop-key == d.key { root.drop-key = ""; }
                 }
                 min-height: max(40px, wl.preferred-height + 10px);
-                transform-scale: root.turn-scale(i);
                 opacity: root.turn-fade(i);
                 border-radius: Theme.material ? 12px : 8px;
                 background: self.drop-here ? Theme.accent.with-alpha(0.25)
@@ -799,7 +793,6 @@ export component CalendarTab {
                     property <int> nth: i + (root.week ? 4 : 0); // (after the week's days)
                     y: (1 - root.turn(nth)) * Theme.cascade-rise;
                     height: parent.height;
-                    transform-scale: root.turn-scale(nth);
                     border-radius: Theme.material ? 12px : 8px;
                     background: Theme.material ? (rt.has-hover ? Theme.fill-hover : Theme.fill) : rt.pressed ? Theme.fill-pressed : rt.has-hover ? Theme.fill : transparent;
                     opacity: (lifted ? 0.5 : 1) * root.turn-fade(nth);
@@ -1351,15 +1344,13 @@ export component TodoTab {
     in property <color> ink: Theme.accent; // (Glass: the accent that reads on white)
 
     // Glass: the to-dos come in one after another, off one clock (24 Dec):
-    // started as the view opens (Notification Center, or this tab), never by
+    // started as this tab opens (not with the panel: they come in with their card), never by
     // the rows (the data comes a moment later, and again by itself)
     property <float> come: 1;
     property <bool> come-snap;
-    property <duration> come-wait; // (while the panel's own cards come in)
-    animate come { duration: come-snap ? 0ms : Theme.time-cascade; delay: come-snap || Theme.reduce-motion ? 0ms : come-wait; easing: linear; }
-    public function replay(wait: duration) {
+    animate come { duration: come-snap ? 0ms : Theme.time-cascade; easing: linear; }
+    public function replay() {
         if Theme.material { return; }
-        come-wait = wait;
         come-snap = true;
         come = 0;
         come-snap = false;
@@ -1367,9 +1358,6 @@ export component TodoTab {
     }
     pure function turn(i: int) -> float {
         return Theme.material ? 1 : Theme.cascade(come, i);
-    }
-    pure function turn-scale(i: int) -> float {
-        return turn(i) == 1 ? 1 : Theme.grow(Theme.cascade-from, turn(i));
     }
     pure function turn-fade(i: int) -> float {
         return i >= 12 ? 1 : Theme.pop-fade(turn(i), true);
@@ -1463,7 +1451,6 @@ export component TodoTab {
             Rectangle {
                 y: (1 - root.turn(i)) * Theme.cascade-rise;
                 height: parent.height;
-                transform-scale: root.turn-scale(i);
                 opacity: root.turn-fade(i);
                 if row.has-focus && renaming != t.key: Rectangle {
                     x: -4px;

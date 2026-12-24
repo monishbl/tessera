@@ -98,14 +98,14 @@ export global Day {
     // Row n of the stagger: 40 ms apart, each fading in over 300 ms; rows
     // from the ninth on start together, 320 ms in, so every row is whole
     // when the stagger ends (a busy day's lower to-dos rested at 33 %; audit #40).
-    // Glass: the shell's own cascade, quicker and on a spring (24 Dec)
+    // Glass: the shell's own cascade (Theme.cascade, 24 Dec)
     public pure function appear(order: int) -> float {
         return Theme.material ? clamp((rows * 620 - min(order, 8) * 40) / 300, 0, 1) : Theme.cascade(rows, order);
     }
 }
 
 // Rises as it fades in (its order in the stagger): Material 8 px; Glass as
-// the shell's other pieces, growing a little, past its place and back
+// the shell's other pieces (not growing: a list's rows at different widths)
 component Rise inherits Rectangle {
     in property <int> order;
     in property <float> dim: 1;
@@ -113,7 +113,6 @@ component Rise inherits Rectangle {
     opacity: (Theme.material ? k : Theme.pop-fade(k, true)) * dim;
     Rectangle {
         y: Theme.material ? pow(1 - k, 3) * 8px : (1 - k) * Theme.cascade-rise;
-        transform-scale: Theme.material || k == 1 ? 1 : Theme.grow(Theme.cascade-from, k);
         width: 100%;
         height: 100%;
         @children
@@ -1301,6 +1300,11 @@ export component TodayScreen inherits Window {
         Rectangle {
             opacity: root.frost;
             Image {
+                // (kept from the last opening or read ahead; the first time
+                // it may still come late: then it fades in)
+                property <float> here: root.backdrop.width > 0 ? 1 : 0;
+                animate here { duration: Theme.hover; }
+                opacity: here;
                 width: 100%;
                 height: 100%;
                 source: root.backdrop;

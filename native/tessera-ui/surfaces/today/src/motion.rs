@@ -164,10 +164,16 @@ impl Timeline {
     }
 }
 
+/// The clock Theme.cascade counts a panel's pieces in by (theme.slint's
+/// time-cascade; a test holds the two together)
+pub const CASCADE_MS: f32 = 330.0;
+
 /// An entrance: "bloom", "shrink" or "drop"; `still`: Reduce motion (a
 /// 200 ms fade); `ms`: the motion scale (cool-down's shorter animations);
 /// `glass`: quicker, the panel landing on a spring, its rows over the
 /// 330 ms Theme.cascade counts in (24 Dec); Material as the QML
+///
+/// Glass's rows are done as the panel settles, not after it (24 Dec)
 pub fn enter(fx: &str, still: bool, ms: f32, t: &Target, glass: bool) -> Timeline {
     // (each time: Material's, Glass's)
     let d = |m: f32, g: f32| ms * if glass { g } else { m };
@@ -190,7 +196,7 @@ pub fn enter(fx: &str, still: bool, ms: f32, t: &Target, glass: bool) -> Timelin
             tl.to(p, s, d(520.0, 400.0), v, land(Ease::OutCubic));
         }
         tl.to(P::Blur, s, d(520.0, 260.0), 0.0, Ease::OutCubic);
-        tl.to(P::Rows, s + d(120.0, 60.0), d(620.0, 330.0), 1.0, Ease::Linear);
+        tl.to(P::Rows, s + d(120.0, 60.0), d(620.0, CASCADE_MS), 1.0, Ease::Linear);
         tl
     } else if fx == "shrink" {
         let mut tl = Timeline::new(Frame { w: t.sw, h: t.sh, opacity: 1.0, ..Default::default() });
@@ -198,7 +204,7 @@ pub fn enter(fx: &str, still: bool, ms: f32, t: &Target, glass: bool) -> Timelin
         for (p, v) in [(P::W, t.w), (P::H, t.h), (P::X, t.x), (P::Y, t.y), (P::R, t.r)] {
             tl.to(p, 0.0, d(640.0, 460.0), v, land(Ease::InOutCubic));
         }
-        tl.to(P::Rows, d(420.0, 180.0), d(620.0, 330.0), 1.0, Ease::Linear);
+        tl.to(P::Rows, d(420.0, 130.0), d(620.0, CASCADE_MS), 1.0, Ease::Linear);
         tl
     } else {
         // drop: a 44 px drop falls from above the top, lands mid-screen
@@ -211,7 +217,7 @@ pub fn enter(fx: &str, still: bool, ms: f32, t: &Target, glass: bool) -> Timelin
         for (p, v) in [(P::W, t.w), (P::H, t.h), (P::X, t.x), (P::Y, t.y), (P::R, t.r)] {
             tl.to(p, s, d(560.0, 440.0), v, land(Ease::OutCubic));
         }
-        tl.to(P::Rows, s + d(300.0, 120.0), d(620.0, 330.0), 1.0, Ease::Linear);
+        tl.to(P::Rows, s + d(300.0, 110.0), d(620.0, CASCADE_MS), 1.0, Ease::Linear);
         tl
     }
 }
@@ -233,7 +239,7 @@ pub fn resume(from: Frame, ms: f32, t: &Target, glass: bool) -> Timeline {
 }
 
 /// The exit, from wherever it is: it fades and settles a little smaller.
-/// Glass: quicker, and whole (its rows' spring run backwards would bounce)
+/// Glass: quicker, and whole (its rows go with it)
 pub fn exit(from: Frame, ms: f32, t: &Target, glass: bool) -> Timeline {
     let d = |v: f32| ms * if glass { v * 0.65 } else { v };
     let mut tl = Timeline::new(from);
@@ -304,8 +310,20 @@ mod tests {
         assert!(close(enter("drop", true, 1.0, &t, false).length(), 200.0));
         // Glass: quicker
         assert!(close(enter("bloom", false, 1.0, &t, true).length(), 460.0));
-        assert!(close(enter("shrink", false, 1.0, &t, true).length(), 510.0));
+        assert!(close(enter("shrink", false, 1.0, &t, true).length(), 460.0));
         assert!(close(enter("drop", false, 1.0, &t, true).length(), 900.0));
+    }
+
+    #[test]
+    fn glass_rows_are_themes_cascade_inside_the_panels_landing() {
+        let theme = include_str!("../../../core/ui/theme.slint");
+        assert!(theme.lines().any(|l| l.contains("<duration> time-cascade:") && l.trim_end().ends_with(&format!(" {CASCADE_MS}ms;"))));
+        let t = target(1920.0, 1080.0, 26.0);
+        for fx in ["bloom", "shrink", "drop"] {
+            let tl = enter(fx, false, 1.0, &t, true);
+            let end = |p: P| tl.segs.iter().filter(|s| s.p == p).map(|s| s.start + s.dur).fold(0.0, f32::max);
+            assert!(end(P::Rows) <= end(P::W), "{fx}");
+        }
     }
 
     #[test]
