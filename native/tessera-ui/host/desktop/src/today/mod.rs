@@ -65,6 +65,8 @@ pub struct Hub {
     badges: badges::Badges,
     weather: weather::W,
     widget_always: bool,
+    /// the panel open and the OSD showing, as last told (settled)
+    panels_seen: (String, bool),
 }
 
 /// Every service of this module (host/desktop's lib.rs collects them)
@@ -82,6 +84,7 @@ pub fn services() -> Vec<Box<dyn Service>> {
         media: media::Media::default(),
         badges: badges::Badges::default(),
         weather: weather::W::default(),
+        panels_seen: Default::default(),
         widget_always: false,
     })]
 }
@@ -280,6 +283,21 @@ impl Service for Hub {
     /// before 17 Nov)
     fn every_second(&mut self, h: &mut Host, _n: u64) {
         self.second(h);
+    }
+
+    /// A panel opened or closed, the OSD came or went: said now, not on the
+    /// next second. (Notification Center opened on its last to-dos and
+    /// calendar and changed under the pointer up to a second later; the
+    /// banners stood over Control Center as long)
+    fn settled(&mut self, h: &mut Host) {
+        let on = (h.state("open").as_str().unwrap_or("").to_string(), h.state("panels.osdVisible") == true);
+        if on == self.panels_seen {
+            return;
+        }
+        self.panels_seen = on;
+        self.notif.tell_shell(h);
+        self.notif.center_changed(h, &mut self.timers);
+        self.notif.push_widgets(h, &self.timers, now());
     }
 
     fn call(&mut self, h: &mut Host, call: &str, args: &Value) {

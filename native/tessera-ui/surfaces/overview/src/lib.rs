@@ -384,9 +384,22 @@ pub struct Overview {
     /// windows waiting for their first picture, taken ahead by the timer
     ahead: Vec<String>,
     ahead_timer: slint::Timer,
+    /// a window, and a space, dropped elsewhere: hidden until they land; and
+    /// the space and display they were on
     gone_win: String,
+    gone_from: i32,
     space_gone: i32,
+    space_from: String,
+    /// something changed while the pointer held something: shown once it's let go
+    missed: bool,
     gone_timer: slint::Timer,
+}
+
+/// Something dropped elsewhere is there: it's no longer where it was (or
+/// it's gone altogether). Any other news of the windows in between showed it
+/// back in its old place for a moment
+fn landed<T: PartialEq>(now: Option<T>, from: T) -> bool {
+    now.is_none_or(|n| n != from)
 }
 
 fn send(st: &State) -> impl Fn(Box<dyn Any + Send>) + Clone + 'static {
@@ -1361,6 +1374,7 @@ impl Overview {
             return;
         }
         self.gone_win = address.to_string();
+        self.gone_from = ws_of;
         self.arm_ungone(st);
     }
 
@@ -1369,6 +1383,7 @@ impl Overview {
             return;
         }
         self.space_gone = id;
+        self.space_from = Self::host_of(snap).remove(&id).unwrap_or_default();
         self.arm_ungone(st);
         wm::ask("spaces.moveSpaceTo", serde_json::json!([id, name]));
     }
@@ -1865,6 +1880,10 @@ impl Overview {
             Self::zones_into(&self.info, &snap, w, zone_defs_mac, m);
             Self::push_state(w, &self.gone_win, self.space_gone, &snap);
         }
+        // (what changed while it was held)
+        if std::mem::take(&mut self.missed) && self.open {
+            self.rebuild(st);
+        }
     }
 
     /// A space let go in its new place: it settles there, and stays till its
@@ -2000,11 +2019,7 @@ impl Part for Overview {
         // (Search's apps and icons, while it searches)
         self.search.data(st, what);
         if what == std::any::TypeId::of::<Windows>() {
-            // a window dropped elsewhere shows again where it landed
             let (wins, _) = Self::data(st);
-            if !self.gone_win.is_empty() && wins.clients.iter().all(|c| c.address != self.gone_win || c.workspace.id != 0) {
-                self.gone_win.clear();
-            }
             self.thumbs.follow(&wins.clients);
             self.forget_rows();
             self.arm_ahead(st);
@@ -2013,10 +2028,22 @@ impl Part for Overview {
         if what == std::any::TypeId::of::<ShellState>() {
             self.arm_ahead(st);
         }
+        if what == std::any::TypeId::of::<Windows>() || what == std::any::TypeId::of::<Snapshot>() {
+            // a window or a space dropped elsewhere shows again where it landed
+            let (wins, snap) = Self::data(st);
+            if !self.gone_win.is_empty() && landed(wins.clients.iter().find(|c| c.address == self.gone_win).map(|c| c.workspace.id), self.gone_from) {
+                self.gone_win.clear();
+            }
+            if self.space_gone != 0 && landed(Self::host_of(&snap).remove(&self.space_gone), self.space_from.clone()) {
+                self.space_gone = 0;
+            }
+        }
         if self.open && (what == std::any::TypeId::of::<Windows>() || what == std::any::TypeId::of::<Snapshot>() || what == std::any::TypeId::of::<Icons>() || what == std::any::TypeId::of::<Apps>()) {
             // (not mid-drag: the layout under the pointer stays put)
             if self.wins.iter().all(|w| matches!(w.press, Press::None)) {
                 self.rebuild(st);
+            } else {
+                self.missed = true;
             }
         }
     }
@@ -2070,6 +2097,8 @@ impl Part for Overview {
                 // (not mid-drag, as data(): the layout under the pointer stays put)
                 if self.open && self.wins.iter().all(|w| matches!(w.press, Press::None)) {
                     self.rebuild(st);
+                } else {
+                    self.missed = true;
                 }
                 return;
             }
@@ -2236,6 +2265,13 @@ fn wglyph(name: &str, material: bool, bold: bool) -> ui::WGlyph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_window_is_hidden_until_it_has_moved() {
+        assert!(!super::landed(Some(3), 3), "other news: still on its way");
+        assert!(super::landed(Some(4), 3));
+        assert!(super::landed(None, 3), "closed");
+    }
 
     #[test]
     fn the_field_keeps_typing_keys() {

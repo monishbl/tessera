@@ -193,6 +193,11 @@ impl DownloadsStack {
         st.set_input_region(&w.surface, Some(&[]));
         w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         w.surface.wl.commit();
+        // (closed before its first frame: it never moved, so nothing would
+        // say gone, and the dock stayed out for it)
+        if u.get_at_o() <= 0.001 {
+            self.drop_win(st);
+        }
     }
 
     /// Its window gone now, and the dock told (it may hide again)
