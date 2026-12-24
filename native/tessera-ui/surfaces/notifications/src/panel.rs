@@ -658,6 +658,12 @@ impl Notifications {
             w.ui.set_shown(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             w.surface.layer.commit();
+            // (closed before its first frame: it never moved, so no closing
+            // animation will call closed(); it stayed mapped, an invisible
+            // layer taking every click)
+            if w.ui.get_openness() <= 0.001 {
+                self.nc_closed(st);
+            }
         }
         if tell_shell {
             nc("close", json!({}));

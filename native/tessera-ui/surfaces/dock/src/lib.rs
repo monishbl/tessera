@@ -1029,7 +1029,9 @@ impl Dock {
             mw.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             mw.surface.wl.commit();
         }
-        if m.material {
+        // (nor does one closed before its first frame go back: it never moved,
+        // so nothing would say closed, and the dock stayed out for it)
+        if m.material || self.menu.as_ref().is_some_and(|mw| mw.ui.get_at_o() <= 0.001) {
             self.menu_closed(st);
         }
         self.update(st);
