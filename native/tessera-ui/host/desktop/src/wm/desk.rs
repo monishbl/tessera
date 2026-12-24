@@ -26,6 +26,14 @@ fn stash_of(v: &Value) -> Vec<(String, i32)> {
         .unwrap_or_default()
 }
 
+fn follow(stashed: &mut [(String, i32)], pairs: &[(i32, i32)]) {
+    for (from, to) in pairs {
+        for s in stashed.iter_mut().filter(|s| s.1 == *from) {
+            s.1 = *to;
+        }
+    }
+}
+
 impl Desk {
     /// At start: windows a shell before this one stepped aside come back
     pub fn recover(&mut self) {
@@ -69,6 +77,15 @@ impl Desk {
         }
     }
 
+    /// Spaces took other numbers: the windows go back to where theirs is now
+    pub fn renumbered(&mut self, pairs: &[(i32, i32)]) {
+        if !self.showing() {
+            return;
+        }
+        follow(&mut self.stashed, pairs);
+        hx::state_set(STASH_KEY, json!(self.stashed.iter().map(|(a, ws)| json!([a, ws])).collect::<Vec<_>>()));
+    }
+
     /// Leaving the space while the desktop shows brings the windows back
     pub fn event(&mut self, name: &str) {
         if self.showing() && (name == "workspace" || name == "openwindow") {
@@ -80,6 +97,13 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_put_aside_go_back_to_the_renumbered_space() {
+        let mut s = vec![("a".to_string(), 102), ("b".to_string(), 1)];
+        follow(&mut s, &[(101, 3), (102, 4)]);
+        assert_eq!(s, vec![("a".to_string(), 4), ("b".to_string(), 1)]);
+    }
 
     #[test]
     fn the_stash_reads_back_and_skips_junk() {

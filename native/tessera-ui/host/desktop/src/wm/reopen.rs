@@ -312,6 +312,23 @@ fn escape(cls: &str) -> String {
     o
 }
 
+/// The closed windows after spaces took other numbers: each goes along with
+/// its space; one whose space had closed is no longer sent to the space that
+/// has the number now (it goes to its display). Whether anything changed.
+pub fn follow(list: &mut [Closed], pairs: &[(i32, i32)]) -> bool {
+    let before: Vec<i32> = list.iter().map(|c| c.workspace).collect();
+    for (from, to) in pairs.iter().filter(|(f, t)| f != t) {
+        for c in list.iter_mut() {
+            if c.workspace == *to {
+                c.workspace = 0;
+            } else if c.workspace == *from {
+                c.workspace = *to;
+            }
+        }
+    }
+    list.iter().map(|c| c.workspace).ne(before)
+}
+
 /// How a closed window comes back: started from its entry (`have_entry`:
 /// the entry is still installed) or its command, and the rule that puts it
 /// back: its space when that space is still there (else its display, when
@@ -546,6 +563,12 @@ impl Reopen {
         }
     }
 
+    pub fn renumbered(&mut self, pairs: &[(i32, i32)]) {
+        if follow(&mut self.list, pairs) {
+            save_list(self.list.clone());
+        }
+    }
+
     /// Reopen one (`id` None: the latest)
     pub fn reopen(&mut self, h: &mut Host, io: &mut Io, id: Option<u64>) {
         let Some(c) = take(&mut self.list, id) else {
@@ -616,6 +639,23 @@ mod tests {
     }
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn a_closed_window_follows_its_space() {
+        let c = |ws: i32| Closed { workspace: ws, ..Default::default() };
+        // 3 closed up (4 is 3 now): the one from 4 goes to 3, the one from
+        // the old 3 to no space of its own
+        let mut l = vec![c(4), c(3), c(1)];
+        assert!(follow(&mut l, &[(4, 3)]));
+        assert_eq!(l.iter().map(|c| c.workspace).collect::<Vec<_>>(), vec![3, 0, 1]);
+        // the monitor's 102 taken into the laptop's list, and home again
+        let mut l = vec![c(102)];
+        follow(&mut l, &[(101, 3), (102, 4)]);
+        assert_eq!(l[0].workspace, 4);
+        follow(&mut l, &[(101, 104), (3, 101), (4, 102)]);
+        assert_eq!(l[0].workspace, 102);
+        assert!(!follow(&mut l, &[(1, 2)]));
     }
 
     #[test]

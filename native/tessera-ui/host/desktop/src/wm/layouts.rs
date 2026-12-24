@@ -264,6 +264,11 @@ impl Learner {
         changed
     }
 
+    fn renumbered(&mut self, from: i32, to: i32) {
+        self.seen.retain(|(ws, _), _| *ws != to);
+        self.seen = std::mem::take(&mut self.seen).into_iter().map(|((ws, k), t)| ((if ws == from { to } else { ws }, k), t)).collect();
+    }
+
     fn prune(&mut self) {
         while self.learned.pairs.len() > MAX_PAIRS {
             let Some(k) = self.learned.pairs.iter().min_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.cmp(b.0))).map(|(k, _)| k.clone()) else { break };
@@ -323,6 +328,12 @@ pub struct Limiter {
 impl Limiter {
     pub fn allow(&self, space: i32, now: i64) -> bool {
         self.last.get(&space).is_none_or(|t| now - *t >= HOUR_MS)
+    }
+    fn renumbered(&mut self, from: i32, to: i32) {
+        self.last.remove(&to);
+        if let Some(t) = self.last.remove(&from) {
+            self.last.insert(to, t);
+        }
     }
     pub fn note(&mut self, space: i32, now: i64) {
         self.last.insert(space, now);
@@ -707,6 +718,18 @@ impl Layouts {
         }
     }
 
+    /// Spaces took other numbers: the apps still starting go to theirs, and
+    /// what was suggested or counted for a space stays that space's
+    pub fn renumbered(&mut self, pairs: &[(i32, i32)]) {
+        for (from, to) in pairs {
+            for p in self.pending.iter_mut().filter(|p| p.ws == *from) {
+                p.ws = *to;
+            }
+            self.limiter.renumbered(*from, *to);
+            self.learner.renumbered(*from, *to);
+        }
+    }
+
     /// Hyprland's openwindow (ADDRESS,WORKSPACE,CLASS,TITLE): a window a
     /// restored layout started goes into place
     pub fn window_opened(&mut self, io: &mut Io, data: &str) {
@@ -884,6 +907,19 @@ mod tests {
     }
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn what_is_kept_by_space_follows_its_number() {
+        let mut l = Limiter::default();
+        l.note(4, 1000);
+        l.renumbered(4, 3);
+        assert!(!l.allow(3, 2000) && l.allow(4, 2000));
+        let mut n = Learner::default();
+        let apps = ["a".to_string(), "b".to_string()];
+        assert!(n.observe(4, &apps, 1000));
+        n.renumbered(4, 3);
+        assert!(!n.observe(3, &apps, 2000), "the same space, not counted twice");
     }
 
     #[test]

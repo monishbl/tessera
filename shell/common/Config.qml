@@ -768,9 +768,9 @@ Singleton {
                 // Docking or undocking restores the layouts saved with exactly those displays
                 // connected (tessera-ui; open windows only, no app is started)
                 property bool autoRestoreLayouts: false
-                // A display plugged back in gets its spaces back, beyond what Hyprland's rules
-                // return (tessera-ui; only on the look it arrived)
-                property bool spacesReturn: false
+                // A display plugged back in gets back the spaces that joined another display's
+                // list while it was away (tessera-ui); off: they stay there
+                property bool spacesReturn: true
             }
             property JsonObject mouse: JsonObject {
                 // Mice (Settings → Mouse); trackpads keep their own settings

@@ -112,7 +112,10 @@ end
 -- keeps them there: base+1 … base+SPACE_RULES open on that display from
 -- anywhere (Super+3 on another display, a window sent there), come back to
 -- it when it's plugged in again, and it starts on base+1 (also at login,
--- docked). Nothing moves spaces around after the fact.
+-- docked). While a display is away, tessera-ui gives its spaces ids after
+-- the last of the display they landed on (24 Dec), so base + n below is the
+-- n-th space there, the same one the menu bar calls n; they get their old
+-- ids back with the display (host wm/dynspace.rs adopt, go_home).
 local SPACE_RULES = 30
 function TESSERA_SPACE_RULES(bases)
     for _, r in ipairs(rawget(_G, "TESSERA_SPACE_RULE_LIST") or {}) do

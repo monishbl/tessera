@@ -7,13 +7,18 @@
 
 use super::dynspace::{self as dynamic, Act};
 use super::hx::{self, Fresh};
-use super::spacemap::{self as map, Disp, Mon, Op, Plan, Ws};
+use super::spacemap::{self as map, Disp, Home, Mon, Op, Plan, Ws};
 use super::{Io, Msg};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 use tessera_core::host::Host;
 use tessera_core::services::hypr::Snapshot;
+
+/// How long a display must be gone before its spaces join another's list: one
+/// that only blinks off (a mode change, a loose cable, waking up) changes no
+/// number. A space key takes them in at once (dynspace::ready).
+const ADOPT_MS: u64 = 2500;
 
 #[derive(Default)]
 pub struct Spaces {
@@ -44,9 +49,23 @@ pub struct Spaces {
     /// planned and done one at a time, each on a fresh look at Hyprland
     queue: VecDeque<Act>,
     busy: Option<Instant>,
-    /// numbers spaces were given anew, (from, to), for Stage Manager's
-    /// groups to follow (Wm::stages_follow takes them)
+    /// numbers spaces were given anew, (from, to), for all that is kept by
+    /// space to follow (Wm::spaces_follow takes them)
     pub renamed: Vec<(i32, i32)>,
+    /// menubar.workspaceCount: how many always show with fixed numbers
+    count: i32,
+    /// every display we know, by identity (state.json's spaces.displays)
+    displays: BTreeMap<String, Disp>,
+    /// the connected ones, as last looked
+    mons: Vec<Mon>,
+    /// where the spaces taken in from a display that is gone came from
+    /// (state.json's spaces.homes: the shell may start again meanwhile)
+    homes: BTreeMap<i32, Home>,
+    /// taking in is due (ADOPT_MS after the display went)
+    adopt_due: bool,
+    /// displays that arrived: (the space it showed when it left, the one
+    /// Hyprland gave it), for its connect effect's hand-over
+    came: BTreeMap<String, (i32, i32)>,
     /// Hyprland's keybinds.lua looked at (once a run: KEYS_CURRENT)
     keys_checked: bool,
     /// the displays connected at the first look (layouts.rs: a set restored
@@ -71,7 +90,8 @@ fn keep_wrap(lua: &str) -> String {
 
 /// What Hyprland has, for the planner: the connected displays (by `bases`),
 /// every window, every regular space, what has focus
-fn world_of(f: &Fresh, bases: &BTreeMap<String, i32>, sequential: bool) -> dynamic::World {
+fn world_of(f: &Fresh, bases: &BTreeMap<String, i32>, sequential: bool, homes: Vec<(i32, i32, i32)>, fixed: Option<i32>) -> dynamic::World {
+    let id_of = |w: &Value| w["id"].as_i64().map(|i| i as i32).filter(|i| *i > 0);
     let displays = f
         .monitors
         .iter()
@@ -84,7 +104,10 @@ fn world_of(f: &Fresh, bases: &BTreeMap<String, i32>, sequential: bool) -> dynam
     dynamic::World {
         displays,
         windows: f.clients.iter().map(|c| dynamic::Win { address: hx::addr(&c.address), ws: c.workspace.id, pinned: c.pinned }).collect(),
-        workspaces: f.workspaces.iter().filter_map(|w| w["id"].as_i64()).map(|i| i as i32).filter(|i| *i > 0).collect(),
+        workspaces: f.workspaces.iter().filter_map(id_of).collect(),
+        on: f.workspaces.iter().filter_map(|w| Some((id_of(w)?, w["monitor"].as_str()?.to_string()))).collect(),
+        homes,
+        fixed,
         focused: f.focused_monitor().and_then(|m| m["name"].as_str()).unwrap_or("").into(),
         window: if f.active.is_empty() { String::new() } else { hx::addr(&f.active) },
         sequential,
@@ -99,7 +122,9 @@ fn q(s: &str) -> String {
 /// sandbox's own outside it), as the planner takes them
 pub fn mons_of(f: &Fresh) -> Vec<Mon> {
     let sandbox = tessera_core::env::sandboxed();
-    let ignored = |n: &str| n.is_empty() || n.starts_with("HEADLESS") || (n.starts_with("TESSERA-") && !sandbox);
+    // (FALLBACK: what Hyprland shows everything on while no display is
+    // connected; it was given a block of spaces of its own, 24 Dec)
+    let ignored = |n: &str| n.is_empty() || n == "FALLBACK" || n.starts_with("HEADLESS") || (n.starts_with("TESSERA-") && !sandbox);
     f.monitors
         .iter()
         .filter(|m| m["disabled"] != true && !ignored(m["name"].as_str().unwrap_or("")))
@@ -114,10 +139,42 @@ pub fn mons_of(f: &Fresh) -> Vec<Mon> {
         .collect()
 }
 
-/// Settings → Windows: Spaces return to their display (off: Hyprland's
-/// rules alone, as since 2 Nov)
+/// Settings → Windows: Spaces return to their display (off: they stay in
+/// the list they joined when it was unplugged)
 pub fn spaces_return(cfg: &Value) -> bool {
-    cfg["workspaces"]["spacesReturn"].as_bool().unwrap_or(false)
+    cfg["workspaces"]["spacesReturn"].as_bool().unwrap_or(true)
+}
+
+/// This Hyprland (another session's spaces have the same numbers)
+fn session() -> String {
+    std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default()
+}
+
+/// The homes kept in state.json by this session
+fn homes_in(store: &Value, session: &str) -> BTreeMap<i32, Home> {
+    let h = &store["homes"];
+    if session.is_empty() || h["hypr"].as_str() != Some(session) {
+        return BTreeMap::new();
+    }
+    serde_json::from_value(h["spaces"].clone()).unwrap_or_default()
+}
+
+/// The space each display showed (`shown`: identity -> id) after spaces took
+/// other numbers: renumbered within a block, it goes along; taken into
+/// another display's, the old number is what the display shows when it is back
+fn shown_after(shown: &Value, pairs: &[(i32, i32)]) -> Value {
+    let mut out = shown.clone();
+    let Some(o) = out.as_object_mut() else { return out };
+    for v in o.values_mut() {
+        let Some(mut id) = v.as_i64().map(|i| i as i32) else { continue };
+        for (from, to) in pairs {
+            if id == *from && (*from < 0 || *to < 0 || map::base_of_id(*from) == map::base_of_id(*to)) {
+                id = *to;
+            }
+        }
+        *v = json!(id);
+    }
+    out
 }
 
 impl Spaces {
@@ -179,6 +236,7 @@ impl Spaces {
     pub fn read_cfg(&mut self, cfg: &Value) -> bool {
         let open = tessera_core::wm::spaces_open(cfg);
         let sequential = tessera_core::wm::spaces_sequential(cfg);
+        self.count = tessera_core::wm::workspace_count(cfg);
         let changed = open != self.open || sequential != self.sequential;
         self.open = open;
         self.sequential = sequential;
@@ -253,6 +311,47 @@ impl Spaces {
         };
         self.ask(io, act);
     }
+    /// Spaces took other numbers: where they came from and what each display
+    /// showed go along, then the rest (Wm::spaces_follow)
+    fn took(&mut self, pairs: &[(i32, i32)]) {
+        let here = self.keys.clone();
+        self.took_with(pairs, &here);
+    }
+    /// (`here`: the displays connected as the spaces were renumbered: a key
+    /// pressed right after an unplug comes before `apply` noticed it)
+    fn took_with(&mut self, pairs: &[(i32, i32)], here: &BTreeMap<String, String>) {
+        if pairs.is_empty() {
+            return;
+        }
+        map::follow(&mut self.homes, pairs, &self.displays, here);
+        self.renamed.extend_from_slice(pairs);
+        let shown = hx::state_get("spaces")["shown"].clone();
+        self.keep(Some(shown_after(&shown, pairs)));
+    }
+    /// The homes (and what the displays show) to state.json, when they changed
+    fn keep(&self, shown: Option<Value>) {
+        let store = hx::state_get("spaces");
+        let mut next = if store.is_object() { store.clone() } else { json!({}) };
+        if let Some(s) = shown.filter(Value::is_object) {
+            next["shown"] = s;
+        }
+        if self.homes.is_empty() {
+            if let Some(o) = next.as_object_mut() {
+                o.remove("homes");
+            }
+        } else {
+            next["homes"] = json!({"hypr": session(), "spaces": self.homes});
+        }
+        if next != store {
+            hx::state_set("spaces", next);
+        }
+    }
+    /// A display has been gone for ADOPT_MS: its spaces join the list
+    pub fn tick_adopt(&mut self, io: &mut Io) {
+        if std::mem::take(&mut self.adopt_due) {
+            self.ask(io, Act::Adopt);
+        }
+    }
     /// Something changed: close up the gaps once things settle (a burst of
     /// events is one look)
     pub fn tick_tidy(&mut self, io: &mut Io) {
@@ -286,8 +385,10 @@ impl Spaces {
         self.busy = Some(Instant::now());
         let bases = self.bases.clone();
         let sequential = self.sequential;
-        // (the Overview's drag: you stay where you were)
-        let keep = matches!(&act, Act::Insert { follow: false, .. });
+        let homes: Vec<(i32, i32, i32)> = self.homes.iter().filter_map(|(id, h)| Some((*id, self.displays.get(&h.key)?.base, h.n))).collect();
+        let fixed = (!self.open).then_some(self.count);
+        // (the Overview's drag, a space going home: you stay where you were)
+        let keep = matches!(&act, Act::Insert { follow: false, .. } | Act::Put { .. } | Act::Return { .. });
         if keep {
             self.hush(1200);
         }
@@ -295,10 +396,21 @@ impl Spaces {
         tessera_core::services::hypr::IN_ORDER.run(move || {
             let f = hx::fetch();
             let mut renamed = Vec::new();
+            // (closed since: their numbers may be another space's next)
+            let mut closed: Vec<i32> = Vec::new();
+            let mut returned = None;
+            let mut here: Vec<String> = Vec::new();
             if !f.monitors.is_empty() {
-                let world = world_of(&f, &bases, sequential);
+                let world = world_of(&f, &bases, sequential, homes, fixed);
+                if !world.displays.is_empty() {
+                    closed = world.homes.iter().map(|h| h.0).filter(|id| !world.is_space(*id)).collect();
+                }
+                here = world.displays.iter().map(|d| d.name.clone()).collect();
                 let steps = dynamic::plan(&world, &act);
-                renamed = dynamic::renumbered(&world, &steps);
+                renamed = dynamic::renumbered(&world, &act, &steps);
+                if let Act::Return { display, .. } = &act {
+                    returned = world.displays.iter().any(|d| d.name == *display).then(|| display.clone());
+                }
                 if !steps.is_empty() {
                     let lua = dynamic::lua(&steps, hx::q);
                     tessera_core::services::hypr::eval_logged(&if keep { keep_wrap(&lua) } else { lua });
@@ -309,8 +421,20 @@ impl Spaces {
                 "spaces::Spaces::pump",
                 Box::new(move |wm: &mut super::Wm, h: &mut Host, io: &mut Io| {
                     wm.spaces.busy = None;
-                    wm.spaces.renamed.extend(renamed);
-                    wm.stages_follow(h, io);
+                    if !closed.is_empty() {
+                        wm.spaces.homes.retain(|id, _| !closed.contains(id));
+                        wm.spaces.keep(None);
+                    }
+                    let mut keys = wm.spaces.keys.clone();
+                    keys.retain(|n, _| here.contains(n));
+                    wm.spaces.took_with(&renamed, &keys);
+                    if let Some(key) = returned.and_then(|n| wm.spaces.keys.get(&n).cloned()) {
+                        wm.spaces.homes.retain(|_, h| h.key != key);
+                        wm.spaces.keep(None);
+                        // (what they left behind closes up)
+                        io.arm("spaces.tidy", 300);
+                    }
+                    wm.spaces_follow(h, io);
                     wm.spaces.pump(io);
                 }),
             ));
@@ -373,9 +497,8 @@ impl Spaces {
             lua += &format!("hl.dispatch(hl.dsp.workspace.move({{ workspace = {new_id}, monitor = {} }}))\n", q(name));
         }
         // (from the end: each onto a number just left)
-        for k in (pos..list.len()).rev() {
-            self.renamed.push((list[k], list.get(k + 1).copied().unwrap_or(new_id)));
-        }
+        let pairs: Vec<(i32, i32)> = (pos..list.len()).rev().map(|k| (list[k], list.get(k + 1).copied().unwrap_or(new_id))).collect();
+        self.took(&pairs);
         // the space you were on moved along: go with it
         let here = win.monitor(name).map(|m| m.active.id).unwrap_or(0);
         if let Some(k) = list.iter().position(|x| *x == here).filter(|k| *k >= pos) {
@@ -401,9 +524,13 @@ impl Spaces {
     /// A window to space `n` of the display it's on (as Super+Shift+n
     /// numbers it there: the display's base + n); you stay where you are.
     /// Automations' "open … on space n" and "move … to space n"
-    pub fn send_window_to_number(&mut self, h: &Host, address: &str, n: i32) {
+    /// (dynamic spaces: position n, as the keys count, planned with them)
+    pub fn send_window_to_number(&mut self, h: &Host, io: &mut Io, address: &str, n: i32) {
         if !(1..map::STRIDE).contains(&n) {
             return;
+        }
+        if self.open {
+            return self.ask(io, Act::Put { window: hx::addr(address), n });
         }
         let Some(w) = h.st.shell.get::<tessera_core::services::clients::Windows>() else { return };
         let Some(c) = w.clients.iter().find(|c| c.address == address) else { return };
@@ -428,7 +555,11 @@ impl Spaces {
             return;
         }
         let to = self.next_free_on(h, name);
-        self.renamed.push((id, to));
+        self.took(&[(id, to)]);
+        // (moved by hand: it stays where you put it)
+        if self.homes.remove(&to).is_some() {
+            self.keep(None);
+        }
         let lua = self.keeping(&format!("hl.dispatch(hl.dsp.workspace.change_id({{ workspace = {id}, id = {to} }}))\nhl.dispatch(hl.dsp.workspace.move({{ workspace = {to}, monitor = {} }}))\n", q(name)));
         hx::eval(lua);
     }
@@ -458,8 +589,11 @@ impl Spaces {
         self.hush(1200);
         // (they swap numbers among themselves: through ones no space has)
         let held = |i: usize| -1000 - i as i32;
-        self.renamed.extend((lo..=hi).map(|i| (next[i], held(i))));
-        self.renamed.extend((lo..=hi).map(|i| (held(i), list[i])));
+        let pairs: Vec<(i32, i32)> = (lo..=hi).map(|i| (next[i], held(i))).chain((lo..=hi).map(|i| (held(i), list[i]))).collect();
+        // (the one you dragged stays where you put it, also when the display
+        // it came from is back; the ones that only made room still go)
+        self.homes.remove(&from);
+        self.took(&pairs);
         let step = |addr: &str, ws: &str| format!("hl.dispatch(hl.dsp.window.move({{ workspace = {ws}, follow = false, window = \"address:{addr}\" }}))\n");
         let mut lua = String::new();
         for (a, _) in &moves {
@@ -498,7 +632,7 @@ impl Spaces {
         io.fetch_then(|wm, h, io, f| {
             wm.spaces.reading = false;
             wm.spaces.apply(h, io, f);
-            wm.stages_follow(h, io);
+            wm.spaces_follow(h, io);
         });
     }
 
@@ -515,12 +649,18 @@ impl Spaces {
         let mut set_before: Vec<String> = self.keys.values().cloned().collect();
         set_before.sort();
         set_before.dedup();
-        let set_now = map::set_of(&mons);
         let store = hx::state_get("spaces");
-        let before: BTreeMap<String, Disp> = serde_json::from_value(store["displays"].clone()).unwrap_or_default();
-        let displays = map::assign(&before, &mons, sandbox);
-        let next_bases = map::bases_by_name(&displays, &mons);
-        let next_keys: BTreeMap<String, String> = mons.iter().map(|m| (m.name.clone(), map::key_in(m, &mons))).collect();
+        if !self.started {
+            self.homes = homes_in(&store, &session());
+        }
+        let mut before: BTreeMap<String, Disp> = serde_json::from_value(store["displays"].clone()).unwrap_or_default();
+        before.remove("name:FALLBACK"); // (never one: mons_of)
+        let next_keys = map::keys_of(&mons, &self.keys, &before);
+        let mut set_now: Vec<String> = next_keys.values().cloned().collect();
+        set_now.sort();
+        let came = map::arrived(&set_before, &next_keys);
+        let displays = map::assign(&before, &mons, &next_keys, sandbox);
+        let next_bases = map::bases_by_name(&displays, &next_keys);
         let next_labels: BTreeMap<i32, String> = displays.values().map(|d| (d.base, d.label.clone())).collect();
         let changed = next_bases != self.bases || displays != before;
         let mut by_place: Vec<&Mon> = mons.iter().filter(|m| next_bases.contains_key(&m.name)).collect();
@@ -531,6 +671,8 @@ impl Spaces {
         self.bases = next_bases.clone();
         self.keys = next_keys.clone();
         self.labels = next_labels;
+        self.displays = displays.clone();
+        self.mons = mons.clone();
         if changed || !self.pushed {
             self.push(&displays);
         }
@@ -544,23 +686,32 @@ impl Spaces {
         let active: BTreeMap<String, i32> = mons.iter().map(|m| (m.name.clone(), m.active)).collect();
         let known: Vec<i32> = if self.started { self.known.clone() } else { ws.iter().map(|w| w.id).collect() };
         let migrated = store["migrated"] == true;
-        // (Hyprland's rules bring a display's spaces back as a rule; Spaces
-        // return (workspaces.spacesReturn) also sends home the ones the rules
-        // miss, on the look a display arrived only: map::returns_now)
+        // (a display that only blinked off: Hyprland's rules bring its spaces
+        // back; Spaces return (workspaces.spacesReturn) also sends home the
+        // ones the rules miss, on the look a display arrived only:
+        // map::returns_now. The ones taken into another list go home below)
         let returns = map::returns_now(spaces_return(h.cfg()), self.started, &set_before, &set_now);
         let ops = map::plan(&Plan { bases: &next_bases, workspaces: &ws, active: &active, known: &known, migrated, returns });
-        let ops = if returns { map::only_to(ops, &map::arrived(&set_before, &next_keys)) } else { ops };
+        let ops = if returns { map::only_to(ops, &came) } else { ops };
         let shown_before = store["shown"].clone();
         let show: Vec<String> = self.show_on.iter().filter(|n| next_bases.contains_key(*n)).cloned().collect();
         self.show_on.clear();
+        // (what a display showed before it left, kept until its connect
+        // effect hands over: noted below, it is already what Hyprland gave it)
+        self.came.retain(|n, _| next_bases.contains_key(n));
+        for n in came.iter().filter(|_| self.started) {
+            let id = shown_before[&next_keys[n]].as_i64().unwrap_or(0) as i32;
+            self.came.insert(n.clone(), (id, active.get(n).copied().unwrap_or(0)));
+        }
 
         let mut lua = String::new();
+        let mut pairs: Vec<(i32, i32)> = Vec::new();
         let mut ids: Vec<i32> = ws.iter().map(|w| w.id).collect();
         for op in &ops {
             match op {
                 Op::Renumber { from, to } => {
                     lua += &format!("hl.dispatch(hl.dsp.workspace.change_id({{ workspace = {from}, id = {to} }}))\n");
-                    self.renamed.push((*from, *to));
+                    pairs.push((*from, *to));
                     ids.retain(|i| i != from);
                     ids.push(*to);
                 }
@@ -569,21 +720,39 @@ impl Spaces {
         }
         // A display that came back shows what it showed before (if that space is still there)
         for n in &show {
-            let id = next_keys.get(n).and_then(|k| shown_before[k].as_i64()).unwrap_or(0) as i32;
-            if id > 0 && map::base_of_id(id) == next_bases[n] && ids.contains(&id) {
+            // (only while it still shows what Hyprland gave it)
+            let Some((id, given)) = self.came.remove(n) else { continue };
+            if id > 0 && active.get(n) == Some(&given) && id != given && map::base_of_id(id) == next_bases[n] && ids.contains(&id) {
                 lua += &format!("hl.dispatch(hl.dsp.focus({{ monitor = {} }}))\nhl.dispatch(hl.dsp.focus({{ workspace = {id} }}))\n", q(n));
             }
         }
+        for (from, to) in &pairs {
+            for c in self.came.values_mut().filter(|c| c.1 == *from) {
+                c.1 = *to;
+            }
+        }
+        self.took(&pairs);
         // Docked or undocked: the layouts saved for these displays, once
         // things settle (layouts.rs: workspaces.autoRestoreLayouts)
         if !self.started {
-            self.first_set = set_now.clone();
+            self.first_set = map::set_of(&mons);
         }
         if self.started && set_now != set_before {
             io.arm("layouts.auto", super::layouts::AUTO_SETTLE_MS);
         }
+        // Spaces on a display that doesn't number them (theirs is gone): into
+        // its list once it stays gone (ADOPT_MS after the displays changed)
+        let guests = ws.iter().any(|w| next_bases.get(&w.monitor).is_some_and(|b| map::base_of_id(w.id) != *b) && (w.windows > 0 || active.values().any(|a| *a == w.id)));
+        if !guests {
+            self.adopt_due = false;
+        } else if !self.adopt_due || set_now != set_before {
+            self.adopt_due = true;
+            io.arm("spaces.adopt", ADOPT_MS);
+        }
         self.known = ids;
         self.started = true;
+        // (read again: what `took` kept)
+        let store = hx::state_get("spaces");
         let mut next = if store.is_object() { store.clone() } else { json!({}) };
         next["displays"] = serde_json::to_value(&displays).unwrap_or(Value::Null);
         next["migrated"] = json!(true);
@@ -605,6 +774,18 @@ impl Spaces {
         if moved {
             self.tell(h);
         }
+        // Spaces taken in from a display that is here (again): home, or with
+        // the setting off they are this list's own now
+        let back: Vec<(String, String)> = self.keys.iter().filter(|(_, k)| self.homes.values().any(|x| x.key == **k)).map(|(n, k)| (n.clone(), k.clone())).collect();
+        for (display, key) in back {
+            if spaces_return(h.cfg()) {
+                let show = shown_before[&key].as_i64().unwrap_or(0) as i32;
+                self.queue.push_back(Act::Return { display, show });
+            } else {
+                self.homes.retain(|_, x| x.key != key);
+                self.keep(None);
+            }
+        }
         // (what was asked before the displays were known)
         self.pump(io);
     }
@@ -615,8 +796,16 @@ impl Spaces {
     pub fn push(&mut self, displays: &BTreeMap<String, Disp>) {
         let known = if displays.is_empty() { serde_json::from_value(hx::state_get("spaces")["displays"].clone()).unwrap_or_default() } else { displays.clone() };
         let mut b = String::from("TESSERA_SPACE_BASES = {");
+        let mut rules: BTreeMap<String, i32> = known.iter().map(|(k, d)| (k.clone(), d.base)).collect();
         for (k, d) in &known {
-            b += &format!(" [{}] = {},", q(k), d.base);
+            let as_rule = map::rule_key(k, d, &self.mons);
+            if as_rule != *k && !known.contains_key(&as_rule) {
+                rules.remove(k);
+                rules.insert(as_rule, d.base);
+            }
+        }
+        for (k, base) in &rules {
+            b += &format!(" [{}] = {base},", q(k));
         }
         b += " }\n";
         let mut t = String::from("TESSERA_SPACES = {");
@@ -668,8 +857,14 @@ impl Spaces {
     }
 
     /// Hyprland's events (Spaces.qml's Connections)
-    pub fn event(&mut self, io: &mut Io, name: &str) {
+    pub fn event(&mut self, io: &mut Io, name: &str, data: &str) {
         match name {
+            // (fixed numbers: nothing else looks when a space closes)
+            "destroyworkspacev2" if !self.open => {
+                if data.split(',').next().and_then(|i| i.parse().ok()).is_some_and(|id: i32| self.homes.remove(&id).is_some()) {
+                    self.keep(None);
+                }
+            }
             "configreloaded" => self.rules_again(), // (a reload starts Hyprland's Lua afresh)
             "workspacev2" | "focusedmonv2" => io.arm("spaces.shown", 150),
             "monitoraddedv2" | "monitorremovedv2" | "createworkspacev2" | "moveworkspacev2" => self.reconcile(io, 250),
@@ -708,7 +903,40 @@ impl Spaces {
 
 #[cfg(test)]
 mod tests {
-    use super::KEYS_CURRENT;
+    use super::*;
+
+    #[test]
+    fn hyprlands_stand_in_display_gets_no_spaces() {
+        // (the lid shut and the monitor unplugged at once, or asleep)
+        let mon = |n: &str| json!({"name": n, "description": "", "disabled": false, "activeWorkspace": {"id": 1}});
+        let f = Fresh { monitors: vec![mon("FALLBACK"), mon("HEADLESS-1")], ..Default::default() };
+        assert!(mons_of(&f).is_empty());
+        let f = Fresh { monitors: vec![mon("FALLBACK"), mon("eDP-1")], ..Default::default() };
+        assert_eq!(mons_of(&f).iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), vec!["eDP-1"]);
+    }
+
+    #[test]
+    fn where_spaces_came_from_is_kept_for_this_session_only() {
+        let homes = BTreeMap::from([(3, Home { key: "desc:A".into(), n: 1 })]);
+        let store = json!({"homes": {"hypr": "s1", "spaces": homes}});
+        assert_eq!(homes_in(&store, "s1"), homes);
+        assert!(homes_in(&store, "s2").is_empty() && homes_in(&store, "").is_empty() && homes_in(&Value::Null, "s1").is_empty());
+    }
+
+    #[test]
+    fn what_a_display_showed_goes_along_within_its_block() {
+        let shown = json!({"desc:Panel": 4, "desc:A": 102});
+        // closing up: 4 is 3 now; the monitor's 102 taken in as 5: still 102 for when it's back
+        assert_eq!(shown_after(&shown, &[(4, 3), (102, 5)]), json!({"desc:Panel": 3, "desc:A": 102}));
+        assert_eq!(shown_after(&shown, &[(4, -1000), (3, -1001), (-1000, 3), (-1001, 4)]), json!({"desc:Panel": 3, "desc:A": 102}));
+        assert_eq!(shown_after(&Value::Null, &[(1, 2)]), Value::Null);
+    }
+
+    #[test]
+    fn spaces_return_unless_turned_off() {
+        assert!(spaces_return(&json!({})));
+        assert!(!spaces_return(&json!({"workspaces": {"spacesReturn": false}})));
+    }
 
     #[test]
     fn the_keybinds_check_knows_the_current_file_from_the_old_one() {

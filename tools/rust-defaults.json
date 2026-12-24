@@ -191,6 +191,6 @@
  "windowRules.defaultLayout": "tiled",
  "workspaces.autoRestoreLayouts": false,
  "workspaces.layoutSuggestions": true,
- "workspaces.spacesReturn": false,
+ "workspaces.spacesReturn": true,
  "workspaces.warpPointer": true
 }

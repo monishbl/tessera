@@ -1885,12 +1885,7 @@ impl Menubar {
                 let entry = desktop_entry(&class).and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
                 menus::app(&name, &entry, &class)
             }
-            MenuKind::Window => {
-                // (the display's block of spaces: spaces.bases, else the window's own)
-                let ws = snapshot.window.workspace.id;
-                let base = Self::shell_state(st).get("spaces.bases")[output].as_i64().map(|b| b as i32).unwrap_or(if ws > 0 { spaces::base_of(ws) } else { 0 });
-                menus::window(&snapshot.window, style, base)
-            }
+            MenuKind::Window => menus::window(&snapshot.window, style),
             MenuKind::Space(id) => {
                 let shell = Self::shell_state(st);
                 let labels = shell.get("spaces.labels");

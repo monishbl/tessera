@@ -15,9 +15,13 @@
 //! - Numbering (workspaces.numbering): each display its own 1..n (perDisplay,
 //!   the default), or one sequence across all of them, left to right
 //!   (sequential); positions past the end make a space on the display you're on.
+//! - A display that is gone (24 Dec): its spaces join the list of the display
+//!   Hyprland put them on, after its own, in their old order, by taking ids
+//!   in its block (`adopt`); everything that numbers spaces then agrees.
+//!   spaces.rs keeps where each came from, and `go_home` gives them back.
 
 use super::spacemap::{base_of_id, STRIDE};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Display {
@@ -44,6 +48,14 @@ pub struct World {
     pub windows: Vec<Win>,
     /// every regular space Hyprland lists (ids > 0)
     pub workspaces: Vec<i32>,
+    /// the display each of them is on
+    pub on: BTreeMap<i32, String>,
+    /// spaces that came from another display: (space, that display's base,
+    /// the number it had there)
+    pub homes: Vec<(i32, i32, i32)>,
+    /// fixed numbers (menubar.spacesShown "fixed"): how many always show;
+    /// nothing closes up, and arrivals go after them
+    pub fixed: Option<i32>,
     /// the focused display's name
     pub focused: String,
     /// the focused window's address ("" none)
@@ -88,8 +100,16 @@ pub enum Act {
     /// A window onto a new space on a display, in front of its `index`-th
     /// space (0-based; its count or more: after the last): the Overview's drag
     Insert { display: String, index: usize, window: String, follow: bool },
+    /// A window to position n, counted on its own display (or in the
+    /// sequence); you stay: automations, the Window menu
+    Put { window: String, n: i32 },
     /// only close up the gaps
     Tidy,
+    /// the spaces of displays that are gone join the list where they are
+    Adopt,
+    /// A display is back: its spaces go home, and it shows `show` (the id it
+    /// showed before; 0: the first of them)
+    Return { display: String, show: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +136,15 @@ impl World {
     }
     fn on_screen(&self, id: i32) -> bool {
         self.displays.iter().any(|d| d.active == id)
+    }
+    /// A space that counts: it has a window (pinned ones don't) or is on screen
+    pub fn is_space(&self, id: i32) -> bool {
+        id > 0 && (self.has_windows(id) || self.on_screen(id))
+    }
+    /// The highest id in use in a display's block (its base when none is)
+    fn top(&self, base: i32) -> i32 {
+        let used = self.windows.iter().map(|w| w.ws).chain(self.displays.iter().map(|d| d.active)).chain(self.workspaces.iter().copied());
+        used.filter(|id| in_block(*id, base)).max().unwrap_or(base)
     }
     /// A display's spaces in order: its block's spaces with a window
     /// (pinned ones don't count) and the ones on screen
@@ -188,6 +217,14 @@ impl World {
                 *i = to;
             }
         }
+        if let Some(m) = self.on.remove(&from) {
+            self.on.insert(to, m);
+        }
+        for h in &mut self.homes {
+            if h.0 == from {
+                h.0 = to;
+            }
+        }
     }
     fn taken(&self, id: i32) -> bool {
         self.workspaces.contains(&id) || self.on_screen(id)
@@ -204,21 +241,110 @@ pub fn tidy(world: &World) -> (Vec<Step>, World) {
     (steps, w)
 }
 
-/// The spaces whose number `steps` (plan's, for this world) change, (from,
-/// to) in order: renamed, or their windows moved into an empty one's place
-pub fn renumbered(world: &World, steps: &[Step]) -> Vec<(i32, i32)> {
-    let (tidied, _, mut out) = close_up(world);
-    out.extend(steps.iter().skip(tidied.len()).filter_map(|s| match s {
+/// The spaces whose number `steps` (plan's, for this world and `act`)
+/// change, (from, to) in order: renamed, or their windows moved into an
+/// empty one's place
+pub fn renumbered(world: &World, act: &Act, steps: &[Step]) -> Vec<(i32, i32)> {
+    let (first, _, mut out) = ready(world, act);
+    out.extend(steps.iter().skip(first.len()).filter_map(|s| match s {
         Step::Rename { from, to } => Some((*from, *to)),
         _ => None,
     }));
     out
 }
 
+/// What comes before `act` itself: the gaps closed, then (for anything but
+/// closing up, which runs on its own and must not hurry a display that only
+/// blinked off) the spaces of displays that are gone taken in, so a number
+/// always counts them too. Going home comes first of all: closing up would
+/// only move twice what leaves.
+fn ready(world: &World, act: &Act) -> (Vec<Step>, World, Vec<(i32, i32)>) {
+    if matches!(act, Act::Return { .. }) {
+        return (Vec::new(), world.clone(), Vec::new());
+    }
+    let (mut steps, w, mut pairs) = close_up(world);
+    if *act == Act::Tidy {
+        return (steps, w, pairs);
+    }
+    let (more, w, took) = adopt(&w);
+    steps.extend(more);
+    pairs.extend(took);
+    (steps, w, pairs)
+}
+
+/// The spaces on a display that aren't numbered there (their own display is
+/// gone, or they were put here by hand) take the numbers after its last, in
+/// their old order. Only the id changes: nothing on screen moves. A full
+/// block takes no more: the rest stay as they are.
+pub fn adopt(world: &World) -> (Vec<Step>, World, Vec<(i32, i32)>) {
+    let mut w = world.clone();
+    let mut pairs = Vec::new();
+    for d in 0..w.displays.len() {
+        let (name, base, active) = (w.displays[d].name.clone(), w.displays[d].base, w.displays[d].active);
+        let mut ids: BTreeSet<i32> = w.on.iter().filter(|(_, m)| **m == name).map(|(id, _)| *id).collect();
+        ids.insert(active);
+        let mut to = w.top(base).max(base + w.fixed.unwrap_or(0));
+        for id in ids.into_iter().filter(|id| !in_block(*id, base) && w.is_space(*id)).collect::<Vec<_>>() {
+            to += 1;
+            if to >= base + STRIDE {
+                break;
+            }
+            w.rename(id, to);
+            pairs.push((id, to));
+        }
+    }
+    (pairs.iter().map(|(from, to)| Step::Rename { from: *from, to: *to }).collect(), w, pairs)
+}
+
+/// A display's spaces back to it, in their old order, each with its old
+/// number where it can (fixed numbers count on it; dynamic ones close up
+/// after). What holds one of those numbers there meanwhile (the empty space
+/// Hyprland gives a display that connects) moves after them.
+fn go_home(w: &World, display: &str, show: i32) -> Vec<Step> {
+    let Some(d) = w.displays.iter().find(|d| d.name == display) else { return Vec::new() };
+    let mut back: Vec<(i32, i32)> = w.homes.iter().filter(|(id, base, _)| *base == d.base && !in_block(*id, d.base) && w.is_space(*id)).map(|(id, _, n)| (*n, *id)).collect();
+    back.sort();
+    let mut last = d.base;
+    let mut moves: Vec<(i32, i32, i32)> = Vec::new();
+    for (n, id) in back {
+        let to = (d.base + n).max(last + 1);
+        if to >= d.base + STRIDE {
+            break;
+        }
+        moves.push((id, to, d.base + n));
+        last = to;
+    }
+    let Some(first) = moves.first().map(|m| m.1) else { return Vec::new() };
+    let mut steps = Vec::new();
+    let mut aside = w.top(d.base).max(last);
+    for (_, to, _) in &moves {
+        if w.taken(*to) {
+            aside += 1;
+            if aside >= d.base + STRIDE {
+                return Vec::new();
+            }
+            steps.push(Step::Rename { from: *to, to: aside });
+        }
+    }
+    for (id, to, _) in &moves {
+        steps.push(Step::Rename { from: *id, to: *to });
+        steps.push(Step::Place { id: *to, monitor: d.name.clone() });
+    }
+    // (something opened on it already: that stays in front)
+    if !w.has_windows(d.active) {
+        steps.push(Step::Monitor(d.name.clone()));
+        steps.push(Step::Focus(moves.iter().find(|m| m.2 == show).map_or(first, |m| m.1)));
+    }
+    steps
+}
+
 fn close_up(world: &World) -> (Vec<Step>, World, Vec<(i32, i32)>) {
     let mut w = world.clone();
     let mut steps = Vec::new();
     let mut pairs = Vec::new();
+    if w.fixed.is_some() {
+        return (steps, w, pairs);
+    }
     for d in 0..w.displays.len() {
         let base = w.displays[d].base;
         let list = w.spaces(base);
@@ -248,9 +374,10 @@ fn close_up(world: &World) -> (Vec<Step>, World, Vec<(i32, i32)>) {
     (steps, w, pairs)
 }
 
-/// What to do for `act`: closing up first, then the action on the tidy world
+/// What to do for `act`: closing up and taking in first (`ready`), then the
+/// action on the world after that
 pub fn plan(world: &World, act: &Act) -> Vec<Step> {
-    let (mut steps, w) = tidy(world);
+    let (mut steps, w, _) = ready(world, act);
     steps.extend(act_on(&w, act));
     steps
 }
@@ -258,7 +385,33 @@ pub fn plan(world: &World, act: &Act) -> Vec<Step> {
 fn act_on(w: &World, act: &Act) -> Vec<Step> {
     let Some(f) = w.focused_idx() else { return Vec::new() };
     match act {
-        Act::Tidy => Vec::new(),
+        Act::Tidy | Act::Adopt => Vec::new(),
+        Act::Return { display, show } => go_home(w, display, *show),
+        Act::Put { window, n } => {
+            let Some(win) = w.windows.iter().find(|x| x.address == *window).filter(|x| !x.pinned && *n >= 1) else { return Vec::new() };
+            // (a parked or minimized window: the display you're on)
+            let d = w.displays.iter().position(|d| in_block(win.ws, d.base)).unwrap_or(f);
+            let there = World { focused: w.displays[d].name.clone(), ..w.clone() };
+            let to = match there.slots().get(*n as usize - 1) {
+                Some((_, id)) => Some(*id),
+                None => {
+                    // (alone on the last space: it is at the end already)
+                    let alone = !w.windows.iter().any(|x| !x.pinned && x.ws == win.ws && x.address != win.address);
+                    let last = w.spaces(w.displays[d].base).last() == Some(&win.ws);
+                    w.after_last(d).filter(|_| !(alone && last))
+                }
+            };
+            match to {
+                Some(to) if to != win.ws => {
+                    let mut steps = vec![Step::Window { address: win.address.clone(), to, follow: false }];
+                    if !w.taken(to) && d != f {
+                        steps.push(Step::Place { id: to, monitor: w.displays[d].name.clone() });
+                    }
+                    steps
+                }
+                _ => Vec::new(),
+            }
+        }
         Act::At(op, n) => at(w, f, *op, *n),
         Act::Step(op, d) => {
             let from = match op {
@@ -415,7 +568,7 @@ mod tests {
         ids.push(active);
         ids.sort();
         ids.dedup();
-        World { displays: vec![disp("eDP-1", 0, 0, active)], windows, workspaces: ids, focused: "eDP-1".into(), window: wins.first().map(|w| w.0.to_string()).unwrap_or_default(), sequential: false }
+        World { displays: vec![disp("eDP-1", 0, 0, active)], windows, workspaces: ids, focused: "eDP-1".into(), window: wins.first().map(|w| w.0.to_string()).unwrap_or_default(), ..Default::default() }
     }
     fn rn(from: i32, to: i32) -> Step {
         Rename { from, to }
@@ -434,7 +587,7 @@ mod tests {
         let (_, t) = tidy(&w);
         let t = World { displays: vec![disp("eDP-1", 0, 0, 2)], ..t };
         assert_eq!(plan(&t, &Act::Step(Op::Focus, 1)), vec![Focus(3)]);
-        assert_eq!(renumbered(&w, &plan(&w, &Act::Tidy)), vec![(4, 3), (5, 4)]);
+        assert_eq!(renumbered(&w, &Act::Tidy, &plan(&w, &Act::Tidy)), vec![(4, 3), (5, 4)]);
         // a tidy world: nothing to do
         assert_eq!(plan(&t, &Act::Tidy), vec![]);
     }
@@ -562,6 +715,7 @@ mod tests {
             focused: "eDP-1".into(),
             window: "a".into(),
             sequential,
+            ..Default::default()
         }
     }
 
@@ -619,7 +773,7 @@ mod tests {
     /// taken id refuses change_id; a space left empty and off screen goes)
     fn run(w: &World, steps: &[Step]) -> World {
         let mut w = w.clone();
-        let f = w.focused_idx().unwrap();
+        let mut f = w.focused_idx().unwrap();
         let drop_left = |w: &mut World, id: i32| {
             if !w.on_screen(id) && !w.windows.iter().any(|x| x.ws == id) {
                 w.workspaces.retain(|i| *i != id);
@@ -654,7 +808,16 @@ mod tests {
                     }
                     drop_left(&mut w, was);
                 }
-                Monitor(_) | Place { .. } => {}
+                Place { id, monitor } => {
+                    // (the display it leaves shows another of its spaces, else a new one)
+                    if let Some(i) = w.displays.iter().position(|d| d.active == *id && d.name != *monitor) {
+                        let base = w.displays[i].base;
+                        let other = w.windows.iter().map(|x| x.ws).find(|x| in_block(*x, base)).unwrap_or(base + 1);
+                        w.displays[i].active = other;
+                    }
+                    w.on.insert(*id, monitor.clone());
+                }
+                Monitor(name) => f = w.displays.iter().position(|d| d.name == *name).unwrap_or(f),
             }
         }
         w.workspaces.sort();
@@ -718,6 +881,179 @@ mod tests {
         let (steps, more, closed) = press(&after, Act::At(Op::Focus, 4));
         assert_eq!((steps, more), (vec![Focus(4)], vec![rn(3, 2), rn(4, 3)]));
         assert_eq!((where_(&closed, "u3"), where_(&closed, "A"), closed.displays[0].active), (2, 3, 3));
+    }
+
+    fn on(list: &[(i32, &str)]) -> BTreeMap<i32, String> {
+        list.iter().map(|(id, m)| (*id, m.to_string())).collect()
+    }
+    /// The user's case, 24 Dec: the laptop has 1 and 2 (on 2), the monitor
+    /// (block 100) had 101, 102, 103 and was just unplugged: Hyprland put
+    /// them on the laptop
+    fn undocked() -> World {
+        World {
+            on: on(&[(1, "eDP-1"), (2, "eDP-1"), (101, "eDP-1"), (102, "eDP-1"), (103, "eDP-1")]),
+            ..one(2, &[("b", 2), ("a", 1), ("x", 101), ("y", 102), ("z", 103)])
+        }
+    }
+
+    #[test]
+    fn an_unplugged_displays_spaces_join_the_list() {
+        let w = undocked();
+        let steps = plan(&w, &Act::Adopt);
+        // its own first, then the arrivals in their old order; only ids change
+        assert_eq!(steps, vec![rn(101, 3), rn(102, 4), rn(103, 5)]);
+        assert_eq!(renumbered(&w, &Act::Adopt, &steps), vec![(101, 3), (102, 4), (103, 5)]);
+        let t = run(&w, &steps);
+        assert_eq!((t.spaces(0), t.displays[0].active), (vec![1, 2, 3, 4, 5], 2));
+        assert_eq!((where_(&t, "x"), where_(&t, "y"), where_(&t, "z")), (3, 4, 5));
+        // once: nothing more to take in
+        assert_eq!(plan(&t, &Act::Adopt), vec![]);
+        // every key counts the one list
+        assert_eq!(plan(&t, &Act::At(Op::Focus, 1)), vec![Focus(1)]);
+        assert_eq!(plan(&t, &Act::At(Op::Focus, 4)), vec![Focus(4)]);
+        assert_eq!(plan(&t, &Act::Step(Op::Focus, 1)), vec![Focus(3)]);
+        assert_eq!(plan(&t, &Act::At(Op::Focus, 9)), vec![Focus(6)]);
+    }
+
+    #[test]
+    fn a_key_right_after_the_unplug_counts_them_already() {
+        // (before the settling is over: the key itself takes them in)
+        let w = undocked();
+        assert_eq!(plan(&w, &Act::At(Op::Focus, 4)), vec![rn(101, 3), rn(102, 4), rn(103, 5), Focus(4)]);
+        assert_eq!(plan(&w, &Act::At(Op::Send, 3)), vec![rn(101, 3), rn(102, 4), rn(103, 5), mv("b", 3, false)]);
+        assert_eq!(plan(&w, &Act::Step(Op::Focus, 1)), vec![rn(101, 3), rn(102, 4), rn(103, 5), Focus(3)]);
+        // on one of the monitor's spaces: 1 is still the first of all
+        let there = World { displays: vec![disp("eDP-1", 0, 0, 102)], ..w.clone() };
+        assert_eq!(plan(&there, &Act::At(Op::Focus, 1)).last(), Some(&Focus(1)));
+        assert_eq!(plan(&there, &Act::Step(Op::Focus, -1)).last(), Some(&Focus(3)));
+        // closing up on its own leaves them: the display may only have blinked
+        assert_eq!(plan(&w, &Act::Tidy), vec![]);
+    }
+
+    #[test]
+    fn gaps_and_empty_or_pinned_only_spaces_arent_taken_in() {
+        let mut w = World { on: on(&[(1, "eDP-1"), (3, "eDP-1"), (101, "eDP-1"), (102, "eDP-1"), (104, "eDP-1")]), ..one(1, &[("a", 1), ("c", 3), ("p", 102), ("x", 104), ("s", -98)]) };
+        w.windows[2].pinned = true;
+        w.workspaces = vec![1, 3, 101, 102, 104];
+        // the gap closed first; 101 is empty, 102 has only a pinned window
+        assert_eq!(plan(&w, &Act::Adopt), vec![rn(3, 2), rn(104, 3)]);
+    }
+
+    #[test]
+    fn with_the_lid_shut_the_external_takes_the_laptops() {
+        let w = World {
+            displays: vec![disp("DP-1", 100, 0, 101)],
+            on: on(&[(1, "DP-1"), (2, "DP-1"), (101, "DP-1")]),
+            focused: "DP-1".into(),
+            ..one(101, &[("x", 101), ("a", 1), ("b", 2)])
+        };
+        assert_eq!(plan(&w, &Act::Adopt), vec![rn(1, 102), rn(2, 103)]);
+        assert_eq!(plan(&w, &Act::At(Op::Focus, 1)), vec![rn(1, 102), rn(2, 103)], "already on its first");
+    }
+
+    #[test]
+    fn one_of_two_externals_gone() {
+        // DP-2 (200) went; Hyprland put its spaces on DP-1 (100): they join
+        // DP-1's list, the laptop's stays
+        let w = World {
+            displays: vec![disp("eDP-1", 0, 0, 1), disp("DP-1", 100, 1920, 101)],
+            on: on(&[(1, "eDP-1"), (101, "DP-1"), (201, "DP-1"), (202, "DP-1")]),
+            ..one(1, &[("a", 1), ("x", 101), ("y", 201), ("z", 202)])
+        };
+        let steps = plan(&w, &Act::Adopt);
+        assert_eq!(steps, vec![rn(201, 102), rn(202, 103)]);
+        // in one sequence: 1, then 2, 3, 4
+        let t = World { sequential: true, ..run(&w, &steps) };
+        assert_eq!((t.number_of(1), t.number_of(101), t.number_of(103)), (1, 2, 4));
+        assert_eq!(plan(&t, &Act::At(Op::Focus, 4)), vec![Focus(103)]);
+    }
+
+    #[test]
+    fn more_than_ten_and_a_full_block() {
+        let many: Vec<(String, i32)> = (1..=8).map(|i| (format!("a{i}"), i)).chain((101..=106).map(|i| (format!("b{i}"), i))).collect();
+        let list: Vec<(&str, i32)> = many.iter().map(|(a, i)| (a.as_str(), *i)).collect();
+        let w = World { on: many.iter().map(|(_, i)| (*i, "eDP-1".to_string())).collect(), ..one(1, &list) };
+        let t = run(&w, &plan(&w, &Act::Adopt));
+        assert_eq!(t.spaces(0), (1..=14).collect::<Vec<_>>());
+        assert_eq!(plan(&t, &Act::At(Op::Focus, 14)), vec![Focus(14)]);
+        // no room: what fits, the rest stay
+        let full = World { fixed: Some(5), on: on(&[(98, "eDP-1"), (101, "eDP-1"), (102, "eDP-1")]), ..one(98, &[("a", 98), ("x", 101), ("y", 102)]) };
+        assert_eq!(plan(&full, &Act::Adopt), vec![rn(101, 99)]);
+    }
+
+    #[test]
+    fn fixed_numbers_put_the_arrivals_after_the_ones_always_shown() {
+        let w = World { fixed: Some(5), ..undocked() };
+        assert_eq!(plan(&w, &Act::Adopt), vec![rn(101, 6), rn(102, 7), rn(103, 8)]);
+        // (and nothing closes up)
+        let gap = World { fixed: Some(5), ..one(1, &[("a", 1), ("b", 4)]) };
+        assert_eq!(plan(&gap, &Act::Tidy), vec![]);
+    }
+
+    /// The monitor is back: Hyprland gave it an empty 101; the laptop has
+    /// 1, 2 and the monitor's three, taken in as 3, 4, 5
+    fn redocked() -> World {
+        let w = run(&undocked(), &plan(&undocked(), &Act::Adopt));
+        World {
+            displays: vec![disp("eDP-1", 0, 0, 2), disp("DP-1", 100, 1920, 101)],
+            workspaces: vec![1, 2, 3, 4, 5, 101],
+            on: on(&[(1, "eDP-1"), (2, "eDP-1"), (3, "eDP-1"), (4, "eDP-1"), (5, "eDP-1"), (101, "DP-1")]),
+            homes: vec![(3, 100, 1), (4, 100, 2), (5, 100, 3)],
+            ..w
+        }
+    }
+
+    #[test]
+    fn they_go_home_in_their_old_order() {
+        let w = redocked();
+        let act = Act::Return { display: "DP-1".into(), show: 102 };
+        let place = |id| Place { id, monitor: "DP-1".into() };
+        let steps = plan(&w, &act);
+        // the empty 101 steps aside; the monitor shows 102, as before
+        assert_eq!(steps, vec![rn(101, 104), rn(3, 101), place(101), rn(4, 102), place(102), rn(5, 103), place(103), Monitor("DP-1".into()), Focus(102)]);
+        let t = run(&w, &steps);
+        assert_eq!((where_(&t, "x"), where_(&t, "y"), where_(&t, "z")), (101, 102, 103));
+        assert_eq!((t.spaces(0), t.spaces(100)), (vec![1, 2], vec![101, 102, 103]));
+        assert_eq!((t.displays[0].active, t.displays[1].active), (2, 102));
+        assert_eq!(plan(&t, &Act::Tidy), vec![]);
+    }
+
+    #[test]
+    fn going_home_from_a_list_changed_meanwhile() {
+        // the first was closed, a new space of the laptop's opened at the end
+        // (6 -> now 5), and something opened on the monitor already
+        let mut w = redocked();
+        w.windows.retain(|x| x.address != "x");
+        w.windows.push(win("new", 6));
+        w.windows.push(win("n", 101));
+        w.workspaces = vec![1, 2, 4, 5, 6, 101];
+        w.on = on(&[(1, "eDP-1"), (2, "eDP-1"), (4, "eDP-1"), (5, "eDP-1"), (6, "eDP-1"), (101, "DP-1")]);
+        w.homes = vec![(4, 100, 2), (5, 100, 3)];
+        let steps = plan(&w, &Act::Return { display: "DP-1".into(), show: 101 });
+        let t = run(&w, &steps);
+        assert_eq!((where_(&t, "n"), where_(&t, "y"), where_(&t, "z")), (101, 102, 103));
+        assert_eq!(t.displays[1].active, 101, "what opened there stays in front");
+        // the laptop's new one stays and closes up
+        let t = run(&t, &plan(&t, &Act::Tidy));
+        assert_eq!((where_(&t, "new"), t.spaces(0)), (3, vec![1, 2, 3]));
+        // nothing of another display's goes
+        assert_eq!(plan(&World { homes: vec![(4, 200, 1)], ..redocked() }, &Act::Return { display: "DP-1".into(), show: 0 }), vec![]);
+    }
+
+    #[test]
+    fn a_window_put_on_a_numbered_space() {
+        let w = one(1, &[("a", 1), ("x", 1), ("b", 2)]);
+        let put = |a: &str, n| Act::Put { window: a.into(), n };
+        assert_eq!(plan(&w, &put("a", 2)), vec![mv("a", 2, false)]);
+        assert_eq!(plan(&w, &put("a", 1)), vec![]);
+        assert_eq!(plan(&w, &put("a", 9)), vec![mv("a", 3, false)]);
+        assert_eq!(plan(&w, &put("b", 9)), vec![], "alone at the end");
+        // counted on the window's own display, not the one you're on
+        let (_, two) = tidy(&two_displays(false));
+        assert_eq!(plan(&two, &put("c", 2)), vec![mv("c", 102, false)]);
+        // in the sequence: 3 is DP-1's first
+        let (_, seq) = tidy(&two_displays(true));
+        assert_eq!(plan(&seq, &put("a", 3)), vec![mv("a", 101, false)]);
     }
 
     #[test]

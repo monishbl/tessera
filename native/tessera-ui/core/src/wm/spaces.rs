@@ -24,7 +24,7 @@ pub struct Info {
     /// the displays, in `order` (left to right)
     pub sequential: bool,
     pub order: Vec<String>,
-    /// the sequence's numbers, from the last `renumber`
+    /// the numbers spaces show, from the last `renumber`
     pub numbers: BTreeMap<i32, i32>,
 }
 
@@ -61,26 +61,28 @@ impl Info {
         Self { bases, labels, count: v["count"].as_i64().map(|c| c as i32).unwrap_or(count), open: v["open"].as_bool().unwrap_or(true), sequential: v["sequential"].as_bool().unwrap_or(false), order, numbers: BTreeMap::new() }
     }
 
-    /// The numbers spaces show, from what Hyprland has now: one sequence
-    /// across the displays (sequential, with open), each display's own
-    /// spaces in its shown order; otherwise each display's own (number_of)
+    /// The numbers spaces show, from what Hyprland has now, as the keys
+    /// count them (host dynspace.rs): the place in the display's list, or in
+    /// one sequence across the displays (sequential, with open). A space of a
+    /// display just unplugged counts on after the display's own, before it
+    /// has an id there too (24 Dec: it said its old number, a second "1").
+    /// Fixed: the display's own numbers, such spaces after the last.
     pub fn renumber(&mut self, h: &Snapshot) {
         self.numbers.clear();
-        if !(self.sequential && self.open) {
-            return;
-        }
         let order: Vec<String> = if self.order.is_empty() { self.bases.keys().cloned().collect() } else { self.order.clone() };
         let mut n = 0;
         for name in &order {
-            let ids: Vec<i32> = self.shown_for(name, h).into_iter().filter(|id| self.is_own(*id, name)).collect();
-            for id in ids {
-                n += 1;
+            if !(self.sequential && self.open) {
+                n = 0;
+            }
+            for id in self.shown_for(name, h) {
+                n = if !self.open && self.is_own(id, name) { number_of(id) } else { n + 1 };
                 self.numbers.insert(id, n);
             }
         }
     }
 
-    /// The number a space shows: in the sequence, else its own display's
+    /// The number a space shows (`renumber`), else its own display's
     pub fn number(&self, id: i32) -> i32 {
         self.numbers.get(&id).copied().unwrap_or_else(|| number_of(id))
     }
@@ -104,10 +106,11 @@ impl Info {
     }
 
     /// "Space 3", or "Space 3 · U2720Q" when it belongs to another display
+    /// (one that is connected: a space of one that is gone is this one's now)
     pub fn title(&self, id: i32, name: &str, word: &str) -> String {
         let t = format!("{word} {}", self.number(id));
         let owner = self.owner_label(id);
-        if self.is_own(id, name) || owner.is_empty() {
+        if self.is_own(id, name) || owner.is_empty() || self.guest(id) {
             t
         } else {
             format!("{t} · {owner}")
@@ -346,6 +349,27 @@ mod tests {
         own.renumber(&h);
         assert!(!own.sequential);
         assert_eq!(own.title(102, "DP-1", "Space"), "Space 2");
+    }
+
+    #[test]
+    fn an_unplugged_displays_spaces_count_on() {
+        // the monitor (100) was just unplugged: 101 and 102 are on the
+        // laptop beside 1 and 2, and not renumbered yet
+        let spaces = json!({"bases": {"eDP-1": 0}, "labels": {"0": "Built-in", "100": "U2720Q"}});
+        let ws = |id| Workspace { id, monitor: "eDP-1".into(), ..Default::default() };
+        let mut h = Snapshot { workspaces: vec![ws(1), ws(2), ws(101), ws(102)], ..Default::default() };
+        h.active.insert("eDP-1".into(), 2);
+        let mut i = Info::from_json(&spaces, 5);
+        i.renumber(&h);
+        assert_eq!([1, 2, 101, 102].map(|id| i.number(id)), [1, 2, 3, 4]);
+        assert_eq!(i.title(101, "eDP-1", "Space"), "Space 3");
+        // in one sequence too; fixed numbers: after the ones always shown
+        i.sequential = true;
+        i.renumber(&h);
+        assert_eq!(i.number(102), 4);
+        i.open = false;
+        i.renumber(&h);
+        assert_eq!([2, 5, 101, 102].map(|id| i.number(id)), [2, 5, 6, 7]);
     }
 
     #[test]
