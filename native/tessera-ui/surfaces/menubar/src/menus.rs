@@ -310,7 +310,9 @@ pub fn groups(rows: &[Row]) -> Vec<(bool, bool)> {
 pub const MAX_WIDTH: f32 = 420.0;
 
 pub fn width(rows: &[Row]) -> f32 {
-    rows.iter().map(|r| r.text.chars().count() as f32 * 7.5 + if r.shortcut.is_empty() { 0.0 } else { 60.0 } + 48.0).fold(220.0, f32::max).min(MAX_WIDTH)
+    rows.iter()
+        .map(|r| r.text.chars().count() as f32 * 7.5 + if r.shortcut.is_empty() { 0.0 } else { (r.shortcut.chars().count() as f32 * 7.5).max(36.0) + 24.0 } + 48.0)
+        .fold(220.0, f32::max).min(MAX_WIDTH)
 }
 
 /// Material's menu width (MaterialMenu.qml's contentWidth: at least 232,
@@ -364,6 +366,8 @@ mod tests {
         // "Repair shell" and its shortcut, as the system menu has them
         let w = material_width(&[row("Repair shell", "Super+Ctrl+Esc")]);
         assert!((w - (12.0 * 7.4 + 14.0 * 7.0 + 28.0 + 40.0)).abs() < 1e-3);
+        // Glass: a long shortcut has its room ("Return to pre…" beside Super+Ctrl+Backspace)
+        assert!(width(&[row("Return to previous size", "Super+Ctrl+Backspace")]) >= 370.0);
     }
 
     #[test]

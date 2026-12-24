@@ -111,6 +111,11 @@ export component DigestCard inherits Rectangle {
                     color: ink2;
                 }
                 x-t := TouchArea {
+                    // (28 px: easier to hit than the circle)
+                    x: -3px;
+                    y: -3px;
+                    width: parent.width + 6px;
+                    height: parent.height + 6px;
                     mouse-cursor: pointer;
                     clicked => { act("digest.close"); }
                 }
@@ -134,16 +139,19 @@ export component DigestCard inherits Rectangle {
             spacing: 2px;
             for l[i] in lines: Rectangle {
                 height: lt.preferred-height + 10px;
-                border-radius: 8px;
-                background: l.count > 0 && lta.pressed ? Theme.fill-pressed : l.count > 0 && lta.has-hover ? Theme.fill-hover : transparent;
-                animate background { duration: Theme.hover; }
+                // (past the words, which keep the card's left edge)
+                Rectangle {
+                    x: -8px;
+                    width: parent.width + 16px;
+                    border-radius: Theme.radius-control;
+                    background: l.count > 0 && lta.pressed ? Theme.fill-pressed : l.count > 0 && lta.has-hover ? Theme.fill-hover : transparent;
+                    animate background { duration: Theme.hover; }
+                }
                 accessible-role: button;
                 accessible-enabled: l.count > 0;
                 accessible-label: l.text;
                 accessible-action-default => { if l.count > 0 { open-line(i); } }
                 HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 6px;
                     padding-top: 5px;
                     padding-bottom: 5px;
                     spacing: 8px;

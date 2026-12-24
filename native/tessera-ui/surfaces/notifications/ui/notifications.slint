@@ -237,6 +237,8 @@ component History inherits VerticalLayout {
             accessible-role: none;
         }
         TouchArea {
+            y: -4px;
+            height: parent.height + 8px;
             mouse-cursor: pointer;
             clicked => { root.open = !root.open; }
         }
@@ -417,8 +419,16 @@ export component GlassCard {
         }
     }
     // (the body's height as Text wraps it: StyledText's own is short)
+    // (a line as this font has it: 1.2 of its size was short of Google Sans',
+    // and a body of just four lines had its foot cut and a "Show more")
+    gline := Text {
+        visible: false;
+        text: "Ag";
+        font-size: Theme.body;
+        accessible-role: none;
+    }
     gmeasure := Text {
-        property <length> line: self.font-size * 1.2;
+        property <length> line: gline.preferred-height;
         visible: false;
         width: root.width - 70px;
         text: b.body-plain;
@@ -518,6 +528,8 @@ export component GlassCard {
                 accessible-role: none;
             }
             TouchArea {
+                y: -4px;
+                height: parent.height + 8px;
                 mouse-cursor: pointer;
                 clicked => { root.full = !root.full; }
             }
@@ -629,13 +641,13 @@ export component GlassCard {
                         changed on => { if self.on { field.focus(); } }
                         height: 30px;
                         horizontal-stretch: 1;
-                        border-radius: 8px;
+                        border-radius: self.height / 2; // (Send's, beside it)
                         background: Theme.fill;
                         border-width: field.has-focus ? 1.5px : 1px;
                         border-color: field.has-focus ? Theme.accent : Theme.separator;
                         field := TextInput {
-                            x: 10px;
-                            width: parent.width - 20px;
+                            x: 12px;
+                            width: parent.width - 24px;
                             text: b.draft;
                             color: Theme.label;
                             font-size: Theme.body;
@@ -652,8 +664,8 @@ export component GlassCard {
                             init => { self.focus(); }
                         }
                         Text {
-                            x: 10px;
-                            width: parent.width - 20px;
+                            x: 12px;
+                            width: parent.width - 24px;
                             visible: field.text == "";
                             text: b.placeholder != "" ? b.placeholder : "Reply";
                             color: Theme.tertiary;
@@ -668,7 +680,8 @@ export component GlassCard {
                         width: send-label.preferred-width + 24px;
                         height: 30px;
                         border-radius: 15px;
-                        background: !ready ? Theme.fill : send-touch.pressed ? Theme.accent.darker(0.15) : Theme.accent;
+                        background: !ready ? Theme.fill : send-touch.pressed ? Theme.accent.darker(0.2) : send-touch.has-hover ? Theme.accent.darker(0.1) : Theme.accent;
+                        animate background { duration: Theme.hover; }
                         accessible-role: button;
                         accessible-label: "Send reply";
                         accessible-action-default => { root.reply-send(field.text); }
@@ -866,8 +879,16 @@ export component MaterialCard {
             clicked => { menu-open(); }
         }
     }
+    // (a line as this font has it: 1.2 of its size was short of Google Sans',
+    // and a body of just four lines had its foot cut and a "Show more")
+    mline := Text {
+        visible: false;
+        text: "Ag";
+        font-size: 14px;
+        accessible-role: none;
+    }
     mmeasure := Text {
-        property <length> line: self.font-size * 1.2;
+        property <length> line: mline.preferred-height;
         visible: false;
         width: root.width - 84px;
         text: b.body-plain;
@@ -936,6 +957,8 @@ export component MaterialCard {
                 accessible-role: none;
             }
             TouchArea {
+                y: -4px;
+                height: parent.height + 8px;
                 mouse-cursor: pointer;
                 clicked => { root.full = !root.full; }
             }
@@ -967,14 +990,18 @@ export component MaterialCard {
             }
         }
         // (the kit's tonal pill, 32 px as the card's actions are)
-        if b.question != "": Text {
-            width: root.width - 84px;
-            text: b.question;
-            color: Theme.m3-on-surface;
-            font-size: 14px;
-            font-weight: 500;
-            wrap: word-wrap;
-            accessible-role: none;
+        // (8 px under the words: right against them it read as their last line)
+        if b.question != "": VerticalLayout {
+            padding-top: 6px;
+            Text {
+                width: root.width - 84px;
+                text: b.question;
+                color: Theme.m3-on-surface;
+                font-size: 14px;
+                font-weight: 500;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
         }
         if b.question != "": HorizontalLayout {
             padding-top: 10px;

@@ -814,6 +814,9 @@ export component Center inherits Window {
 
                         // The notifications, grouped by app
                         list-at := Rectangle {
+                            // (Material: a card the list cuts keeps the block's round corners)
+                            clip: Theme.material && anything;
+                            border-radius: 24px;
                             height: anything ? min(list.preferred-height, Theme.material ? 440px : 420px) + (Theme.material ? 0 : 8px) : Theme.material ? mempty.preferred-height : 84px;
                             // Nothing here (in the list's place: no room of its own)
                             if !anything && !Theme.material: Platter {
@@ -1275,7 +1278,8 @@ export component Center inherits Window {
                                 // (the kit's scroll indicator, held still over the list's right
                                 // edge while the content moves under it, #358 #1037)
                                 ScrollIndicator {
-                                    x: flick.width - self.width - (Theme.material ? 0 : pad);
+                                    // (Glass: in the margin beside the cards, not over their times)
+                                    x: flick.width - self.width - (Theme.material ? 0px : 2px);
                                     y: -flick.content-y;
                                     height: flick.height;
                                     content-y: flick.content-y;
