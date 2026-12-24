@@ -8,7 +8,7 @@
 // block's or row's `sub` says which view; it reports through
 // SBus.act(id, int, float, string).
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Busy } from "@tessera/widgets.slint";
 import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SKeyStop, SSwitch, SSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled, SWavy, SWrap } from "settings-kit.slint";
 
@@ -48,6 +48,9 @@ component GhostIcon inherits Rectangle {
     height: 28px;
     // (Material: the corners tighten as it's pressed, IconButton.qml)
     border-radius: Theme.material ? (gta.pressed ? 8px : self.height / 2) : Theme.radius-control - 2px;
+    // (Glass: a springy press, 24 Dec)
+    transform-scale: !Theme.material && gta.pressed ? Theme.press-to : 1;
+    animate transform-scale { duration: gta.pressed ? Theme.time-press-in : Theme.time-press; easing: gta.pressed ? linear : Ease.press; }
     animate border-radius { duration: Theme.move-fast; }
     background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(gta.pressed ? 0.1 : gta.has-hover ? 0.08 : 0) : gta.pressed ? Theme.fill-pressed : gta.has-hover ? Theme.fill : transparent;
     animate background { duration: SM.hover; }
@@ -342,9 +345,9 @@ component SpeedCard inherits VerticalLayout {
                 accessible-role: AccessibleRole.button;
                 accessible-label: r.text;
                 accessible-action-default => { SBus.act(r.id, 0, 0, "test"); }
-                // (Glass: it gives a little as it's pressed, 100 ms)
-                transform-scale: !Theme.material && ata.pressed ? 0.97 : 1;
-                animate transform-scale { duration: Theme.motion(SM.press); }
+                // (Glass: a springy press, 24 Dec)
+                transform-scale: !Theme.material && ata.pressed ? Theme.press-to : 1;
+                animate transform-scale { duration: ata.pressed ? Theme.time-press-in : Theme.time-press; easing: ata.pressed ? linear : Ease.press; }
                 // Keyboard: a Tab stop; Space or Return press it
                 sfs := FocusScope {
                     // (a click goes to what's under it: keys only; it covered link rows and choices, which then took two clicks or none)

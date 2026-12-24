@@ -7,7 +7,7 @@
 // The controls are settings-kit.slint's; the views only some pages have
 // (previews, lists, editors) are each page group's own file below.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Busy, PillButton } from "@tessera/widgets.slint";
 import { SIc, SOpt, SetRow, SBlock, SPage, SSection, SResult, SBus, SG, SM, SIcon, SFocusRing, SFocusReport, SKeyStop, SSwitch, SSlider, SWordSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled } from "settings-kit.slint";
 import { LookBlock, LookCtl } from "settings-look.slint";
@@ -405,7 +405,7 @@ component RowView {
         y: 2px;
         width: parent.width - 4px;
         height: parent.height - 4px;
-        border-radius: 8px;
+        border-radius: 10px; // (2 px inside the platter's 12: the corners nest)
         background: hover.pressed ? Theme.fill-hover : hover.has-hover ? Theme.fill : transparent;
         animate background { duration: SM.hover; }
     }
@@ -591,6 +591,7 @@ component RowView {
 component GroupView inherits VerticalLayout {
     in property <SBlock> b;
     in property <string> menu-open;
+    in property <float> fold: 1; // (the page's clock for rows that just appeared)
     spacing: Theme.material ? 8px : 6px;
     opacity: b.dim ? 0.45 : 1;
     if b.title != "": Text {
@@ -614,6 +615,10 @@ component GroupView inherits VerticalLayout {
                 first: i == 0;
                 last: i == b.rows.length - 1;
                 menu-open: root.menu-open;
+                // (a row a switch just brought: out from under the one above)
+                opacity: row.came ? Theme.pop-fade(root.fold, true) : 1;
+                transform-scale: row.came && root.fold != 1 ? Theme.grow(0.94, root.fold) : 1;
+                transform-origin: { x: self.width / 2, y: 0px };
             }
         }
         // (dimmed: its rows can't be used now)
@@ -659,11 +664,12 @@ component MoreButton {
 component BlockView inherits VerticalLayout {
     in property <SBlock> b;
     in property <string> menu-open;
+    in property <float> fold: 1;
     padding-top: b.above;
     // (a section opened by a link or a search: the whole group marked a
     // moment, its title just below the header, #293)
     if b.kind == "group": Rectangle {
-        GroupView { b: b; menu-open: root.menu-open; }
+        GroupView { b: b; menu-open: root.menu-open; fold: root.fold; }
         Flash { on: b.flash; margin: 12px; }
     }
     // A part's heading (PagePart.qml)
@@ -709,12 +715,25 @@ component PageView inherits VerticalLayout {
     in property <bool> shown;
     in property <[SBlock]> blocks;
     in property <string> menu-open;
+    // the window's clocks (Glass; 1 at rest): the page shown for the first
+    // time, and what a change on it just brought
+    in property <float> clock: 1;
+    in property <float> fold: 1;
     alignment: start;
     property <length> h: self.preferred-height;
     changed h => { if shown { SBus.page-h = h; } }
     changed shown => { if shown { SBus.page-h = h; } }
     init => { if shown { SBus.page-h = h; } }
-    for b in blocks: BlockView { b: b; menu-open: root.menu-open; }
+    // (a block in a layout can't be moved: scaled about a point below its
+    // middle, it rises 10 px as it grows)
+    for b[i] in blocks: BlockView {
+        b: b;
+        menu-open: root.menu-open;
+        fold: root.fold;
+        opacity: b.came ? Theme.pop-fade(root.fold, true) : 1;
+        transform-scale: b.came && root.fold != 1 ? Theme.grow(0.96, root.fold) : root.clock < 1 ? Theme.grow(0.96, Theme.cascade(root.clock, i)) : 1;
+        transform-origin: { x: self.width / 2, y: b.came ? 0px : self.height / 2 + 250px };
+    }
 }
 
 // A thin overlay scrollbar (ScrollIndicator.qml): shown while the content
@@ -851,8 +870,40 @@ export component SettingsWindow inherits Window {
     // leaves the keyboard with this window, they come here)
     callback menu-key(string);
 
-    public function page-changed() {
+    // Another page (Glass, 24 Dec): it slides in the way you went and settles
+    // (dx: 1 deeper or forward, -1 back; dy: 1 down the sidebar, -1 up; both
+    // 0: it's just there), and its groups come one after another the first
+    // time it shows (cascades). Rust says (lib.rs `travel`)
+    property <float> page-in: 1;
+    property <float> page-clock: 1;
+    property <bool> page-snap;
+    property <length> from-x;
+    property <length> from-y;
+    animate page-in { duration: page-snap ? 0ms : Theme.time-settle; easing: Ease.settle; }
+    animate page-clock { duration: page-snap ? 0ms : Theme.time-cascade; }
+    public function page-changed(dx: int, dy: int, cascades: bool) {
         page-scroll.content-y = 0;
+        let moves = !Theme.material && (dx != 0 || dy != 0);
+        from-x = dx * 64px;
+        from-y = dy * 28px;
+        page-snap = true;
+        page-in = moves ? 0 : 1;
+        page-clock = cascades && !Theme.material ? 0 : 1;
+        page-snap = false;
+        page-in = 1;
+        page-clock = 1;
+    }
+    // Rows or groups a change on the page just brought (`came`) come in
+    property <float> fold: 1;
+    property <bool> fold-snap;
+    animate fold { duration: fold-snap ? 0ms : Theme.time-settle; easing: Ease.settle; }
+    public function unfold() {
+        if !Theme.material {
+            fold-snap = true;
+            fold = 0;
+            fold-snap = false;
+            fold = 1;
+        }
     }
     public function focus-search() {
         search-input.focus();
@@ -1408,8 +1459,9 @@ export component SettingsWindow inherits Window {
                 height: parent.height - pane.bar-h;
                 content-height: page.preferred-height + 64px;
                 page := VerticalLayout {
-                    x: Theme.material ? max(32px, (pane.width - self.width) / 2) : 28px;
-                    y: Theme.material ? 4px : 8px;
+                    x: Theme.material ? max(32px, (pane.width - self.width) / 2) : 28px + (1 - root.page-in) * root.from-x;
+                    y: Theme.material ? 4px : 8px + (1 - root.page-in) * root.from-y;
+                    opacity: Theme.pop-fade(root.page-in, true);
                     width: Theme.material ? min(880px, pane.width - 64px) : pane.width - 56px;
                     alignment: start;
                     init => { SBus.page-width = self.width; }
@@ -1464,6 +1516,8 @@ export component SettingsWindow inherits Window {
                             shown: pg.shown;
                             blocks: pg.blocks;
                             menu-open: root.menu-open ? root.menu-id : "";
+                            clock: pg.shown ? root.page-clock : 1;
+                            fold: pg.shown ? root.fold : 1;
                         }
                     }
                 }
@@ -1506,6 +1560,9 @@ export component SettingsWindow inherits Window {
                         width: Theme.material ? 40px : 28px;
                         height: self.width;
                         opacity: usable ? 1 : (Theme.material ? 0.38 : Theme.disabled-alpha);
+                        // (Glass: a springy press, 24 Dec)
+                        transform-scale: !Theme.material && ata.pressed ? Theme.press-to : 1;
+                        animate transform-scale { duration: ata.pressed ? Theme.time-press-in : Theme.time-press; easing: ata.pressed ? linear : Ease.press; }
                         border-radius: Theme.material ? self.height / 2 : Theme.radius-control - 2px;
                         background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(ata.pressed ? 0.1 : ata.has-hover ? 0.08 : 0) : ata.pressed ? Theme.fill-pressed : ata.has-hover ? Theme.fill : transparent;
                         accessible-role: AccessibleRole.button;
@@ -1611,9 +1668,15 @@ export component SettingsWindow inherits Window {
         // ── The toast (Toast.qml): what just changed, with Undo ──
         toast := Rectangle {
             property <float> p: toast-shown ? 1 : 0;
-            animate p { duration: Theme.motion(toast-shown ? 200ms : 140ms); easing: toast-shown ? cubic-bezier(0.3333, 1, 0.6667, 1) : cubic-bezier(0.3333, 0, 0.6667, 0); }
+            // (Glass: it pops up from the window's foot, 24 Dec)
+            animate p {
+                duration: Theme.material ? Theme.motion(toast-shown ? 200ms : 140ms) : toast-shown ? Theme.time-pop : Theme.time-out;
+                easing: Theme.material ? (toast-shown ? Ease.out-cubic : Ease.in-cubic) : toast-shown ? Ease.pop : Ease.leave;
+            }
             visible: self.p > 0.01;
-            opacity: self.p;
+            opacity: Theme.material ? self.p : Theme.pop-fade(self.p, toast-shown);
+            transform-scale: Theme.material ? 1 : Theme.grow(Theme.dialog-from, self.p);
+            transform-origin: { x: self.width / 2, y: self.height };
             width: Theme.material ? max(288px, min(560px, toast-row.preferred-width)) : min(520px, toast-row.preferred-width);
             height: Theme.material ? 48px : 44px;
             x: (parent.width - self.width) / 2;
@@ -1646,8 +1709,11 @@ export component SettingsWindow inherits Window {
                         background: Theme.material ? Theme.m3-inverse-primary.with-alpha(uta.pressed ? 0.1 : uta.has-hover ? 0.08 : 0) : #ffffff.with-alpha(uta.pressed ? 0.2 : uta.has-hover ? 0.12 : 0);
                         animate background { duration: SM.hover; }
                         // (pressed: Material swells, Glass gives a little)
-                        transform-scale: uta.pressed ? (Theme.material ? 1.06 : 0.97) : 1;
-                        animate transform-scale { duration: Theme.motion(uta.pressed ? SM.press : 300ms); easing: uta.pressed ? ease-out : cubic-bezier(0.3, 1.6, 0.5, 1); }
+                        transform-scale: uta.pressed ? (Theme.material ? 1.06 : Theme.press-to) : 1;
+                        animate transform-scale {
+                            duration: Theme.material ? Theme.motion(uta.pressed ? SM.press : 300ms) : uta.pressed ? Theme.time-press-in : Theme.time-press;
+                            easing: uta.pressed ? ease-out : Theme.material ? cubic-bezier(0.3, 1.6, 0.5, 1) : Ease.press;
+                        }
                         accessible-role: AccessibleRole.button;
                         accessible-label: "Undo";
                         accessible-action-default => { root.undo(); }
