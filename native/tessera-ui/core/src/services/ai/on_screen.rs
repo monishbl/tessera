@@ -67,8 +67,7 @@ pub fn apps_on(monitors: &Value, clients: &Value, monitor: &str) -> Apps {
         if c["mapped"].as_bool() == Some(false) || c["hidden"].as_bool() == Some(true) {
             continue;
         }
-        let on = c["workspace"]["id"].as_i64()?;
-        let shown = c["pinned"].as_bool() == Some(true) || mons.iter().any(|m| m["activeWorkspace"]["id"].as_i64() == Some(on) || (on != 0 && m["specialWorkspace"]["id"].as_i64() == Some(on)));
+        let shown = c["pinned"].as_bool() == Some(true) || showing(mons, &c["workspace"])?;
         if !shown {
             continue;
         }
@@ -83,6 +82,21 @@ pub fn apps_on(monitors: &Value, clients: &Value, monitor: &str) -> Apps {
         }
     }
     Some(out)
+}
+
+/// Whether a window's workspace shows on any screen (None: it doesn't say
+/// which it is). By number, and by name for the special ones: Hyprland 0.57
+/// gives those (minimized windows, scratchpads) no number, and one such
+/// window made every picture "can't tell" (24 Dec)
+fn showing(mons: &[Value], ws: &Value) -> Option<bool> {
+    let name = |w: &Value| w["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string);
+    let (id, called) = (ws["id"].as_i64().filter(|i| *i != 0), name(ws));
+    if id.is_none() && called.is_none() {
+        return None;
+    }
+    Some(mons.iter().any(|m| {
+        [&m["activeWorkspace"], &m["specialWorkspace"]].into_iter().any(|w| (id.is_some() && w["id"].as_i64() == id) || (called.is_some() && name(w) == called))
+    }))
 }
 
 /// The windows on this display now (asks Hyprland: not on the loop)
@@ -155,6 +169,25 @@ mod tests {
         }
         assert_eq!(of_word(None), Some(Kept::Unsure));
         assert_eq!(of_word(Some("")), Some(Kept::Unsure));
+    }
+
+    #[test]
+    fn special_workspaces_have_only_a_name() {
+        let on = |special: Value, ws: Value| {
+            let mons = json!([{"name": "eDP-1", "x": 0, "y": 0, "activeWorkspace": {"id": 6, "name": "6", "type": "normal"}, "specialWorkspace": special}]);
+            let clients = json!([
+                {"class": "firefox", "at": [0, 0], "size": [500, 800], "workspace": {"id": 6, "name": "6", "type": "normal"}},
+                {"class": "signal", "at": [0, 0], "size": [500, 800], "workspace": ws}
+            ]);
+            apps_on(&mons, &clients, "eDP-1").map(|a| a.len())
+        };
+        let minimized = json!({"address": "special:minimized", "name": "special:minimized", "type": "special"});
+        // put away: it isn't in the picture, and the rest still counts
+        assert_eq!(on(json!({"address": "", "type": "", "name": ""}), minimized.clone()), Some(1));
+        // that workspace shows over the screen: it is
+        assert_eq!(on(minimized.clone(), minimized), Some(2));
+        // nothing says where it is
+        assert_eq!(on(json!({"name": ""}), json!({"name": ""})), None);
     }
 
     #[test]

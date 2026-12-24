@@ -649,7 +649,7 @@ export component EmojiPicker inherits Window {
                 y: tone-y;
                 // (it fades and grows in as the shell's menus)
                 property <float> p: 0;
-                init => { root.tone-go = 0; self.p = 1; root.tone-gx = self.absolute-position.x; root.tone-gy = self.absolute-position.y; }
+                init => { root.tone-go = Theme.reduce-motion ? 1 : 0; self.p = 1; root.tone-gx = self.absolute-position.x; root.tone-gy = self.absolute-position.y; }
                 changed p => { root.tone-go = min(1, self.p); }
                 animate p { duration: Theme.motion(300ms); easing: spring(0.36); }
                 opacity: min(1, p);

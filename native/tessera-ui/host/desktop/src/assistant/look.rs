@@ -116,8 +116,23 @@ pub fn logical(w: f64, h: f64, scale: f64, transform: i64) -> (f64, f64) {
     }
 }
 
+fn bare(mons: &Value) -> Option<Front> {
+    let m = mons.as_array()?.iter().find(|m| m["focused"] == true)?;
+    let f = |v: &Value| v.as_f64().unwrap_or(0.0);
+    Some(Front {
+        output: m["name"].as_str()?.to_string(),
+        output_size: logical(f(&m["width"]), f(&m["height"]), f(&m["scale"]), m["transform"].as_i64().unwrap_or(0)),
+        ..Default::default()
+    })
+}
+
 pub fn front() -> Option<Front> {
     let w: Value = serde_json::from_str(&tessera_core::services::hypr::request("j/activewindow").ok()?).ok()?;
+    if !w["at"].is_array() {
+        // (the bare desktop, no window in use: the display in use)
+        let mons: Value = serde_json::from_str(&tessera_core::services::hypr::request("j/monitors").ok()?).ok()?;
+        return bare(&mons);
+    }
     let class = w["class"].as_str().unwrap_or("").to_lowercase();
     let at = w["at"].as_array()?;
     let size = w["size"].as_array()?;

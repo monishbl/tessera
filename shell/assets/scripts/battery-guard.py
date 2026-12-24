@@ -77,7 +77,8 @@ class WeakCharger:
 
     def look(self, percent, now, woke=False):
         if self.since is None:
-            self.since, self.level = now, percent
+            # (from 0 it can't fall: it counts as fallen, so it still sleeps once)
+            self.since, self.level = now, max(percent, 1)
         if now - self.since < SETTLE_S:
             return "wait"
         fell = self.level - percent
@@ -247,7 +248,8 @@ def main():
                 say(words(p, (round(weak.due - now) + 9) // 10 * 10, [], weak=True))
             elif what == "weak":
                 if st["held_by"] and blocked_by() == []:
-                    st["held_by"] = []
+                    # (nothing holds it up any more: the sleep it refused is due)
+                    st["held_by"], weak.level = [], p + 1
                 say(words(p, 0, st["held_by"], weak=True))
             return True
         if st["weak"] is not None:

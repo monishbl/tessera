@@ -293,10 +293,16 @@ impl UpdateScreen {
 
     fn reload(&mut self, st: &mut State) {
         self.reload_build();
-        let Ok(text) = std::fs::read_to_string(self.dir.join("../status")) else { return };
-        let Some(mut s) = read_status(&text, &self.status, &self.home) else { return };
+        let read = std::fs::read_to_string(self.dir.join("../status")).ok().and_then(|text| read_status(&text, &self.status, &self.home));
+        // (no status to read, and nobody left to write one: it stopped. The
+        // screen takes every click, so it must never wait for nothing)
+        let mut s = match read {
+            Some(s) => s,
+            None if self.dir.exists() && runner_alive(&self.dir.join("../pid")) => return,
+            None => self.status.clone(),
+        };
         // (its runner gone, killed or crashed, with the status still saying it works)
-        if s.phase != "done" && s.phase != "error" && !runner_alive(&self.dir.join("../pid")) {
+        if s.phase != "done" && s.phase != "error" && !(self.dir.exists() && runner_alive(&self.dir.join("../pid"))) {
             let since = *self.gone_since.get_or_insert_with(Instant::now);
             if since.elapsed() >= Duration::from_secs(8) {
                 s = Status { phase: "error".into(), percent: s.percent, step: "The update stopped unexpectedly".into(),

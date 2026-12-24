@@ -212,6 +212,8 @@ class BatteryGuard(unittest.TestCase):
             (0, "wait"), (20, "weak"), (1200, "warn"), (1230, "sleep"), (1235, "weak"), (2400, "warn"), (2430, "sleep"), (2435, "weak")])
         # hovering between two levels isn't falling
         self.assertEqual([w for _, w in run(lambda now: 3 - now // 600 % 2)].count("sleep"), 1)
+        # already at 0 it can't fall any more: it still sleeps once, no loop
+        self.assertEqual(run(lambda now: 0), [(0, "wait"), (20, "warn"), (50, "sleep"), (55, "weak")])
         # it wakes in the countdown (the lid): a whole one again
         weak = guard.WeakCharger()
         weak.look(3, 0), weak.look(2, 100)

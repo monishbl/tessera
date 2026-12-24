@@ -1494,7 +1494,7 @@ impl Menubar {
                     18.0
                 };
                 let w = base_w * fall;
-                let mark_w = if c.mark.is_empty() || fall < 1.0 { 0.0 } else { c.mark.chars().count() as f32 * 5.6 + 10.0 };
+                let mark_w = if c.mark.is_empty() || fall < 1.0 { 0.0 } else { alert_fit::text_w(&c.mark, 10.0, true) + 10.0 };
                 chips.push(ui::Chip { id: c.id, n: space_numbers.number(c.id), x, w, active: c.active, elsewhere: c.elsewhere, shown_there: c.shown_there, occupied: c.occupied, icons: with_icons, apps: tessera_core::rows::shared(apps), mark: c.mark.as_str().into(), mark_w, fall });
                 if fall > 0.0 {
                     x += mark_w + w + 2.0;

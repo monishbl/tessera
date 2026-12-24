@@ -219,7 +219,9 @@ component CapsuleSlider {
     accessible-action-decrement => { moved(max(0, value - 0.05)); }
     Rectangle {
         border-radius: thick / 2;
-        background: Theme.toggle-off;
+        // (its own track, over the glass; without the plugin the tiles' tint,
+        // or the empty part all but vanished on the wallpaper, 24 Dec)
+        background: Theme.plugin ? Theme.toggle-off : Theme.panel;
         clip: true;
         fill := Rectangle {
             property <length> len: max(thick, (vertical ? root.height : root.width) * v);

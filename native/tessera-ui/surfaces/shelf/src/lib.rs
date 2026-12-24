@@ -651,6 +651,13 @@ impl Part for Shelf {
         }
     }
 
+    // (the only screen went and came back: the shelf left open shows on it)
+    fn output_added(&mut self, st: &mut State, _output: &smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput, _name: &str) {
+        if (self.feed.opened && self.card.is_none()) || (self.feed.zone && self.zone.is_none()) {
+            st.shell.sender(NAME)(Box::new(M::ScreenGone));
+        }
+    }
+
     fn output_removed(&mut self, st: &mut State, name: &str) {
         if self.card.as_ref().is_some_and(|w| w.output == name) {
             let w = self.card.take().unwrap();

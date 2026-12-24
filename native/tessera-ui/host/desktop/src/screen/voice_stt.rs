@@ -183,7 +183,8 @@ impl Stt {
         self.rest_until = None;
     }
     pub fn resting(&self) -> bool {
-        self.rest_until.is_some_and(|t| Instant::now() < t)
+        // (one started since, by the talk key, runs: nothing to wait for)
+        self.worker.is_none() && self.rest_until.is_some_and(|t| Instant::now() < t)
     }
 
     pub fn quit(&mut self) {

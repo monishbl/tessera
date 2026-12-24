@@ -84,7 +84,7 @@ fn group(saved: Option<&Saved>, wins: &[W], active: &str, focused_ws: i32, next_
     }
     for t in wins.iter().filter(|w| !claimed.contains(&w.key)) {
         let wid = if t.parked { focused_ws } else { t.ws };
-        if wid < 0 {
+        if wid <= 0 { // (0: no number, a special workspace on Hyprland 0.57)
             continue;
         }
         let list = next.entry(wid).or_default();
@@ -317,7 +317,8 @@ impl Stage {
             let k = hx::key(&t.address);
             let (wid, wname) = (t.workspace.id, t.workspace.name.as_str());
             let parked = wname == PARK;
-            if wid < 0 && !parked {
+            // (by name too: Hyprland 0.57 gives them no number, read as 0)
+            if (wid < 0 || wname.starts_with("special:")) && !parked {
                 continue; // other special workspaces (minimized, scratchpads)
             }
             let home = known.get(&k).copied();

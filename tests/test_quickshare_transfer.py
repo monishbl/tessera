@@ -492,7 +492,7 @@ class Sending(unittest.IsolatedAsyncioTestCase):
         with patched:
             await self.svc.send("phone", [f], host="127.0.0.1", port=port)
             ev = await self.events.wait("failed", timeout=8, dir="out")
-        self.assertIn("before everything arrived", ev["message"])
+        self.assertIn("before it confirmed that everything arrived", ev["message"])
 
     async def test_a_cancel_never_cuts_off_the_clean_up(self):
         # (24 Dec: 2 s after Cancel the send was ended even while it was

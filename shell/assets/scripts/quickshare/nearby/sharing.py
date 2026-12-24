@@ -397,7 +397,7 @@ class Send(Session):
             except (TransportClosed, ProtocolError, OSError, ValueError) as e:
                 hung_up = getattr(e, "hung_up", False)
                 if out.unsent(mark) or (not hung_up and reached is None and left):
-                    raise TransportClosed("the connection ended before everything arrived") from e
+                    raise TransportClosed("the connection ended before it confirmed that everything arrived") from e
                 if not hung_up and (reached is None or self.conn.heard <= reached):
                     raise Unconfirmed() from e
                 return
