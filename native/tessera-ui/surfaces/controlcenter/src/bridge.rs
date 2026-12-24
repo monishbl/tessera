@@ -78,6 +78,9 @@ pub struct Media {
 /// Everything the shell says about the panel's modules
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Said {
+    /// the shell has looked at everything that decides what can be used
+    /// (just after a start it hasn't: known.rs)
+    pub sure: bool,
     pub modules: HashMap<String, Module>,
     pub media: Media,
     /// a TV to cast to (or casting)
@@ -131,7 +134,9 @@ impl Said {
             length: f(m, "length"),
         };
         let profiles = v["profiles"].as_array().map(|a| a.iter().map(|p| Profile { name: s(p, "name"), kind: s(p, "kind"), busy: b(p, "busy"), id: s(p, "id") }).collect()).unwrap_or_default();
-        Self { modules, media, cast: b(v, "cast"), casting: b(v, "casting"), cast_tip: s(v, "castTip"), avatar: s(v, "avatar").trim_start_matches("file://").to_string(), user: s(v, "user"), profiles }
+        // (one that doesn't say: the QML shell, which answers when it knows)
+        let sure = v.is_object() && v["sure"].as_bool().unwrap_or(true);
+        Self { sure, modules, media, cast: b(v, "cast"), casting: b(v, "casting"), cast_tip: s(v, "castTip"), avatar: s(v, "avatar").trim_start_matches("file://").to_string(), user: s(v, "user"), profiles }
     }
 
     /// Whether this computer can use it (until the shell says: yes)

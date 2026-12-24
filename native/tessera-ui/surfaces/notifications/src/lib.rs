@@ -56,6 +56,7 @@ pub mod ui {
     slint::include_modules!();
 }
 tessera_core::theme_global!(ui);
+tessera_core::swipe_global!(ui);
 
 // tessera-core's modules (shell, wayland, theme, services, util…) under the
 // names they had when everything was one crate: `crate::shell::Part`
@@ -210,6 +211,8 @@ pub struct Notifications {
     banners: Vec<Shown>,
     expanded: bool,
     hovered: bool,
+    /// the banner a finger has (its id; 0 none): its time waits
+    swiping: i32,
     /// the ids the user closed since the list was last told (`dismissed`)
     gone_dismissed: Vec<u32>,
     heights: HashMap<u32, f32>,
@@ -766,7 +769,10 @@ impl Notifications {
         // banner up for good; audit #400)
         let on = st.pointer_surface();
         let pointer = self.hovered && self.win.as_ref().is_some_and(|w| w.shown && on.as_ref().is_some_and(|p| Rc::ptr_eq(p, &w.surface)));
-        let held = pointer || self.expanded;
+        // (a finger on one holds them too, and it may leave the card: one
+        // ran out and went from under it; 24 Dec)
+        let swiped = self.swiping != 0 && self.banners.iter().any(|s| s.id as i32 == self.swiping && !s.leaving);
+        let held = pointer || swiped || self.expanded;
         let now = Instant::now();
         let mut next: Option<Instant> = None;
         for s in &mut self.banners {
@@ -1058,6 +1064,18 @@ impl Notifications {
         ui.on_measured(move |i, h| t(Box::new(M::Measured(id(i), h))));
         let t = to.clone();
         ui.on_moved(move |i, x, y, w, h, o, s| t(Box::new(M::Moved(id(i), [x, y, w, h, o, s]))));
+        {
+            use tessera_core::swipe::SwipeGlobal;
+            ui.global::<ui::Swipe>().bind();
+            let weak = ui.as_weak();
+            *surface.sideways.borrow_mut() = Some(Box::new(move |x| {
+                let Some(u) = weak.upgrade() else { return };
+                if let Some(x) = x {
+                    u.set_side_x(x);
+                }
+                u.set_side_held(x.is_some());
+            }));
+        }
         let t = to.clone();
         ui.on_activated(move |i| t(Box::new(M::Activated(id(i)))));
         let t = to.clone();
@@ -1305,6 +1323,10 @@ impl Part for Notifications {
             Ok(c) => return self.nc_message(st, *c),
             Err(m) => m,
         };
+        let msg = match msg.downcast::<tessera_core::swipe::Pull>() {
+            Ok(p) => return self.nc_pulled(st, *p),
+            Err(m) => m,
+        };
         let Ok(m) = msg.downcast::<M>() else { return };
         match *m {
             M::Expire => self.expired(st),
@@ -1458,7 +1480,14 @@ impl Part for Notifications {
         // this window too, as the menu bar's sweep; audit #400)
         let on = st.pointer_surface();
         let here = on.as_ref().is_some_and(|p| Rc::ptr_eq(p, &w.surface));
-        if w.ui.get_hovered() && !here {
+        let mut swiping = w.ui.get_swiping();
+        if swiping != 0 && !self.banners.iter().any(|s| s.id as i32 == swiping && !s.leaving) {
+            // (it went while the finger had it: the app took it back)
+            swiping = 0;
+            w.ui.set_swiping(0);
+        }
+        // (a finger on the screen isn't the pointer: left alone while it swipes)
+        if w.ui.get_hovered() && !here && swiping == 0 {
             w.surface.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
         }
         let hovered = w.ui.get_hovered() && here;
@@ -1494,8 +1523,9 @@ impl Part for Notifications {
                 w.glass_sent = key;
             }
         }
-        if hovered != self.hovered {
+        if (hovered, swiping) != (self.hovered, self.swiping) {
             self.hovered = hovered;
+            self.swiping = swiping;
             self.timers(st);
         }
     }

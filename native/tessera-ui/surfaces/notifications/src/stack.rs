@@ -231,6 +231,14 @@ impl RBox {
         RBox::new(x, y, w, h, self.r * s)
     }
 
+    /// What of it shows between `left` and `right` (a card swiped away goes
+    /// under the panel's edge): None when it's past it
+    pub fn between(&self, left: f32, right: f32) -> Option<RBox> {
+        let (x0, x1) = (self.x.max(left), (self.x + self.w).min(right));
+        let w = x1 - x0;
+        (w >= 1.0).then(|| RBox::new(x0, self.y, w, self.h, self.r.min(w / 2.0)))
+    }
+
     /// The part of it inside the band `lo..hi` (the list's visible rows, as
     /// the list's clip shows the card), with a strength 0..1 that fades the
     /// last 8 px away; None when nothing of it shows. A card cut by the
@@ -506,6 +514,16 @@ pub fn banner_path(w: f32, h: f32, r: f32, depth: usize, circular: bool, edge: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_swiped_away_keeps_glass_only_inside_the_panel() {
+        let b = RBox::new(100.0, 10.0, 340.0, 80.0, 18.0);
+        assert_eq!(b.between(84.0, 456.0), Some(b));
+        let half = RBox::new(300.0, 10.0, 340.0, 80.0, 18.0).between(84.0, 456.0).unwrap();
+        assert_eq!((half.x, half.w, half.r), (300.0, 156.0, 18.0));
+        assert_eq!(RBox::new(440.0, 10.0, 340.0, 80.0, 18.0).between(84.0, 456.0).unwrap().r, 8.0);
+        assert_eq!(RBox::new(460.0, 10.0, 340.0, 80.0, 18.0).between(84.0, 456.0), None);
+    }
 
     #[test]
     fn glass_follows_what_the_list_shows() {

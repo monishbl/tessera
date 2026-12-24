@@ -40,6 +40,7 @@ pub mod ui {
     slint::include_modules!();
 }
 tessera_core::theme_global!(ui);
+tessera_core::swipe_global!(ui);
 
 // tessera-core's modules (shell, wayland, theme, services, util…) under the
 // names they had when everything was one crate: `crate::shell::Part`
@@ -49,6 +50,7 @@ use tessera_core::*;
 pub mod bridge;
 pub mod defs;
 pub mod icons;
+pub mod known;
 pub mod live;
 
 use tessera_core::services::appmix;
@@ -60,6 +62,7 @@ use tessera_core::services::hypr::Glass;
 use tessera_core::services::status::{Battery, Charge, Wifi};
 use tessera_core::shell::{self, Command, Part};
 use tessera_core::rows::Rows;
+use tessera_core::swipe::{self, Pull, SwipeGlobal};
 use tessera_core::theme;
 use tessera_core::wayland::{Spec, State, Surface};
 use bridge::{Block, BlockKind, MenuItem, Page, Said};
@@ -239,6 +242,11 @@ pub struct ControlCenter {
     win: Option<Win>,
     open: bool,
     said: Said,
+    /// what this computer could use at the last sure answer (known.rs)
+    known: known::Known,
+    /// the layout setting the tiles are placed for: while it's the same and
+    /// the panel is open, they keep their places (defs::hold)
+    placed_for: Vec<String>,
     /// the page open ("" none) and the module that opened it
     page: String,
     from: String,
@@ -248,6 +256,10 @@ pub struct ControlCenter {
     /// what's drawn now (the shell's, or Sound's / Microphone's from here)
     shown_page: Page,
     editing: bool,
+    /// a finger is pulling it down or pushing it up (swipe.rs)
+    pull: Option<swipe::Held>,
+    /// the pull counts as let go when nothing is heard of it (swipe::LOST)
+    pull_lost: slint::Timer,
     saved: Vec<String>,
     layout: Vec<Entry>,
     packed: Vec<Placed>,
@@ -284,12 +296,16 @@ impl Default for ControlCenter {
             win: None,
             open: false,
             said: Said::default(),
+            known: known::Known::load(),
+            placed_for: Vec::new(),
             page: String::new(),
             from: String::new(),
             sub_y: 0.0,
             shell_page: Page::default(),
             shown_page: Page::default(),
             editing: false,
+            pull: None,
+            pull_lost: slint::Timer::default(),
             saved: Vec::new(),
             layout: Vec::new(),
             packed: Vec::new(),
@@ -416,6 +432,10 @@ impl ControlCenter {
     }
 
     fn usable(&self, id: &str, st: &State) -> bool {
+        // (just after a start: as it was last known)
+        if let Some(u) = self.known.until_sure(&self.said, id) {
+            return u;
+        }
         match id {
             // (the shell knows external displays too; until it says: the backlight)
             // (no backlight: only when there's an external display to set,
@@ -426,6 +446,23 @@ impl ControlCenter {
             }
             "micLevel" => st.shell.get::<Sound>().map_or_else(|| self.said.usable(id), |s| !s.sources.is_empty()),
             _ => self.said.usable(id),
+        }
+    }
+
+    /// Keep what's usable now for the next start (once the shell is sure;
+    /// the screen and the microphone once they have been read)
+    fn remember(&mut self, st: &State) {
+        if !self.said.sure {
+            return;
+        }
+        let read = |id: &str| match id {
+            "display" => st.shell.get::<Backlight>().is_some(),
+            "micLevel" => st.shell.get::<Sound>().is_some(),
+            _ => true,
+        };
+        let now: Vec<(String, bool)> = defs::DEFS.iter().filter(|d| read(d.id)).map(|d| (d.id.to_string(), self.usable(d.id, st))).collect();
+        if self.known.note(now.into_iter()) {
+            self.known.save();
         }
     }
 
@@ -500,6 +537,9 @@ impl ControlCenter {
             }
             at[i] = Some([x, y, w, h, s]);
         });
+        ui.global::<ui::Swipe>().bind();
+        let weak = ui.as_weak();
+        swipe::watch_up(&surface, st.tx.clone(), NAME, move || weak.upgrade().is_some_and(|u| u.get_empty_pressed() && !u.get_menu_open() && !u.get_editing()));
         ui.set_modules(ModelRc::from(self.model.clone()));
         ui.set_blocks(self.blocks.model());
         ui.set_gallery(self.gallery.model());
@@ -542,9 +582,19 @@ impl ControlCenter {
         self.open = true;
         self.menu = None;
         self.set_kbd(-1);
+        // (what the shell knows now, at once rather than at its next second)
+        shell::ask("cc.state", json!([]));
         // (the tiles are kept, as the QML's Loader keeps them: they rise in
-        // again from the panel's own stagger, reset once it closed)
+        // again from the panel's own stagger, reset once it closed; made
+        // afresh when their places changed meanwhile, or they'd glide there
+        // as it opens)
+        self.placed_for.clear();
+        let before = std::mem::take(&mut self.packed);
         self.rebuild(st);
+        if !before.is_empty() && before != self.packed {
+            self.model.set_vec(Vec::new());
+            self.rebuild(st);
+        }
         self.push_page(st);
         self.push_avatar(st);
         self.want_art(st);
@@ -552,15 +602,94 @@ impl ControlCenter {
         let w = self.win.as_ref().unwrap();
         // (it grows out of its bar item)
         w.ui.set_anchor_x(tessera_core::surfaces::anchors::place(0.0, &output, "controlCenter"));
-        w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
-        w.surface.show(0, 0);
-        w.ui.invoke_focus_keys();
+        if let Some(p) = &self.pull {
+            // (under the finger: no keys till it's let go. Hyprland lets go of
+            // the mouse's button when a window that takes keys comes up, which
+            // ended the pull)
+            w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            w.ui.invoke_pull_take(p.shown());
+            w.surface.show(0, 0);
+        } else {
+            w.ui.invoke_pull_over();
+            w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
+            w.surface.show(0, 0);
+            w.ui.invoke_focus_keys();
+        }
         w.ui.set_shown(true);
     }
 
+    /// A finger pulls it down (from the menu bar, or on the touchpad) or
+    /// pushes it back up: it's where the finger has it, and goes on at its
+    /// speed once let go (24 Dec)
+    fn pulled(&mut self, st: &mut State, p: Pull) {
+        match p {
+            Pull::Begin { output, open } => {
+                let here = self.open && self.win.as_ref().is_some_and(|w| w.output == output);
+                if self.pull.is_some() || (!here && !open) {
+                    return;
+                }
+                self.pull = Some(swipe::Held::new(here, swipe::now()));
+                if here {
+                    if let Some(w) = &self.win {
+                        w.ui.invoke_pull_take(1.0);
+                    }
+                } else {
+                    // (the shell opens it, as ever: `open` finds the pull)
+                    shell::ask("panels.show", json!(["controlCenter", output]));
+                }
+            }
+            Pull::By(px) => {
+                let Some(h) = &mut self.pull else { return };
+                let o = h.to(px, swipe::now());
+                if let Some(w) = self.win.as_ref().filter(|_| self.open) {
+                    w.ui.invoke_pull_take(o);
+                }
+            }
+            Pull::End { cancelled } => {
+                self.pull_lost.stop();
+                let Some(h) = self.pull.take() else { return };
+                let (stays, speed) = h.end(cancelled, swipe::now());
+                let Some(w) = self.win.as_ref().filter(|_| self.open) else {
+                    // (let go before it came up: not to come, then)
+                    if !stays {
+                        shell::closed(NAME);
+                    }
+                    return;
+                };
+                w.ui.invoke_pull_let_go(stays, speed);
+                if !stays {
+                    self.close_from(true, true);
+                } else if !h.was_open() {
+                    w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
+                    w.surface.layer.commit();
+                    w.ui.invoke_focus_keys();
+                }
+                return;
+            }
+        }
+        let to = st.shell.sender(NAME);
+        self.pull_lost.start(slint::TimerMode::SingleShot, swipe::LOST, move || to(Box::new(Pull::End { cancelled: false })));
+    }
+
     fn close(&mut self, tell: bool) {
+        self.close_from(tell, false);
+    }
+
+    /// (`by_hand`: let go of on its way up; else it closes as ever, and a
+    /// finger still on it has lost it)
+    fn close_from(&mut self, tell: bool, by_hand: bool) {
         if !self.open {
             return;
+        }
+        if !by_hand {
+            self.pull_lost.stop();
+            if let Some(w) = &self.win {
+                if self.pull.take().is_some() {
+                    w.ui.invoke_pull_let_go(false, 0.0);
+                } else {
+                    w.ui.invoke_pull_over();
+                }
+            }
         }
         self.open = false;
         self.menu = None;
@@ -602,7 +731,10 @@ impl ControlCenter {
             let usable = |id: &str| self.usable(id, st);
             defs::layout(&self.saved, &usable)
         };
-        self.packed = defs::pack(&self.layout, 4);
+        // (open: a control that comes or goes moves no other; 24 Dec)
+        let same = self.open && !self.editing && self.placed_for == self.saved;
+        self.packed = if same { defs::hold(&self.packed, &self.layout, 4) } else { defs::pack(&self.layout, 4) };
+        self.placed_for = if self.editing { Vec::new() } else { self.saved.clone() };
         let material = Self::material(st);
         let rows: Vec<ui::CcMod> = self.packed.iter().enumerate().map(|(i, p)| self.module(st, p, i, material)).collect();
         // keep rows whose id stays; drop the gone; add the new at the end
@@ -1463,6 +1595,7 @@ impl ControlCenter {
             let said = Said::from(&v["state"]);
             let avatar = said.avatar != self.said.avatar;
             self.said = said;
+            self.remember(st);
             if avatar {
                 self.push_avatar(st);
             }
@@ -1555,6 +1688,12 @@ fn block(b: &Block, first: bool, last: bool, material: bool, (caption, small): (
 impl Part for ControlCenter {
     // (the window it keeps while closed, made ahead and left unmapped)
     fn prewarm(&mut self, st: &mut State) {
+        // (asked and read before the first opening, so its tiles are in their
+        // final places from the first frame; 24 Dec)
+        for s in ["audio", "brightness"] {
+            st.shell.want(s);
+        }
+        shell::ask("cc.state", json!([]));
         let Some(out) = st.likely_output() else { return };
         if self.win.is_none() && !self.open && self.window(st, &out) {
             if let Some(w) = &self.win {
@@ -1607,10 +1746,12 @@ impl Part for ControlCenter {
         }
         if what == TypeId::of::<Sound>() || what == TypeId::of::<Backlight>() || what == TypeId::of::<Battery>() || what == TypeId::of::<Wifi>() || what == TypeId::of::<Bluetooth>() {
             // (a slider or the microphone may have just become usable)
-            let before = self.layout.len();
+            if what == TypeId::of::<Sound>() || what == TypeId::of::<Backlight>() {
+                self.remember(st);
+            }
             if self.open {
                 let usable = |id: &str| self.usable(id, st);
-                if defs::layout(&self.saved, &usable).len() != before {
+                if defs::layout(&self.saved, &usable) != self.layout {
                     self.rebuild(st);
                 }
             }
@@ -1621,6 +1762,10 @@ impl Part for ControlCenter {
     fn message(&mut self, st: &mut State, msg: Box<dyn Any + Send>) {
         let msg = match msg.downcast::<Value>() {
             Ok(v) => return self.from_shell(st, &v),
+            Err(m) => m,
+        };
+        let msg = match msg.downcast::<Pull>() {
+            Ok(p) => return self.pulled(st, *p),
             Err(m) => m,
         };
         let Ok(m) = msg.downcast::<M>() else { return };

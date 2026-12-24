@@ -221,6 +221,7 @@ pub fn spawn_events(tx: Sender<Msg>) {
         // broke the reader and dropped what was buffered; audit #193)
         let mut line: Vec<u8> = Vec::new();
         let mut burst = Burst::default();
+        let mut pulls = crate::swipe::Events::default();
         LAST_EVENT.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         loop {
             let _ = r.get_ref().set_read_timeout(burst.wait());
@@ -228,7 +229,15 @@ pub fn spawn_events(tx: Sender<Msg>) {
                 Ok(0) => break,
                 Ok(_) => {
                     LAST_EVENT.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
-                    burst.feed(&String::from_utf8_lossy(&line), RELEVANT);
+                    let text = String::from_utf8_lossy(&line);
+                    burst.feed(&text, RELEVANT);
+                    // (a touchpad's pull on a panel: gestures.lua, swipe.rs)
+                    if let Some((part, pull)) = pulls.feed(&text) {
+                        if tx.send(Msg::Part(part, Box::new(pull))).is_err() {
+                            return;
+                        }
+                    }
+                    drop(text);
                     line.clear();
                 }
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}

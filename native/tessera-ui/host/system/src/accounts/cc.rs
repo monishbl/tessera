@@ -3,7 +3,7 @@
 //! this tells the surface what only the shell knows (`RustUi.tell(
 //! "controlcenter", …)`: each control's state, the player, you, and the open
 //! page's rows as plain blocks) and does what a click there asks
-//! (`cc.act`, `cc.page`, `cc.editing`, `cc.layout`, `cc.media`, `cc.block`,
+//! (`cc.state`, `cc.act`, `cc.page`, `cc.editing`, `cc.layout`, `cc.media`, `cc.block`,
 //! `cc.pick`). The sliders, the microphone, the Sound and Microphone pages
 //! and the battery are the surface's own.
 //!
@@ -135,6 +135,14 @@ fn sharing_level(sh: &Value, cfg: &Value) -> (String, String) {
         },
     };
     (level, status)
+}
+
+/// How long after a start (seconds) an answer counts as sure although
+/// something hasn't been read
+const SURE_AFTER_S: u64 = 20;
+
+fn sure(read: &[bool], seconds: u64) -> bool {
+    seconds >= SURE_AFTER_S || read.iter().all(|r| *r)
 }
 
 fn def(label: &str, icon: &str, on: bool, status: &str) -> Def {
@@ -296,6 +304,10 @@ pub struct ControlCenter {
     sent_state: String,
     sent_page: String,
     was_open: bool,
+    /// the shared second it's at (Service::every_second), and whether the
+    /// surface has the first sure answer after the start (`sure`)
+    seconds: u64,
+    told_sure: bool,
     sharing_look: bool,
     mirroring_look: bool,
     bt_busy: HashSet<String>,
@@ -348,6 +360,8 @@ impl Default for ControlCenter {
             sent_state: String::new(),
             sent_page: String::new(),
             was_open: false,
+            seconds: 0,
+            told_sure: false,
             sharing_look: false,
             mirroring_look: false,
             bt_busy: HashSet::new(),
@@ -560,6 +574,14 @@ impl ControlCenter {
         url.strip_prefix("file://").map(|p| p.split('?').next().unwrap_or(p).to_string()).unwrap_or_default()
     }
 
+    /// Everything that decides which controls can be used has been read (just
+    /// after a start it hasn't, and a control counts as usable until then);
+    /// something that never answers isn't waited for past `SURE_AFTER_S`
+    fn sure(&self, h: &Host) -> bool {
+        let read = [bs(&st(h, "backends"), "ready"), !hs(h, "mirroring").is_null(), !st(h, "recorder").is_null(), !g("Power").is_null(), h.st.shell.get::<tessera_core::services::status::Battery>().is_some()];
+        sure(&read, self.seconds)
+    }
+
     fn state(&mut self, h: &Host) -> Value {
         let mut mods = serde_json::Map::new();
         for (id, d) in self.defs(h) {
@@ -608,6 +630,7 @@ impl ControlCenter {
             json!([])
         };
         json!({
+            "sure": self.sure(h),
             "modules": mods,
             "media": {
                 "has": p.is_some(), "identity": p.map_or("", |p| p.identity.as_str()), "title": p.map_or("", |p| p.track.title.as_str()),
@@ -1669,6 +1692,16 @@ impl ControlCenter {
         }
     }
 
+    fn tell_state(&mut self, h: &mut Host) {
+        let st = self.state(h);
+        self.told_sure |= st["sure"] == true;
+        let s = st.to_string();
+        if s != self.sent_state {
+            self.sent_state = s;
+            h.tell("controlcenter", json!({"state": st}));
+        }
+    }
+
     fn tick(&mut self, h: &mut Host) {
         let open = Self::is_open(h);
         if open != self.was_open {
@@ -1676,6 +1709,10 @@ impl ControlCenter {
             self.was_open = open;
         }
         if !open {
+            // (once, before it's ever opened: which controls it has; 24 Dec)
+            if !self.told_sure && self.sure(h) {
+                self.tell_state(h);
+            }
             return;
         }
         // the playing track's position, once a second
@@ -1717,12 +1754,7 @@ impl ControlCenter {
                 h.ask("backends.recheck", json!([]));
             }
         }
-        let st = self.state(h);
-        let s = st.to_string();
-        if s != self.sent_state {
-            self.sent_state = s;
-            h.tell("controlcenter", json!({"state": st}));
-        }
+        self.tell_state(h);
         // (WifiShareCard: shared again once qrencode is installed)
         if let WifiView::Share(ssid) = self.wifi_view.clone() {
             if self.share_retry && ss(&g(WIFI_SHARE), "stage") == "error" && has_tool("qrencode") {
@@ -1771,7 +1803,7 @@ impl Service for ControlCenter {
     }
     fn every_second(&mut self, h: &mut Host, n: u64) {
         // (the host's shared second: was a timer of its own)
-        let _ = n;
+        self.seconds = n;
         self.message(h, Box::new(M::Poll));
     }
     fn calls(&self) -> &'static [&'static str] {
@@ -1791,6 +1823,13 @@ impl Service for ControlCenter {
         let a0 = a.get(0).cloned().unwrap_or(Value::Null);
         let s = |i: usize| a.get(i).and_then(Value::as_str).unwrap_or("").to_string();
         match call {
+            // (the surface asks as it's made ready and as it opens; open, the
+            // tick below answers)
+            "cc.state" => {
+                if !Self::is_open(h) {
+                    self.tell_state(h);
+                }
+            }
             "cc.act" => self.module_act(h, &s(0)),
             "cc.page" => self.set_page(h, &s(0)),
             "cc.hover" => self.page_hover = a0 == true,
@@ -1870,6 +1909,13 @@ impl Service for ControlCenter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn which_controls_work_is_sure_once_everything_is_read_or_never_answers() {
+        assert!(!super::sure(&[true, false], 3));
+        assert!(super::sure(&[true, true], 1));
+        assert!(super::sure(&[false, false], super::SURE_AFTER_S));
+    }
+
     #[test]
     fn its_own_services_are_read_by_their_names() {
         // (audit #6: "resources" in lower case read Null, so the tile said CPU 0%)

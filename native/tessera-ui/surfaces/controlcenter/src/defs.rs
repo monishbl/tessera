@@ -265,6 +265,29 @@ pub fn pack(entries: &[Entry], cols: u8) -> Vec<Placed> {
     out
 }
 
+/// The same controls while the panel is open (24 Dec): each keeps its place
+/// and size as in `now`; one that can't be used any more leaves its place
+/// empty, one that has just become usable takes the first free place it fits
+/// in. So a change moves nothing under the pointer; the next opening packs
+/// them afresh.
+pub fn hold(now: &[Placed], entries: &[Entry], cols: u8) -> Vec<Placed> {
+    let kept = |e: &Entry| now.iter().find(|p| p.id == e.id && p.w == e.w.min(cols) && p.h == e.h).cloned();
+    let mut placed: Vec<Placed> = entries.iter().filter_map(kept).collect();
+    for e in entries {
+        if placed.iter().any(|p| p.id == e.id) {
+            continue;
+        }
+        let w = e.w.min(cols);
+        let free = |c: u8, r: u8| !placed.iter().any(|p| c < p.col + p.w && p.col < c + w && r < p.row + p.h && p.row < r + e.h);
+        let at = (0..64u8).flat_map(|r| (0..=cols - w).map(move |c| (c, r))).find(|&(c, r)| free(c, r));
+        if let Some((col, row)) = at {
+            placed.push(Placed { id: e.id.clone(), w, h: e.h, col, row });
+        }
+    }
+    // (in the layout's order, as pack gives them)
+    entries.iter().filter_map(|e| placed.iter().find(|p| p.id == e.id).cloned()).collect()
+}
+
 pub fn rows_used(packed: &[Placed]) -> u8 {
     packed.iter().map(|p| p.row + p.h).max().unwrap_or(0)
 }
@@ -370,6 +393,27 @@ mod tests {
 
     fn e(id: &str, w: u8, h: u8) -> Entry {
         Entry { id: id.into(), w, h }
+    }
+
+    #[test]
+    fn a_change_while_open_moves_only_its_own_tile() {
+        let all = [e("wifi", 2, 1), e("bluetooth", 2, 1), e("focus", 1, 1), e("sound", 4, 1), e("mirroring", 1, 1)];
+        let before = pack(&all, 4);
+        // Wi-Fi goes: the others stay where they were (pack would move them)
+        let less: Vec<Entry> = all[1..].to_vec();
+        let after = hold(&before, &less, 4);
+        assert_eq!(after, before[1..].to_vec());
+        assert_ne!(after, pack(&less, 4));
+        // and back: into the place it left
+        assert_eq!(hold(&after, &all, 4), before);
+        // a new one fits in a free place, over nothing
+        let more: Vec<Entry> = all.iter().cloned().chain([e("timer", 2, 2)]).collect();
+        let grown = hold(&before, &more, 4);
+        assert_eq!(grown[..5], before[..]);
+        let t = &grown[5];
+        assert!(before.iter().all(|p| p.col + p.w <= t.col || t.col + t.w <= p.col || p.row + p.h <= t.row || t.row + t.h <= p.row));
+        // nothing open yet: as packed
+        assert_eq!(hold(&[], &all[..2], 4), pack(&all[..2], 4));
     }
 
     #[test]

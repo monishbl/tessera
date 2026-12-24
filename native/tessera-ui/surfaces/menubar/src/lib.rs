@@ -3581,7 +3581,16 @@ impl Part for Menubar {
             // (where each item with a menu sits: a menu opened by a shortcut,
             // with no click's x, goes under its item: anchors.rs)
             let o = out.clone();
+            // (a pull down from the bar's right end brings Control Center, on
+            // the clock and past it Notification Center: swipe.rs, 24 Dec)
+            let clock = Rc::new(std::cell::Cell::new(None));
+            let at = clock.clone();
+            tessera_core::swipe::watch_bar(&surface, st.tx.clone(), move || at.get());
             ui.on_item_placed(move |id, x| {
+                if id == "clock" {
+                    clock.set(Some(x));
+                    tessera_core::surfaces::anchors::remember(&o, tessera_core::swipe::CLOCK, x);
+                }
                 if let Some(panel) = item_panel(&id) {
                     tessera_core::surfaces::anchors::remember(&o, panel, x);
                 }
