@@ -2681,6 +2681,13 @@ def _swap_file(src, dst):
     os.replace(tmp, dst)
 
 
+def _forget(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def _swap_dir(src, dst):
     tmp, old = dst + ".new", dst + ".old"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -2705,8 +2712,12 @@ def install_parts(staged, into=None):
             if part == "plugin":
                 so = os.path.join(src, "tessera-glass.so")
                 _swap_file(so, os.path.join(data_dir(), "tessera-glass.so"))
-                if os.path.exists(os.path.join(src, "tessera-glass.built-for")):
-                    _swap_file(os.path.join(src, "tessera-glass.built-for"), os.path.join(data_dir(), "tessera-glass.built-for"))
+                for name in ("tessera-glass.built-for", "tessera-glass.built-against"):
+                    if os.path.exists(os.path.join(src, name)):
+                        _swap_file(os.path.join(src, name), os.path.join(data_dir(), name))
+                    elif name.endswith("against"):
+                        # (the last build's would speak for this one)
+                        _forget(os.path.join(data_dir(), name))
                 # (a new build is tried again at the next start: hypr/tessera/glass.lua's
                 # crash mark goes, as build-plugin.sh clears it; 24 Dec)
                 try:

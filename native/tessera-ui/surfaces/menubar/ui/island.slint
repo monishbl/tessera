@@ -10,6 +10,7 @@ import { Theme, Ease } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { Symbols, SymIcon } from "@tessera/symbols.slint";
 import { ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
+import { BuildArt } from "@tessera/build_art.slint";
 import { AsstIslandChat, AsstPanel, AsstView, AsstStep, AsstRow, AsstDots, AsstMsg } from "assistant.slint";
 import { MoreButton, SheetAction, SheetLabel, AlertButton } from "island-media.slint";
 import { TourGuide, TourView } from "tour.slint";
@@ -506,6 +507,9 @@ export struct Live {
     fine-running: bool,
     paused: bool,
     mic: bool, // recording with a microphone (its level under the card)
+    wordy: bool, // the open card says its title and detail (not a big number)
+    build: int, // a build's drawing (BuildArt): 0 none, 1 going, 2 done, 3 failed
+    built: float, // how far it is (-1: not known)
     // music: the small player (island.playerLayout "side": the art beside the
     // title), Cast (shown when there are TVs or it's casting)
     side: bool,
@@ -556,6 +560,8 @@ export struct ActRow {
     title: string,
     detail: string,
     progress: float, // 0..1, or -1 for none
+    build: int, // BuildArt, as Live's
+    built: float,
     controls: [Ctl], // every one but "reset"
     lines: [string], // live captions: their last three lines
 }
@@ -1896,8 +1902,15 @@ component ActivityRow inherits Rectangle {
             height: 30px;
             y: (parent.height - self.height) / 2;
             border-radius: 15px;
-            background: Theme.material ? (red ? Theme.m3-error : Theme.m3-primary) : r.tint.with-alpha(0.22);
-            SymIcon {
+            background: r.build > 0 ? transparent : Theme.material ? (red ? Theme.m3-error : Theme.m3-primary) : r.tint.with-alpha(0.22);
+            if r.build > 0: BuildArt {
+                size: 28px;
+                at: r.built;
+                state: r.build;
+                tint: r.tint;
+                hold: !root.shown;
+            }
+            if r.build == 0: SymIcon {
                 text: r.icon;
                 fill: true;
                 font-size: 15px;
@@ -3032,12 +3045,21 @@ component LiveInfo inherits HorizontalLayout {
             height: Theme.material ? 20px : 18px;
             border-radius: Theme.material || !live.has-art ? self.height / 2 : 5px;
             clip: true;
-            background: live.has-art ? ink.with-alpha(0.15) : live.kind == "call" && live.has-app-icon ? transparent : Theme.material ? (live.tint == Theme.m3-error ? Theme.m3-error : Theme.m3-primary) : transparent;
+            background: live.has-art ? ink.with-alpha(0.15) : (live.kind == "call" && live.has-app-icon) || live.build > 0 ? transparent : Theme.material ? (live.tint == Theme.m3-error ? Theme.m3-error : Theme.m3-primary) : transparent;
             if live.has-art: Image {
                 width: 100%;
                 height: 100%;
                 source: live.art;
                 image-fit: cover;
+            }
+            // a build: its panes, on the bar's own slow clock (no frame of its own)
+            if live.build > 0: BuildArt {
+                size: Theme.material ? 20px : 18px;
+                at: live.built;
+                state: live.build;
+                tint: live.tint;
+                ticking: false;
+                hold: !root.active || root.hold;
             }
             // recording: a pulsing red dot
             if live.kind == "recording": Rectangle {
@@ -3072,7 +3094,7 @@ component LiveInfo inherits HorizontalLayout {
             }
             // (the circle's own box: centred at its preferred, fractional
             // width it fell between pixels and drew soft, a call's phone most)
-            if !waving && !live.has-art && live.kind != "recording" && !(live.kind == "call" && live.has-app-icon): SymIcon {
+            if !waving && live.build == 0 && !live.has-art && live.kind != "recording" && !(live.kind == "call" && live.has-app-icon): SymIcon {
                 x: 0;
                 y: 0;
                 width: parent.width;
@@ -3946,7 +3968,7 @@ export component Island inherits Rectangle {
                         // transfer, call, sharing, update (the title over the detail)
                         if card.kind != "music" && card.kind != "captions" && card.kind != "dictation" && card.kind != "assistant": Rectangle {
                             height: 80px;
-                            property <bool> wordy: card.kind == "transfer" || card.kind == "call" || card.kind == "screenShare" || card.kind == "sysupdate";
+                            property <bool> wordy: card.wordy;
                             property <bool> red: card.tint.red > 204 && card.tint.green < 115 && card.tint.blue < 115;
                             badge := Rectangle {
                                 x: 0;
@@ -3954,9 +3976,17 @@ export component Island inherits Rectangle {
                                 width: 44px;
                                 height: 44px;
                                 border-radius: 22px;
-                                background: Theme.material ? transparent : card.tint.with-alpha(0.22);
+                                background: Theme.material || card.build > 0 ? transparent : card.tint.with-alpha(0.22);
+                                // a build: its panes coming together
+                                if card.build > 0: BuildArt {
+                                    size: 40px;
+                                    at: card.built;
+                                    state: card.build;
+                                    tint: card.tint;
+                                    hold: !expanded;
+                                }
                                 // Material: on a cookie, primary (error when it's urgent)
-                                if Theme.material: Path {
+                                if Theme.material && card.build == 0: Path {
                                     width: 100%;
                                     height: 100%;
                                     viewbox-width: 100;
@@ -3971,7 +4001,7 @@ export component Island inherits Rectangle {
                                     source: card.app-icon;
                                     image-fit: contain;
                                 }
-                                if !(card.kind == "call" && card.has-app-icon): SymIcon {
+                                if !(card.kind == "call" && card.has-app-icon) && card.build == 0: SymIcon {
                                     text: card.icon;
                                     fill: true;
                                     font-size: Theme.material ? 20px : 22px;

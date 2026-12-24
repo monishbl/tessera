@@ -287,11 +287,23 @@ pub fn derive(h: &Host, now: i64) -> Vec<(&'static str, Option<Value>)> {
                 controls.push(ctl("cancel", "x", false, true, false, "Cancel the update", call(&cancel, json!([]))));
             }
             let p = up["progress"].as_f64().unwrap_or(0.0).max(0.0);
+            // (a build is part of it: the shell, or glass for a new Hyprland.
+            // Drawn here, with the building animation, not as a second
+            // activity beside this one: activity.rs)
+            let b = h.state("build");
+            let building = b["active"] == true;
+            let text = if building {
+                let step = if b["glass"] == true { str_of(b, "title") } else { str_of(b, "step") };
+                [step, str_of(b, "time")].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" · ")
+            } else {
+                str_of(job, "text")
+            };
             json!({
+                "build": i64::from(building), "built": b["fraction"].as_f64().unwrap_or(-1.0),
                 "icon": "arrow-circle-up", "color": accent("blue"),
                 "title": format!("Updating · {}", up["step"].as_str().filter(|s| !s.is_empty()).unwrap_or("System")),
                 "time": if phase == "auth" { "Password".to_string() } else { format!("{}%", (p * 100.0).round()) },
-                "detail": format!("{}{}", str_of(job, "text"), if !pkg.is_empty() && (phase == "install" || phase == "download") { format!(" · {pkg}") } else { String::new() }),
+                "detail": format!("{}{}", text, if !pkg.is_empty() && (phase == "install" || phase == "download") { format!(" · {pkg}") } else { String::new() }),
                 "progress": p,
                 "controls": controls,
             })

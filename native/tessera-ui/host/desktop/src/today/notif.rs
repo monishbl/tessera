@@ -57,6 +57,13 @@ pub fn held_since(list: &[Note], since: i64) -> usize {
     list.iter().filter(|n| n.route == "quiet" && n.at >= since).count()
 }
 
+/// Does the island hear of this one's progress? What reports any, when it's
+/// new or moved. Not a passing one (transient), nor one a Focus mode or Do
+/// Not Disturb keeps quiet
+fn reports(was: Option<&Note>, n: &Note) -> bool {
+    n.value >= 0 && !n.transient && n.route != "quiet" && was.map_or(true, |w| (w.value, &w.summary) != (n.value, &n.summary))
+}
+
 #[derive(Default)]
 pub struct Notif {
     pub list: Vec<Note>,
@@ -177,6 +184,14 @@ impl Notif {
         let alerted: HashMap<u32, i64> = self.list.iter().map(|n| (n.id, n.alerted)).collect();
         let fresh: Vec<Note> = new.iter().filter(|n| alerted.get(&n.id).map_or(true, |&a| n.alerted > a)).cloned().collect();
         let gone: Vec<u32> = old.difference(&now_ids).copied().collect();
+        // (one that says how far something is, the standard `value` hint: a
+        // live activity in the island, one for all its updates; activity.rs)
+        for n in new.iter().filter(|n| reports(self.list.iter().find(|o| o.id == n.id), n)) {
+            h.ask("activity.note", json!([n.id, {"app": n.app_name, "title": n.summary, "value": n.value}]));
+        }
+        for n in self.list.iter().filter(|n| n.value >= 0 && gone.contains(&n.id)) {
+            h.ask("activity.note", json!([n.id, null]));
+        }
         self.list = new;
         // Settings → Notifications' "Clear All" row (RustBridgeNotify's notificationCount)
         if self.count_sent != Some(self.list.len()) {

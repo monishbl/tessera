@@ -10,13 +10,24 @@
 //! running Hyprland's version, and says when they change. When the build ends
 //! the plugin is pinged at once (the row goes when it answers).
 //!
+//! It looks when something changed, not on a clock (24 Dec: every 5 s, all
+//! day): inotify on the two folders, and on pacman's own (/var/lib/pacman:
+//! its lock comes and goes with every install, whoever ran it: a terminal,
+//! yay, pamac). A few seconds after packages changed, a plugin that was built
+//! for another Hyprland or library (tools/glass-abi.py) is built again
+//! (glass-refused.sh stale: once for each state, never in a bundle), so the
+//! next login has its glass. Only while a build runs is it read each second.
+//!
 //! State `glassBuild`: running, headers (Hyprland's version, its headers'),
 //! builtFor, built (the plugin file is there), build {active, failed,
 //! fraction, time, error, log}, other (another build is running), starting
 //! (Build was just pressed), skipped (pressed in a sandbox: never run there),
+//! stale (the plugin there was built for another Hyprland than the installed
+//! one), needsLogin (Hyprland was replaced under this session), waiting (and
+//! a new build is there, for the next login),
 //! fake (a sandbox's made-up state, from $XDG_RUNTIME_DIR/tessera-fake-glass,
 //! for screenshots of each state: missing, updated, outdated, unloaded,
-//! failed, headers, building, ok).
+//! failed, headers, building, waiting, ok).
 //!
 //! Calls: glassbuild.start, glassbuild.log (opens build.log).
 
@@ -25,7 +36,7 @@ use serde_json::{json, Value};
 use std::any::Any;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tessera_core::host::{Host, Service};
 
 /// The progress file's label for the plugin's builds (build-plugin.sh's)
@@ -34,7 +45,26 @@ const LABEL: &str = "tessera-glass";
 enum Msg {
     /// what the thread read (changed since last time)
     Read(Value),
+    /// packages changed (or the session is new), and the plugin is stale
+    Stale,
 }
+
+/// What wakes the reader
+enum Wake {
+    /// something in one of its two folders changed
+    Files,
+    /// pacman's folder did: an install started or ended
+    Packages,
+    /// Build was pressed: every second for a while
+    Fast,
+}
+
+/// pacman's own folder, and the lock in it while it works
+const PACMAN: &str = "/var/lib/pacman";
+/// how long packages must be quiet (yay and an update run pacman more than
+/// once), and how long after a login the first look waits
+const QUIET: Duration = Duration::from_secs(5);
+const AFTER_LOGIN: Duration = Duration::from_secs(40);
 
 #[derive(Default)]
 pub struct GlassBuild {
@@ -45,7 +75,9 @@ pub struct GlassBuild {
     read: Value,
     was_active: bool,
     /// wakes the reader at once (and makes it read every second for a while)
-    wake: Option<mpsc::Sender<()>>,
+    wake: Option<mpsc::Sender<Wake>>,
+    /// the plugin is to be built again once no update is running
+    rebuild: bool,
 }
 
 /// The X.Y.Z of a version string ("v0.57.2-b", "Hyprland 0.57.2 built from …")
@@ -116,6 +148,21 @@ pub fn build_of(snap: &Value, now: f64, alive: bool) -> Value {
     }
 }
 
+/// Any build, as the island's activity shows it (the state `build`; Null:
+/// none): how far it is, else how the last one ended
+fn any_build(snap: &Value, now: f64, alive: bool) -> Value {
+    let glass = snap["label"] == LABEL;
+    match tessera_core::build_progress::view(snap, now, alive) {
+        Some(v) => json!({"active": v.active, "failed": v.failed, "id": v.id, "title": v.title, "step": v.step, "time": v.time, "fraction": v.fraction.map_or(-1.0, |f| f as f64), "glass": glass}),
+        None if snap["phase"] == "done" => {
+            let t = snap["title"].as_str().unwrap_or("");
+            let title = if glass { "Glass is ready".to_string() } else { format!("Built {t}") };
+            json!({"done": true, "id": snap["started_at"], "title": title, "glass": glass})
+        }
+        None => Value::Null,
+    }
+}
+
 /// Another build running (the shell's, an update's): one at a time
 fn other_of(snap: &Value, now: f64, alive: bool) -> bool {
     snap["label"] != LABEL && tessera_core::build_progress::view(snap, now, alive).is_some_and(|v| v.active)
@@ -150,27 +197,83 @@ fn needs_login() -> bool {
     std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| replaced(&p.to_string_lossy()))
 }
 
+/// The plugin there was put there after this session's Hyprland started (its
+/// lock file is from then): with needs_login, it's the next login's
+fn newer_than_session() -> bool {
+    let sig = tessera_core::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
+    let at = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    match (at(data_dir().join("tessera-glass.so")), at(runtime_dir().join("hypr").join(sig).join("hyprland.lock"))) {
+        (Some(so), Some(began)) => so > began,
+        _ => false,
+    }
+}
+
+/// Was the plugin that's there built for another Hyprland than the installed
+/// one? (tools/glass-abi.py stale: 0 yes; anything else no, or can't tell)
+fn stale() -> bool {
+    let abi = source_dir(tessera_core::env::root(), data_dir()).join("tools/glass-abi.py");
+    abi.is_file()
+        && std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&abi)
+            .arg("stale")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+}
+
+/// When the files it reads last changed (their folders hold others too)
+fn stamps() -> Vec<Option<std::time::SystemTime>> {
+    let data = data_dir();
+    [tessera_core::build_progress::path(), data.join("tessera-glass.built-for"), data.join("tessera-glass.so")].iter().map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).collect()
+}
+
+/// How long the reader sleeps: a build is followed each second; a sandbox's
+/// made-up state (a file no watch covers) looked at every 5; packages that
+/// changed until they've been quiet; else until something wakes it
+fn next_look(building: bool, other: bool, sandbox: bool, check_in: Option<Duration>) -> Option<Duration> {
+    let every = if building {
+        Some(Duration::from_secs(1))
+    } else if other {
+        Some(Duration::from_secs(3))
+    } else if sandbox {
+        Some(Duration::from_secs(5))
+    } else {
+        None
+    };
+    match (every, check_in) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// /proc/<pid>/exe of a program whose file is gone
 fn replaced(exe: &str) -> bool {
     exe.ends_with(" (deleted)")
 }
 
 /// One reading of the files (cheap: a few small files; on the reader's thread)
-fn read_files(running: &str, headers: &str) -> Value {
+fn read_files(running: &str, headers: &str, stale: bool) -> Value {
     let snap: Value = std::fs::read_to_string(tessera_core::build_progress::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let alive = snap["pid"].as_i64().is_some_and(|p| p > 0 && std::path::Path::new(&format!("/proc/{p}")).exists());
     let now = now_s();
     let data = data_dir();
     let built_for = std::fs::read_to_string(data.join("tessera-glass.built-for")).ok().map(|t| xyz(&t)).unwrap_or_default();
     let fake = if sandboxed() { std::fs::read_to_string(runtime_dir().join("tessera-fake-glass")).map(|t| t.trim().to_string()).unwrap_or_default() } else { String::new() };
+    let login = needs_login();
     json!({
+        "any": any_build(&snap, now, alive),
+        "stale": stale,
+        "waiting": login && !stale && newer_than_session(),
         "running": running, "headers": headers, "builtFor": built_for,
         "built": plugin_files().iter().any(|p| p.is_file()),
         "build": build_of(&snap, now, alive),
         "other": other_of(&snap, now, alive),
         "fake": fake,
         "bundle": bundle_install(&tessera_core::env::root(), &data),
-        "needsLogin": needs_login(),
+        "needsLogin": login,
     })
 }
 
@@ -191,6 +294,7 @@ pub fn fake(kind: &str) -> Option<(bool, i64, Value)> {
         "failed" => (false, 0, base(json!({"build": {"failed": true, "error": "main.cpp:412:18: error: 'class CHyprOpenGLImpl' has no member named 'renderTextureWithBlur'"}}))),
         "headers" => (false, 0, base(json!({"running": "0.57.1", "build": {"failed": true, "error": "error: Hyprland's headers (0.57.2) don't match the running Hyprland (0.57.1)"}}))),
         "building" => (false, 0, base(json!({"build": {"active": true, "fraction": 0.4, "time": "0:16 · about 1 min left"}}))),
+        "waiting" => (true, 5, base(json!({"builtFor": "0.57.2", "built": true, "needsLogin": true, "waiting": true}))),
         "ok" => (true, 5, base(json!({"builtFor": "0.57.2", "built": true}))),
         _ => return None,
     })
@@ -247,9 +351,35 @@ impl GlassBuild {
                 .status();
         });
         if let Some(w) = &self.wake {
-            let _ = w.send(());
+            let _ = w.send(Wake::Fast);
         }
         self.publish(h);
+    }
+
+    /// The plugin is stale: built again in the background, and loaded only if
+    /// the running Hyprland takes it (build-plugin.sh asks). Not while an
+    /// update runs: that builds it itself, as its last step
+    fn rebuild_stale(&mut self, h: &mut Host) {
+        if !self.rebuild || h.state("sysupdate")["running"] == true || self.read["build"]["active"] == true || self.read["other"] == true {
+            return;
+        }
+        self.rebuild = false;
+        if sandboxed() || self.read["bundle"] == true || self.starting.is_some() {
+            return;
+        }
+        let script = script("glass-refused.sh");
+        eprintln!("tessera-ui: glass plugin: Hyprland or one of its libraries was updated; building it again");
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("setsid")
+                .arg("-f")
+                .arg("bash")
+                .arg(&script)
+                .arg("stale")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        });
     }
 
     /// build.log in the text editor (the default app for text), else a pager in a terminal
@@ -276,8 +406,23 @@ impl Service for GlassBuild {
     }
     fn start(&mut self, h: &mut Host) {
         let send = h.sender("GlassBuild");
-        let (tx, rx) = mpsc::channel::<()>();
-        self.wake = Some(tx);
+        let (tx, rx) = mpsc::channel::<Wake>();
+        self.wake = Some(tx.clone());
+        for dir in [tessera_core::build_progress::dir(), data_dir()] {
+            let _ = std::fs::create_dir_all(&dir);
+            let tx = tx.clone();
+            tessera_core::util::watch_dir(dir, Duration::from_secs(30), move || {
+                let _ = tx.send(Wake::Files);
+            });
+        }
+        // (another distribution has no pacman: nothing to watch there; and a
+        // sandbox never builds the real one)
+        if !sandboxed() && std::path::Path::new(PACMAN).is_dir() {
+            let tx = tx.clone();
+            tessera_core::util::watch_dir(PACMAN.into(), Duration::from_secs(60), move || {
+                let _ = tx.send(Wake::Packages);
+            });
+        }
         std::thread::Builder::new()
             .name("glass-build".into())
             .spawn(move || {
@@ -285,26 +430,68 @@ impl Service for GlassBuild {
                 let mut headers = headers_version();
                 let mut last = Value::Null;
                 let mut fast = 0u32;
+                let mut old = false;
+                let mut seen = Vec::new();
+                // (when to ask whether the plugin still fits: a while after a
+                // login, for an update made while this didn't run)
+                let mut check_at = (!sandboxed()).then(|| Instant::now() + AFTER_LOGIN);
                 loop {
-                    let v = read_files(&running, &headers);
-                    let active = v["build"]["active"] == true;
-                    // (also every second while fast: Build's 20 s 'starting' limit
-                    // is checked on each reading, even when nothing changes)
-                    if v != last || fast > 0 {
-                        // (a build ended: the headers may have changed with it)
-                        if last["build"]["active"] == true && !active {
+                    if check_at.is_some_and(|t| Instant::now() >= t) {
+                        check_at = None;
+                        // (pacman is at work: its lock going wakes this again)
+                        if !std::path::Path::new(PACMAN).join("db.lck").exists() {
                             headers = headers_version();
+                            old = stale();
+                            seen.clear();
+                            if old {
+                                send(Box::new(Msg::Stale));
+                            }
                         }
-                        last = v.clone();
-                        send(Box::new(Msg::Read(v)));
                     }
-                    // every second while a build runs (or was just asked for), else every 5
-                    let wait = if active || fast > 0 { Duration::from_secs(1) } else { Duration::from_secs(5) };
+                    let now = stamps();
+                    let busy = last["build"]["active"] == true || last["other"] == true || fast > 0 || sandboxed();
+                    if busy || now != seen {
+                        // (another plugin file: does this one fit?)
+                        if old && seen.get(2).is_some_and(|t| *t != now[2]) {
+                            old = stale();
+                        }
+                        seen = now;
+                        let v = read_files(&running, &headers, old);
+                        // (also every second while fast: Build's 20 s 'starting' limit
+                        // is checked on each reading, even when nothing changes)
+                        if v != last || fast > 0 {
+                            // (a build ended: the headers may have changed with it)
+                            if last["build"]["active"] == true && v["build"]["active"] != true {
+                                headers = headers_version();
+                            }
+                            last = v.clone();
+                            send(Box::new(Msg::Read(v)));
+                        }
+                    }
+                    let wait = next_look(last["build"]["active"] == true || fast > 0, last["other"] == true, sandboxed(), check_at.map(|t| t.saturating_duration_since(Instant::now())));
                     fast = fast.saturating_sub(1);
-                    match rx.recv_timeout(wait) {
-                        Ok(()) => fast = 25,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    let mut woke = match wait {
+                        Some(w) => match rx.recv_timeout(w) {
+                            Ok(w) => Some(w),
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        },
+                        None => match rx.recv() {
+                            Ok(w) => Some(w),
+                            Err(_) => return,
+                        },
+                    };
+                    if matches!(woke, Some(Wake::Files)) {
+                        // (one look for a burst of writes)
+                        std::thread::sleep(Duration::from_millis(120));
+                    }
+                    while let Some(w) = woke {
+                        match w {
+                            Wake::Files => {}
+                            Wake::Packages => check_at = Some(check_at.unwrap_or_else(Instant::now).max(Instant::now() + QUIET)),
+                            Wake::Fast => fast = 25,
+                        }
+                        woke = rx.try_recv().ok();
                     }
                     if running.is_empty() {
                         running = running_version();
@@ -321,9 +508,25 @@ impl Service for GlassBuild {
             _ => {}
         }
     }
+    fn settled(&mut self, h: &mut Host) {
+        if self.rebuild {
+            self.rebuild_stale(h);
+        }
+    }
     fn message(&mut self, h: &mut Host, msg: Box<dyn Any + Send>) {
         let Ok(m) = msg.downcast::<Msg>() else { return };
-        let Msg::Read(v) = *m;
+        let v = match *m {
+            Msg::Read(mut v) => {
+                // (its own state: Settings' feed doesn't hear of every step)
+                let any = v.as_object_mut().and_then(|o| o.remove("any")).unwrap_or(Value::Null);
+                h.set_state("build", any);
+                v
+            }
+            Msg::Stale => {
+                self.rebuild = true;
+                return self.rebuild_stale(h);
+            }
+        };
         let active = v["build"]["active"] == true;
         // (Build pressed: until its build shows, or 20 s)
         if let Some(t) = self.starting {
@@ -403,8 +606,26 @@ mod tests {
     }
 
     #[test]
+    fn any_build_for_the_island() {
+        let mut s = json!({"phase": "compile", "label": "tessera-ui", "title": "the shell", "step": "Compiling slint (212 of 431)", "fraction": 0.4, "elapsed_s": 16.0, "started_at": 9.0, "updated_at": 1016.0, "pid": 1});
+        let b = any_build(&s, 1016.0, true);
+        assert_eq!((b["active"].clone(), b["title"].as_str(), b["glass"].clone()), (json!(true), Some("Building the shell"), json!(false)));
+        s["phase"] = json!("done");
+        assert_eq!(any_build(&s, 1016.0, false), json!({"done": true, "id": 9.0, "title": "Built the shell", "glass": false}));
+        assert_eq!(any_build(&Value::Null, 0.0, false), Value::Null);
+    }
+
+    #[test]
+    fn nothing_is_looked_at_on_a_clock_at_rest() {
+        assert_eq!(next_look(false, false, false, None), None);
+        assert_eq!(next_look(true, false, false, None), Some(Duration::from_secs(1)));
+        assert_eq!(next_look(false, false, false, Some(QUIET)), Some(QUIET));
+        assert_eq!(next_look(false, true, false, Some(QUIET)), Some(Duration::from_secs(3)));
+    }
+
+    #[test]
     fn made_up_states() {
-        for k in ["missing", "updated", "unloaded", "outdated", "failed", "headers", "building", "ok"] {
+        for k in ["missing", "updated", "unloaded", "outdated", "failed", "headers", "building", "waiting", "ok"] {
             assert!(fake(k).is_some(), "{k}");
         }
         assert!(fake("").is_none());

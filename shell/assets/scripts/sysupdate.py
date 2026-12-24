@@ -142,6 +142,7 @@ state = {
     "restart": False,
     "aur": False,
     "features": {},       # (--features) {id: {"ok", "error"}}
+    # "glass": set when the glass plugin was built again (glass_step)
     "error": "",
     "started": time.time(), "finished": 0,
     "pid": os.getpid(),
@@ -352,7 +353,65 @@ def stream_root(cmd, env=None, stdin=subprocess.DEVNULL):
 BACKTRACE = re.compile(r"^\s*(stack backtrace:|\d+: |at \S+:\d+|note: run with `RUST_BACKTRACE)")
 
 
+def glass_source(shell=None, data=None):
+    """Tessera's folder with the glass plugin's sources and its build script
+    (the checkout this runs from, else the one it was installed from, else
+    the sources the installer kept); "" for a bundle (its plugin comes built,
+    for the Hyprland it holds) or when there's none"""
+    data = data or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "tessera")
+    try:
+        with open(os.path.join(data, "source")) as f:
+            source = f.read().strip()
+    except OSError:
+        source = ""
+    for d in (os.path.dirname(shell or SHELL), source, os.path.join(data, "src")):
+        if not d:
+            continue
+        if os.path.isfile(os.path.join(d, "bundle.json")):
+            return ""
+        if all(os.path.isfile(os.path.join(d, "tools", n)) for n in ("build-plugin.sh", "glass-abi.py")):
+            return d
+    return ""
+
+
+def glass_step(source=None):
+    """The last step of an update, as you: Hyprland or a library it's built
+    with changed, so the glass plugin is built again now, not after the next
+    login has refused it (22 Dec: hyprgraphics alone; glass was gone, and
+    nothing said why). It's never loaded here: the Hyprland that runs is still
+    the old one. status.json's "glass": {"built", "error", "login", "why"}"""
+    if HEALTH_FAKE["on"] or not authed or "glass" in state:
+        return
+    # (a made-up system root, the tests': its update changed nothing here, and
+    # the plugin it would look at is your real one)
+    if source is None and os.path.realpath(SYSTEM) != "/":
+        return
+    source = glass_source() if source is None else source
+    abi = os.path.join(source, "tools", "glass-abi.py")
+    if not source or subprocess.run([sys.executable, "-I", abi, "stale"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode != 0:
+        return
+    set_(glass={"built": False, "error": "", "login": False, "why": ""}, phase="glass", package="",
+         text="Rebuilding glass for the updated Hyprland", percent=max(state["percent"], 99))
+    env = {k: v for k, v in os.environ.items() if k not in ("TESSERA_PLUGIN_DEST", "TESSERA_PLUGIN_INNER")}
+    try:
+        r = subprocess.run(["bash", os.path.join(source, "tools", "build-plugin.sh"), "--if-stale"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors="replace", env=env, timeout=1800)
+        text, ok = (r.stdout or "") + (r.stderr or ""), r.returncode == 0
+    except subprocess.TimeoutExpired:
+        text, ok = "error: the build took too long", False
+    out(text.rstrip())
+    why = next((x.strip()[7:] for x in text.splitlines() if x.strip().startswith("error: ")), "" if ok else "its log says why")
+    asked = subprocess.run([sys.executable, "-I", abi, "login"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    set_(glass={"built": ok, "error": why, "login": asked.returncode == 0, "why": asked.stdout.strip()})
+
+
 def finish(st, text, error=""):
+    if st in ("done", "error"):
+        # (an update that stopped partway may have changed Hyprland already)
+        try:
+            glass_step()
+        except (OSError, subprocess.SubprocessError) as e:
+            out(f"sysupdate: the glass plugin wasn't checked ({e})")
     set_(state=st, phase="done", text=text, error=error, finished=time.time(),
          percent=100 if st == "done" else state["percent"])
     # (Settings → Health: a system update's end, worked or failed; failed

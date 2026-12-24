@@ -407,7 +407,7 @@ done < <(old_names_system_paths "$S")
 # The glass plugin and its source (the running session keeps its loaded copy
 # until you log out), and the installer's bookkeeping. Settings in ~/.config/tessera stay.
 for d in "$DATA/tessera" "$DATA/$OLD_NAME"; do
-    run rm -f "$d/tessera-glass.so" "$d/tessera-glass.so.new" "$d/tessera-glass.built-for" "$d/tessera-glass.loading"
+    run rm -f "$d/tessera-glass.so" "$d/tessera-glass.so.new" "$d/tessera-glass.built-for" "$d/tessera-glass.built-against" "$d/tessera-glass.refused" "$d/tessera-glass.lock" "$d/tessera-glass.loading"
     run rm -rf "$d/src"
     run rm -f "$d/bin/tessera-events" "$d/bin/tessera-events.new"
     # (the quick-look browser; its history and site data, $d/web, stay as your settings do)
@@ -423,7 +423,7 @@ run rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/tessera/config-sync.json"
 # (Search's index: the words of your files, no use to anything else)
 run rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/tessera/search"
 # The tessera command, and starting Hyprland from tty1
-run rm -f "$HOME/.local/bin/tessera" \
+run rm -f "$HOME/.local/bin/tessera" "$HOME/.local/bin/tessera-run" \
     "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/tessera.fish" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/tessera-start-hyprland.fish"
 # (and what the old name left: its command, glass plugin, events helper…)
 while IFS= read -r p; do

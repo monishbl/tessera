@@ -9,8 +9,9 @@
 //!                    the next lock or at the next login
 //!   System packages  update_system: sysupdate.py (snapshot, pacman -Syu
 //!                    [holding Hyprland back if you chose to], the AUR), in
-//!                    the background; a new Hyprland's glass plugin is
-//!                    rebuilt after it (loaded at the next login); a kernel,
+//!                    the background; when Hyprland or a library it's built
+//!                    with changed, the glass plugin is rebuilt as its last
+//!                    step (loaded at the next login); a kernel,
 //!                    driver or core library ends with "Restart the computer")
 //! One part at a time. Install updates does both: the system first, with
 //! Tessera's own packages (one password), then Tessera's part.
@@ -393,8 +394,10 @@ impl SoftwareUpdate {
             "aur": self.include_aur && aur > 0,
             "install": if pk["missing"].is_array() { pk["missing"].clone() } else { json!([]) },
             "remove": if self.remove_dropped && pk["dropped"].is_array() { pk["dropped"].clone() } else { json!([]) },
-            // Hyprland changes: rebuild the glass plugin against it
-            "rebuild": if self.hypr_update(up).is_some() && self.hold != 1 { json!(["plugin"]) } else { json!([]) },
+            // (the glass plugin: sysupdate.py builds it again itself, as its last
+            // step, whatever changed under it: glass_step. This looked only for
+            // a package called hyprland, and only the shell started it; 24 Dec)
+            "rebuild": [],
             "setup": !self.helper_current,
             "sysCount": sys,
             "aurCount": aur,
@@ -450,8 +453,8 @@ impl SoftwareUpdate {
     }
 
     /// Update the system packages (pacman, and the AUR if you chose).
-    /// Hyprland changing: its glass plugin is rebuilt in the background
-    /// afterwards, and Hyprland loads it at the next login. A kernel,
+    /// Hyprland changing: its glass plugin is rebuilt as the last step
+    /// (sysupdate.py), and Hyprland loads it at the next login. A kernel,
     /// driver, mesa, systemd or glibc update ends with "Restart the
     /// computer to finish" instead of interrupting.
     pub fn update_system(&mut self, tx: &Tx, tu: &mut TesseraUpdate, up: &mut Updates) {

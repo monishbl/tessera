@@ -904,6 +904,9 @@ impl Menubar {
             lines,
             fine_ms: a.fine.map_or(0, |f| f.0 as i32),
             fine_running: a.fine.is_some_and(|f| f.1),
+            wordy: a.wordy(),
+            build: a.build,
+            built: a.built,
             // (recording: grey while paused; its microphone's level under the card)
             paused: a.icon == "pause-circle",
             mic: a.kind == "recording" && !st.shell.cfg["recorder"]["mic"].as_str().unwrap_or("").is_empty(),
@@ -928,6 +931,8 @@ impl Menubar {
                     title: a.title.as_str().into(),
                     detail: if a.detail.is_empty() { a.time.as_str() } else { a.detail.as_str() }.into(),
                     progress: a.progress,
+                    build: a.build,
+                    built: a.built,
                     controls,
                     lines: {
                         let n = a.lines.len();

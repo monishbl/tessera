@@ -333,6 +333,8 @@ pub struct Part {
     pub detail: String,
     pub buttons: Vec<Btn>,
     pub progress: Option<(f32, String, String)>,
+    /// it's building something now (the shell, glass): the building animation
+    pub building: bool,
 }
 
 /// What Tessera's background job is doing, in one line
@@ -389,6 +391,7 @@ pub fn tessera_part(u: &Value) -> Part {
             detail: String::new(),
             buttons: vec![bt("Show details", "sheet:tessera-log", 4, true), bt("Cancel", "tu.cancel", 0, true)],
             progress: Some((if f >= 0.0 { f.max(0.02) as f32 } else { -1.0 }, percent(f), job_line(job))),
+            building: matches!(job["phase"].as_str(), Some("build" | "parts")),
         };
     }
     if b(&t["restarting"]) {
@@ -400,12 +403,12 @@ pub fn tessera_part(u: &Value) -> Part {
             buttons.push(bt("What's new", "sheet:notes", 4, true));
         }
         buttons.push(bt("Discard", "confirm:tu.cancel", 0, true));
-        return Part { detail: format!("{} is ready to restart", short(&s(&t["staged"]))), buttons, progress: None };
+        return Part { detail: format!("{} is ready to restart", short(&s(&t["staged"]))), buttons, progress: None, ..Default::default() };
     }
     let result = &t["result"];
     if !result.is_null() && !b(&t["available"]) {
         let has = result["changelog"].as_array().is_some_and(|a| !a.is_empty()) || result["notes"].as_array().is_some_and(|a| !a.is_empty());
-        return Part { detail: format!("Updated to {}", short(&s(&result["now"]))), buttons: if has { vec![bt("What's new", "sheet:result", 4, true)] } else { vec![] }, progress: None };
+        return Part { detail: format!("Updated to {}", short(&s(&result["now"]))), buttons: if has { vec![bt("What's new", "sheet:result", 4, true)] } else { vec![] }, progress: None, ..Default::default() };
     }
     if !b(&u["allowed"]) {
         return Part { detail: format!("{}{}Off in the dev sandbox", cur, if cur.is_empty() { "" } else { " · " }), ..Default::default() };
@@ -431,7 +434,7 @@ pub fn tessera_part(u: &Value) -> Part {
                 buttons.push(bt("Wait for the download", "tu.wait", 0, true));
             }
             buttons.push(bt("Build now", "tu.buildNow", if waiting { 0 } else { 4 }, b(&u["allowed"]) && !b(&u["running"])));
-            return Part { detail, buttons, progress: None };
+            return Part { detail, buttons, progress: None, ..Default::default() };
         }
         if b(&t["buildHere"]) {
             detail.push_str(" · built on this computer, 10 to 20 min in the background");
@@ -443,7 +446,7 @@ pub fn tessera_part(u: &Value) -> Part {
         }
         let decide = needs_decisions(u);
         buttons.push(bt("Update", if decide { "sheet:decide" } else { "tu.update" }, 0, decide || b(&t["canUpdate"])));
-        return Part { detail, buttons, progress: None };
+        return Part { detail, buttons, progress: None, ..Default::default() };
     }
     let preparing = n(&t["preparing"]);
     let detail = if b(&u["checking"]) {
@@ -478,7 +481,7 @@ pub fn system_part(u: &Value) -> Part {
         if b(&sy["cancellable"]) {
             buttons.push(bt("Cancel", "su.cancel", 0, true));
         }
-        return Part { detail: String::new(), buttons, progress: Some((if auth { -1.0 } else { p.max(0.02) as f32 }, if auth { String::new() } else { percent(p) }, line)) };
+        return Part { detail: String::new(), buttons, progress: Some((if auth { -1.0 } else { p.max(0.02) as f32 }, if auth { String::new() } else { percent(p) }, line)), building: job["phase"] == "glass" };
     }
     if b(&u["checking"]) {
         return Part { detail: "Checking…".into(), ..Default::default() };
@@ -500,7 +503,7 @@ pub fn system_part(u: &Value) -> Part {
         if hold {
             d.push_str(" · choose what to do about Hyprland first");
         }
-        return Part { detail: d, buttons: vec![bt("See packages", "sheet:packages", 4, true), bt("Update", "sys.update", 0, b(&sy["canUpdate"]))], progress: None };
+        return Part { detail: d, buttons: vec![bt("See packages", "sheet:packages", 4, true), bt("Update", "sys.update", 0, b(&sy["canUpdate"]))], progress: None, ..Default::default() };
     }
     if s(&job["state"]) == "done" {
         let k = n(&job["upgraded"]);
@@ -524,7 +527,7 @@ fn part_row(cx: &mut Ctx, label: &str, part: Part) -> Row {
     let opts: Vec<Opt> = part.buttons.iter().map(|(l, _, style, on)| btn(l.as_str()).style(*style).off(!on)).collect();
     match part.progress {
         Some((f, pct, line)) => {
-            let mut r = Row::custom("about", "part").id(id).num(f).text_value(line).value(pct);
+            let mut r = Row::custom("about", "part").id(id).num(f).text_value(line).value(pct).busy(part.building);
             r.label = label.to_string();
             r.opts = opts;
             r

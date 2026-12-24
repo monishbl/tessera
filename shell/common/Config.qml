@@ -555,6 +555,8 @@ Singleton {
                 property string activityLayout: "replace"
                 // Several live at once, open island: one (focused, scroll to switch) | all (stacked)
                 property string activityMode: "one"
+                // What apps, builds and commands say is going on (tessera-ui ipc call activity, tessera-run; Rust shell only)
+                property bool activities: true
                 property bool pinned: false // stays open even with nothing happening
                 property int hotTemp: 90 // °C: at or above this (twice in a row) the temperature alert fires and the island turns red
                 property bool hotThrottle: true // while hot, use the Low Power profile (the previous one comes back after)

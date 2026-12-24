@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""tessera-run: a command as a live activity in the island.
+
+  tessera-run [--title TEXT] [--icon NAME] <command> [args…]
+
+Runs the command as if it had been typed on its own (its input, output,
+Ctrl-C and exit code are its own), and the island shows that it's going,
+for how long, a Stop button, and how it ended. Without Tessera running it's
+only the command. Only the programs you start with this are shown.
+
+The island gets the program's name and its first word ("cargo build"), never
+the rest of the line, which may hold a password; --title says something else.
+The command finds its activity's key in $TESSERA_ACTIVITY, to say how far it is:
+  tessera-ui ipc call activity update "$TESSERA_ACTIVITY" progress=0.5
+"""
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+
+def tessera_ui():
+    data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    own = os.path.join(data, "tessera/bin/tessera-ui")
+    return own if os.access(own, os.X_OK) else shutil.which("tessera-ui")
+
+
+def name_of(cmd):
+    first = cmd[1] if len(cmd) > 1 and re.fullmatch(r"[a-z][a-z0-9-]{1,20}", cmd[1]) else ""
+    return (os.path.basename(cmd[0]) + " " + first).strip()
+
+
+def clock(s):
+    s = int(s)
+    return f"{s // 3600}:{s // 60 % 60:02}:{s % 60:02}" if s >= 3600 else f"{s // 60}:{s % 60:02}"
+
+
+def tell(*args):
+    """Says it to the shell, on the side: the command never waits for it, nor
+    fails with it"""
+    ui = tessera_ui()
+    if not ui or not os.environ.get("XDG_RUNTIME_DIR"):
+        return None
+    try:
+        return subprocess.Popen([ui, "ipc", "call", "activity", *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return None
+
+
+def main(argv):
+    title, icon = "", "terminal-window"
+    while argv and argv[0].startswith("-"):
+        a = argv.pop(0)
+        if a == "--":
+            break
+        if a in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        if a in ("--title", "--icon") and argv:
+            v = argv.pop(0)
+            title, icon = (v, icon) if a == "--title" else (title, v)
+            continue
+        print(f"tessera-run: {a}: not an option (see tessera-run --help)", file=sys.stderr)
+        return 2
+    if not argv:
+        print("usage: tessera-run [--title TEXT] [--icon NAME] <command> [args…]", file=sys.stderr)
+        return 2
+    key = f"run.{os.getpid()}"
+    child = None
+
+    def on(sig, _frame):
+        # (Ctrl-C and Ctrl-\ reach the command by themselves: it's in the same
+        # foreground group. A signal to this alone, the island's Stop, is passed on)
+        if sig not in (signal.SIGINT, signal.SIGQUIT) and child is not None and child.poll() is None:
+            child.send_signal(sig)
+    for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, on)
+    began = time.monotonic()
+    try:
+        child = subprocess.Popen(argv, env=dict(os.environ, TESSERA_ACTIVITY=key))
+    except OSError as e:
+        print(f"tessera-run: {argv[0]}: {e.strerror}", file=sys.stderr)
+        return 127 if isinstance(e, FileNotFoundError) else 126
+    said = tell("start", key, "title=" + (title or name_of(argv)), "icon=" + icon, f"pid={os.getpid()}", "action=Stop|owner:stop")
+    code = child.wait()
+    if said is not None:
+        took = clock(time.monotonic() - began)
+        how = ("done", f"Done in {took}") if code == 0 else ("failed", f"Stopped after {took}" if code < 0 else f"Ended with code {code} after {took}")
+        try:
+            said.wait(3)  # (the end after the start)
+            end = tell("end", key, how[0], "subtitle=" + how[1])
+            if end:
+                end.wait(3)
+        except subprocess.TimeoutExpired:
+            pass
+    return 128 - code if code < 0 else code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

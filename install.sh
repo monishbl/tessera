@@ -1418,7 +1418,7 @@ build() {
     run rm -rf "$DATA/tessera/src/hypr/plugin"
     run mkdir -p "$DATA/tessera/src/hypr/plugin"
     run cp -r "$ROOT/hypr/plugin/tessera-glass" "$DATA/tessera/src/hypr/plugin/tessera-glass"
-    run cp "$ROOT/tools/build-plugin.sh" "$ROOT/tools/build-progress.py" "$DATA/tessera/src/tools/"
+    run cp "$ROOT/tools/build-plugin.sh" "$ROOT/tools/build-progress.py" "$ROOT/tools/glass-abi.py" "$DATA/tessera/src/tools/"
     if feature_off glass; then
         note "The glass plugin isn't chosen: glass looks frosted (Settings → Appearance builds it)."
     else
@@ -1589,6 +1589,8 @@ install_files() {
         [[ $DRY == 1 ]] || printf '%s\n' "$ROOT" >"$DATA/tessera/source"
     fi
     run install -m 755 "$ROOT/tools/tessera" "$BIN/tessera"
+    # (tessera-run <command>: a command as a live activity in the island)
+    run install -m 755 "$ROOT/tools/tessera-run" "$BIN/tessera-run"
     case ":$PATH:" in
         *":$BIN:"*) ;;
         *) add_to_path ;;
