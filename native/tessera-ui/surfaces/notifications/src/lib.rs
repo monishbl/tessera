@@ -257,6 +257,26 @@ enum Ask {
 /// The least a banner stays while it asks something (ms: time to read and answer)
 const ASK_MS: u64 = 10_000;
 
+/// A banner's card at its place in the stack
+fn placed(card: ui::Banner, s: &Shown, place: Place, index: usize) -> ui::Banner {
+    ui::Banner {
+        id: s.id as i32,
+        index: index as i32,
+        ty: place.y,
+        tscale: place.scale,
+        tfade: place.fade,
+        plate: place.plate,
+        depth: place.depth as i32,
+        // (drawn whole: the front card, or any while fanned out; a
+        // plate is a back card of the folded stack)
+        front: index == 0 || place.plate == 0.0,
+        entered: s.entered,
+        leaving: s.leaving,
+        wait: s.wait,
+        ..card
+    }
+}
+
 /// What a banner asks, in words, and its answers
 fn asked(ask: Ask, n: &Note) -> (String, Vec<(&'static str, &'static str)>) {
     let app = manners::app_name(n).unwrap_or("this app");
@@ -273,6 +293,8 @@ struct Win {
     surface: Rc<Surface>,
     ui: ui::Banners,
     model: Rc<VecModel<ui::Banner>>,
+    /// changed in place: a press on "Clear all" as one more came did nothing
+    pills: tessera_core::rows::Rows<ui::StackPill>,
     a11y: Option<crate::a11y::A11y>,
     size: (u32, u32),
     /// the size its cards need now, smaller than it is: taken once they've
@@ -333,8 +355,6 @@ pub struct Notifications {
     buttons: stable::Stable<ui::NoteButton>,
     /// live entries' histories (core notify/live.rs), the same way
     histories: stable::Stable<slint::SharedString>,
-    /// the pills last set (count, expanded): set again only when they change
-    pills_sent: Option<(usize, bool, usize)>,
 }
 
 fn now_ms() -> i64 {
@@ -1036,7 +1056,13 @@ impl Notifications {
     }
 
     fn row(&mut self, st: &State, s: &Shown, place: Place, index: usize) -> ui::Banner {
-        let mut n = self.store.get(s.id).cloned().unwrap_or_default();
+        let Some(mut n) = self.store.get(s.id).cloned() else {
+            // (closed: its card as it was, while it leaves. A blank one took
+            // its place, so it was gone at once)
+            let i = s.id as i32;
+            let was = self.win.as_ref().and_then(|w| (0..w.model.row_count()).filter_map(|j| w.model.row_data(j)).find(|b| b.id == i));
+            return placed(was.unwrap_or_default(), s, place, index);
+        };
         let (question, answers) = asked(s.ask, &n);
         let choices = self.buttons.get(&format!("ask{}", n.id), answers.into_iter().map(|(k, t)| ui::NoteButton { key: k.into(), text: t.into() }).collect::<Vec<_>>());
         let has_menu = manners::app_name(&n).is_some() && !manners::vital(&n) && s.ask == Ask::Nothing && !s.replying;
@@ -1044,24 +1070,7 @@ impl Notifications {
         if manners::hides(&n, &st.shell.cfg, &self.now(st)) {
             n = manners::hidden(&n);
         }
-        ui::Banner {
-            question: question.into(),
-            choices,
-            has_menu,
-            index: index as i32,
-            ty: place.y,
-            tscale: place.scale,
-            tfade: place.fade,
-            plate: place.plate,
-            depth: place.depth as i32,
-            // (drawn whole: the front card, or any while fanned out; a
-            // plate is a back card of the folded stack)
-            front: index == 0 || place.plate == 0.0,
-            entered: s.entered,
-            leaving: s.leaving,
-            wait: s.wait,
-            ..self.card(st, &n, Some(s))
-        }
+        placed(ui::Banner { question: question.into(), choices, has_menu, ..self.card(st, &n, Some(s)) }, s, place, index)
     }
 
     /// A notification's card (a banner's, or Notification Center's), with
@@ -1168,7 +1177,11 @@ impl Notifications {
         let rows: Vec<ui::Banner> = banners.iter().enumerate().map(|(i, s)| self.row(st, s, places[i], i)).rev().collect();
         self.banners = banners;
         let mut unhover = false;
-        let Some(w) = self.win.as_mut() else { return };
+        let Some(w) = self.win.as_mut() else {
+            // (no banner is up: Notification Center's list still follows)
+            self.nc_follow(st);
+            return;
+        };
         // the cards, back to front: kept, added and removed by id (a card
         // that stays keeps its animations)
         let ids: Vec<i32> = rows.iter().map(|r| r.id).collect();
@@ -1192,10 +1205,7 @@ impl Notifications {
         }
         w.ui.set_expanded(self.expanded);
         w.ui.set_content_height(content);
-        if self.pills_sent != Some((count, self.expanded, waiting)) {
-            self.pills_sent = Some((count, self.expanded, waiting));
-            w.ui.set_pills(ModelRc::new(VecModel::from(pills(count, self.expanded, waiting))));
-        }
+        w.pills.set_keyed(pills(count, self.expanded, waiting), |p| p.act.clone());
         w.ui.set_glass_plugin(st.shell.plugin);
         // The window: the cards plus their room and the pills
         let pill_room = if coming > 1 { if material { 48.0 } else { 36.0 } } else { 0.0 };
@@ -1248,13 +1258,17 @@ impl Notifications {
             self.hovered = false;
         }
         self.timers(st);
-        // (only when what it lists changed: a banner measured or entering
-        // rebuilt every row and the 42 days of the calendar)
-        if self.nc_open && std::mem::take(&mut self.nc_dirty) {
-            self.nc_refresh(st);
-        }
+        self.nc_follow(st);
         if drawn > 0 && !self.clock.running() {
             self.arm(st, &self.clock, 30_000, || M::Clock);
+        }
+    }
+
+    /// Notification Center, open, after the list changed (only then: a banner
+    /// measured or entering rebuilt every row and the 42 days of the calendar)
+    fn nc_follow(&mut self, st: &mut State) {
+        if self.nc_open && std::mem::take(&mut self.nc_dirty) {
+            self.nc_refresh(st);
         }
     }
 
@@ -1321,8 +1335,17 @@ impl Notifications {
         ui.on_pill(move |p| t(Box::new(M::Pill(p.to_string()))));
         ui.show().expect("show banners");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
-        self.pills_sent = None;
-        self.win = Some(Win { output: name, surface, ui, model, a11y, size: (0, 0), shrink: None, keyboard: false, shown: false, glass_sent: String::new(), region: String::new() });
+        let pills = tessera_core::rows::Rows::new();
+        ui.set_pills(pills.model());
+        self.win = Some(Win { output: name, surface, ui, model, pills, a11y, size: (0, 0), shrink: None, keyboard: false, shown: false, glass_sent: String::new(), region: String::new() });
+    }
+
+    /// Banners without a window (their screen went, or there was none): one
+    /// on a screen there is
+    fn back_up(&mut self, st: &mut State) {
+        if self.win.is_none() && !self.banners.is_empty() {
+            self.refresh(st);
+        }
     }
 
     fn drop_window(&mut self, st: &mut State) {
@@ -1439,8 +1462,13 @@ impl Part for Notifications {
         self.nc_output_removed(st, name);
         if self.win.as_ref().is_some_and(|w| w.output == name) {
             self.drop_window(st);
-            self.refresh(st);
         }
+        // (its surface may have gone first: the banners move all the same)
+        self.back_up(st);
+    }
+
+    fn output_added(&mut self, st: &mut State, _: &smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput, _: &str) {
+        self.back_up(st);
     }
 
     fn surface_closed(&mut self, st: &mut State, s: &Rc<Surface>) {
@@ -1827,6 +1855,14 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "39".repeat(2000));
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_closed_banner_leaves_with_its_words() {
+        let s = super::Shown { id: 7, entered: true, leaving: true, wait: 0, since: std::time::Instant::now(), deadline: None, replying: false, sent: false, error: String::new(), place: None, ask: super::Ask::Nothing };
+        let was = super::ui::Banner { id: 7, summary: "Hello".into(), index: 2, ..Default::default() };
+        let b = super::placed(was, &s, super::Place { y: 12.0, ..Default::default() }, 0);
+        assert_eq!((b.id, b.summary.as_str(), b.index, b.ty, b.leaving, b.front), (7, "Hello", 0, 12.0, true, true));
     }
 
     #[test]

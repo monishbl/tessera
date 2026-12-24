@@ -481,6 +481,7 @@ impl Notifications {
     fn nc_open_on(&mut self, st: &mut State, screen: Option<String>) {
         let output = screen.or_else(|| self.nc.win.as_ref().map(|w| w.output.clone())).or_else(|| st.outputs_now().first().map(|o| o.1.clone()));
         let Some(output) = output else { return };
+        let moved = self.nc.win.as_ref().is_some_and(|w| w.output != output);
         if !self.nc_window(st, &output) {
             return;
         }
@@ -529,6 +530,9 @@ impl Notifications {
                 ui.invoke_take_keys();
             }
             self.nc_fine();
+        } else if moved {
+            // (still open, on another screen: a window of its own, without the keys yet)
+            ui.invoke_take_keys();
         }
         let tx = st.tx.clone();
         self.nc.minute.start(slint::TimerMode::Repeated, Duration::from_secs(20), move || {
@@ -875,7 +879,7 @@ impl Notifications {
         }
         win.days.set(cal_days);
         ui.set_day_title(center::day_title(p.selected, today).into());
-        win.day_items.set(day_items);
+        win.day_items.set_keyed(day_items, |i| i.key.clone());
         ui.set_every_day(s(&p.calendar["everyDay"]).into());
         ui.set_day_key(center::key(p.selected).into());
         ui.set_day_short(center::short_date(p.selected).into());
