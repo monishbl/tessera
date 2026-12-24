@@ -931,12 +931,12 @@ export component OverviewPanel inherits Window {
         clicked => { name-done(name-in.text); }
         Rectangle {
             width: min(220px, max(112px, max(name-in.preferred-width, hint.preferred-width) + 24px));
-            height: 26px;
+            height: 20px;
             x: max(8px, min(root.width - self.width - 8px, naming-x - self.width / 2));
             y: naming-y - (self.height - 16px) / 2;
-            border-radius: Theme.material ? self.height / 2 : 8px;
+            border-radius: Theme.material ? self.height / 2 : 6px;
             background: Theme.material ? Theme.m3-surface-container-highest : Theme.dark ? #1A1A1D : #FFFFFF;
-            border-width: 2px;
+            border-width: 1.5px;
             border-color: Theme.accent;
             // (a click in the field stays in it)
             TouchArea { mouse-cursor: text; }

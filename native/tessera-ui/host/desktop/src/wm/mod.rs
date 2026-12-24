@@ -786,6 +786,9 @@ impl Service for Wm {
             self.apptheme.plugin_ready(&self.io);
             self.deco.apply_controls(h);
         }
+        // (nor the names' tags)
+        self.tags_look = None;
+        self.watch(h);
     }
 
     fn outputs_changed(&mut self, _h: &mut Host) {

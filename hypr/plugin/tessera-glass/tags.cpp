@@ -57,17 +57,22 @@ static std::vector<CTesseraTag*> g_tags;
 
 class CTagPass : public IPassElement {
   public:
-    CTagPass(CTesseraTag* d, float a) : m_deco(d), m_a(a) {}
+    // (its box and blur are settled here: Hyprland stops, and the session with
+    // it, at an element that blurs and has no box, as a tag whose window
+    // closed meanwhile would)
+    CTagPass(CTesseraTag* d, float a, const CBox& box, bool blur) : m_deco(d), m_a(a), m_box(box), m_blur(blur) {}
     std::vector<UP<IPassElement>> draw(TG_CTX) override;
-    bool                          needsLiveBlur(TG_CTX) override { return g_look != "material"; }
+    bool                          needsLiveBlur(TG_CTX) override { return m_blur; }
     bool                          needsPrecomputeBlur(TG_CTX) override { return false; }
-    std::optional<CBox>           boundingBox(TG_CTX) override;
+    std::optional<CBox>           boundingBox(TG_CTX) override { return m_box; }
     const char*                   passName() override { return "CTesseraTagPass"; }
     ePassElementType              type() override { return EK_CUSTOM; }
 
   private:
     CTesseraTag* m_deco;
     float        m_a;
+    CBox         m_box; // on its display, logical
+    bool         m_blur;
 };
 
 class CTesseraTag : public IHyprWindowDecoration {
@@ -87,7 +92,9 @@ class CTesseraTag : public IHyprWindowDecoration {
     }
     void             onPositioningReply(const SDecorationPositioningReply&) override {}
     eDecorationType  getDecorationType() override { return DECORATION_CUSTOM; }
-    eDecorationLayer getDecorationLayer() override { return DECORATION_LAYER_OVERLAY; }
+    // (not OVERLAY: Hyprland 0.57 leaves that layer out for a tiled window that
+    // isn't in front)
+    eDecorationLayer getDecorationLayer() override { return DECORATION_LAYER_OVER; }
     uint64_t         getDecorationFlags() override { return 0; }
     std::string      getDisplayName() override { return "TesseraTag"; }
     void             updateWindow(PHLWINDOW) override { damageEntire(); }
@@ -100,13 +107,13 @@ class CTesseraTag : public IHyprWindowDecoration {
     void draw(CRenderContext& ctx, PHLMONITOR mon, float const& a, const SWindowRenderPresentation&) override {
         if (!ready(mon))
             return;
-        g_pHyprRenderer->addPassElement(ctx, makeUnique<CTagPass>(this, a));
+        g_pHyprRenderer->addPassElement(ctx, makeUnique<CTagPass>(this, a, passBox(mon), g_look != "material" && !ctx.m_currentPass && !ctx.m_renderingSnapshot));
     }
 #else
     void draw(PHLMONITOR mon, float const& a) override {
         if (!ready(mon))
             return;
-        g_pHyprRenderer->m_renderPass.add(makeUnique<CTagPass>(this, a));
+        g_pHyprRenderer->m_renderPass.add(makeUnique<CTagPass>(this, a, passBox(mon), g_look != "material"));
     }
 #endif
 
@@ -146,7 +153,7 @@ class CTesseraTag : public IHyprWindowDecoration {
         return {b.x + kLeft, y, wide, kH};
     }
 
-    void renderPass(TG_CTX_ float a) {
+    void renderPass(TG_CTX_ float a, bool blur) {
 #if TG_057
         auto mon = ctx.m_data.pMonitor.lock();
 #else
@@ -175,7 +182,7 @@ class CTesseraTag : public IHyprWindowDecoration {
             CBox rim = b.copy().expand(std::max(1.f, std::round(s * 0.5f)));
             g_pHyprOpenGL->renderRect(TG_C_ rim, dark ? CHyprColor{1, 1, 1, 0.16f * a} : CHyprColor{0, 0, 0, 0.1f * a}, {.round = (int)(rim.h / 2), .roundingPower = 2.f});
         }
-        g_pHyprOpenGL->renderRect(TG_C_ b, bg, {.round = round, .roundingPower = 2.f, .blur = !material, .blurA = a});
+        g_pHyprOpenGL->renderRect(TG_C_ b, bg, {.round = round, .roundingPower = 2.f, .blur = blur, .blurA = a});
         const auto& t = it->second;
         CBox        at{b.x + (b.w - t->m_size.x) / 2, b.y + (b.h - t->m_size.y) / 2, t->m_size.x, t->m_size.y};
         g_pHyprOpenGL->renderTexture(TG_C_ t, at.round(), {.a = a});
@@ -186,6 +193,8 @@ class CTesseraTag : public IHyprWindowDecoration {
     std::string                  m_name;
     std::map<int, SP<ITexture>>  m_text; // by the display's scale
     float                        m_textW = 0;
+
+    CBox passBox(PHLMONITOR mon) { return box().translate(-mon->m_position).expand(3); }
 
     static int key(PHLMONITOR mon) { return (int)std::round(mon->m_scale * 100); }
 
@@ -212,20 +221,9 @@ class CTesseraTag : public IHyprWindowDecoration {
 std::vector<UP<IPassElement>> CTagPass::draw(TG_CTX) {
     // (closed between being queued and drawn)
     if (std::ranges::find(g_tags, m_deco) != g_tags.end())
-        m_deco->renderPass(TG_C_ m_a);
+        m_deco->renderPass(TG_C_ m_a, m_blur);
     return {};
 }
-std::optional<CBox> CTagPass::boundingBox(TG_CTX) {
-#if TG_057
-    auto mon = ctx.m_data.pMonitor.lock();
-#else
-    auto mon = g_pHyprRenderer->m_renderData.pMonitor.lock();
-#endif
-    if (!mon || std::ranges::find(g_tags, m_deco) == g_tags.end())
-        return std::nullopt;
-    return m_deco->box().translate(-mon->m_position).expand(3);
-}
-
 static CTesseraTag* tagOf(const PHLWINDOW& w) {
     for (auto* t : g_tags)
         if (t->window() == w)
