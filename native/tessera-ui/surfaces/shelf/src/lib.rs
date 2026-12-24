@@ -189,6 +189,12 @@ impl Shelf {
             let _ = w.ui.hide();
             w.surface.hide();
             st.drop_surface(&w.surface);
+            // (the new one is to be shown: open on another screen, the shelf
+            // was gone from both)
+            self.card_on = false;
+            self.pointer_over = false;
+            self.drag_over = false;
+            self.say_hovered();
         }
         if self.card.is_some() {
             return true;
@@ -399,6 +405,8 @@ impl Shelf {
             let _ = w.ui.hide();
             w.surface.hide();
             st.drop_surface(&w.surface);
+            // (the new one is to be shown)
+            self.zone_on = false;
         }
         if self.zone.is_some() {
             return true;

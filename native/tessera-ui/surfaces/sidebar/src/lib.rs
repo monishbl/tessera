@@ -690,7 +690,9 @@ impl Sidebar {
                 }
             })
             .collect();
-        w.chats.set(entries);
+        // (by chat: a row keeps what's typed in it, a name being changed,
+        // when another chat goes above it)
+        w.chats.set_keyed(entries, |e| (e.id.clone(), e.header.clone()));
         w.ui.set_chats_none(self.chat.sessions.is_empty());
         w.ui.set_searching(self.searching);
     }
@@ -910,6 +912,12 @@ impl Sidebar {
             w.ui.set_shown(false); // (the slide out, then Closed hides it)
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             w.surface.wl.commit();
+            // (closed before its first frame: it never moved, so no closing
+            // animation will call closed(); it stayed mapped, an invisible
+            // layer taking every click)
+            if w.ui.get_progress() <= 0.001 {
+                w.surface.hide();
+            }
         }
         self.history_open = false;
         // (open() starts it again: closed, it only woke the loop each minute)

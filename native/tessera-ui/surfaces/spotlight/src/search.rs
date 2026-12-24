@@ -817,6 +817,18 @@ pub struct IconKey {
     style: Style,
 }
 
+/// The files known for `asked` that may show under the field's text `raw`:
+/// all of them for the same query, else only the names it matches too (the
+/// rest were the last query's, and Enter opened one)
+fn files_for(raw: &str, asked: &str, files: &[(bool, String)], contents: &[String]) -> (Vec<(bool, String)>, Vec<String>) {
+    let Some(q) = raw.strip_prefix('/').map(str::trim) else { return Default::default() };
+    if q == asked {
+        return (files.to_vec(), contents.to_vec());
+    }
+    let q = q.to_lowercase();
+    (files.iter().filter(|f| f.1.to_lowercase().contains(&q)).cloned().collect(), Vec::new())
+}
+
 // ── Keys ────────────────────────────────────────────────────────────────────
 
 /// What the field's key callback has to know at once (Slint wants the answer
@@ -1220,8 +1232,9 @@ impl Search {
         if let Some(v) = &self.view {
             Self::look_view(st, &**v);
         }
-        self.icons.clear();
-        self.pending.clear();
+        // (the icons stay: each is kept under its file, size and style, so a
+        // new look asks for its own; let go of here, every row's icon went
+        // blank for a moment at any setting written while Search was open)
     }
 
     /// The look into any window that draws Search (the Overview's other
@@ -1418,6 +1431,7 @@ impl Search {
     /// What ranking reads now, owned
     fn inputs(&self, st: &State) -> Inputs {
         let raw = self.text.trim().to_string();
+        let (files, contents) = files_for(&raw, &self.file_query, &self.files, &self.contents);
         let word = rank::word_to_define(&raw);
         Inputs {
             text: self.text.clone(),
@@ -1429,8 +1443,8 @@ impl Search {
             definition: self.def.as_ref().filter(|d| !word.is_empty() && d.0 == word).map(|d| d.1.clone()),
             extras: self.extras.as_ref().filter(|e| e.q == raw).cloned(),
             ai: self.ai.clone(),
-            files: self.files.clone(),
-            contents: self.contents.clone(),
+            files,
+            contents,
             home: self.home.clone(),
             material: Self::material(st),
             engine: tessera_core::weblink::search::engine(&st.shell.cfg),
@@ -1525,11 +1539,11 @@ impl Search {
         }
         if let Some(fq) = wants.files {
             if fq != self.file_query {
-                self.file_query = fq;
                 // (the last query's files never show under this one while
-                // it's looked for: Enter opened them; audit #143)
-                self.files.clear();
-                self.contents.clear();
+                // it's looked for, but those that match it too: Enter opened
+                // them; audit #143)
+                (self.files, self.contents) = files_for(&raw, &self.file_query, &self.files, &self.contents);
+                self.file_query = fq;
                 self.after(st, T_FILES, 200, || Msg::FindFiles);
             }
         }
@@ -2726,8 +2740,10 @@ impl Search {
             }
             Msg::Picture(p, px) => {
                 self.pictures.insert(p, px.map(slint::Image::from_rgba8));
+                // (not the rows' own: they'd go blank)
                 if self.pictures.len() > 200 {
-                    self.pictures.clear();
+                    let shown: HashSet<&String> = self.rows.iter().map(|r| &r.picture).collect();
+                    self.pictures.retain(|k, _| shown.contains(k));
                 }
                 self.update_images();
             }
@@ -2781,6 +2797,17 @@ mod tests {
         assert_eq!(r.wants, wants);
         assert_eq!(r.rows[0].title, "Firefox");
         assert_eq!((r.entries, r.content_h), layout::glass(&rows));
+    }
+
+    #[test]
+    fn the_last_querys_files_stay_only_where_they_match() {
+        let files = vec![(false, "/home/x/Notes.md".to_string()), (false, "/home/x/north.txt".to_string())];
+        let inside = vec!["/home/x/plan.txt".to_string()];
+        assert_eq!(files_for("/no", "no", &files, &inside), (files.clone(), inside.clone()));
+        // typed on: the ones it still matches, and none found by their contents
+        assert_eq!(files_for("/not", "no", &files, &inside), (files[..1].to_vec(), vec![]));
+        assert_eq!(files_for("/xyz", "no", &files, &inside), (vec![], vec![]));
+        assert_eq!(files_for("no", "no", &files, &inside), (vec![], vec![]));
     }
 
     fn k(key: Key) -> String {
