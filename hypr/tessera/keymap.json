@@ -494,7 +494,7 @@
   "group": "Media",
   "label": "Play or pause",
   "action": {
-   "exec": "playerctl play-pause"
+   "shell": "mediaPlay"
   },
   "opts": {
    "locked": true
@@ -506,7 +506,7 @@
   "group": "Media",
   "label": "Next track",
   "action": {
-   "exec": "playerctl next"
+   "shell": "mediaNext"
   },
   "opts": {
    "locked": true
@@ -518,7 +518,7 @@
   "group": "Media",
   "label": "Previous track",
   "action": {
-   "exec": "playerctl previous"
+   "shell": "mediaPrev"
   },
   "opts": {
    "locked": true
@@ -682,7 +682,7 @@
   "group": "Media",
   "label": "Play or pause (key)",
   "action": {
-   "exec": "playerctl play-pause"
+   "shell": "mediaPlay"
   },
   "opts": {
    "locked": true
@@ -694,7 +694,7 @@
   "group": "Media",
   "label": "Pause (key)",
   "action": {
-   "exec": "playerctl play-pause"
+   "shell": "mediaPlay"
   },
   "opts": {
    "locked": true
@@ -706,7 +706,7 @@
   "group": "Media",
   "label": "Next track (key)",
   "action": {
-   "exec": "playerctl next"
+   "shell": "mediaNext"
   },
   "opts": {
    "locked": true
@@ -718,7 +718,7 @@
   "group": "Media",
   "label": "Previous track (key)",
   "action": {
-   "exec": "playerctl previous"
+   "shell": "mediaPrev"
   },
   "opts": {
    "locked": true
@@ -758,6 +758,15 @@
   "label": "Reopen the window closed last",
   "action": {
    "shell": "reopenClosed"
+  }
+ },
+ {
+  "id": "minimize",
+  "keys": "$MOD + M",
+  "group": "Window",
+  "label": "Minimise",
+  "action": {
+   "shell": "minimize"
   }
  },
  {

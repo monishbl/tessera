@@ -170,18 +170,19 @@ pub fn window(win: &Client, style: &str, base: i32) -> Vec<Row> {
     let snap = |n: &str| Action::Ipc(vec!["tiling".into(), "snap".into(), n.into()]);
     let en = |r: Row, on: bool| Row { enabled: on, ..r };
     vec![
-        en(item("Minimize", act("move", "workspace = \"special:minimized\", follow = false")), has),
+        // (the keys are keymap.json's; three said another shortcut's, 24 Dec)
+        en(Row { shortcut: combo("SUPER M", style), ..item("Minimize", act("move", "workspace = \"special:minimized\", follow = false")) }, has),
         en(Row { checked: Some(win.floating), ..item("Float", act("float", "action = \"toggle\"")) }, has),
         en(Row { checked: Some(win.pinned), ..item("Keep on all spaces", act("pin", "action = \"toggle\"")) }, has && win.floating),
         en(
             Row {
-                shortcut: combo("SUPER T", style),
+                shortcut: combo("SUPER ALT T", style),
                 ..item(if grouped { "Move tab to new window" } else { "Merge into tabs" }, if grouped { Action::Dispatch("hl.dsp.window.move({ out_of_group = true })".into()) } else { Action::Act("mergeTabs", String::new()) })
             },
             has,
         ),
         // (no tick: nothing here knows whether the window is in PiP)
-        en(Row { shortcut: combo("SUPER SHIFT P", style), ..item("Picture in Picture", Action::Ipc(vec!["tiling".into(), "pip".into()])) }, has),
+        en(Row { shortcut: combo("SUPER ALT P", style), ..item("Picture in Picture", Action::Ipc(vec!["tiling".into(), "pip".into()])) }, has),
         sep(),
         header("Move & resize"),
         tiles(&["left", "right", "top", "bottom"]),
@@ -189,7 +190,7 @@ pub fn window(win: &Client, style: &str, base: i32) -> Vec<Row> {
         tiles(&["leftThird", "centerThird", "rightThird", "leftTwoThirds"]),
         en(Row { shortcut: combo("SUPER CTRL F", style), ..item("Fill", snap("fill")) }, has),
         en(Row { shortcut: combo("SUPER CTRL C", style), ..item("Center", snap("center")) }, has),
-        en(Row { shortcut: combo("SUPER CTRL R", style), ..item("Return to previous size", Action::Ipc(vec!["tiling".into(), "restore".into()])) }, has),
+        en(Row { shortcut: combo("SUPER CTRL Backspace", style), ..item("Return to previous size", Action::Ipc(vec!["tiling".into(), "restore".into()])) }, has),
         header("Arrange"),
         item("Left & right", Action::Ipc(vec!["tiling".into(), "arrange".into(), "leftRight".into()])),
         item("Top & bottom", Action::Ipc(vec!["tiling".into(), "arrange".into(), "topBottom".into()])),
