@@ -527,12 +527,12 @@ export component AppStoreWindow inherits Window {
         clip: true;
         property <float> arrived: 1;
         property <bool> snap;
-        property <length> from;
+        property <length> from-x;
         animate arrived { duration: snap ? 0ms : Theme.time-settle; easing: Ease.settle; }
         property <bool> on-page: root.detail;
         changed on-page => {
             if !Theme.material {
-                from = on-page ? 64px : -64px;
+                from-x = on-page ? 64px : -64px;
                 snap = true;
                 arrived = 0;
                 snap = false;
@@ -547,7 +547,7 @@ export component AppStoreWindow inherits Window {
 
         list := Flickable {
             visible: !detail;
-            x: (1 - content.arrived) * content.from;
+            x: (1 - content.arrived) * content.from-x;
             opacity: Theme.pop-fade(content.arrived, true);
             width: parent.width;
             height: parent.height;
@@ -721,7 +721,7 @@ export component AppStoreWindow inherits Window {
         // ── An app's page ────────────────────────────────────────────────
         page := Flickable {
             visible: detail;
-            x: (1 - content.arrived) * content.from;
+            x: (1 - content.arrived) * content.from-x;
             opacity: Theme.pop-fade(content.arrived, true);
             width: parent.width;
             height: parent.height;
