@@ -393,6 +393,7 @@ Singleton {
                 property bool livePauseOnSaver: true // battery saver pauses it too (Rust shell)
                 property int liveMaxFps: 30 // 15 | 30 | 60: the most frames a second it plays (Rust shell)
                 property string directory: "" // empty = ~/Pictures/Wallpapers
+                property list<string> displays: [] // (Rust shell) displays with a picture of their own: "desc:<monitor>" or the connector, a tab, the picture's path; the rest show the one above
             }
 
             property JsonObject menubar: JsonObject {

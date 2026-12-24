@@ -249,12 +249,33 @@ pub fn look_feed(h: &Host) -> Value {
         "shelfOpened": h.state("shelf")["opened"].clone(),
         "pickerBusy": h.state("picker.busy"),
         "sets": h.state("wallpaper.sets"),
+        "wallDisplays": wall_displays(h),
         "directory": tessera_core::wallpaper::directory(cfg),
         "rootHelper": h.state("look.rootHelper"),
         "loginStatus": h.state("look.loginStatus"),
         "screens": screens,
         "weather": weather
     })
+}
+
+/// The connected displays, for a picture each (Settings → Wallpaper): the key
+/// `wallpaper.displays` keeps one by, and the name shown
+fn wall_displays(h: &Host) -> Value {
+    let outs = tessera_core::wallpaper::outputs(&*h.st);
+    let mut l: Vec<(String, Value)> = h
+        .st
+        .outputs_now()
+        .into_iter()
+        .filter(|(_, n)| !n.starts_with("HEADLESS") && n != "FALLBACK")
+        .map(|(o, n)| {
+            let model = h.st.outputs.info(&o).map(|i| i.model).unwrap_or_default();
+            let built_in = ["eDP", "LVDS", "DSI"].iter().any(|p| n.starts_with(p));
+            let label = if built_in { "Built-in display".to_string() } else if model.trim().is_empty() || model == "0x0000" { n.clone() } else { format!("{} ({n})", model.trim()) };
+            (n.clone(), json!({"key": tessera_core::wallpaper::display_key(&n, &outs), "label": label}))
+        })
+        .collect();
+    l.sort_by(|a, b| a.0.cmp(&b.0));
+    Value::Array(l.into_iter().map(|x| x.1).collect())
 }
 
 /// A page group's feed with the other crates' fields on top of this crate's

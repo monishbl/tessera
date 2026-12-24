@@ -1035,8 +1035,6 @@ impl Lock {
             m => m,
         }
         .to_string();
-        // (the wallpaper's measurement, when it's the one showing)
-        let wall = st.shell.get::<crate::services::wallpaper::WallTop>().filter(|t| self.wall_ink.is(t)).cloned();
         let text = s(&c, "text", "auto").to_string();
         let roles: std::collections::HashMap<String, String> = if look.material { crate::theme::look_roles(&look).into_iter().collect() } else { Default::default() };
         let r = |k: &str| roles.get(k).map(|v| hex(v)).unwrap_or(slint::Color::from_rgb_u8(255, 255, 255));
@@ -1049,6 +1047,7 @@ impl Lock {
             // the clock and date (this screen's top 6..44 %, both layouts'
             // clocks), light ink on a dark one; "dark" / "light" as set
             let screen = crate::surfaces::kit::screen_named(st, &w.output).unwrap_or((1920.0, 1080.0));
+            let wall = self.wall_ink.top_on(st, &w.output);
             // (#307: each bare text's ink from the wallpaper where it sits:
             // the clock's, the sign-in block's, the cards' column's)
             let ink_at = |region: (f32, f32, f32, f32)| match text.as_str() {
@@ -2946,10 +2945,12 @@ impl Part for Lock {
         if self.wall_path.is_empty() {
             self.wall_path = crate::wallpaper::showing_now(&st.shell.cfg, st.shell.look.material);
         }
-        let path = self.wall_path.clone();
+        let every = self.wall_path.clone();
         let mut sized = false;
         for i in 0..self.wins.len() {
             let w = &mut self.wins[i];
+            // (this display's own picture, when it has one)
+            let path = crate::wallpaper::own(st, &w.output).unwrap_or_else(|| every.clone());
             let f = kbd.as_ref().is_some_and(|k| Rc::ptr_eq(k, &w.surface));
             if let Some(a) = w.a11y.as_mut() {
                 a.update(false, f);
@@ -2985,7 +2986,7 @@ impl Part for Lock {
             self.notes_push(st);
             self.drift(st, true);
         }
-        self.intro.after_frame(st, &path);
+        self.intro.after_frame(st, &every);
     }
 
     fn command(&mut self, _st: &mut State, _cmd: &crate::shell::Command) {}

@@ -235,8 +235,8 @@ impl Intro {
         if self.material || !self.shown {
             return;
         }
-        let path = path.to_string();
         for w in &mut self.wins {
+            let path = crate::wallpaper::own(st, &w.surface.output).unwrap_or_else(|| path.to_string());
             let (lw, lh) = w.surface.logical_size();
             let scale = w.ui.window().scale_factor();
             let size = ((lw as f32 * scale) as u32, (lh as f32 * scale) as u32);
