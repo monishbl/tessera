@@ -1861,7 +1861,7 @@ mod tests {
     fn a_closed_banner_leaves_with_its_words() {
         let s = super::Shown { id: 7, entered: true, leaving: true, wait: 0, since: std::time::Instant::now(), deadline: None, replying: false, sent: false, error: String::new(), place: None, ask: super::Ask::Nothing };
         let was = super::ui::Banner { id: 7, summary: "Hello".into(), index: 2, ..Default::default() };
-        let b = super::placed(was, &s, super::Place { y: 12.0, ..Default::default() }, 0);
+        let b = super::placed(was, &s, super::Place { y: 12.0, scale: 1.0, fade: 1.0, plate: 0.0, depth: 0 }, 0);
         assert_eq!((b.id, b.summary.as_str(), b.index, b.ty, b.leaving, b.front), (7, "Hello", 0, 12.0, true, true));
     }
 
