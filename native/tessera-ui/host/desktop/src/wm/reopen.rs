@@ -510,6 +510,12 @@ impl Reopen {
         }
     }
 
+    /// Whether this event is the window a reopen waits for (setups.rs leaves
+    /// it alone; asked before `event`, which lets go of it)
+    pub fn waits_for(&self, name: &str, data: &str) -> bool {
+        name == "openwindow" && self.pending.as_ref().is_some_and(|p| settles(p, name, data))
+    }
+
     fn closed(&mut self, h: &mut Host, data: &str) {
         let Some(s) = self.seen.remove(&hx::key(data)) else { return };
         let entry = h.st.shell.get::<Entries>().and_then(|a| a.entry_for(s.open_class()).or_else(|| a.entry_for(&s.class))).map(|e| e.id.clone());

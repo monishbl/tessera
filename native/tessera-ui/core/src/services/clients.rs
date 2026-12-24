@@ -28,6 +28,11 @@ pub struct Client {
     pub class: String,
     #[serde(default)]
     pub title: String,
+    /// the class and title it opened with (what a window rule sees)
+    #[serde(default, rename = "initialClass")]
+    pub initial_class: String,
+    #[serde(default, rename = "initialTitle")]
+    pub initial_title: String,
     #[serde(default)]
     pub pid: i64,
     #[serde(default)]

@@ -344,6 +344,39 @@ fn scrub(cmd: &mut std::process::Command) {
     }
 }
 
+/// What the shell started lately, (id, when): a window that opens soon after
+/// is one you asked for (host wm/setups.rs)
+static LAUNCHED: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// Apps an automation is about to start: nobody asked for those just now
+static UNATTENDED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The next start of this app isn't yours (an automation's)
+pub fn unattended(id: &str) {
+    if let Ok(mut l) = UNATTENDED.lock() {
+        l.retain(|i| i != id);
+        l.push(id.to_string());
+    }
+}
+
+fn note_launch(id: &str) {
+    if let Ok(mut u) = UNATTENDED.lock() {
+        if let Some(i) = u.iter().position(|x| x == id) {
+            u.remove(i);
+            return;
+        }
+    }
+    if let Ok(mut l) = LAUNCHED.lock() {
+        l.retain(|(_, t)| t.elapsed().as_secs() < 60);
+        l.push((id.to_string(), std::time::Instant::now()));
+    }
+}
+
+/// Whether the shell started this app within the last `secs` (at most 60)
+pub fn launched_lately(id: &str, secs: u64) -> bool {
+    LAUNCHED.lock().is_ok_and(|l| l.iter().any(|(i, t)| i.eq_ignore_ascii_case(id) && t.elapsed().as_secs() < secs))
+}
+
 /// Run a command detached (its own session, no stdio), in a scope of its
 /// own under app.slice when the shell's app-scope.sh is there; on a thread,
 /// so the UI never waits for it
@@ -351,6 +384,7 @@ pub fn run(argv: Vec<String>, id: &str, dir: Option<String>) {
     if argv.is_empty() {
         return;
     }
+    note_launch(id);
     let id = id.to_string();
     std::thread::spawn(move || {
         let mut full: Vec<String> = vec!["-f".into()];
@@ -420,6 +454,20 @@ pub fn launch(e: &Entry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_is_known_for_a_while() {
+        assert!(!launched_lately("test.launched.App", 30));
+        note_launch("test.launched.App");
+        assert!(launched_lately("Test.Launched.app", 30));
+        assert!(!launched_lately("test.launched.Other", 30));
+        // (an automation's start isn't yours; the one after it is)
+        unattended("test.launched.Other");
+        note_launch("test.launched.Other");
+        assert!(!launched_lately("test.launched.Other", 30));
+        note_launch("test.launched.Other");
+        assert!(launched_lately("test.launched.Other", 30));
+    }
 
     #[test]
     fn exec_field_codes_are_dropped() {

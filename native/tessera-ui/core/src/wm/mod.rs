@@ -12,6 +12,7 @@
 //! whether the screen is locked, Stage Manager's waiting stages.
 
 pub mod layouts; // (saved window layouts: layouts.json)
+pub mod setups; // (what's learned of where apps go: learned-setups.json)
 pub mod spaces;
 
 use crate::appicon::{self, Style};
