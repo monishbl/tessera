@@ -1228,6 +1228,22 @@ type BlockKey = (SharedString, SharedString, SharedString, SharedString);
 fn block_key(b: &ui::SBlock) -> BlockKey {
     (b.kind.clone(), b.group.clone(), b.sub.clone(), b.title.clone())
 }
+/// A block, to find it again on its page: a group without a title is known
+/// by its first row (pages have several, and one was taken for another: its
+/// rows looked new after every change and blinked; 24 Dec)
+type BlockId = (BlockKey, SharedString);
+fn block_id(b: &ui::SBlock, first: Option<&ui::SetRow>) -> BlockId {
+    (block_key(b), if b.title.is_empty() { first.map(|r| r.label.clone()).unwrap_or_default() } else { SharedString::default() })
+}
+/// Each key and which one it is, where there are several the same
+fn numbered<K: PartialEq>(ks: impl IntoIterator<Item = K>) -> Vec<(K, usize)> {
+    let mut out: Vec<(K, usize)> = Vec::new();
+    for k in ks {
+        let n = out.iter().filter(|(x, _)| *x == k).count();
+        out.push((k, n));
+    }
+    out
+}
 /// What a row is, to find it again when its group gains or loses rows
 type RowKey = (SharedString, SharedString, SharedString, SharedString);
 fn row_key(r: &ui::SetRow) -> RowKey {
@@ -1272,16 +1288,8 @@ pub fn sync<T: Clone + PartialEq + 'static, K: PartialEq + Clone>(m: &VecModel<T
         return;
     }
     // (the same key twice: told apart by which one it is)
-    let numbered = |ks: Vec<K>| {
-        let mut out: Vec<(K, usize)> = Vec::with_capacity(ks.len());
-        for k in ks {
-            let n = out.iter().filter(|(x, _)| *x == k).count();
-            out.push((k, n));
-        }
-        out
-    };
-    let new_keys = numbered(new.iter().map(&key).collect());
-    let mut old_keys = numbered((0..m.row_count()).filter_map(|i| m.row_data(i)).map(|v| key(&v)).collect());
+    let new_keys = numbered(new.iter().map(&key));
+    let mut old_keys = numbered((0..m.row_count()).filter_map(|i| m.row_data(i)).map(|v| key(&v)));
     let mut i = 0;
     while i < old_keys.len() {
         if new_keys.contains(&old_keys[i]) {
@@ -1340,7 +1348,7 @@ impl Models {
                 b
             })
             .collect();
-        sync(&self.blocks, placed, block_key, |old, mut b| {
+        sync(&self.blocks, placed, |b| block_id(b, b.rows.row_data(0).as_ref()), |old, mut b| {
             let fresh_rows: Vec<ui::SetRow> = (0..b.rows.row_count()).filter_map(|i| b.rows.row_data(i)).collect();
             b.rows = merge_rows(&old.rows, fresh_rows);
             b.data = keep(&old.data, b.data);
@@ -1396,7 +1404,11 @@ pub struct Pages {
 }
 
 /// A group (no row), or a row in one
-type CameKey = (BlockKey, Option<RowKey>);
+type CameKey = ((BlockId, usize), Option<(RowKey, usize)>);
+
+fn block_ids(page: &[(ui::SBlock, Vec<ui::SetRow>)]) -> Vec<(BlockId, usize)> {
+    numbered(page.iter().map(|(b, rows)| block_id(b, rows.first())))
+}
 
 /// Long enough for Ease.settle to come to rest: a build meanwhile (the
 /// feed's answer to the same change) must not cut the motion short
@@ -1406,13 +1418,14 @@ const CAME_MS: u64 = 900;
 /// their number changed: a row whose words changed is still that row
 fn came_keys(old: &[(ui::SBlock, Vec<ui::SetRow>)], new: &[(ui::SBlock, Vec<ui::SetRow>)]) -> Vec<CameKey> {
     let mut out = Vec::new();
-    for (b, rows) in new {
-        let key = block_key(b);
-        match old.iter().find(|(o, _)| block_key(o) == key) {
+    let had = block_ids(old);
+    for (key, (_, rows)) in block_ids(new).into_iter().zip(new) {
+        match had.iter().position(|k| *k == key) {
             None if old.len() != new.len() => out.push((key, None)),
             None => {}
-            Some((_, had)) if had.len() != rows.len() => {
-                out.extend(rows.iter().map(row_key).filter(|r| !had.iter().any(|h| row_key(h) == *r)).map(|r| (key.clone(), Some(r))));
+            Some(i) if old[i].1.len() != rows.len() => {
+                let was = numbered(old[i].1.iter().map(row_key));
+                out.extend(numbered(rows.iter().map(row_key)).into_iter().filter(|r| !was.contains(r)).map(|r| (key.clone(), Some(r))));
             }
             Some(_) => {}
         }
@@ -1458,11 +1471,9 @@ impl Pages {
             }
         }
         if !self.came.is_empty() {
-            for (b, rows) in new.iter_mut() {
-                let key = block_key(b);
+            for (key, (b, rows)) in block_ids(new).into_iter().zip(new.iter_mut()) {
                 b.came = self.came.iter().any(|(k, r)| *k == key && r.is_none());
-                for r in rows.iter_mut() {
-                    let rk = row_key(r);
+                for (rk, r) in numbered(rows.iter().map(row_key)).into_iter().zip(rows.iter_mut()) {
                     r.came = self.came.iter().any(|(k, w)| *k == key && w.as_ref() == Some(&rk));
                 }
             }
@@ -1693,6 +1704,25 @@ mod tests {
         let mut more = vec![block("A", &["on", "level"]), block("B", &["x"])];
         assert!(p.mark_came("a", &mut more, true));
         assert_eq!(came(&more), ["B"]);
+        // (groups without a title, as Lock screen's: each compared with
+        // itself; Bedside Mode blinked at every switch on the page)
+        let lock = |mid: bool, layout: &str| {
+            let mut v = vec![block("", &["Layout", "Previews"]), block("", &["Bedside Mode"]), block("", &["Lock now"])];
+            v[0].1[0].detail = layout.into();
+            if mid {
+                v.insert(1, block("", &["Weather", "Battery"]));
+            }
+            v
+        };
+        let mut q = Pages::default();
+        q.show("lock", lock(false, "a"));
+        let mut toggled = lock(false, "b");
+        assert!(!q.mark_came("lock", &mut toggled, true));
+        assert!(came(&toggled).is_empty());
+        q.show("lock", toggled);
+        let mut mid = lock(true, "b");
+        assert!(q.mark_came("lock", &mut mid, true));
+        assert_eq!(mid.iter().map(|(b, _)| b.came).collect::<Vec<_>>(), [false, true, false, false]);
         // (another page: nothing carries over)
         let mut other = vec![block("B", &["x"])];
         assert!(!p.mark_came("b", &mut other, true));
