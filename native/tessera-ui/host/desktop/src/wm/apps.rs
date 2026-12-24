@@ -8,10 +8,11 @@
 
 use super::desk::Desk;
 use super::hx;
+use super::stage::Stage;
 use serde_json::{json, Value};
 use tessera_core::host::Host;
 use tessera_core::services::apps::{self as entries, Apps as Entries};
-use tessera_core::services::clients::{Client, Windows};
+use tessera_core::services::clients::{latest, Client, Windows};
 
 const DEFAULT_PINNED: [&str; 7] = ["org.kde.dolphin", "thunar", "firefox", "code", "foot", "org.gnome.Calculator", "org.xfce.mousepad"];
 
@@ -28,6 +29,12 @@ fn pinned(h: &Host) -> Vec<String> {
 /// The entry id a window belongs to (Apps.entryFor), else its class
 fn id_of(h: &Host, class: &str) -> String {
     h.st.shell.get::<Entries>().and_then(|a| a.entry_for(class)).map(|e| e.id.clone()).unwrap_or_else(|| class.to_string())
+}
+
+/// The window an app's icon brings: the one used last of those in sight,
+/// else of the minimized ones
+fn target<'a>(wins: &[&'a Client]) -> Option<&'a Client> {
+    latest(wins.iter().copied().filter(|c| !c.aside())).or_else(|| latest(wins.iter().copied()))
 }
 
 impl AppsSvc {
@@ -117,8 +124,8 @@ impl AppsSvc {
         }
     }
 
-    /// Focus the app's most recent window, or launch it
-    pub fn activate_or_launch(&mut self, h: &Host, desk: &mut Desk, id: &str) {
+    /// Focus the window of the app you used last, or launch it
+    pub fn activate_or_launch(&mut self, h: &mut Host, desk: &mut Desk, stage: &mut Stage, id: &str) {
         let Some(w) = h.st.shell.get::<Windows>() else { return };
         let wins = Self::windows_of(h, w, id);
         if wins.is_empty() {
@@ -129,18 +136,15 @@ impl AppsSvc {
         }
         // Show Desktop is on and this app's windows stepped aside: end it
         if desk.showing() {
-            if let Some(a) = wins.iter().find(|c| c.workspace.name == "special:tessera-desktop") {
+            if let Some(a) = latest(wins.iter().copied().filter(|c| c.workspace.name == "special:tessera-desktop")) {
                 let a = a.address.clone();
                 return self.show(h, desk, &a);
             }
         }
-        let seen: Vec<&&Client> = wins.iter().filter(|c| !c.aside()).collect();
-        let target = seen.last().map(|c| c.address.clone()).unwrap_or_else(|| wins[wins.len() - 1].address.clone());
-        let a = target;
-        if seen.is_empty() {
-            self.show(h, desk, &a)
-        } else {
-            hx::focus_window(&a);
+        let Some(a) = target(&wins).map(|c| c.address.clone()) else { return };
+        // (a stage that waits comes forward whole)
+        if !stage.bring(h, &a) {
+            self.show(h, desk, &a);
         }
     }
 
@@ -179,5 +183,26 @@ impl AppsSvc {
             .unwrap_or_default();
         let refs: Vec<(&str, String)> = fields.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
         hx::window_action(&a, name, &refs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tessera_core::services::clients::WsRef;
+
+    fn c(addr: &str, ws: &str, recent: i32) -> Client {
+        Client { address: addr.into(), workspace: WsRef { id: ws.parse().unwrap_or(-99), name: ws.into() }, focus_history_id: recent, ..Default::default() }
+    }
+
+    #[test]
+    fn an_apps_icon_brings_the_window_used_last() {
+        // the newest (c) was used longest ago; the minimized one more lately than any
+        let l = [c("a", "1", 4), c("b", "3", 2), c("m", "special:minimized", 1), c("c", "1", 9)];
+        assert_eq!(target(&l.iter().collect::<Vec<_>>()).unwrap().address, "b");
+        // all minimized: the one used last comes back
+        let l = [c("m", "special:minimized", 1), c("n", "special:minimized", 5)];
+        assert_eq!(target(&l.iter().collect::<Vec<_>>()).unwrap().address, "m");
+        assert!(target(&[]).is_none());
     }
 }

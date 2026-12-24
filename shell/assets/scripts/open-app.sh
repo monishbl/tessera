@@ -27,6 +27,28 @@ try:
 except Exception:
     pass' "$cfgdir/config.json" "$role" 2>/dev/null)
 fi
+# Is the chosen command still there? Its first word, past `env` and
+# VAR=value; one written any other way (a quote, $(…), ~) is left to the
+# shell. An app uninstalled since made its key do nothing at all (24 Dec)
+installed() {
+    local -a w
+    read -ra w <<<"$1"
+    local i=0
+    while [[ "${w[i]:-}" == env || "${w[i]:-}" =~ ^[A-Za-z_][A-Za-z0-9_]*=[^\"\'\`\$]*$ ]]; do i=$((i + 1)); done
+    [[ -z "${w[i]:-}" || ! "${w[i]}" =~ ^[A-Za-z0-9_./+:@-]+$ || "${w[i]}" == -* ]] && return 0
+    command -v "${w[i]}" >/dev/null 2>&1 || return 1
+    # (`flatpak run … org.app.Id`: flatpak is there, the app may not be)
+    [[ "${w[i]##*/}" == flatpak && "${w[i + 1]:-}" == run ]] || return 0
+    for ((i += 2; i < ${#w[@]}; i++)); do
+        [[ "${w[i]}" == -* ]] && continue
+        [[ -e "${TESSERA_FLATPAK_DIR:-/var/lib/flatpak}/app/${w[i]%%//*}" || -e "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/app/${w[i]%%//*}" ]]
+        return
+    done
+}
+if [[ -n "$chosen" ]] && ! installed "$chosen"; then
+    notify-send -a Tessera "The app you chose isn't installed any more" "$chosen isn't there, so another one opens. Choose again in Settings → Default apps." 2>/dev/null
+    chosen=""
+fi
 if [[ -n "$chosen" && ! ( "$role" == terminal && $# -gt 0 ) ]]; then
     exec sh -c "$chosen"
 fi

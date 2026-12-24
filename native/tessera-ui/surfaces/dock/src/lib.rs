@@ -677,10 +677,11 @@ impl Dock {
                     tessera_core::wm::ask("apps.activateOrLaunch", serde_json::json!([it.id]));
                     return;
                 }
-                // its newest window you can see, else bring back its newest one
-                if let Some(c) = mine.iter().rev().find(|c| !c.aside()) {
+                // the window you can see that was used last, else bring back the
+                // last used of the minimized ones
+                if let Some(c) = clients::latest(mine.iter().copied().filter(|c| !c.aside())) {
                     clients::focus(&c.address);
-                } else if let Some(c) = mine.last() {
+                } else if let Some(c) = clients::latest(mine.iter().copied()) {
                     clients::restore(&c.address, windows.focused_monitor().map_or(1, |m| m.active.id));
                 }
             }

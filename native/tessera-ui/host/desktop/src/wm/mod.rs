@@ -396,16 +396,21 @@ impl Wm {
                 self.spaces.key(&mut io, &s(0), &arg);
                 self.io.restore(io);
             }
-            "apps.show" => self.apps.show(h, &mut self.desk, &s(0)),
+            // (a window in a stage that waits: its stage comes forward)
+            "apps.show" => {
+                if !self.stage.bring(h, &s(0)) {
+                    self.apps.show(h, &mut self.desk, &s(0));
+                }
+            }
             "apps.pin" => self.apps.pin(h, &s(0)),
             "apps.unpin" => self.apps.unpin(h, &s(0)),
             "apps.quit" => self.apps.quit(h, &s(0)),
             "apps.minimize" => self.apps.minimize(h, Some(s(0)).filter(|x| !x.is_empty()).as_deref()),
             "apps.restore" => self.apps.restore(h, &s(0)),
-            "apps.activateOrLaunch" => self.apps.activate_or_launch(h, &mut self.desk, &s(0)),
+            "apps.activateOrLaunch" => self.apps.activate_or_launch(h, &mut self.desk, &mut self.stage, &s(0)),
             "apps.mergeIntoTabs" | "apps.mergeTabs" => self.apps.merge_into_tabs(h),
             // (by an entry id: focus its window, else start it; the shell's menus and Calls ask `apps.launch`)
-            "apps.launch" => self.apps.activate_or_launch(h, &mut self.desk, &s(0)),
+            "apps.launch" => self.apps.activate_or_launch(h, &mut self.desk, &mut self.stage, &s(0)),
             "apps.windowAction" => self.apps.window_action(h, &s(0), a.get(1).unwrap_or(&Value::Null)),
             "desktop.showDesktop" => self.desk.show_desktop(h),
             "desktop.restoreDesktop" => self.desk.restore_desktop(),

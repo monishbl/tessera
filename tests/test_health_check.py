@@ -469,7 +469,7 @@ class HealthCheck(unittest.TestCase):
         self.assertTrue(rows["hypridle"]["canFix"])
         out = self.check("fix", "clipboard", FAKE_DOWN="pgrep")
         self.assertTrue(json.loads(out.stdout)["ok"], out.stdout)
-        self.assertIn("setsid -f wl-paste --watch cliphist store", self.log.read_text())
+        self.assertRegex(self.log.read_text(), r"setsid -f \S*/clipboard-watch\.sh")
         # (24 Dec: the real pgrep found the fix's own sh, so it never
         # started anything. The words swapped: yours may be running)
         spec = importlib.util.spec_from_file_location("health_check_words", SCRIPT)
