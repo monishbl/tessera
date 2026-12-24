@@ -482,7 +482,7 @@ mod tests {
     /// bound to a name nobody registers does nothing, and says nothing)
     #[test]
     fn the_default_keys_name_shortcuts_that_exist() {
-        let j: Value = serde_json::from_str(include_str!("../../../../../hypr/tessera/keymap.json")).unwrap();
+        let j: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../hypr/tessera/keymap.json")).unwrap()).unwrap();
         let n = names();
         for b in j.as_array().unwrap() {
             for k in ["shell", "release"] {
