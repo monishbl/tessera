@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(pretty_key("SUPER_L"), "");
         assert_eq!(keycode(86), "Keypad +");
         assert_eq!(keycode(82), "Keypad −");
-        assert_eq!(keycode(12), "Key 12");
+        assert_eq!((keycode(12), keycode(200)), ("3".into(), "Key 200".into())); // (12: named by its place since 24 Dec)
     }
 
     #[test]
