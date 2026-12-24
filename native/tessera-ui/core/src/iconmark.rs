@@ -4,7 +4,9 @@
 //! The icon is cut into areas of one colour (or one smooth gradient). Those
 //! along its outline are the plate, whatever its shape (a squircle, a disc,
 //! a tilted box); what they enclose is the mark. A thin frame round the
-//! plate is peeled off first. An icon with no plate, or whose inside is too
+//! plate is peeled off first. A plain plate (a disc, a square, a squircle)
+//! only holds the mark and goes; one with a shape of its own (Stremio's
+//! diamond) is what you know it by: it stays, the mark cut out of it. An icon with no plate, or whose inside is too
 //! small to stand for it, is a drawing: it's kept whole, and its tones are
 //! spread by colour as well as light so its parts stay apart.
 use crate::appicon::Img;
@@ -16,6 +18,8 @@ pub const N: usize = 96;
 pub struct Marks {
     /// it sat on a plate: only `mask`'s part is the logo
     pub plated: bool,
+    /// its plate has a shape of its own: that's drawn, less the mark
+    pub cut: bool,
     /// N×N: where the logo is, the plate's colour (as if nothing were on
     /// it), and how far the logo stands from it around there
     mask: Vec<f32>,
@@ -179,6 +183,27 @@ fn filled(on: &[bool]) -> Vec<bool> {
         }
     }
     out.iter().map(|v| !v).collect()
+}
+
+/// A plain holder: nearly a box, a squircle or a disc (any superellipse
+/// filling its box)
+fn plain(on: &[bool]) -> bool {
+    let (b, n, _) = shape(on);
+    if n == 0 {
+        return true;
+    }
+    let (cx, cy) = ((b[0] + b[2]) as f32 / 2.0, (b[1] + b[3]) as f32 / 2.0);
+    let (rx, ry) = ((b[2] + 1 - b[0]) as f32 / 2.0, (b[3] + 1 - b[1]) as f32 / 2.0);
+    [2.0f32, 2.6, 3.5, 5.0, 9.0, 40.0].iter().any(|p| {
+        let (mut both, mut either) = (0, 0);
+        for (i, v) in on.iter().enumerate() {
+            let (x, y) = (((i % N) as f32 - cx).abs() / rx, ((i / N) as f32 - cy).abs() / ry);
+            let e = x.powf(*p) + y.powf(*p) <= 1.0;
+            both += (*v && e) as usize;
+            either += (*v || e) as usize;
+        }
+        both as f32 > 0.88 * either as f32
+    })
 }
 
 /// How far a plate's colours are from one smooth gradient (least squares on
@@ -406,7 +431,8 @@ pub fn separate(img: &Img) -> Marks {
     }
     let plated = found.is_some();
     let (mark, plate, under) = found.unwrap_or_else(|| (on.clone(), Vec::new(), px.clone()));
-    let (b, _, _) = shape(&mark);
+    let cut = plated && !plain(&s);
+    let (b, _, _) = shape(if cut { &s } else { &mark });
     let bbox = if mark.iter().any(|v| *v) { [b[0], b[1], b[2] + 1, b[3] + 1].map(|v| v as f32 / N as f32) } else { [0.0, 0.0, 1.0, 1.0] };
     // reach: the farthest from the plate within 2 pixels, on the mark
     let off: Vec<f32> = (0..N * N).map(|i| if mark[i] { dist(px[i], under[i]) } else { 0.0 }).collect();
@@ -478,7 +504,7 @@ pub fn separate(img: &Img) -> Marks {
     // (nearly one tone: one tone, not its noise spread out)
     let range = smooth(0.07, 0.22, hi - lo);
     let lo = lo.min(hi - 0.1);
-    Marks { plated, mask, under, reach, bbox, axis: [axis[0], axis[1] * HUE, axis[2] * HUE], lo, hi, range }
+    Marks { plated, cut, mask, under, reach, bbox, axis: [axis[0], axis[1] * HUE, axis[2] * HUE], lo, hi, range }
 }
 
 impl Marks {
@@ -509,11 +535,8 @@ impl Marks {
             return (1.0, tone);
         }
         let [m, r] = Self::at(u, v, |i| [self.mask[i], self.reach[i]]);
-        if m <= 0.0 {
-            return (0.0, tone);
-        }
-        let under = Self::at(u, v, |i| self.under[i]);
-        (m * smooth(0.18, 0.75, dist(c, under) / r.max(0.07)), tone)
+        let there = if m <= 0.0 { 0.0 } else { m * smooth(0.18, 0.75, dist(c, Self::at(u, v, |i| self.under[i])) / r.max(0.07)) };
+        if self.cut { (1.0 - there, 1.0) } else { (there, tone) }
     }
 }
 
@@ -552,6 +575,16 @@ mod tests {
             assert!(there(&m, &i, 0.25, 0.5) < 0.1);
             assert!((m.bbox[0] - 0.4).abs() < 0.03 && (m.bbox[3] - 0.7).abs() < 0.03, "{:?}", m.bbox);
         }
+    }
+
+    #[test]
+    fn a_plate_with_its_own_shape_stays_with_the_mark_cut_out() {
+        // (Stremio: a play triangle alone could be any player)
+        let i = icon(|x, y| ((x - 0.5).abs() + (y - 0.5).abs() < 0.46).then(|| if x > 0.4 && (y - 0.5).abs() < (0.64 - x) * 0.7 { WHITE } else { [0.35, 0.2 + 0.2 * y, 0.9] }));
+        let m = separate(&i);
+        assert!(m.plated && m.cut);
+        assert!(there(&m, &i, 0.45, 0.5) < 0.1 && there(&m, &i, 0.25, 0.5) > 0.9);
+        assert!(m.bbox[0] < 0.08 && m.bbox[2] > 0.92, "{:?}", m.bbox);
     }
 
     #[test]
