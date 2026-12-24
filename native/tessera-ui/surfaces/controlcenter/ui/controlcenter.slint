@@ -2389,13 +2389,26 @@ export component ControlCenter inherits Window {
     in property <bool> menu-open;
     in property <length> menu-x;
     in property <length> menu-y;
-    // where the menu is drawn, for its glass (lib.rs)
-    out property <length> menu-gx;
-    out property <length> menu-gy;
-    out property <length> menu-gw;
-    out property <length> menu-gh;
-    out property <float> menu-go;
-    out property <float> menu-gs; // its scale, about the pointer
+    // the tile it's of, or a dot at the pointer: it grows out of that and goes back (Theme's morph)
+    in property <length> menu-fw;
+    in property <length> menu-fh;
+    in property <length> menu-fr;
+    // where it ends up: out of its opener's top left corner, or its bottom left with no room under it
+    property <length> menu-w: 240px;
+    property <length> menu-h: mcol.preferred-height;
+    property <bool> menu-up: menu-y + menu-h > self.height - 8px && menu-y > self.height - menu-y;
+    property <length> menu-ex: min(menu-x, self.width - menu-w - 8px);
+    property <length> menu-ey: menu-up ? max(8px, menu-y + menu-fh - menu-h) : min(menu-y, self.height - menu-h - 8px);
+    // (its rows stay while it goes: it vanished at once)
+    property <float> menu-t: menu-open ? 1 : 0;
+    animate menu-t { duration: Theme.material ? Theme.motion(menu-open ? 300ms : 120ms) : menu-open ? Theme.time-morph : Theme.time-morph-back * 0.8; easing: Theme.material ? (menu-open ? spring(0.36) : ease-in) : menu-open ? Ease.morph : Ease.morph-back; }
+    // where it's drawn on its way, for its glass (lib.rs)
+    out property <length> menu-gx: Theme.material ? menu-ex : Theme.mix(menu-x, menu-ex, menu-t);
+    out property <length> menu-gy: Theme.material ? menu-ey : Theme.mix(menu-y, menu-ey, menu-t);
+    out property <length> menu-gw: Theme.material ? menu-w : Theme.mix(menu-fw, menu-w, menu-t);
+    out property <length> menu-gh: Theme.material ? menu-h : Theme.mix(menu-fh, menu-h, menu-t);
+    out property <length> menu-gr: Theme.material ? Theme.radius-menu : Theme.mix(menu-fr, Theme.radius-menu, menu-t);
+    out property <float> menu-go: Theme.material ? max(0, min(1, menu-t)) : Theme.pop-fade(menu-t * 2, true);
     in property <int> menu-kbd: -1; // the menu's row the keyboard is on
     in property <bool> bounce: true; // Material's press bounce (Reduce motion: off)
     in property <int> page-kbd: -1; // the page's row the keyboard is on (-2 its switch)
@@ -3427,41 +3440,17 @@ export component ControlCenter inherits Window {
         if menu-open: TouchArea {
             clicked => { menu-close(); }
         }
-        if menu-open: Rectangle {
-            // (ContextMenu: fades and grows from 0.94 on a spring; flips up
-            // when there's no room under the pointer)
-            property <float> p: 0;
-            init => {
-                self.p = 1;
-                root.menu-gx = self.x;
-                root.menu-gy = self.y;
-                root.menu-gw = self.width;
-                root.menu-gh = self.height;
-                // (none of the last menu's left for the first frame's glass)
-                root.menu-go = Theme.reduce-motion ? 1 : 0;
-                root.menu-gs = Theme.reduce-motion ? 1 : Theme.pop-from;
-            }
-            changed x => { root.menu-gx = self.x; }
-            changed y => { root.menu-gy = self.y; }
-            changed width => { root.menu-gw = self.width; }
-            changed height => { root.menu-gh = self.height; }
-            changed p => {
-                root.menu-go = self.opacity;
-                root.menu-gs = self.transform-scale;
-            }
-            animate p { duration: Theme.material ? Theme.motion(300ms) : Theme.time-pop; easing: Theme.material ? spring(0.36) : Ease.pop; }
-            opacity: Theme.material ? min(1, p) : Theme.pop-fade(p, true);
-            // (Glass: out of the pointer, wherever the menu had to go)
-            transform-scale: Theme.material ? 0.94 + 0.06 * p : Theme.grow(Theme.pop-from, p);
-            transform-origin: {
-                x: Theme.material ? 0px : max(0px, min(self.width, menu-x - self.x)),
-                y: !Theme.material ? max(0px, min(self.height, menu-y - self.y)) : menu-y + self.height > root.height - 8px && menu-y > root.height - menu-y ? self.height : 0px,
-            };
-            x: min(menu-x, root.width - self.width - 8px);
-            y: menu-y + self.height > root.height - 8px && menu-y > root.height - menu-y ? max(8px, menu-y - self.height) : min(menu-y, root.height - self.height - 8px);
-            width: 240px;
-            height: mcol.preferred-height;
-            border-radius: Theme.radius-menu;
+        Rectangle {
+            visible: menu-t > 0.005;
+            x: menu-gx;
+            y: menu-gy;
+            width: menu-gw;
+            height: menu-gh;
+            opacity: menu-go;
+            // (Material's ContextMenu: grows from 0.94 on a spring)
+            transform-scale: Theme.material ? 0.94 + 0.06 * menu-t : 1;
+            transform-origin: { x: 0px, y: menu-up ? self.height : 0px };
+            border-radius: menu-gr;
             // (Glass: the plugin's glass under it, lib.rs, plus the menus'
             // own plate, close to solid, and shadow, as the status menus:
             // the panel's controls are in this surface, under it, and its
@@ -3470,7 +3459,18 @@ export component ControlCenter inherits Window {
             drop-shadow-blur: 16px;
             drop-shadow-color: #00000040;
             drop-shadow-offset-y: 4px;
-            MenuPlate { }
+            MenuPlate { radius: menu-gr; }
+            Rectangle {
+            clip: !Theme.material && abs(menu-t - 1) > 0.002;
+            border-radius: menu-gr;
+            Rectangle {
+            x: 0;
+            y: menu-up ? parent.height - self.height : 0px;
+            width: menu-w;
+            height: menu-h;
+            opacity: Theme.material ? 1 : Theme.morph-in(menu-t, menu-open);
+            transform-scale: Theme.material ? 1 : menu-gw / menu-w;
+            transform-origin: { x: 0px, y: menu-up ? self.height : 0px };
             mcol := VerticalLayout {
                 padding: Theme.material ? 8px : 5px;
                 for it[i] in menu: Rectangle {
@@ -3507,10 +3507,12 @@ export component ControlCenter inherits Window {
                         font-size: Theme.material ? 14px : Theme.body;
                     }
                     mt := TouchArea {
-                        enabled: !it.sep;
+                        enabled: !it.sep && menu-open;
                         clicked => { menu-pick(i); }
                     }
                 }
+            }
+            }
             }
         }
     }

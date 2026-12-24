@@ -1237,7 +1237,7 @@ impl ControlCenter {
         }
         let items = self.said.modules.get(id).map(|m| m.menu.clone()).unwrap_or_default();
         match defs::secondary(id, !items.is_empty(), detail) {
-            defs::Secondary::Menu => self.show_menu(MenuOf::Module(id.into()), items, x, y),
+            defs::Secondary::Menu => self.show_menu(st, MenuOf::Module(id.into()), items, x, y),
             defs::Secondary::Page(page) => {
                 self.set_page(st, page, id, true);
             }
@@ -1246,12 +1246,22 @@ impl ControlCenter {
         }
     }
 
-    fn show_menu(&mut self, of: MenuOf, items: Vec<MenuItem>, x: f32, y: f32) {
+    fn show_menu(&mut self, st: &State, of: MenuOf, items: Vec<MenuItem>, x: f32, y: f32) {
         let Some(w) = &self.win else { return };
         let rows: Vec<ui::CcMenuItem> = items.iter().map(|m| ui::CcMenuItem { text: m.text.as_str().into(), checked: m.checked, sep: m.separator, danger: m.danger }).collect();
         w.menu.set(rows);
+        // (a tile's: out of the tile, over it; a page's row's, or a tile not
+        // in sight: out of a dot at the pointer)
+        let tile = match &of {
+            MenuOf::Module(id) => Some(self.module_box(st, id)).filter(|b| b[2] > 0.0 && !Self::material(st)),
+            MenuOf::Block(..) => None,
+        };
+        let [x, y, fw, fh, fr] = tile.unwrap_or([x, y, 28.0, 28.0, 14.0]);
         w.ui.set_menu_x(x);
         w.ui.set_menu_y(y);
+        w.ui.set_menu_fw(fw);
+        w.ui.set_menu_fh(fh);
+        w.ui.set_menu_fr(fr);
         w.ui.set_menu_open(true);
         self.menu = Some((of, items));
         self.set_menu_kbd(-1);
@@ -1411,7 +1421,7 @@ impl ControlCenter {
             let b = self.shown_page.blocks[i].clone();
             if !b.menu.is_empty() {
                 let (x, y) = self.win.as_ref().map_or((0.0, 0.0), |w| (w.ui.get_panel_x(), w.ui.get_panel_y() + 100.0));
-                self.show_menu(MenuOf::Block(self.page.clone(), b.id.clone()), b.menu.clone(), x, y);
+                self.show_menu(st, MenuOf::Block(self.page.clone(), b.id.clone()), b.menu.clone(), x, y);
             }
         }
     }
@@ -1914,7 +1924,7 @@ impl Part for ControlCenter {
             M::BlockMenu(i, x, y) => {
                 if let Some(b) = self.shown_page.blocks.get(i.max(0) as usize).cloned() {
                     if !b.menu.is_empty() {
-                        self.show_menu(MenuOf::Block(self.page.clone(), b.id.clone()), b.menu.clone(), x, y);
+                        self.show_menu(st, MenuOf::Block(self.page.clone(), b.id.clone()), b.menu.clone(), x, y);
                     }
                 }
             }
@@ -2068,13 +2078,9 @@ impl Part for ControlCenter {
             shapes.push(theme::glass_shape(look, ui.get_sub_dx(), ui.get_sub_dy(), ui.get_sub_dw(), ui.get_sub_dh(), ui.get_sub_dr(), ui.get_sub_opacity(), 1.0));
         }
         // a control's menu (the Sharing tile's, a device's…): glass too
-        if whole > 0.002 && ui.get_menu_open() && ui.get_menu_go() > 0.01 && ui.get_menu_gw() > 0.0 {
-            let (gx, gy, gw, gh, k) = (ui.get_menu_gx(), ui.get_menu_gy(), ui.get_menu_gw(), ui.get_menu_gh(), ui.get_menu_gs());
-            // (out of the pointer, as the ui)
-            let (mx, my) = ((ui.get_menu_x() - gx).min(gw).max(0.0), (ui.get_menu_y() - gy).min(gh).max(0.0));
-            let (x, y, w, h) = theme::grown(gx, gy, gw, gh, k, mx, my);
-            let r = (t.get_menu_radius() + 2.0) * k;
-            shapes.push(theme::shadow_margin(theme::glass_shape(look, x, y, w, h, r, whole * ui.get_menu_go(), 0.35), 16.0));
+        if whole > 0.002 && ui.get_menu_go() > 0.01 && ui.get_menu_gw() > 0.0 {
+            let (x, y, w, h) = (ui.get_menu_gx(), ui.get_menu_gy(), ui.get_menu_gw(), ui.get_menu_gh());
+            shapes.push(theme::shadow_margin(theme::glass_shape(look, x, y, w, h, ui.get_menu_gr() + 2.0, whole * ui.get_menu_go(), 0.35), 16.0));
         }
         let key = tessera_core::theme::glass_key(&shapes);
         if key != w.glass_sent {
