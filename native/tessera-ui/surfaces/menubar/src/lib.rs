@@ -2187,6 +2187,7 @@ impl Menubar {
                 m.surface.layer.commit();
                 st.set_input_region(&m.surface, Some(&[]));
                 m.region_sent = "closed".into();
+                self.menu_never_shown(st);
             }
         }
         if !self.tray_menu.is_empty() {
@@ -2201,6 +2202,14 @@ impl Menubar {
         }
         self.tray_menu.clear();
         self.refresh(st);
+    }
+
+    /// Closed before its first frame: it never moved, so nothing will say it's
+    /// gone, and it stayed, an invisible layer over the whole screen
+    fn menu_never_shown(&mut self, st: &mut State) {
+        if self.menu.as_ref().is_some_and(|m| m.ui.get_openness() <= 0.001) {
+            self.menu_closed(st);
+        }
     }
 
     fn menu_closed(&mut self, st: &mut State) {
@@ -4047,6 +4056,7 @@ impl Part for Menubar {
                         if matches!(self.shell_open.as_str(), "systemMenu" | "windowMenu") {
                             if let Some(m) = self.menu.as_mut().filter(|m| m.open && matches!(m.kind, MenuKind::System | MenuKind::Window)) {
                                 m.go_back();
+                                self.menu_never_shown(st);
                                 self.refresh(st);
                             }
                         }

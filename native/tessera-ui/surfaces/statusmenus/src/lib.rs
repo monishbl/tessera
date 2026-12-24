@@ -500,6 +500,11 @@ impl StatusMenus {
             // (input passes through while it fades, as the QML's mask)
             st.set_input_region(&w.surface, Some(&[]));
         }
+        // (closed before its first frame: it never moved, so nothing will say
+        // it's gone, and it stayed, an invisible layer)
+        if self.win.as_ref().is_some_and(|w| w.ui.get_openness() <= 0.001) {
+            self.closed(st);
+        }
         if tell {
             shell::closed(NAME);
         }

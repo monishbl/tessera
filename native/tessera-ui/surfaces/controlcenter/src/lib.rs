@@ -729,6 +729,11 @@ impl ControlCenter {
             w.ui.set_editing(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             w.surface.layer.commit();
+            // (closed before its first frame: it never moved, so nothing will
+            // say it's gone, and it stayed, an invisible layer taking every click)
+            if w.ui.get_openness() <= 0.001 {
+                w.surface.hide();
+            }
         }
         if tell {
             shell::closed(NAME);
