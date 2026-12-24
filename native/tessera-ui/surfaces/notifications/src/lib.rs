@@ -103,7 +103,6 @@ enum M {
     Gone(u32),
     Publish,
     Measured(u32, f32),
-    Moved(u32, [f32; 6]),
     Activated(u32),
     Close(u32),
     Action(u32, String),
@@ -129,8 +128,17 @@ enum Decoded {
     Rgb(slint::SharedPixelBuffer<slint::Rgb8Pixel>),
 }
 
-/// How many decoded icons and pictures are kept (the oldest go first)
+/// How many decoded icons and pictures are kept (the oldest go first, but
+/// never one the list still shows: `needed`)
 const IMAGES_KEPT: usize = 64;
+
+/// How many cards' pictures are read ahead of Notification Center's opening:
+/// about what it shows at first
+const WARM: usize = 24;
+
+/// The longest a banner waits for its card to be measured and its icon read
+/// before it comes in anyway
+const READY_MS: u64 = 160;
 
 /// The cache's key for a file as an icon or as a picture
 fn image_key(path: &str, picture: bool) -> String {
@@ -169,6 +177,13 @@ fn save_history_at(p: &std::path::Path, json: &[u8]) {
     }
 }
 
+/// decode_image, for a path an app may have named: only a regular file, and
+/// not a huge one (a FIFO would hold the thread for ever)
+fn read_image(path: &str, picture: bool) -> Option<Decoded> {
+    let ok = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_IMAGE_BYTES);
+    if ok { decode_image(path, picture) } else { None }
+}
+
 fn decode_image(path: &str, picture: bool) -> Option<Decoded> {
     let p = std::path::Path::new(path);
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -181,12 +196,30 @@ fn decode_image(path: &str, picture: bool) -> Option<Decoded> {
     tessera_core::appicon::render(p, 96, &plain, None).map(Decoded::Rgba)
 }
 
-/// Room for one more in the cache: the oldest dropped while it's full
-fn make_room<V>(images: &mut HashMap<String, V>, order: &mut std::collections::VecDeque<String>, keep: usize) {
-    while images.len() >= keep {
-        let Some(old) = order.pop_front() else { break };
-        images.remove(&old);
+/// Room for one more in the cache: the oldest dropped while it's full, but
+/// for those still `needed` (dropped, they'd be read again at the next card)
+fn make_room<V>(images: &mut HashMap<String, V>, order: &mut std::collections::VecDeque<String>, keep: usize, needed: &std::collections::HashSet<String>) {
+    let mut over = (images.len() + 1).saturating_sub(keep);
+    order.retain(|k| {
+        let goes = over > 0 && !needed.contains(k);
+        if goes {
+            over -= 1;
+            images.remove(k);
+        }
+        !goes
+    });
+}
+
+/// The notes whose cards Notification Center shows first, most wanted first:
+/// each group's front card, then the newest
+fn wanted_first(notes: &[Note]) -> Vec<u32> {
+    let mut ids: Vec<u32> = model::groups(notes).iter().filter_map(|(_, items)| items.first().map(|n| n.id)).collect();
+    for n in notes.iter().rev() {
+        if !ids.contains(&n.id) {
+            ids.push(n.id);
+        }
     }
+    ids
 }
 
 /// A banner on screen
@@ -196,6 +229,8 @@ struct Shown {
     leaving: bool,
     /// ms its entrance waits (several at once: enter_wait)
     wait: i32,
+    /// when it was made (READY_MS)
+    since: Instant,
     /// running down: when it leaves
     deadline: Option<Instant>,
     replying: bool,
@@ -240,6 +275,9 @@ struct Win {
     model: Rc<VecModel<ui::Banner>>,
     a11y: Option<crate::a11y::A11y>,
     size: (u32, u32),
+    /// the size its cards need now, smaller than it is: taken once they've
+    /// stopped moving (their feet were cut off on the way)
+    shrink: Option<(u32, u32)>,
     keyboard: bool,
     shown: bool,
     glass_sent: String,
@@ -268,7 +306,9 @@ pub struct Notifications {
     /// the ids the user closed since the list was last told (`dismissed`)
     gone_dismissed: Vec<u32>,
     heights: HashMap<u32, f32>,
-    moved: HashMap<u32, [f32; 6]>,
+    /// each card as drawn, written straight from it (its glass is in the same
+    /// frame: panel.rs `Cards`)
+    moved: Rc<std::cell::RefCell<HashMap<u32, [f32; 6]>>>,
     drafts: HashMap<u32, String>,
     icons: HashMap<String, Option<String>>,
     /// decoded icons and pictures (None: the file wouldn't decode), by
@@ -549,10 +589,10 @@ pub fn stack_with_leaving(heights: &[f32], leaving: &[bool], last: &[Option<Plac
 }
 
 /// How long the entrance of banner `i` (0 the newest) of `n` come together
-/// waits, ms: the ones behind first, the newest last on top of them; only
-/// the three that show take a turn
+/// waits, ms: the ones behind first, the newest last on top of them, the
+/// shell's step apart; only the three that show take a turn
 pub fn enter_wait(i: usize, n: usize) -> i32 {
-    60 * n.min(3).saturating_sub(1 + i) as i32
+    stack::STEP_MS as i32 * n.min(3).saturating_sub(1 + i) as i32
 }
 
 /// Fanned out, the cards that fit in `room` from the stack's top (the front
@@ -698,6 +738,7 @@ impl Notifications {
             let (n, again) = model::merge(&old, n);
             let id = n.id;
             self.store.add(n);
+            self.warm(st, WARM);
             if again {
                 // (where it goes now, not where it went first: one a Focus
                 // held stayed silent even when it turned critical, and the
@@ -733,6 +774,7 @@ impl Notifications {
                 self.ask(id, Ask::Quiet(kind));
             }
         }
+        self.warm(st, WARM);
         self.changed(st);
         self.refresh(st);
     }
@@ -805,9 +847,12 @@ impl Notifications {
             return;
         }
         self.banners.retain(|s| s.id != id);
-        self.banners.insert(0, Shown { id, entered: false, leaving: false, wait: 0, deadline: None, replying: false, sent: false, error: String::new(), place: None, ask: Ask::Nothing });
-        // the entrance starts once the card is there to animate
-        self.arm(st, &self.enter, 40, || M::Enter);
+        self.banners.insert(0, Shown { id, entered: false, leaving: false, wait: 0, since: Instant::now(), deadline: None, replying: false, sent: false, error: String::new(), place: None, ask: Ask::Nothing });
+        // the entrance starts once the card is there to animate (Glass: a
+        // newer one doesn't put off the one before it)
+        if Self::material(st) || !self.enter.running() {
+            self.arm(st, &self.enter, 40, || M::Enter);
+        }
     }
 
     /// A banner asks something (or stops asking), its time from the start
@@ -915,15 +960,79 @@ impl Notifications {
         if self.image_wait.insert(key.clone()) {
             let to = st.shell.sender(NAME);
             let p = path.to_string();
-            std::thread::spawn(move || {
-                // (an app may name any path: only a regular file, and not a
-                // huge one; a FIFO would hold this thread for ever)
-                let ok = std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() <= MAX_IMAGE_BYTES);
-                let px = if ok { decode_image(&p, picture) } else { None };
-                to(Box::new(M::Image(key, px)));
-            });
+            std::thread::spawn(move || to(Box::new(M::Image(key, read_image(&p, picture)))));
         }
         None
+    }
+
+    /// A note's icon or picture: (its file, whether it's a picture)
+    fn source(&mut self, n: &Note) -> Option<(String, bool)> {
+        if own_glyph(n).is_some() {
+            return None;
+        }
+        let icons = &mut self.icons;
+        // (a miss is kept only once the shell's index is there: before, it's asked again)
+        let indexed = tessera_core::services::icons::shared().is_some();
+        let mut lookup = |name: &str| match icons.get(name) {
+            Some(hit) => hit.clone(),
+            None => {
+                let f = theme_icon(name);
+                if f.is_some() || indexed {
+                    icons.insert(name.to_string(), f.clone());
+                }
+                f
+            }
+        };
+        icon_source(n, &mut lookup)
+    }
+
+    /// The files of `most` cards' icons and pictures, most wanted first, and
+    /// the alerts' (24 Dec: read as Notification Center opened, they popped
+    /// into its cards 150-300 ms later)
+    fn pictures(&mut self, most: usize) -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = self.nc.alert_pictures();
+        for id in wanted_first(&self.store.list).into_iter().take(most) {
+            let Some(n) = self.store.get(id).cloned() else { continue };
+            out.extend(self.source(&n));
+        }
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|(f, pic)| seen.insert(image_key(f, *pic)));
+        out
+    }
+
+    /// Read them ahead, those not there yet: one after another on one thread
+    /// (once the icons' index is there; a name looked up before it walks the
+    /// disk)
+    fn warm(&mut self, st: &State, most: usize) {
+        if tessera_core::services::icons::shared().is_none() {
+            return;
+        }
+        let files: Vec<(String, String, bool)> = self
+            .pictures(most)
+            .into_iter()
+            .map(|(f, pic)| (image_key(&f, pic), f, pic))
+            .filter(|(k, ..)| !self.images.contains_key(k) && !self.image_wait.contains(k))
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        self.image_wait.extend(files.iter().map(|f| f.0.clone()));
+        let to = st.shell.sender(NAME);
+        std::thread::spawn(move || {
+            for (key, file, picture) in files {
+                to(Box::new(M::Image(key, read_image(&file, picture))));
+            }
+        });
+    }
+
+    /// A new banner may come in: measured, its icon read (or it waited long enough)
+    fn ready(&mut self, id: u32, since: Instant) -> bool {
+        if since.elapsed() >= Duration::from_millis(READY_MS) {
+            return true;
+        }
+        let Some(n) = self.store.get(id).cloned() else { return true };
+        let icon = self.source(&n).is_none_or(|(f, pic)| !self.image_wait.contains(&image_key(&f, pic)));
+        icon && self.heights.contains_key(&id)
     }
 
     fn row(&mut self, st: &State, s: &Shown, place: Place, index: usize) -> ui::Banner {
@@ -959,22 +1068,8 @@ impl Notifications {
     /// its composer's state
     fn card(&mut self, st: &State, n: &Note, s: Option<&Shown>) -> ui::Banner {
         let n = n.clone();
-        let icons = &mut self.icons;
-        // (a miss is kept only once the shell's index is there: before, it's asked again)
-        let indexed = tessera_core::services::icons::shared().is_some();
-        let mut lookup = |name: &str| match icons.get(name) {
-            Some(hit) => hit.clone(),
-            None => {
-                let f = theme_icon(name);
-                if f.is_some() || indexed {
-                    icons.insert(name.to_string(), f.clone());
-                }
-                f
-            }
-        };
         let own = own_glyph(&n);
-        let src = if own.is_some() { None } else { icon_source(&n, &mut lookup) };
-        let (icon, picture) = match src {
+        let (icon, picture) = match self.source(&n) {
             Some((f, pic)) => (self.image(st, &f, pic), pic),
             None => (None, false),
         };
@@ -1019,30 +1114,41 @@ impl Notifications {
     fn refresh(&mut self, st: &mut State) {
         let material = Self::material(st);
         // (a leaving card isn't counted: "N more" and the fan-out are the others')
-        let count = self.banners.iter().filter(|s| !s.leaving).count();
+        let coming = self.banners.iter().filter(|s| !s.leaving).count();
         let drawn = self.banners.len();
-        if count <= 1 {
+        if coming <= 1 {
             self.expanded = false;
         }
         let default_h = if material { 96.0 } else { 90.0 };
         let heights: Vec<f32> = self.banners.iter().map(|s| self.heights.get(&s.id).copied().unwrap_or(default_h)).collect();
         let leaving: Vec<bool> = self.banners.iter().map(|s| s.leaving).collect();
         let last: Vec<Option<Place>> = self.banners.iter().map(|s| s.place).collect();
-        let (mut places, mut content, _) = stack_with_leaving(&heights, &leaving, &last, self.expanded, material);
+        // (Glass: one still to come in has its own place, out of sight, and the
+        // rest keep theirs till it does: the front one gave up the front to
+        // nothing for a moment; 24 Dec)
+        let aside: Vec<bool> = self.banners.iter().map(|s| s.leaving || (!material && !s.entered)).collect();
+        let (mut places, mut content, count) = stack_with_leaving(&heights, &aside, &last, self.expanded, material);
+        if count < coming {
+            let all = stack_with_leaving(&heights, &leaving, &last, self.expanded, material).0;
+            for (i, p) in all.into_iter().enumerate().filter(|(i, _)| aside[*i] && !leaving[*i]) {
+                places[i] = p;
+            }
+        }
         // (fanned out: as many as fit on its screen, "+N more" for the rest)
         let mut waiting = 0;
         if self.expanded {
             let output = self.win.as_ref().map(|w| w.output.clone()).unwrap_or_else(|| self.focused.clone());
             let screen_h = st.output_named(&output).and_then(|o| st.outputs.info(&o)).and_then(|i| i.logical_size).map_or(768.0, |s| s.1.max(1) as f32);
-            let (shown, n) = cap_fanned(&mut places, &heights, &leaving, fanned_room(screen_h, material, self.osd));
+            let (shown, n) = cap_fanned(&mut places, &heights, &aside, fanned_room(screen_h, material, self.osd));
             content = shown;
             waiting = n;
         }
         for (s, p) in self.banners.iter_mut().zip(&places) {
             s.place = Some(*p);
         }
-        // (the window still holds a leaving card while it fades)
-        let content = places.iter().zip(&heights).zip(&leaving).filter(|(_, l)| **l).fold(content, |c, ((p, h), _)| c.max(p.y + if p.plate > 0.0 { p.plate } else { *h }));
+        // (the window still holds a leaving card while it fades, and has room
+        // for one to come)
+        let content = places.iter().zip(&heights).zip(&aside).filter(|(_, l)| **l).fold(content, |c, ((p, h), _)| c.max(p.y + if p.plate > 0.0 { p.plate } else { *h }));
         // (hidden while Notification Center or Control Center is open on its
         // screen, NotificationPopups' visible)
         let nc_here = self.nc_open && match (self.win.as_ref(), self.nc_output()) {
@@ -1092,7 +1198,7 @@ impl Notifications {
         }
         w.ui.set_glass_plugin(st.shell.plugin);
         // The window: the cards plus their room and the pills
-        let pill_room = if count > 1 { if material { 48.0 } else { 36.0 } } else { 0.0 };
+        let pill_room = if coming > 1 { if material { 48.0 } else { 36.0 } } else { 0.0 };
         let size = ((CARD_W + 2.0 * MARGIN) as u32, (content + 2.0 * MARGIN + pill_room).ceil().max(1.0) as u32);
         let top = 30 + if material { 8 } else { 6 } - MARGIN as i32 + if self.osd { 62 } else { 0 };
         w.surface.layer.set_margin(top, 8 - MARGIN as i32, 0, 0);
@@ -1115,7 +1221,10 @@ impl Notifications {
             w.keyboard = kb;
         }
         if want {
-            if !w.shown || size != w.size {
+            // (Glass: smaller only once the cards have stopped, `after_frame`)
+            let smaller = !material && w.shown && size.1 < w.size.1;
+            w.shrink = smaller.then_some(size);
+            if !smaller && (!w.shown || size != w.size) {
                 w.surface.show(size.0, size.1);
                 w.size = size;
                 w.shown = true;
@@ -1124,6 +1233,7 @@ impl Notifications {
             }
         } else if w.shown {
             w.shown = false;
+            w.shrink = None;
             // (hidden under the pointer, it never hears the pointer leave:
             // the next banner's time would stay held; audit #400)
             if w.ui.get_hovered() {
@@ -1170,8 +1280,11 @@ impl Notifications {
         let id = |i: i32| i as u32;
         let t = to.clone();
         ui.on_measured(move |i, h| t(Box::new(M::Measured(id(i), h))));
-        let t = to.clone();
-        ui.on_moved(move |i, x, y, w, h, o, s| t(Box::new(M::Moved(id(i), [x, y, w, h, o, s]))));
+        self.moved.borrow_mut().clear();
+        let moved = self.moved.clone();
+        ui.on_moved(move |i, x, y, w, h, o, s| {
+            moved.borrow_mut().insert(id(i), [x, y, w, h, o, s]);
+        });
         {
             use tessera_core::swipe::SwipeGlobal;
             ui.global::<ui::Swipe>().bind();
@@ -1208,9 +1321,8 @@ impl Notifications {
         ui.on_pill(move |p| t(Box::new(M::Pill(p.to_string()))));
         ui.show().expect("show banners");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
-        self.moved.clear();
         self.pills_sent = None;
-        self.win = Some(Win { output: name, surface, ui, model, a11y, size: (0, 0), keyboard: false, shown: false, glass_sent: String::new(), region: String::new() });
+        self.win = Some(Win { output: name, surface, ui, model, a11y, size: (0, 0), shrink: None, keyboard: false, shown: false, glass_sent: String::new(), region: String::new() });
     }
 
     fn drop_window(&mut self, st: &mut State) {
@@ -1387,6 +1499,13 @@ impl Part for Notifications {
             }
             return;
         }
+        // (the icons' index, or a new theme's: the names asked anew, and what
+        // Notification Center will show read ahead)
+        if what == TypeId::of::<tessera_core::services::icons::Icons>() {
+            self.icons.clear();
+            self.warm(st, WARM);
+            return;
+        }
         if what != TypeId::of::<Event>() {
             return;
         }
@@ -1401,6 +1520,7 @@ impl Part for Notifications {
                 }
                 self.store = kept;
                 self.restored = true;
+                self.warm(st, WARM);
                 self.changed(st);
             }
             Event::Owner(ours) => {
@@ -1460,9 +1580,18 @@ impl Part for Notifications {
                     self.arm(st, &self.enter, 16, || M::Enter);
                     return;
                 }
-                let n = self.banners.iter().filter(|s| !s.entered).count();
-                for (i, s) in self.banners.iter_mut().filter(|s| !s.entered).enumerate() {
-                    s.wait = enter_wait(i, n);
+                // (Glass: each once its card is measured and its icon there)
+                let new: Vec<(u32, Instant)> = self.banners.iter().filter(|s| !s.entered).map(|s| (s.id, s.since)).collect();
+                let glass = !Self::material(st) && self.win.as_ref().is_some_and(|w| w.shown);
+                let ready: Vec<u32> = new.iter().filter(|(id, since)| !glass || self.ready(*id, *since)).map(|(id, _)| *id).collect();
+                if ready.len() < new.len() {
+                    self.arm(st, &self.enter, 16, || M::Enter);
+                }
+                if ready.is_empty() {
+                    return;
+                }
+                for (i, s) in self.banners.iter_mut().filter(|s| ready.contains(&s.id)).enumerate() {
+                    s.wait = enter_wait(i, ready.len());
                     s.entered = true;
                 }
                 self.refresh(st);
@@ -1472,7 +1601,7 @@ impl Part for Notifications {
                 self.banners.retain(|s| !(s.id == id && s.leaving));
                 if self.banners.len() != before {
                     self.heights.remove(&id);
-                    self.moved.remove(&id);
+                    self.moved.borrow_mut().remove(&id);
                     self.refresh(st);
                 }
             }
@@ -1482,9 +1611,6 @@ impl Part for Notifications {
                     self.heights.insert(id, h);
                     self.refresh(st);
                 }
-            }
-            M::Moved(id, g) => {
-                self.moved.insert(id, g);
             }
             M::Activated(id) => {
                 // the click: the app's default action, and it's done with
@@ -1560,7 +1686,10 @@ impl Part for Notifications {
                     Decoded::Rgba(b) => slint::Image::from_rgba8(b),
                     Decoded::Rgb(b) => slint::Image::from_rgb8(b),
                 });
-                make_room(&mut self.images, &mut self.image_order, IMAGES_KEPT);
+                if self.images.len() >= IMAGES_KEPT {
+                    let needed = self.pictures(usize::MAX).iter().map(|(f, pic)| image_key(f, *pic)).collect();
+                    make_room(&mut self.images, &mut self.image_order, IMAGES_KEPT, &needed);
+                }
                 self.images.insert(key.clone(), img);
                 self.image_order.push_back(key);
                 self.nc_dirty = true;
@@ -1596,6 +1725,11 @@ impl Part for Notifications {
     fn after_frame(&mut self, st: &mut State) {
         self.nc_after_frame(st);
         let Some(w) = self.win.as_mut() else { return };
+        if w.shrink.is_some() && w.shown && !w.surface.window().has_active_animations() {
+            let size = w.shrink.take().unwrap();
+            w.surface.show(size.0, size.1);
+            w.size = size;
+        }
         // (has-hover alone isn't trusted: the compositor's pointer must be on
         // this window too, as the menu bar's sweep; audit #400)
         let on = st.pointer_surface();
@@ -1621,7 +1755,7 @@ impl Part for Notifications {
             let ids: Vec<i32> = (0..w.model.row_count()).filter_map(|i| w.model.row_data(i)).map(|r| r.id).collect();
             let mut shapes = Vec::new();
             for id in ids {
-                let Some(&[x, y, cw, ch, op, s]) = self.moved.get(&(id as u32)) else { continue };
+                let Some([x, y, cw, ch, op, s]) = self.moved.borrow().get(&(id as u32)).copied() else { continue };
                 if op <= 0.002 {
                     continue;
                 }
@@ -1741,8 +1875,9 @@ mod tests {
     fn image_cache_drops_the_oldest_and_keeps_misses() {
         let mut m: HashMap<String, Option<i32>> = HashMap::new();
         let mut order = std::collections::VecDeque::new();
+        let none = std::collections::HashSet::new();
         for i in 0..3 {
-            make_room(&mut m, &mut order, 3);
+            make_room(&mut m, &mut order, 3, &none);
             let k = image_key(&format!("/p{i}.png"), false);
             m.insert(k.clone(), if i == 1 { None } else { Some(i) });
             order.push_back(k);
@@ -1750,9 +1885,16 @@ mod tests {
         assert_eq!(m.len(), 3);
         // (a file that wouldn't decode is remembered too: not tried on every card)
         assert_eq!(m.get(&image_key("/p1.png", false)), Some(&None));
-        make_room(&mut m, &mut order, 3);
+        make_room(&mut m, &mut order, 3, &none);
         assert_eq!(m.len(), 2);
         assert!(!m.contains_key(&image_key("/p0.png", false)));
+        // (one a card still shows stays, and the next oldest goes; all of them
+        // still shown, all stay)
+        let p1 = image_key("/p1.png", false);
+        make_room(&mut m, &mut order, 2, &[p1.clone()].into());
+        assert!(m.contains_key(&p1) && m.len() == 1 && order.len() == 1);
+        make_room(&mut m, &mut order, 1, &[p1.clone()].into());
+        assert!(m.contains_key(&p1) && order.contains(&p1));
         assert_ne!(image_key("/a", true), image_key("/a", false));
         assert!(decode_image("/nonexistent/x.png", false).is_none());
         assert!(decode_image("/nonexistent/x.jpg", true).is_none());
@@ -1761,8 +1903,26 @@ mod tests {
     #[test]
     fn a_burst_drops_in_one_after_another() {
         assert_eq!(enter_wait(0, 1), 0); // (alone: at once)
-        assert_eq!((0..2).map(|i| enter_wait(i, 2)).collect::<Vec<_>>(), vec![60, 0]);
-        assert_eq!((0..5).map(|i| enter_wait(i, 5)).collect::<Vec<_>>(), vec![120, 60, 0, 0, 0]);
+        assert_eq!((0..2).map(|i| enter_wait(i, 2)).collect::<Vec<_>>(), vec![24, 0]);
+        assert_eq!((0..5).map(|i| enter_wait(i, 5)).collect::<Vec<_>>(), vec![48, 24, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_front_cards_pictures_are_read_first() {
+        let n = |id: u32, app: &str| Note { id, app_name: app.into(), at: id as i64, ..Default::default() };
+        // (oldest first, as the store has them)
+        let ids = wanted_first(&[n(1, "Mail"), n(2, "Chat"), n(3, "Mail"), n(4, "Mail")]);
+        assert_eq!(ids[..2].iter().copied().collect::<std::collections::HashSet<_>>(), [4, 2].into());
+        assert_eq!(ids[2..], [3, 1]);
+    }
+
+    /// Glass: a banner on its way in is laid out aside; the front one stays
+    /// the front, whole, till it comes
+    #[test]
+    fn one_to_come_leaves_the_front_alone() {
+        let hs = [90.0, 120.0];
+        let (p, h, n) = stack_with_leaving(&hs, &[true, false], &[None, None], false, false);
+        assert_eq!((p[1], h, n), (Place::WHOLE, 120.0, 1));
     }
 
     #[test]

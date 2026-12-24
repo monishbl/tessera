@@ -320,7 +320,61 @@ export component GlassCard {
     // (each action at most an equal share of the row)
     property <int> action-count: b.buttons.length + (b.can-reply && !b.sent ? 1 : 0);
     property <length> action-share: max(48px, (root.width - 70px - 6px * max(0, action-count - 1)) / max(1, action-count));
-    height: col.preferred-height + 24px;
+    height: col.preferred-height + 24px - max(0px, 2px - tail-h);
+
+    // What changes at the card's foot (24 Dec): "2 more", then its buttons,
+    // what it asks, or the reply being written, in one place: one fades out as
+    // the next comes in, and its height is the new one's at once (whoever holds
+    // the card grows its rectangle there and cuts it meanwhile).
+    // Notification Center's stack fanning out or folding back moves what's
+    // below frame by frame: "2 more" gives up its room with it
+    in property <bool> fanning;
+    property <bool> asks: b.question != "";
+    property <bool> acts: (b.buttons.length > 0 || b.can-reply) && !b.replying && !asks;
+    property <float> acts-t: acts ? 1 : 0;
+    property <float> asks-t: asks ? 1 : 0;
+    property <float> reply-t: b.replying ? 1 : 0;
+    animate acts-t, asks-t, reply-t { duration: Theme.time-settle; easing: Ease.morph-back; }
+    pure function part(on: bool, t: float) -> float {
+        return on ? Theme.morph-in(t, true) : Theme.morph-out(1 - t);
+    }
+    // (what it asked, and how many more, while they fade: b has the new ones)
+    property <string> question: b.question;
+    property <string> last-question;
+    property <[NoteButton]> last-choices;
+    property <int> last-more;
+    function keep-last() {
+        if b.question != "" {
+            last-question = b.question;
+            last-choices = b.choices;
+        }
+        if more > 0 { last-more = more; }
+    }
+    init => { keep-last(); }
+    changed question => { keep-last(); }
+    changed more => { keep-last(); }
+    property <float> more-t: more > 0 ? 1 : 0;
+    animate more-t { duration: !fanning ? 0ms : more > 0 ? Theme.time-morph-back : Theme.time-settle; easing: more > 0 ? Ease.morph-back : Ease.standard; }
+    ask-measure := Text {
+        visible: false;
+        width: root.width - 70px;
+        text: b.question;
+        font-size: Theme.small;
+        font-weight: 500;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    more-measure := Text {
+        visible: false;
+        text: "0 more";
+        font-size: Theme.caption;
+        font-weight: 500;
+        accessible-role: none;
+    }
+    // (each with the column's 2 px; the buttons are the kit's compact 28)
+    property <length> more-h: (more-measure.preferred-height + 2px) * more-t;
+    property <length> foot-h: asks ? ask-measure.preferred-height + 2px + 36px : b.replying ? 38px : acts ? 36px : 0px;
+    property <length> tail-h: more-h + foot-h;
 
     // the card's corners (a banner's; Notification Center passes its own)
     in property <length> corner: 22px;
@@ -490,118 +544,148 @@ export component GlassCard {
         if b.history.length > 1: History {
             lines: b.history;
         }
-        if more > 0: Text {
-            text: more + " more";
-            color: Theme.secondary;
-            font-size: Theme.caption;
-            font-weight: 500;
-            accessible-role: none;
-        }
-        // Reply, then the app's own buttons
-        // (the kit's pill, Glass's compact capsule on the fill; each at most
-        // an equal share of the row, so three actions or a long one elide
-        // instead of running past the card; audit #35)
-        if b.question != "": Text {
+        // The foot: "2 more", and what's under it (above: what fades and what
+        // comes; the one going takes no clicks)
+        tail := Rectangle {
             width: root.width - 70px;
-            text: b.question;
-            color: Theme.label;
-            font-size: Theme.small;
-            font-weight: 500;
-            wrap: word-wrap;
-            accessible-role: none;
-        }
-        if b.question != "": HorizontalLayout {
-            padding-top: 6px;
-            spacing: 6px;
-            alignment: start;
-            for a in b.choices: PillButton {
-                text: a.text;
-                compact: true;
-                capsule: true;
-                limit: 180px;
-                clicked => { choice(a.key); }
+            height: max(0px, root.tail-h - 2px);
+            if root.more-t > 0: Text {
+                x: 0;
+                y: 0;
+                text: (more > 0 ? more : root.last-more) + " more";
+                color: Theme.secondary;
+                font-size: Theme.caption;
+                font-weight: 500;
+                opacity: root.more-t;
+                accessible-role: none;
             }
-        }
-        if (b.buttons.length > 0 || b.can-reply) && !b.replying && b.question == "": HorizontalLayout {
-            padding-top: 6px;
-            spacing: 6px;
-            alignment: start;
-            if b.can-reply && !b.sent: PillButton {
-                text: "Reply";
-                compact: true;
-                capsule: true;
-                limit: root.action-share;
-                clicked => { reply-open(); }
-            }
-            for a in b.buttons: PillButton {
-                text: a.text;
-                compact: true;
-                capsule: true;
-                limit: root.action-share;
-                clicked => { action(a.key); }
-            }
-        }
-        // The composer: Enter or Send reply sends, Esc cancels
-        if b.replying: HorizontalLayout {
-            padding-top: 6px;
-            spacing: 6px;
-            Rectangle {
-                height: 30px;
-                horizontal-stretch: 1;
-                border-radius: 8px;
-                background: Theme.fill;
-                border-width: field.has-focus ? 1.5px : 1px;
-                border-color: field.has-focus ? Theme.accent : Theme.separator;
-                field := TextInput {
-                    x: 10px;
-                    width: parent.width - 20px;
-                    text: b.draft;
-                    color: Theme.label;
-                    font-size: Theme.body;
-                    vertical-alignment: center;
-                    single-line: true;
-                    accessible-label: b.placeholder != "" ? b.placeholder : "Reply";
-                    edited => { root.draft(self.text); }
-                    accepted => { root.reply-send(self.text); }
-                    key-pressed(e) => {
-                        if e.text == Key.Escape { root.reply-cancel(); return accept; }
-                        reject
+            // Reply, then the app's own buttons
+            // (the kit's pill, Glass's compact capsule on the fill; each at most
+            // an equal share of the row, so three actions or a long one elide
+            // instead of running past the card; audit #35)
+            if root.acts || root.acts-t > 0.45: Rectangle {
+                y: root.more-h + 6px;
+                height: 28px;
+                opacity: root.part(root.acts, root.acts-t);
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    if b.can-reply && !b.sent: PillButton {
+                        text: "Reply";
+                        compact: true;
+                        capsule: true;
+                        limit: root.action-share;
+                        clicked => { if root.acts { reply-open(); } }
                     }
-                    init => { self.focus(); }
-                }
-                Text {
-                    x: 10px;
-                    width: parent.width - 20px;
-                    visible: field.text == "";
-                    text: b.placeholder != "" ? b.placeholder : "Reply";
-                    color: Theme.tertiary;
-                    font-size: Theme.body;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    accessible-role: none;
+                    for a in b.buttons: PillButton {
+                        text: a.text;
+                        compact: true;
+                        capsule: true;
+                        limit: root.action-share;
+                        clicked => { if root.acts { action(a.key); } }
+                    }
                 }
             }
-            send := Rectangle {
-                property <bool> ready: field.text != "";
-                width: send-label.preferred-width + 24px;
-                height: 30px;
-                border-radius: 15px;
-                background: !ready ? Theme.fill : send-touch.pressed ? Theme.accent.darker(0.15) : Theme.accent;
-                accessible-role: button;
-                accessible-label: "Send reply";
-                accessible-action-default => { root.reply-send(field.text); }
-                send-label := Text {
-                    text: "Send reply";
-                    color: send.ready ? Theme.on-accent : Theme.tertiary;
+            if root.asks || root.asks-t > 0.45: Rectangle {
+                y: root.more-h;
+                height: asked.preferred-height + 36px;
+                opacity: root.part(root.asks, root.asks-t);
+                asked := Text {
+                    x: 0;
+                    y: 0;
+                    width: root.width - 70px;
+                    height: self.preferred-height;
+                    text: root.asks ? b.question : root.last-question;
+                    color: Theme.label;
                     font-size: Theme.small;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    horizontal-alignment: center;
+                    font-weight: 500;
+                    wrap: word-wrap;
                     accessible-role: none;
                 }
-                send-touch := TouchArea {
-                    mouse-cursor: send.ready ? pointer : default;
-                    clicked => { if send.ready { root.reply-send(field.text); } }
+                HorizontalLayout {
+                    y: asked.height + 8px;
+                    height: 28px;
+                    spacing: 6px;
+                    alignment: start;
+                    for a in root.asks ? b.choices : root.last-choices: PillButton {
+                        text: a.text;
+                        compact: true;
+                        capsule: true;
+                        limit: 180px;
+                        clicked => { if root.asks { choice(a.key); } }
+                    }
+                }
+            }
+            // The composer: Enter or Send reply sends, Esc cancels
+            if b.replying || root.reply-t > 0.45: Rectangle {
+                y: root.more-h + 6px;
+                height: 30px;
+                opacity: root.part(b.replying, root.reply-t);
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle {
+                        // (opened again while it was going: it's still here)
+                        property <bool> on: b.replying;
+                        changed on => { if self.on { field.focus(); } }
+                        height: 30px;
+                        horizontal-stretch: 1;
+                        border-radius: 8px;
+                        background: Theme.fill;
+                        border-width: field.has-focus ? 1.5px : 1px;
+                        border-color: field.has-focus ? Theme.accent : Theme.separator;
+                        field := TextInput {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            text: b.draft;
+                            color: Theme.label;
+                            font-size: Theme.body;
+                            vertical-alignment: center;
+                            single-line: true;
+                            accessible-label: b.placeholder != "" ? b.placeholder : "Reply";
+                            read-only: !b.replying;
+                            edited => { root.draft(self.text); }
+                            accepted => { if b.replying { root.reply-send(self.text); } }
+                            key-pressed(e) => {
+                                if e.text == Key.Escape && b.replying { root.reply-cancel(); return accept; }
+                                reject
+                            }
+                            init => { self.focus(); }
+                        }
+                        Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            visible: field.text == "";
+                            text: b.placeholder != "" ? b.placeholder : "Reply";
+                            color: Theme.tertiary;
+                            font-size: Theme.body;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                    }
+                    send := Rectangle {
+                        property <bool> ready: field.text != "";
+                        width: send-label.preferred-width + 24px;
+                        height: 30px;
+                        border-radius: 15px;
+                        background: !ready ? Theme.fill : send-touch.pressed ? Theme.accent.darker(0.15) : Theme.accent;
+                        accessible-role: button;
+                        accessible-label: "Send reply";
+                        accessible-action-default => { root.reply-send(field.text); }
+                        send-label := Text {
+                            text: "Send reply";
+                            color: send.ready ? Theme.on-accent : Theme.tertiary;
+                            font-size: Theme.small;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                            accessible-role: none;
+                        }
+                        send-touch := TouchArea {
+                            mouse-cursor: send.ready ? pointer : default;
+                            clicked => { if send.ready && b.replying { root.reply-send(field.text); } }
+                        }
+                    }
                 }
             }
         }
@@ -1042,12 +1126,13 @@ export component Banners inherits Window {
         for b in banners: Rectangle {
             // Where it is: the list when expanded, the stack when not (springs)
             property <float> enter: b.entered && !b.leaving ? 1 : 0;
-            // (Glass: dropped in from the top right, livelier than a panel;
-            // it goes past its place by less than the window's 24 px of room)
+            // (Glass: in from the right on the panels' spring, and quickly back
+            // there when its time is up. One movement: it came down, across
+            // and grew at once, and its glass never sat under it; 24 Dec)
             animate enter {
-                duration: Theme.material ? Theme.motion(b.leaving ? 160ms : 520ms) : b.leaving ? Theme.time-out : Theme.time-pop * 1.15;
+                duration: Theme.material ? Theme.motion(b.leaving ? 160ms : 520ms) : b.leaving ? Theme.time-out : Theme.time-pop;
                 delay: Theme.material || Theme.reduce-motion || b.leaving ? 0ms : b.wait * 1ms;
-                easing: Theme.material ? (b.leaving ? cubic-bezier(0.3, 0, 0.8, 0.15) : spring(0.5)) : b.leaving ? Ease.leave : Theme.snappy ? Ease.pop : spring(0.42);
+                easing: Theme.material ? (b.leaving ? cubic-bezier(0.3, 0, 0.8, 0.15) : spring(0.5)) : b.leaving ? Ease.leave : Ease.pop;
             }
             // Material: a fade of its own, quicker than the slide
             property <float> fade: b.entered && !b.leaving ? 1 : 0;
@@ -1062,15 +1147,18 @@ export component Banners inherits Window {
             property <float> op: b.tfade;
             animate op { duration: Theme.hover; }
             property <float> shown: op * (Theme.material ? fade : Theme.pop-fade(enter, !b.leaving));
-            // its scale as drawn: its place in the stack, and as it comes
-            property <float> size: Theme.material ? sc : sc * Theme.grow(0.86, enter);
+            // its scale as drawn: its place in the stack
+            property <float> size: sc;
             property <bool> live: b.front || expanded; // back cards show only their edge
             // its own height (what Rust measures), and the height it's drawn
             // at: a back card is a plate the front's height, so nothing of it
             // shows above the front card or through it
             property <length> natural: Theme.material ? mcard.height : gcard.height;
             property <float> drawn-h: (live || b.plate <= 0) ? natural / 1px : b.plate / 1px;
-            animate drawn-h { duration: Theme.motion(300ms); easing: cubic-bezier(0.2, 0, 0, 1); }
+            // (Glass: on the spring the cards under it make room on: its foot
+            // and their tops move as one)
+            // (not while it's being laid out, before it comes in: it grew on the way)
+            animate drawn-h { duration: Theme.material ? Theme.motion(300ms) : b.entered ? Theme.time-settle : 0ms; easing: Theme.material ? cubic-bezier(0.2, 0, 0, 1) : Ease.settle; }
             property <float> content: live ? 1 : 0;
             animate content { duration: Theme.move-fast; }
             // a back card at rest in the folded stack: only what peeks out
@@ -1111,8 +1199,8 @@ export component Banners inherits Window {
             property <length> side-at: root.side-x;
             changed side-at => { if side-on { sw.follow(side-from + side-at); } }
 
-            x: m + sw.dx + (1 - enter) * card-w * (Theme.material ? 0.4 : 0.55);
-            y: m + place-y * 1px + (1 - enter) * (Theme.material ? -16px : -30px);
+            x: m + sw.dx + (1 - enter) * card-w * (Theme.material ? 0.4 : 0.3);
+            y: m + place-y * 1px + (1 - enter) * (Theme.material ? -16px : 0px);
             width: card-w;
             height: drawn-h * 1px;
             transform-origin: { x: self.width / 2, y: self.height };
@@ -1166,21 +1254,32 @@ export component Banners inherits Window {
                 enabled: live && b.tfade > 0;
                 opacity: content;
                 visible: content > 0;
-                gcard := GlassCard {
-                    visible: !Theme.material;
-                    corner-circular: !glass-plugin; // (its tint's corners without the plugin)
-                    b: b;
-                    hovered: card-hover.has-hover && live;
-                    activated => { root.activated(b.id); }
-                    close => { root.dismiss-banner(b.id); }
-                    action(k) => { root.action(b.id, k); }
-                    reply-open => { root.reply-open(b.id); }
-                    reply-cancel => { root.reply-cancel(b.id); }
-                    reply-send(t) => { root.reply-send(b.id, t); }
-                    draft(t) => { root.draft(b.id, t); }
-                    link(u) => { root.link(u); }
-                    menu-open => { root.menu-open(b.id); }
-                    choice(k) => { root.choice(b.id, k); }
+                // (Glass, its rectangle still on its way to its content's height:
+                // cut there; with the close badge's room over the corner)
+                Rectangle {
+                    x: -8px;
+                    y: -8px;
+                    width: card-w + 16px;
+                    height: drawn-h * 1px + 8px;
+                    clip: !Theme.material && live && abs(drawn-h - natural / 1px) > 0.5;
+                    gcard := GlassCard {
+                        x: 8px;
+                        y: 8px;
+                        visible: !Theme.material;
+                        corner-circular: !glass-plugin; // (its tint's corners without the plugin)
+                        b: b;
+                        hovered: card-hover.has-hover && live;
+                        activated => { root.activated(b.id); }
+                        close => { root.dismiss-banner(b.id); }
+                        action(k) => { root.action(b.id, k); }
+                        reply-open => { root.reply-open(b.id); }
+                        reply-cancel => { root.reply-cancel(b.id); }
+                        reply-send(t) => { root.reply-send(b.id, t); }
+                        draft(t) => { root.draft(b.id, t); }
+                        link(u) => { root.link(u); }
+                        menu-open => { root.menu-open(b.id); }
+                        choice(k) => { root.choice(b.id, k); }
+                    }
                 }
                 mcard := MaterialCard {
                     visible: Theme.material;
@@ -1221,13 +1320,16 @@ export component Banners inherits Window {
         // Under a stack: fan it out, or clear it and fold it back
         if pills.length > 0: HorizontalLayout {
             x: m + card-w - self.preferred-width;
-            y: m + content-height + 8px;
+            // (Glass: along with the foot of the cards)
+            property <length> foot: content-height;
+            animate foot { duration: Theme.material ? 0ms : Theme.time-settle; easing: Ease.settle; }
+            y: m + foot + 8px;
             width: self.preferred-width;
             height: pill-h;
             // (Glass: after the banners have dropped in, not before them; 24 Dec)
             property <float> landed: 0;
             init => { landed = 1; }
-            animate landed { duration: Theme.motion(140ms); delay: Theme.motion(280ms); easing: ease-out; }
+            animate landed { duration: Theme.motion(210ms); delay: 5 * Theme.motion(Theme.cascade-step); easing: ease-out; }
             opacity: Theme.material ? 1 : landed;
             spacing: Theme.material ? 8px : 6px;
             for p in pills: Rectangle {

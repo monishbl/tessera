@@ -84,20 +84,40 @@ pub fn fan_start(width: f32, k: usize) -> (f32, f32) {
     }
 }
 
+// Glass's pacing, Theme's own (core/ui/theme.slint `cascade`, and
+// `time-morph-back`; a test holds the two together, 24 Dec): Rust only needs
+// it for what waits an animation out, and for a card's place in line
+
+/// How far apart two pieces start, ms (Theme.cascade-step)
+pub const STEP_MS: u64 = 24;
+/// The last piece with a wait of its own: the rest come with it
+pub const LAST: usize = 5;
+/// The whole of it (Theme.time-cascade)
+pub const CASCADE_MS: u64 = 330;
+/// A group's cards going back into their stack (Theme.time-morph-back)
+pub const FOLD_MS: u64 = 280;
+
 /// How long card `k` (of `n`) waits before it moves: opening, each a beat
 /// after the one above it; folding, the last first
-pub fn stagger_ms(k: usize, n: usize, folding: bool) -> i32 {
+pub fn stagger_ms(k: usize, n: usize, folding: bool, material: bool) -> i32 {
     if k == 0 {
         return 0;
+    }
+    if !material {
+        return STEP_MS as i32 * if folding { n.saturating_sub(1 + k) } else { k - 1 }.min(LAST) as i32;
     }
     if folding { 20 * (n.saturating_sub(1 + k)).min(6) as i32 } else { 30 * (k - 1).min(6) as i32 }
 }
 
-/// A fold's length (the cards' 220 ms ease-in plus the longest wait), after
-/// which the group is closed for real; 0 with Reduce motion (it snaps)
-pub fn fold_ms(n: usize, still: bool) -> u64 {
+/// A fold's length (the cards' own time plus the longest wait, and a frame
+/// or two), after which the group is closed for real; 0 with Reduce motion
+/// (it snaps)
+pub fn fold_ms(n: usize, still: bool, material: bool) -> u64 {
     if still {
         return 0;
+    }
+    if !material {
+        return FOLD_MS + stagger_ms(1, n, true, false) as u64 + 30;
     }
     220 + 20 * n.saturating_sub(2).min(6) as u64 + 30
 }
@@ -134,7 +154,7 @@ impl Groups {
     }
 
     /// The stack (of `n`) tapped, or Show less
-    pub fn toggle(&mut self, key: &str, n: usize, still: bool) -> Toggled {
+    pub fn toggle(&mut self, key: &str, n: usize, still: bool, material: bool) -> Toggled {
         if self.is_folding(key) {
             self.folding = None;
             self.generation += 1;
@@ -146,7 +166,7 @@ impl Groups {
             }
             return Toggled::Opened;
         }
-        let ms = fold_ms(n, still);
+        let ms = fold_ms(n, still, material);
         if ms == 0 {
             self.open.remove(key);
             return Toggled::Closed;
@@ -515,6 +535,37 @@ pub fn banner_path(w: f32, h: f32, r: f32, depth: usize, circular: bool, edge: b
 mod tests {
     use super::*;
 
+    /// Theme's numbers, read out of theme.slint: Rust waits out what it draws
+    #[test]
+    fn the_pacing_is_themes() {
+        let theme = include_str!("../../../core/ui/theme.slint");
+        let ms = |name: &str| -> u64 {
+            let line = theme.lines().find(|l| l.contains(&format!("<duration> {name}:"))).unwrap_or_else(|| panic!("no {name}"));
+            let v = line.split(';').next().unwrap().rsplit([':', ' ']).next().unwrap();
+            v.trim_end_matches("ms").parse().unwrap()
+        };
+        assert_eq!(ms("cascade-step"), STEP_MS);
+        assert_eq!(ms("time-cascade"), CASCADE_MS);
+        assert_eq!(ms("time-morph-back"), FOLD_MS);
+        // (the last piece's wait and its own time fill the clock)
+        assert_eq!(STEP_MS * LAST as u64 + 210, CASCADE_MS);
+        let center = include_str!("../ui/notification-center.slint");
+        assert!(center.contains(&format!("(sweep * {CASCADE_MS} - min(i, {LAST}) * {STEP_MS}) / 210")));
+    }
+
+    #[test]
+    fn glass_cards_leave_the_stack_a_step_apart() {
+        let at = |folding: bool| (0..9).map(|k| stagger_ms(k, 9, folding, false)).collect::<Vec<_>>();
+        assert_eq!(at(false), vec![0, 0, 24, 48, 72, 96, 120, 120, 120]);
+        assert_eq!(at(true), vec![0, 120, 120, 120, 96, 72, 48, 24, 0]);
+        // (closed for real only once the last to move has arrived)
+        for n in 2..12 {
+            let last = (1..n).map(|k| stagger_ms(k, n, true, false)).max().unwrap() as u64;
+            assert!(fold_ms(n, false, false) > FOLD_MS + last);
+        }
+        assert_eq!(fold_ms(4, true, false), 0);
+    }
+
     #[test]
     fn a_card_swiped_away_keeps_glass_only_inside_the_panel() {
         let b = RBox::new(100.0, 10.0, 340.0, 80.0, 18.0);
@@ -584,42 +635,42 @@ mod tests {
         assert!((s - scale(340.0, 1)).abs() < 1e-6 && o == 0.8);
         assert_eq!(fan_start(340.0, 5).1, 0.6);
         // opening: top down; folding: the last first
-        assert_eq!((stagger_ms(1, 4, false), stagger_ms(2, 4, false), stagger_ms(3, 4, false)), (0, 30, 60));
-        assert_eq!((stagger_ms(1, 4, true), stagger_ms(2, 4, true), stagger_ms(3, 4, true)), (40, 20, 0));
-        assert_eq!(stagger_ms(0, 4, true), 0);
-        assert!(stagger_ms(40, 50, false) <= 180);
-        assert_eq!(fold_ms(4, true), 0);
-        assert!(fold_ms(4, false) >= 220 + stagger_ms(1, 4, true) as u64);
+        assert_eq!((stagger_ms(1, 4, false, true), stagger_ms(2, 4, false, true), stagger_ms(3, 4, false, true)), (0, 30, 60));
+        assert_eq!((stagger_ms(1, 4, true, true), stagger_ms(2, 4, true, true), stagger_ms(3, 4, true, true)), (40, 20, 0));
+        assert_eq!(stagger_ms(0, 4, true, true), 0);
+        assert!(stagger_ms(40, 50, false, true) <= 180);
+        assert_eq!(fold_ms(4, true, true), 0);
+        assert!(fold_ms(4, false, true) >= 220 + stagger_ms(1, 4, true, true) as u64);
     }
 
     #[test]
     fn open_fold_close_and_clear() {
         let mut g = Groups::default();
-        assert_eq!(g.toggle("Mail", 3, false), Toggled::Opened);
+        assert_eq!(g.toggle("Mail", 3, false, false), Toggled::Opened);
         assert!(g.is_open("Mail"));
         // Show less: it folds, still open, then closes when the time's up
-        let Toggled::Folding(n, ms) = g.toggle("Mail", 3, false) else { panic!() };
+        let Toggled::Folding(n, ms) = g.toggle("Mail", 3, false, false) else { panic!() };
         assert!(ms > 0 && g.is_open("Mail") && g.is_folding("Mail"));
         assert!(g.folded(n));
         assert!(!g.is_open("Mail") && g.folding.is_none());
         assert!(!g.folded(n)); // (once)
         // tapped again while folding: back open, and the old timer does nothing
-        g.toggle("Mail", 3, false);
-        let Toggled::Folding(n, _) = g.toggle("Mail", 3, false) else { panic!() };
-        assert_eq!(g.toggle("Mail", 3, false), Toggled::Reopened);
+        g.toggle("Mail", 3, false, false);
+        let Toggled::Folding(n, _) = g.toggle("Mail", 3, false, false) else { panic!() };
+        assert_eq!(g.toggle("Mail", 3, false, false), Toggled::Reopened);
         assert!(!g.folded(n) && g.is_open("Mail"));
         // Reduce motion: it closes at once
-        assert_eq!(g.toggle("Mail", 3, true), Toggled::Closed);
+        assert_eq!(g.toggle("Mail", 3, true, false), Toggled::Closed);
         assert!(!g.is_open("Mail"));
         // cleared while folding: gone, and the timer does nothing
-        g.toggle("Chat", 2, false);
-        let Toggled::Folding(n, _) = g.toggle("Chat", 2, false) else { panic!() };
+        g.toggle("Chat", 2, false, false);
+        let Toggled::Folding(n, _) = g.toggle("Chat", 2, false, false) else { panic!() };
         g.clear("Chat");
         assert!(!g.folded(n) && !g.is_open("Chat") && g.folding.is_none());
         // a single card never opens; opening anew folds everything
-        g.toggle("Files", 1, false);
+        g.toggle("Files", 1, false, false);
         assert!(!g.is_open("Files"));
-        g.toggle("Mail", 2, false);
+        g.toggle("Mail", 2, false, false);
         g.reset();
         assert!(g.open.is_empty());
     }
@@ -627,10 +678,10 @@ mod tests {
     #[test]
     fn folding_a_second_group_finishes_the_first() {
         let mut g = Groups::default();
-        g.toggle("Mail", 3, false);
-        g.toggle("Chat", 3, false);
-        let Toggled::Folding(mail, _) = g.toggle("Mail", 3, false) else { panic!() };
-        let Toggled::Folding(chat, _) = g.toggle("Chat", 3, false) else { panic!() };
+        g.toggle("Mail", 3, false, false);
+        g.toggle("Chat", 3, false, false);
+        let Toggled::Folding(mail, _) = g.toggle("Mail", 3, false, false) else { panic!() };
+        let Toggled::Folding(chat, _) = g.toggle("Chat", 3, false, false) else { panic!() };
         // Mail is closed as Chat starts folding; its timer then does nothing
         assert!(!g.is_open("Mail") && !g.is_folding("Mail"));
         assert!(!g.folded(mail));
@@ -642,9 +693,9 @@ mod tests {
     #[test]
     fn groups_gone_or_down_to_one_card_close() {
         let mut g = Groups::default();
-        g.toggle("Mail", 3, false);
-        g.toggle("Chat", 3, false);
-        let Toggled::Folding(n, _) = g.toggle("Chat", 3, false) else { panic!() };
+        g.toggle("Mail", 3, false, false);
+        g.toggle("Chat", 3, false, false);
+        let Toggled::Folding(n, _) = g.toggle("Chat", 3, false, false) else { panic!() };
         g.keep(&["Mail".to_string()]);
         assert!(g.is_open("Mail") && !g.is_open("Chat") && g.folding.is_none());
         assert!(!g.folded(n));
