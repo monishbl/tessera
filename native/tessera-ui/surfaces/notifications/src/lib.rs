@@ -8,7 +8,7 @@
 //! Banners: newest in front, two peeking behind; the "N more" pill fans them
 //! out into a list ("Clear all", "Show less"). Each leaves after the app's
 //! timeout or 5 s (held while the pointer is on them, while fanned out, while
-//! a reply is written; critical ones and ringing calls stay); closing a banner
+//! a reply is written; critical ones a minute at most, ringing calls stay); closing a banner
 //! leaves the notification in the list, clicking it runs the app's default
 //! action and dismisses it. A Focus mode (focus.json) holds banners back
 //! except critical ones and its allowed apps. Messaging apps' Reply opens a

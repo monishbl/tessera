@@ -393,15 +393,18 @@ pub fn route(n: &Note, cfg: &Value, focus: &Value, now: &manners::Now, now_ms: i
 /// How long a banner stays for a call guessed from its words (ms)
 pub const CALL_GUESSED_MS: u64 = 60_000;
 
-/// How long a banner stays, ms (None: until dismissed: critical ones and a
-/// call the app declared ringing). A call guessed from its words stays
+/// How long a critical banner stays when its app gives no time (ms), and at
+/// most: any app can call itself critical, and one stayed over everything for
+/// good (24 Dec). It's in Notification Center after that
+pub const CRITICAL_MS: u64 = 60_000;
+
+/// How long a banner stays, ms (None: until dismissed: a call the app
+/// declared ringing). A critical one stays CRITICAL_MS, or its app's own
+/// shorter time, never less than yours. A call guessed from its words stays
 /// CALL_GUESSED_MS; otherwise the app's own timeout, held to 2 s .. 60 s,
 /// when it gives one, else yours (`notifications.bannerSeconds`, 5 s; 0:
 /// until dismissed). With "until dismissed" no app's own time cuts it short
 pub fn banner_ms(n: &Note, cfg: &Value) -> Option<u64> {
-    if n.urgency == CRITICAL {
-        return None;
-    }
     if is_call(n) {
         // (a call the app said is one rings until answered; one guessed from
         // the words alone stays a minute at most: any app could pin a banner)
@@ -415,6 +418,10 @@ pub fn banner_ms(n: &Note, cfg: &Value) -> Option<u64> {
     let yours = banner_seconds(cfg);
     if yours == 0 {
         return None;
+    }
+    if n.urgency == CRITICAL {
+        let own = if n.expire_timeout > 0 { n.expire_timeout as u64 } else { CRITICAL_MS };
+        return Some(own.clamp(yours * 1000, CRITICAL_MS));
     }
     Some(if n.expire_timeout > 0 { (n.expire_timeout as u64).clamp(2000, 60_000) } else { yours * 1000 })
 }
@@ -691,7 +698,14 @@ mod tests {
         assert_eq!(banner_ms(&Note { expire_timeout: 0, ..note("a", "") }, &d), Some(5000));
         assert_eq!(banner_ms(&Note { expire_timeout: 12000, ..note("a", "") }, &d), Some(12000));
         assert_eq!(banner_ms(&Note { urgency: LOW, ..note("a", "") }, &d), Some(5000));
-        assert_eq!(banner_ms(&Note { urgency: CRITICAL, ..note("a", "") }, &d), None);
+        // (critical: a minute at most, its app's own time if shorter, never under yours)
+        let crit = |t: i32| Note { urgency: CRITICAL, expire_timeout: t, ..note("a", "") };
+        assert_eq!(banner_ms(&crit(-1), &d), Some(CRITICAL_MS));
+        assert_eq!(banner_ms(&crit(0), &d), Some(CRITICAL_MS));
+        assert_eq!(banner_ms(&crit(120_000), &d), Some(CRITICAL_MS));
+        assert_eq!(banner_ms(&crit(20_000), &d), Some(20_000));
+        assert_eq!(banner_ms(&crit(1000), &d), Some(5000));
+        assert_eq!(banner_ms(&Note { category: "call.incoming".into(), ..crit(-1) }, &d), None);
         // (a call guessed from its words stays a minute; one the app declared rings on)
         assert_eq!(banner_ms(&Note { category: "im".into(), ..note("Incoming call", "Ann") }, &d), Some(CALL_GUESSED_MS));
         assert_eq!(banner_ms(&Note { category: "call.incoming".into(), ..note("Ann", "") }, &d), None);
@@ -707,6 +721,7 @@ mod tests {
         // until dismissed: nothing cuts it short
         let stay = json!({"notifications": {"bannerSeconds": 0}});
         assert_eq!(banner_ms(&note("a", ""), &stay), None);
+        assert_eq!(banner_ms(&crit(20_000), &stay), None);
         assert_eq!(banner_ms(&Note { expire_timeout: 3000, ..note("a", "") }, &stay), None);
         // (a number that makes no sense is held to 2 s .. 60 s)
         assert_eq!(banner_ms(&note("a", ""), &json!({"notifications": {"bannerSeconds": 9999}})), Some(60_000));

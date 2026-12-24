@@ -119,7 +119,7 @@ fn banners(cx: &mut Ctx, p: &mut Page) {
     let now = tessera_core::services::notify::model::banner_seconds(&json!({"notifications": {"bannerSeconds": cx.f("notifications.bannerSeconds")}})) as i64;
     let at = BANNER_SECONDS.iter().position(|b| b.0 == now).map_or(-1, |i| i as i32);
     let id = cx.pick_values("notifications.bannerSeconds", BANNER_SECONDS.iter().map(|b| Value::from(b.0)).collect());
-    let mut stay = Row::new("Banners stay for").detail("An app may ask for its own time. Critical ones always wait for you.").choice(&labels, at, id).width(180.0);
+    let mut stay = Row::new("Banners stay for").detail("An app may ask for its own time. Critical ones stay up to a minute, and calls until you answer.").choice(&labels, at, id).width(180.0);
     if at < 0 {
         stay = stay.placeholder(format!("{now} seconds"));
     }
