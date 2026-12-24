@@ -14,6 +14,7 @@
 pub mod layouts; // (saved window layouts: layouts.json)
 pub mod setups; // (what's learned of where apps go: learned-setups.json)
 pub mod spaces;
+pub mod thumbs; // (which window pictures stay between openings)
 
 use crate::appicon::{self, Style};
 use crate::services::apps::Apps;
@@ -277,7 +278,10 @@ impl AppIcons {
 
 /// The windows' pictures while a surface shows them (WindowPreview.qml's
 /// ScreencopyView): taken when asked, kept until `clear` (after the close
-/// animation), live ones taken again about 30 times a second (LiveCapture)
+/// animation), live ones taken again about 30 times a second (LiveCapture).
+/// With `keep` set they stay between openings instead (24 Dec): `follow` the
+/// windows, `reopen` as it opens (each is taken once more, the old one shown
+/// until then), `rest` as it closes; `thumbs::plan` says what goes
 #[derive(Default)]
 pub struct Thumbs {
     cap: Option<Capturer>,
@@ -289,6 +293,20 @@ pub struct Thumbs {
     timer: Option<slint::Timer>,
     /// how often live pictures are taken again (ms)
     pub interval: u64,
+    /// the most bytes of pictures kept while closed (0: none are kept)
+    pub keep: usize,
+    /// between `reopen` and `rest`, and which opening it is
+    open: bool,
+    opening: u64,
+    /// kept from an earlier opening, not taken again in this one yet
+    stale: HashSet<String>,
+    /// the windows there are, as last heard
+    wins: Vec<thumbs::Win>,
+    /// each picture's process, the opening each window was last shown in, and
+    /// the windows a picture was tried of (address -> process)
+    pids: HashMap<String, i64>,
+    shown: HashMap<String, u64>,
+    tried: HashMap<String, i64>,
 }
 
 /// Time for the live pictures (a part's message)
@@ -306,7 +324,11 @@ impl Thumbs {
     /// A picture of this window, at most `max` device pixels (once per
     /// clear, unless it's live)
     pub fn ask(&mut self, st: &State, part: &'static str, address: &str, max: (u32, u32)) {
-        if self.images.contains_key(address) || self.failed.contains(address) || self.asked.contains(address) || max.0 == 0 || max.1 == 0 {
+        if self.open {
+            self.shown.insert(address.to_string(), self.opening);
+        }
+        let have = self.images.contains_key(address) && !self.stale.contains(address);
+        if have || self.failed.contains(address) || self.asked.contains(address) || max.0 == 0 || max.1 == 0 {
             return;
         }
         self.asked.insert(address.to_string());
@@ -345,6 +367,17 @@ impl Thumbs {
             return false;
         }
         self.asked.remove(&s.address);
+        // (also when it failed: the old one stays, and isn't asked again on
+        // every rebuild)
+        self.stale.remove(&s.address);
+        if self.keep > 0 {
+            // (closed meanwhile: its address may be another window's next)
+            let Some(pid) = self.wins.iter().find(|w| w.address == s.address).map(|w| w.pid) else { return false };
+            self.tried.insert(s.address.clone(), pid);
+            if s.px.is_some() {
+                self.pids.insert(s.address.clone(), pid);
+            }
+        }
         match s.px {
             Some(px) => {
                 self.failed.remove(&s.address);
@@ -356,7 +389,66 @@ impl Thumbs {
                 }
             }
         }
+        if self.keep > 0 && !self.open {
+            self.apply(thumbs::When::Closed);
+        }
         true
+    }
+
+    /// The windows changed: pictures of those gone are dropped (`keep`)
+    pub fn follow(&mut self, clients: &[crate::services::clients::Client]) {
+        self.wins = clients.iter().map(thumbs::Win::of).collect();
+        let wins: HashMap<&str, i64> = self.wins.iter().map(|w| (w.address.as_str(), w.pid)).collect();
+        self.tried.retain(|a, pid| wins.get(a.as_str()) == Some(pid));
+        self.shown.retain(|a, _| wins.contains_key(a.as_str()));
+        self.failed.retain(|a| wins.contains_key(a.as_str()));
+        self.apply(if self.open { thumbs::When::Open } else { thumbs::When::Closed });
+    }
+
+    /// It opens: the pictures kept show at once, and `ask` takes each again
+    /// once, in its place
+    pub fn reopen(&mut self) {
+        self.gen += 1;
+        self.opening += 1;
+        self.open = true;
+        self.failed.clear();
+        self.asked.clear();
+        self.stale = self.apply(thumbs::When::Opening).into_iter().collect();
+    }
+
+    /// It closed: the live ones stop, the pictures stay, up to `keep` bytes
+    /// (those still on their way are kept too)
+    pub fn rest(&mut self) {
+        self.open = false;
+        self.live.clear();
+        self.timer = None;
+        self.apply(thumbs::When::Closed);
+    }
+
+    /// Windows to take a first picture of while closed (each only once)
+    pub fn missing(&self) -> Vec<thumbs::Win> {
+        let take = self.plan(thumbs::When::Closed).take;
+        self.wins.iter().filter(|w| take.contains(&w.address) && !self.asked.contains(&w.address)).cloned().collect()
+    }
+
+    fn plan(&self, when: thumbs::When) -> thumbs::Plan {
+        let kept: Vec<thumbs::Kept> = self
+            .images
+            .iter()
+            .map(|(a, i)| thumbs::Kept { address: a, pid: self.pids.get(a).copied().unwrap_or(0), size: (i.size().width, i.size().height), shown: self.shown.get(a).copied().unwrap_or(0) })
+            .collect();
+        thumbs::plan(&kept, &self.wins, &self.tried, when, self.keep)
+    }
+
+    /// Drop what the plan drops; what it takes
+    fn apply(&mut self, when: thumbs::When) -> Vec<String> {
+        let p = self.plan(when);
+        for a in &p.drop {
+            self.images.remove(a);
+            self.pids.remove(a);
+            self.stale.remove(a);
+        }
+        p.take
     }
 
     /// Forget every picture (the surface closed), and stop the live ones
