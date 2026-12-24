@@ -128,6 +128,29 @@ impl<T: Clone + PartialEq + 'static> Rows<T> {
     }
 }
 
+impl<T: Clone + PartialEq + 'static> Rows<T> {
+    /// `set_keyed`, with one row that must keep its element whatever moves
+    /// (`held`: a password is being typed in it). A row that moves up is taken
+    /// out and put back, which makes it again: here the rows above the held
+    /// one that belong below it are taken out instead
+    pub fn set_keyed_holding<K: PartialEq>(&self, new: Vec<T>, key: impl Fn(&T) -> K, held: &K) -> bool {
+        let m = &self.model;
+        let mut changed = false;
+        if let Some(to) = new.iter().position(|v| key(v) == *held) {
+            let mut i = 0;
+            while let Some(k) = m.row_data(i).map(|r| key(&r)).filter(|k| k != held) {
+                if new[..to].iter().any(|v| key(v) == k) {
+                    i += 1;
+                } else {
+                    m.remove(i);
+                    changed = true;
+                }
+            }
+        }
+        self.set_keyed(new, key) || changed
+    }
+}
+
 /// A list inside a row (a card's buttons, a block's options): the same model
 /// for the same contents. Slint compares models by identity, so a row
 /// holding a model made afresh never equals its old self: `Rows::set`
@@ -189,6 +212,38 @@ mod tests {
         assert_eq!(all(&r), vec![(1, "a"), (2, "B"), (3, "c")]);
         assert!(r.set(vec![(1, "a")]));
         assert_eq!(all(&r), vec![(1, "a")]);
+    }
+
+    #[test]
+    fn the_held_row_keeps_its_element_when_it_rises() {
+        // (a `for` keeps an element while its row is neither removed nor inserted)
+        struct Seen(std::cell::RefCell<Vec<u32>>, std::cell::Cell<bool>);
+        impl i_slint_core::model::ModelChangeListener for Seen {
+            fn row_changed(self: std::pin::Pin<&Self>, _: usize) {}
+            fn row_added(self: std::pin::Pin<&Self>, i: usize, n: usize) {
+                for k in 0..n {
+                    self.0.borrow_mut().insert(i + k, 0);
+                }
+            }
+            fn row_removed(self: std::pin::Pin<&Self>, i: usize, n: usize) {
+                if self.0.borrow_mut().drain(i..i + n).any(|x| x == 7) {
+                    self.1.set(true);
+                }
+            }
+            fn reset(self: std::pin::Pin<&Self>) {
+                self.1.set(true);
+            }
+        }
+        let r = Rows::new();
+        let k = |v: &(u32, &'static str)| v.0;
+        r.set_keyed(vec![(1, "a"), (2, "b"), (3, "c"), (4, "d")], k);
+        let seen = Box::pin(i_slint_core::model::ModelChangeListenerContainer::new(Seen(std::cell::RefCell::new(vec![0, 0, 7, 0]), std::cell::Cell::new(false))));
+        r.model.model_tracker().attach_peer(seen.as_ref().model_peer());
+        // 3 rises to the top, 5 is new, 2 went
+        r.set_keyed_holding(vec![(5, "e"), (3, "c"), (4, "d"), (1, "a")], k, &3);
+        assert_eq!(all(&r), vec![(5, "e"), (3, "c"), (4, "d"), (1, "a")]);
+        assert!(!seen.1.get());
+        assert_eq!(*seen.0.borrow(), vec![0, 7, 0, 0]);
     }
 
     #[test]

@@ -281,6 +281,18 @@ pub fn groups(nets: &[Net], asking: Option<&str>) -> Vec<(bool, bool)> {
         .collect()
 }
 
+/// The network a password is being typed for stays listed when a scan
+/// misses it: its row, and what was typed, went with it
+pub fn keep_asked(was: &Wifi, now: &mut Wifi, asking: Option<&str>) {
+    let Some(name) = asking.filter(|_| now.enabled && !now.unmanaged) else { return };
+    if now.networks.iter().any(|n| n.name == name) {
+        return;
+    }
+    if let Some(i) = was.networks.iter().position(|n| n.name == name) {
+        now.networks.insert(i.min(now.networks.len()), was.networks[i].clone());
+    }
+}
+
 /// A wrapped text's height, near enough (Slint measures wrapped text in a
 /// layout as one line): `size` px type in `width` px
 pub fn wrap_height(text: &str, width: f32, size: f32) -> f32 {
@@ -473,6 +485,23 @@ mod tests {
         assert_eq!(empty_text(&w), "Looking for networks…");
         w.networks.push(net("Cafe Guest"));
         assert_eq!(empty_text(&w), "");
+    }
+
+    #[test]
+    fn the_network_asked_for_stays_when_a_scan_misses_it() {
+        let wifi = |names: &[&str]| Wifi { enabled: true, networks: names.iter().map(|n| net(n)).collect(), ..Default::default() };
+        let names = |w: &Wifi| w.networks.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
+        let was = wifi(&["A", "B", "C"]);
+        let mut now = wifi(&["C"]);
+        keep_asked(&was, &mut now, Some("B"));
+        assert_eq!(names(&now), ["C", "B"]);
+        let mut now = wifi(&["C", "A"]);
+        keep_asked(&was, &mut now, None);
+        assert_eq!(names(&now), ["C", "A"]);
+        // (Wi-Fi turned off: nothing is listed)
+        let mut now = Wifi { enabled: false, ..Default::default() };
+        keep_asked(&was, &mut now, Some("B"));
+        assert!(now.networks.is_empty());
     }
 
     #[test]
