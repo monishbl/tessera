@@ -408,15 +408,13 @@ mod tests {
 
     #[test]
     fn the_window_menu_can_leave_an_app_where_it_opens() {
-        let w = Client { address: "55aa".into(), class: "kitty".into(), ..Default::default() };
-        let plain = window(&w, "linux", 0);
-        let v = with_never_place(plain.clone(), "kitty", true);
-        assert_eq!(v.len(), plain.len() + 1);
-        let i = v.iter().position(|r| r.text == "Don't place this app").unwrap();
-        assert!(v[i + 1].separator);
-        assert_eq!((v[i].checked, v[i].enabled), (Some(true), true));
-        assert_eq!(v[i].action, Action::Ipc(vec!["tiling".into(), "neverPlace".into(), "kitty".into()]));
-        assert!(!with_never_place(window(&Client::default(), "linux", 0), "", false)[i].enabled);
+        let rows = || vec![item("Minimize", Action::None), sep(), item("Close window", Action::None)];
+        let v = with_never_place(rows(), "kitty", true);
+        assert_eq!(v.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["Minimize", "Don't place this app", "", "Close window"]);
+        assert_eq!((v[1].checked, v[1].enabled), (Some(true), true));
+        assert_eq!(v[1].action, Action::Ipc(vec!["tiling".into(), "neverPlace".into(), "kitty".into()]));
+        // no window: nothing to say it of
+        assert!(!with_never_place(rows(), "", false)[1].enabled);
     }
 
     #[test]
