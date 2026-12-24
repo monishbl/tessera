@@ -60,6 +60,32 @@ impl Players {
     }
 }
 
+/// A playhead as last read: the player's bus, seconds, when
+pub type Playhead = (String, f64, Option<std::time::Instant>);
+
+/// The shown player's state moved on: its playhead with it, until the next
+/// reading. Another song on the same player starts at 0 (the last one's
+/// place showed on it), a pause stops where it got to, a resume counts on
+/// from now. `seen`: the player, whether it played, its song, as last
+/// looked at. True when any of these changed (worth a reading)
+pub fn follow_playhead(at: &mut Playhead, seen: &mut Option<(String, bool, String)>, p: &Player, now: std::time::Instant) -> bool {
+    // (many players say the same track id for every song)
+    let next = (p.bus.clone(), p.playing, format!("{}\u{1f}{}\u{1f}{}", p.track.id, p.track.title, p.track.artist));
+    if seen.as_ref() == Some(&next) {
+        return false;
+    }
+    if let Some((_, played, song)) = seen.as_ref().filter(|s| s.0 == p.bus && at.0 == p.bus) {
+        if *song != next.2 {
+            at.1 = 0.0;
+        } else if *played {
+            at.1 += at.2.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64());
+        }
+        at.2 = Some(now);
+    }
+    *seen = Some(next);
+    true
+}
+
 fn text(v: Option<&OwnedValue>) -> String {
     match v.map(|v| &**v) {
         Some(Value::Str(s)) => s.to_string(),
@@ -512,6 +538,36 @@ pub fn percent_decode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_playhead_follows_the_song_a_pause_and_a_resume() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut p = super::Player { bus: "a".into(), playing: true, ..Default::default() };
+        p.track.title = "One".into();
+        let mut head: super::Playhead = ("a".into(), 60.0, Some(t0));
+        let mut seen = None;
+        // (first seen: the reading stands)
+        assert!(super::follow_playhead(&mut head, &mut seen, &p, at(1)));
+        assert_eq!(head, ("a".into(), 60.0, Some(t0)));
+        assert!(!super::follow_playhead(&mut head, &mut seen, &p, at(2)));
+        // paused at 65, resumed 100 s later: still 65
+        p.playing = false;
+        assert!(super::follow_playhead(&mut head, &mut seen, &p, at(5)));
+        assert_eq!(head.1, 65.0);
+        p.playing = true;
+        assert!(super::follow_playhead(&mut head, &mut seen, &p, at(105)));
+        assert_eq!(head, ("a".into(), 65.0, Some(at(105))));
+        // the next song: from 0
+        p.track.title = "Two".into();
+        assert!(super::follow_playhead(&mut head, &mut seen, &p, at(110)));
+        assert_eq!(head, ("a".into(), 0.0, Some(at(110))));
+        // another player: its own reading is on its way
+        p.bus = "b".into();
+        assert!(super::follow_playhead(&mut head, &mut seen, &p, at(111)));
+        assert_eq!(head.0, "a");
+    }
+
     #[test]
     fn seeking_is_absolute_when_the_track_has_an_id() {
         let t = super::Track { length: 200_000_000, id: "/org/mpd/Tracks/7".into(), ..Default::default() };
