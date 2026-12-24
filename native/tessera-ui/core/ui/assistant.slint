@@ -1883,8 +1883,8 @@ component AsstMsgView inherits Rectangle {
 }
 
 // The conversation: it scrolls, and follows the newest (assistant_ui
-// follow_y / at_latest) unless you scroll up to read; a new message takes
-// it to the end again
+// follow_y / at_latest) unless you scroll up to read; a new question, or
+// one for you, takes it to the end again
 export component AsstThread inherits Rectangle {
     in property <[AsstMsg]> msgs;
     in property <AsstView> a;
@@ -1917,6 +1917,14 @@ export component AsstThread inherits Rectangle {
     changed asked => {
         follow = true;
         to-end();
+    }
+    // (it listens, or waits for your answer: its row is never left out of sight)
+    property <bool> waits: a.stage == "listening" || a.stage == "confirm" || a.stage == "consent" || a.stage == "setup";
+    changed waits => {
+        if waits {
+            follow = true;
+            to-end();
+        }
     }
     // (the pointer over the thread, its rows and their buttons too: the
     // reply under it shows its actions; the wheel scrolls it)
