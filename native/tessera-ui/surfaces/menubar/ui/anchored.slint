@@ -1,0 +1,108 @@
+// A panel that grows out of what opened it and goes back into it (24 Dec;
+// Theme's morph): the bar's menus, the status menus, Wi-Fi, the resources
+// popover, and the menus of their rows. One rectangle: the box of the opener
+// (`from-*`, the bar item's highlight: core anchors.rs) at 0, the panel
+// (`want-*`) at 1, and the drawn one between them, which is this element's own
+// x, y, width, height, border-radius and opacity: the glass in Rust takes
+// those numbers and no others. With no box known (from-w 0) the plain pop, out
+// of `pop-ox` on its top edge. Material keeps its own motion (`m3-*`).
+//
+// The panel's content is laid out once, at `want-w` × `want-h`, and scaled
+// with the width about the top left. Children: size them by want-w / want-h,
+// never by the parent, which is the rectangle on its way.
+
+import { Theme, Ease } from "@tessera/theme.slint";
+import { Squircle } from "@tessera/squircle.slint";
+
+export component Anchored inherits Rectangle {
+    in property <bool> shown;
+    // Rust: a frame of it has been drawn open. From then on a new place or
+    // size (another menu, a list that came in) is moved to, before it is just there
+    in property <bool> gliding;
+    // Rust: its content was changed while open (another menu): it fades in
+    // with the first row of `clock`
+    in property <bool> swapped;
+    in property <float> clock: 1;
+    in property <length> want-x;
+    in property <length> want-y;
+    in property <length> want-w;
+    in property <length> want-h;
+    in property <length> want-r;
+    in property <length> from-x;
+    in property <length> from-y;
+    in property <length> from-w;
+    in property <length> from-h;
+    in property <length> from-r;
+    in property <length> pop-ox;
+    // a plate behind the content (what is over other rows is close to solid)
+    in property <bool> plate;
+    in property <brush> plate-fill;
+    in property <length> plate-line;
+    // Material's motion: the popovers' own, where not said
+    in property <duration> m3-time-in: Theme.motion(420ms);
+    in property <duration> m3-time-out: Theme.motion(Theme.popover * 0.7);
+    in property <easing> m3-ease-in: spring(0.3);
+    in property <easing> m3-ease-out: cubic-bezier(0.3, 0, 0.8, 0.15);
+    in property <length> m3-rise: 8px;
+    in property <float> m3-from: 1;
+    in property <float> m3-fade: 1; // how much sooner than the move it is solid
+
+    callback gone(); // the way back ended
+
+    property <bool> m3: Theme.material;
+    property <bool> boxed: from-w > 0px && !m3;
+    out property <float> openness: shown ? 1 : 0;
+    animate openness {
+        duration: m3 ? (shown ? m3-time-in : m3-time-out) : boxed ? (shown ? Theme.time-morph : Theme.time-morph-back) : shown ? Theme.time-pop : Theme.time-out;
+        easing: m3 ? (shown ? m3-ease-in : m3-ease-out) : boxed ? (shown ? Ease.morph : Ease.morph-back) : shown ? Ease.pop : Ease.leave;
+    }
+    changed openness => {
+        if !shown && openness <= 0.001 { gone(); }
+    }
+
+    // both ends, moved to when they change while it's open
+    property <length> gx: want-x;
+    property <length> gw: want-w;
+    property <length> gh: want-h;
+    property <length> fx: from-x;
+    property <length> fw: from-w;
+    animate gx, gw, gh, fx, fw { duration: gliding && !m3 ? Theme.time-settle : 0ms; easing: Ease.settle; }
+
+    // (the plain pop: the panel scaled about pop-ox, as the same rectangle)
+    property <float> pop: Theme.grow(Theme.pop-from, openness);
+    property <bool> moving: abs(openness - 1) > 0.002 || abs((gw - want-w) / 1px) > 0.5 || abs((gh - want-h) / 1px) > 0.5;
+    // still on its way out: a click now is not for a row under the pointer
+    out property <bool> early: shown && !m3 && openness < 0.5;
+
+    x: m3 ? gx : boxed ? Theme.mix(fx, gx, openness) : gx + pop-ox * (1 - pop);
+    y: m3 ? want-y - (1 - openness) * m3-rise : boxed ? Theme.mix(from-y, want-y, openness) : want-y;
+    width: m3 ? gw : boxed ? Theme.mix(fw, gw, openness) : gw * pop;
+    height: m3 ? gh : boxed ? Theme.mix(from-h, gh, openness) : gh * pop;
+    border-radius: m3 ? want-r : boxed ? Theme.mix(from-r, want-r, openness) : want-r * pop;
+    // (boxed: solid but for the last of the way into the item, where it
+    // dissolves into the item's highlight; a flat box can't become glass)
+    opacity: m3 ? max(0, min(1, openness * m3-fade)) : boxed ? max(0, min(1, openness / 0.18)) : Theme.pop-fade(openness, shown);
+    transform-scale: m3 ? m3-from + (1 - m3-from) * openness : 1;
+    transform-origin: { x: pop-ox, y: 0px };
+    // (only on its way: a rounded clip is a layer)
+    clip: !m3 && moving;
+
+    if plate: Squircle {
+        width: root.width;
+        height: root.height;
+        radius: root.border-radius;
+        fill: plate-fill;
+        line-width: plate-line;
+        line-color: Theme.separator;
+    }
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: want-w;
+        height: want-h;
+        opacity: (boxed ? Theme.morph-in(openness, shown) : 1) * (swapped && !m3 ? Theme.cascade(clock, 0) : 1);
+        transform-scale: m3 || !moving ? 1 : root.width / gw;
+        transform-origin: { x: 0px, y: 0px };
+        @children
+    }
+}

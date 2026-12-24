@@ -138,6 +138,16 @@ pub struct Network {
 }
 
 impl Network {
+    /// The bar item the panel grows out of, or goes back into (Anchored); None: the plain pop
+    fn set_from(ui: &ui::WifiMenu, i: Option<tessera_core::surfaces::anchors::Item>) {
+        let i = i.unwrap_or_default();
+        ui.set_from_x(i.x);
+        ui.set_from_y(i.y);
+        ui.set_from_w(i.w);
+        ui.set_from_h(i.h);
+        ui.set_from_r(i.r);
+    }
+
     fn window(&mut self, st: &mut State, output: &str) -> bool {
         if self.win.as_ref().is_some_and(|w| w.output != output) {
             let w = self.win.take().unwrap();
@@ -236,10 +246,13 @@ impl Network {
         let w = self.win.as_mut().unwrap();
         w.region = (0, 0);
         w.ui.set_anchor_x(self.anchor_x);
+        Self::set_from(&w.ui, tessera_core::surfaces::anchors::clicked(self.anchor_given, &output, "wifiMenu"));
         w.ui.set_menu_open(false);
         w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
         w.surface.show(0, 0);
         w.ui.invoke_focus_keys();
+        // (read once while still closed, or a window just made has nothing to grow from)
+        let _ = w.ui.get_openness();
         w.ui.set_shown(true);
         self.hold();
     }
@@ -253,6 +266,10 @@ impl Network {
         self.menu = None;
         self.timer.stop();
         if let Some(w) = &self.win {
+            // (into its item where that is now; on its way out still: where it came from)
+            if w.ui.get_from_w() > 0.0 && w.ui.get_openness() > 0.98 {
+                Self::set_from(&w.ui, tessera_core::surfaces::anchors::item(&w.output, "wifiMenu"));
+            }
             w.ui.set_shown(false);
             w.ui.set_menu_open(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -272,6 +289,7 @@ impl Network {
         }
         if let Some(w) = &mut self.win {
             w.surface.hide();
+            w.ui.set_gliding(false);
             st.shell.glass.set(&w.output, NS, &[]);
             w.glass_sent.clear();
             w.region = (0, 0);
@@ -470,6 +488,8 @@ impl Network {
         let my = y.min(sh as f32 - mh - 8.0).max(34.0);
         w.ui.set_menu_x(mx);
         w.ui.set_menu_y(my);
+        w.ui.set_menu_px(x);
+        w.ui.set_menu_py(y);
         w.ui.set_menu_open(true);
         self.menu = Some((i as usize, entries));
         self.hold();
@@ -670,7 +690,8 @@ impl Part for Network {
                 }
                 if let Some(x) = v["anchorX"].as_f64() {
                     self.anchor_given = x as f32;
-                    if let Some(w) = &self.win {
+                    // (closed, the anchor is another panel's: it isn't dragged there on its way back)
+                    if let Some(w) = self.win.as_ref().filter(|_| self.open) {
                         self.anchor_x = tessera_core::surfaces::anchors::place(self.anchor_given, &w.output, "wifiMenu");
                         w.ui.set_anchor_x(self.anchor_x);
                     }
@@ -761,7 +782,6 @@ impl Part for Network {
     fn after_frame(&mut self, st: &mut State) {
         let kbd = st.keyboard_surface();
         let open = self.open;
-        let menu = self.menu.is_some();
         let Some(w) = &mut self.win else { return };
         let f = kbd.as_ref().is_some_and(|k| Rc::ptr_eq(k, &w.surface));
         if let Some(a) = w.a11y.as_mut() {
@@ -769,6 +789,11 @@ impl Part for Network {
         }
         if !w.surface.mapped.get() {
             return;
+        }
+        // (seen open: from now on it moves to a new place or size, a list
+        // that came in for one, before it is just there)
+        if open && w.ui.get_openness() > 0.0 {
+            w.ui.set_gliding(true);
         }
         let size = w.surface.logical_size();
         if open && size != w.region && size.0 > 0 {
@@ -782,14 +807,11 @@ impl Part for Network {
         let o = ui.get_panel_opacity();
         let mut shapes = Vec::new();
         if o > 0.002 {
-            // (it grows out of its bar item, a row's menu out of the pointer: as the ui)
-            let s = ui.get_panel_scale();
-            let (x, y, w, h) = theme::grown(ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_w(), ui.get_panel_h(), s, ui.get_panel_ox(), 0.0);
-            shapes.push(theme::glass_shape(&st.shell.look, x, y, w, h, ui.get_panel_radius() * s, o, 0.35));
-            if menu {
-                let s = ui.get_menu_scale();
-                let (x, y, w, h) = theme::grown(ui.get_menu_x(), ui.get_menu_y(), ui.get_menu_w(), ui.get_menu_h(), s, 0.0, 0.0);
-                shapes.push(theme::glass_shape(&st.shell.look, x, y, w, h, 14.0 * s, o * ui.get_menu_go(), 0.35));
+            // (as drawn: out of its bar item and back, a row's menu out of the pointer: Anchored)
+            shapes.push(theme::glass_shape(&st.shell.look, ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_w(), ui.get_panel_h(), ui.get_panel_radius(), o, 0.35));
+            let go = o * ui.get_menu_go();
+            if go > 0.002 {
+                shapes.push(theme::glass_shape(&st.shell.look, ui.get_menu_dx(), ui.get_menu_dy(), ui.get_menu_dw(), ui.get_menu_dh(), ui.get_menu_dr(), go, 0.35));
             }
         }
         let key = tessera_core::theme::glass_key(&shapes);

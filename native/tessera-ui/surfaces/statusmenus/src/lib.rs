@@ -297,6 +297,16 @@ fn quit_confirmed(armed: &mut Option<(String, String)>, res: &str, app: &str) ->
 }
 
 impl StatusMenus {
+    /// The bar item the panel grows out of, or goes back into (Anchored); None: the plain pop
+    fn set_from(ui: &ui::StatusMenus, i: Option<tessera_core::surfaces::anchors::Item>) {
+        let i = i.unwrap_or_default();
+        ui.set_from_x(i.x);
+        ui.set_from_y(i.y);
+        ui.set_from_w(i.w);
+        ui.set_from_h(i.h);
+        ui.set_from_r(i.r);
+    }
+
     fn material(st: &State) -> bool {
         st.shell.look.material
     }
@@ -430,13 +440,24 @@ impl StatusMenus {
         w.ui.set_cw(cw);
         w.ui.set_off(off);
         w.ui.set_anchor_x(self.anchor_x);
+        Self::set_from(&w.ui, tessera_core::surfaces::anchors::clicked(given, &output, panel));
         w.ui.set_menu_open(false);
+        // (open on another item: the panel moves over to this one, its rows new)
+        if !first || w.ui.get_openness() > 0.5 {
+            w.ui.set_swapped(true);
+            w.ui.set_rising(false);
+            // (read, or it never was at 0)
+            let _ = w.ui.get_clock();
+            w.ui.set_rising(true);
+        }
         self.push(st);
         let w = self.win.as_ref().unwrap();
         if first {
             w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
             w.surface.show(0, 0);
             w.ui.invoke_focus_keys();
+            // (read once while still closed, or a window just made has nothing to grow from)
+            let _ = w.ui.get_openness();
             w.ui.set_shown(true);
         }
         if let Some(tx) = self.sender.clone() {
@@ -457,6 +478,10 @@ impl StatusMenus {
         self.timer.stop();
         self.tick.stop();
         if let Some(w) = &self.win {
+            // (into its item where that is now; on its way out still: where it came from)
+            if w.ui.get_from_w() > 0.0 && w.ui.get_openness() > 0.98 {
+                Self::set_from(&w.ui, tessera_core::surfaces::anchors::item(&w.output, &self.panel));
+            }
             w.ui.set_shown(false);
             w.ui.set_menu_open(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -475,6 +500,8 @@ impl StatusMenus {
         }
         if let Some(w) = &mut self.win {
             w.surface.hide();
+            w.ui.set_gliding(false);
+            w.ui.set_swapped(false);
             st.shell.glass.set(&w.output, NS, &[]);
             w.glass_sent.clear();
             w.region = (0, 0);
@@ -695,6 +722,21 @@ impl StatusMenus {
         });
     }
 
+    /// The art: a local picture for its address (fetched once into the cache)
+    fn load_art(&mut self, st: &State, p: Option<&Player>) {
+        let url = p.map(|p| p.track.art_url.clone()).unwrap_or_default();
+        if url != self.art.0 {
+            self.art = (url.clone(), None);
+            if !url.is_empty() {
+                let to = st.shell.sender(NAME);
+                std::thread::spawn(move || {
+                    let file = mpris::art_file(&url);
+                    to(Box::new(M::Art(url, file)));
+                });
+            }
+        }
+    }
+
     fn push_np(&mut self, st: &State) {
         let (p, others) = self.player(st);
         if let Some(p) = &p {
@@ -717,18 +759,7 @@ impl StatusMenus {
                 }
             }
         }
-        // The art: a local picture for its address (fetched once into the cache)
-        let url = p.as_ref().map(|p| p.track.art_url.clone()).unwrap_or_default();
-        if url != self.art.0 {
-            self.art = (url.clone(), None);
-            if !url.is_empty() {
-                let to = st.shell.sender(NAME);
-                std::thread::spawn(move || {
-                    let file = mpris::art_file(&url);
-                    to(Box::new(M::Art(url, file)));
-                });
-            }
-        }
+        self.load_art(st, p.as_ref());
         if self.cookie.0 != self.art.0 || (self.cookie.1.is_none() && self.art.1.is_some()) {
             self.cookie = (self.art.0.clone(), self.art.1.as_ref().and_then(tessera_controlcenter::cookie9));
         }
@@ -850,6 +881,8 @@ impl StatusMenus {
         let (mw, mh) = (w.ui.get_menu_w(), w.ui.get_menu_h());
         w.ui.set_menu_x(x.min(sw as f32 - mw - 8.0).max(8.0));
         w.ui.set_menu_y(y.min(sh as f32 - mh - 8.0).max(34.0));
+        w.ui.set_menu_px(x);
+        w.ui.set_menu_py(y);
         w.ui.set_menu_open(true);
         self.menu = Some((d.address, entries));
         self.hold();
@@ -996,6 +1029,12 @@ impl Part for StatusMenus {
 
     fn data(&mut self, st: &mut State, what: TypeId) {
         if !self.open {
+            // (the song's picture ready before its menu opens, while the bar
+            // has the item: it came in after the menu had, 24 Dec)
+            if (what == TypeId::of::<Players>() || what == TypeId::of::<ShellState>()) && tessera_core::surfaces::anchors::any("nowPlaying") {
+                let (p, _) = self.player(st);
+                self.load_art(st, p.as_ref());
+            }
             return;
         }
         let wanted = match self.panel.as_str() {
@@ -1163,7 +1202,6 @@ impl Part for StatusMenus {
     fn after_frame(&mut self, st: &mut State) {
         let kbd = st.keyboard_surface();
         let open = self.open;
-        let menu = self.menu.is_some();
         let Some(w) = &mut self.win else { return };
         let f = kbd.as_ref().is_some_and(|k| Rc::ptr_eq(k, &w.surface));
         if let Some(a) = w.a11y.as_mut() {
@@ -1171,6 +1209,11 @@ impl Part for StatusMenus {
         }
         if !w.surface.mapped.get() {
             return;
+        }
+        // (seen open: from now on it moves to a new place or size, a list
+        // that came in for one, before it is just there)
+        if open && w.ui.get_openness() > 0.0 {
+            w.ui.set_gliding(true);
         }
         let size = w.surface.logical_size();
         if open && size != w.region && size.0 > 0 {
@@ -1185,14 +1228,11 @@ impl Part for StatusMenus {
         let o = ui.get_panel_opacity();
         let mut shapes = Vec::new();
         if o > 0.002 {
-            // (it grows out of its bar item, a row's menu out of the pointer: as the ui)
-            let s = ui.get_panel_scale();
-            let (x, y, w, h) = theme::grown(ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_w(), ui.get_panel_h(), s, ui.get_panel_ox(), 0.0);
-            shapes.push(theme::glass_shape(&st.shell.look, x, y, w, h, ui.get_panel_radius() * s, o, 0.35));
-            if menu {
-                let s = ui.get_menu_scale();
-                let (x, y, w, h) = theme::grown(ui.get_menu_x(), ui.get_menu_y(), ui.get_menu_w(), ui.get_menu_h(), s, 0.0, 0.0);
-                shapes.push(theme::glass_shape(&st.shell.look, x, y, w, h, 14.0 * s, o * ui.get_menu_go(), 0.35));
+            // (as drawn: out of its bar item and back, a row's menu out of the pointer: Anchored)
+            shapes.push(theme::glass_shape(&st.shell.look, ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_w(), ui.get_panel_h(), ui.get_panel_radius(), o, 0.35));
+            let go = o * ui.get_menu_go();
+            if go > 0.002 {
+                shapes.push(theme::glass_shape(&st.shell.look, ui.get_menu_dx(), ui.get_menu_dy(), ui.get_menu_dw(), ui.get_menu_dh(), ui.get_menu_dr(), go, 0.35));
             }
         }
         let key = theme::glass_key(&shapes);

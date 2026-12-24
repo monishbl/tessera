@@ -29,6 +29,7 @@ pub mod stats;
 use tessera_core::services::bridge::ShellState;
 use tessera_core::shell::Part;
 use tessera_core::sysstat::{self, Sampler};
+use tessera_core::surfaces::anchors::{self, Item};
 use tessera_core::surfaces::kit::hex;
 tessera_core::gl_fn!(ui);
 use tessera_core::theme;
@@ -43,6 +44,9 @@ use std::rc::Rc;
 const NAME: &str = "resources";
 const NS: &str = "tessera:resources-hover";
 const M: f32 = 24.0; // shadow margin
+/// The margin over it: up to the screen's top when it hangs under the bar
+/// (8 px below), so that it can grow out of the bar's figures (24 Dec)
+const TOP: f32 = 38.0;
 const PAD: f32 = 14.0;
 const CONTENT_W: f32 = 300.0;
 const GW: f32 = 76.0; // a row's graph
@@ -51,22 +55,19 @@ const GH: f32 = 26.0;
 /// The popover's size for so many rows (48 high, 2 apart)
 pub fn size(rows: usize) -> (u32, u32) {
     let list = rows as f32 * 48.0 + rows.saturating_sub(1) as f32 * 2.0;
-    ((CONTENT_W + 2.0 * PAD + 2.0 * M) as u32, (list + 2.0 * PAD + 2.0 * M) as u32)
+    ((CONTENT_W + 2.0 * PAD + 2.0 * M) as u32, (list + 2.0 * PAD + TOP + M) as u32)
 }
 
 /// Its top-left on the screen: centred under the point, kept on screen
 pub fn place(x: f32, y: f32, w: f32, screen_w: f32) -> (i32, i32) {
-    ((0f32.max((screen_w - w).min(x - w / 2.0))).round() as i32, (0f32.max(y - M)).round() as i32)
+    ((0f32.max((screen_w - w).min(x - w / 2.0))).round() as i32, (0f32.max(y - TOP)).round() as i32)
 }
 
-/// Its glass, in the layer's own coordinates as the plugin takes them (the
-/// card inside the shadow margin, scaled by `s` about `ox` on its top edge
-/// as it grows out of its figure, 24 Dec): the
-/// surface's place on the screen is never added, or the glass lands outside
-/// the popover and nothing under it is blurred (the island's Recent list
-/// read through the figures)
-pub fn glass_rect(surface: (f32, f32), s: f32, ox: f32) -> (f32, f32, f32, f32) {
-    theme::grown(M, M, surface.0 - 2.0 * M, surface.1 - 2.0 * M, s, ox, 0.0)
+/// The bar's figures' box in the layer's own coordinates, when it is them the
+/// popover hangs under (`x` their middle, `y` its top edge): it grows out of
+/// it. From the island, whose figures aren't an item: None, the plain pop
+pub fn grows_from(item: Option<Item>, x: f32, y: f32, at: (i32, i32)) -> Option<Item> {
+    item.filter(|i| (i.x + i.w / 2.0 - x).abs() < 2.0 && y <= TOP).map(|i| Item { x: i.x - at.0 as f32, y: i.y - at.1 as f32, ..i })
 }
 
 /// Where the figure is on the card's top edge (px from its left; the card
@@ -90,6 +91,8 @@ struct Win {
 }
 
 struct Tick;
+/// It has gone back into its figures
+struct Gone;
 
 #[derive(Default)]
 pub struct Resources {
@@ -167,7 +170,7 @@ impl Resources {
         let Some(wl_output) = st.output_named(&screen).or_else(|| st.outputs_now().first().map(|o| o.0.clone())) else { return };
         let screen = st.outputs_now().into_iter().find(|(o, _)| *o == wl_output).map(|o| o.1).unwrap_or(screen);
         if self.win.as_ref().is_some_and(|w| w.output != screen) {
-            self.close(st);
+            self.drop_win(st);
         }
         self.shown = true;
         self.sampling(st);
@@ -194,6 +197,12 @@ impl Resources {
             st.shell.apply_theme(&ui.global::<ui::Theme>());
             ui.set_on_glass(st.shell.plugin && !st.shell.look.material);
             ui.set_rows(self.rows.model());
+            {
+                let tx = st.tx.clone();
+                ui.on_closed(move || {
+                    let _ = tx.send(tessera_core::Msg::Part(NAME, Box::new(Gone)));
+                });
+            }
             ui.show().expect("show resources popover");
             self.win = Some(Win { output: screen, surface, ui, pos, glass_sent: String::new() });
         } else if let Some(win) = self.win.as_mut() {
@@ -207,8 +216,14 @@ impl Resources {
         self.refresh(st);
         if let Some(w) = &self.win {
             w.ui.set_origin_x(origin(x, pos.0, card_w));
+            let from = grows_from(anchors::item(&w.output, "resourcesMenu"), x, y, pos).unwrap_or_default();
+            w.ui.set_from_x(from.x);
+            w.ui.set_from_y(from.y);
+            w.ui.set_from_w(from.w);
+            w.ui.set_from_h(from.h);
+            w.ui.set_from_r(from.r);
             // (read once while still hidden, so the change to shown animates)
-            let _ = w.ui.get_progress();
+            let _ = w.ui.get_openness();
             w.ui.set_shown(true);
         }
     }
@@ -233,7 +248,20 @@ impl Resources {
         }
     }
 
+    /// Back into its figures, then gone (`Gone`); Material's goes at once
     fn close(&mut self, st: &mut State) {
+        self.shown = false;
+        self.sampling(st);
+        // (a click on the figures: their menu is coming out of the same box)
+        let clicked = st.shell.get::<ShellState>().is_some_and(|s| s.str("open") == "resourcesMenu");
+        match &self.win {
+            // (never drawn yet: nothing would say when it's back)
+            Some(w) if !clicked && !st.shell.look.material && w.ui.get_openness() > 0.001 => w.ui.set_shown(false),
+            _ => self.drop_win(st),
+        }
+    }
+
+    fn drop_win(&mut self, st: &mut State) {
         self.shown = false;
         self.sampling(st);
         if let Some(w) = self.win.take() {
@@ -264,7 +292,7 @@ impl Part for Resources {
                     self.open(st, key, x, y, screen);
                 } else if v["open"].as_bool() == Some(false) {
                     // (another figure may have opened it since: only its own close counts)
-                    let same = self.key == key && self.win.as_ref().is_none_or(|w| screen.is_empty() || w.output == screen);
+                    let same = self.shown && self.key == key && self.win.as_ref().is_none_or(|w| screen.is_empty() || w.output == screen);
                     if same {
                         self.close(st);
                     }
@@ -273,6 +301,13 @@ impl Part for Resources {
             }
             Err(m) => m,
         };
+        if msg.is::<Gone>() {
+            // (opened again meanwhile: it stays)
+            if !self.shown {
+                self.drop_win(st);
+            }
+            return;
+        }
         if msg.downcast::<Tick>().is_ok() {
             self.sample();
             if self.win.is_some() {
@@ -312,13 +347,13 @@ impl Part for Resources {
 
     fn output_removed(&mut self, st: &mut State, name: &str) {
         if self.win.as_ref().is_some_and(|w| w.output == name) {
-            self.close(st);
+            self.drop_win(st);
         }
     }
 
     fn surface_closed(&mut self, st: &mut State, s: &Rc<Surface>) {
         if self.win.as_ref().is_some_and(|w| Rc::ptr_eq(&w.surface, s)) {
-            self.close(st);
+            self.drop_win(st);
         }
     }
 
@@ -327,10 +362,15 @@ impl Part for Resources {
         if !st.shell.plugin || st.shell.look.material || !w.surface.mapped.get() {
             return;
         }
-        let (p, s) = (w.ui.get_fade(), w.ui.get_scale());
-        let (sw, sh) = w.surface.logical_size();
-        let (x, y, gw, gh) = glass_rect((sw as f32, sh as f32), s, w.ui.get_origin_x());
-        let shape = theme::glass_shape(&st.shell.look, x, y, gw, gh, 18.0 * s, p, 0.35);
+        if self.shown && w.ui.get_openness() > 0.0 {
+            w.ui.set_gliding(true);
+        }
+        // (in the layer's own coordinates, as the plugin takes them, and as
+        // drawn: Anchored. The surface's place on the screen is never added,
+        // or the glass lands outside the popover and nothing under it is
+        // blurred: the island's Recent list read through the figures)
+        let p = w.ui.get_card_o();
+        let shape = theme::glass_shape(&st.shell.look, w.ui.get_card_x(), w.ui.get_card_y(), w.ui.get_card_w(), w.ui.get_card_h(), w.ui.get_card_r(), p, 0.35);
         let key = format!("{shape:?}");
         if key != w.glass_sent {
             st.shell.glass.set(&w.output, NS, if p > 0.002 { std::slice::from_ref(&shape) } else { &[] });
@@ -351,27 +391,27 @@ mod tests {
 
     #[test]
     fn sized_and_placed_as_the_qml() {
-        assert_eq!(size(3), (376, 3 * 48 + 2 * 2 + 28 + 48));
-        assert_eq!(size(4).1, 4 * 48 + 3 * 2 + 76);
+        assert_eq!(size(3), (376, 3 * 48 + 2 * 2 + 28 + 62));
+        assert_eq!(size(4).1, 4 * 48 + 3 * 2 + 90);
         assert!(!bar_figures(&serde_json::json!({})));
         assert!(bar_figures(&serde_json::json!({"menubar": {"resources": true}})));
         // centred under the point, kept on the screen
-        assert_eq!(place(960.0, 40.0, 376.0, 1920.0), (772, 16));
-        assert_eq!(place(10.0, 40.0, 376.0, 1920.0), (0, 16));
+        assert_eq!(place(960.0, 40.0, 376.0, 1920.0), (772, 2));
+        assert_eq!(place(10.0, 40.0, 376.0, 1920.0), (0, 2));
         assert_eq!(place(1915.0, 10.0, 376.0, 1920.0), (1544, 0));
     }
 
     #[test]
-    fn glass_in_the_layers_own_coordinates() {
-        // (the plugin adds the layer's place itself: a shape at the screen
-        // position fell outside the 376 px layer, so the popover had no glass)
-        let (w, h) = size(4);
-        let shown = glass_rect((w as f32, h as f32), 1.0, 100.0);
-        assert_eq!(shown, (M, M, w as f32 - 2.0 * M, h as f32 - 2.0 * M));
-        assert!(shown.0 + shown.2 <= w as f32 && shown.1 + shown.3 <= h as f32);
-        // (growing: from the figure on its top edge, which stays put)
-        let growing = glass_rect((w as f32, h as f32), 0.5, 100.0);
-        assert_eq!(growing, (M + 50.0, M, shown.2 * 0.5, shown.3 * 0.5));
+    fn it_grows_out_of_the_bars_figures() {
+        // under the bar it reaches the screen's top, so their box is inside it
+        let at = place(960.0, 38.0, 376.0, 1920.0);
+        assert_eq!(at, (772, 0));
+        let item = Item { x: 930.0, y: 3.0, w: 60.0, h: 24.0, r: 6.0 };
+        assert_eq!(grows_from(Some(item), 960.0, 38.0, at), Some(Item { x: 158.0, ..item }));
+        // from the island, further down or elsewhere: the plain pop
+        assert_eq!(grows_from(Some(item), 960.0, 200.0, at), None);
+        assert_eq!(grows_from(Some(item), 700.0, 38.0, at), None);
+        assert_eq!(grows_from(None, 960.0, 38.0, at), None);
         assert_eq!(origin(960.0, 772, 328.0), 164.0);
         // (at the screen's edge: kept off the corner)
         assert_eq!(origin(10.0, 0, 328.0), 18.0);
