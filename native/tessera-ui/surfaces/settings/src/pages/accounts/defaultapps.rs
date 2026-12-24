@@ -107,6 +107,101 @@ pub fn extensions_detail(n: u64) -> String {
     }
 }
 
+/// What an entry of `search.indexFolders` is called, and where it is
+pub fn folder_name(entry: &str, home: &str) -> (String, String) {
+    let at = tessera_core::search_index::folder_of(entry).map(|p| tessera_core::rank::home_short(&p.to_string_lossy(), home)).unwrap_or_default();
+    let name = match entry {
+        "xdg:documents" => "Documents".to_string(),
+        "xdg:downloads" => "Downloads".to_string(),
+        "xdg:desktop" => "Desktop".to_string(),
+        "xdg:screenshots" => "Screenshots".to_string(),
+        e => e.trim_end_matches('/').rsplit('/').next().unwrap_or(e).to_string(),
+    };
+    (name, at)
+}
+
+/// The list with a folder added; None: it's there already, or it's all of
+/// the home folder or the disk
+pub fn with_folder(list: &[String], path: &str, home: &str) -> Option<Vec<String>> {
+    let p = path.trim().trim_end_matches('/');
+    let is = |e: &String| tessera_core::search_index::folder_of(e).is_some_and(|x| x == std::path::Path::new(p));
+    if !p.starts_with('/') || p == home.trim_end_matches('/') || list.iter().any(is) {
+        return None;
+    }
+    let usual = tessera_core::search_index::USUAL.iter().map(|s| s.to_string()).find(|e| is(e));
+    Some(list.iter().cloned().chain([usual.unwrap_or_else(|| p.to_string())]).collect())
+}
+
+/// What the index holds, in words (the shell state's `fileIndex`)
+pub fn holds(s: &Value) -> String {
+    let n = |k: &str| s[k].as_i64().unwrap_or(0);
+    match s["error"].as_str() {
+        Some("sqlite") => return "Can't be made: Python's SQLite is missing. Install the sqlite package, then restart the shell.".into(),
+        Some(_) => return "Can't be made just now (is the disk full?). It's tried again when the shell starts.".into(),
+        None => {}
+    }
+    if s["files"].is_null() {
+        return if s["running"] == true { "Looking at your files…" } else { "Nothing yet. Your files are looked at about a minute after the shell starts." }.into();
+    }
+    let files = |k: i64| if k == 1 { "1 file".to_string() } else { format!("{k} files") };
+    let mut out = format!("The names of {}, the text of {}, the words of {}; {:.1} MB", files(n("files")), n("read"), if n("shots") == 1 { "1 screenshot".into() } else { format!("{} screenshots", n("shots")) }, n("bytes") as f64 / 1e6);
+    if s["full"] == true {
+        out += ". It's as big as it may get: newer files by name only";
+    } else if n("left") > 0 {
+        out += &format!(". {} still to read{}", files(n("left")), if s["held"] == true { ", paused to save power or heat" } else { "" });
+    }
+    if s["pdf"] == false {
+        out += ". For the text in PDFs, install poppler";
+    }
+    out
+}
+
+/// Search inside my files (24 Dec; tessera_core::search_index, the host's
+/// localindex.rs): the switch, the folders, what the index holds, and
+/// deleting it
+fn files(cx: &mut Ctx, p: &mut Page) {
+    use tessera_core::search_index as ix;
+    let home = std::env::var("HOME").unwrap_or_default();
+    // (on unless turned off; its folders the usual ones until changed)
+    let live = cx.get("search.index").as_bool().unwrap_or(true);
+    let cfg = serde_json::json!({"search": {"indexFolders": cx.get("search.indexFolders")}});
+    let list = ix::entries(&cfg);
+    let state = cx.shell.get::<tessera_core::services::bridge::ShellState>().map(|s| s.get("fileIndex").clone()).unwrap_or(Value::Null);
+    let flip = cx.on(move |cx, _| cx.set("search.index", !live));
+    let mut rows = Vec::new();
+    for e in &list {
+        let (name, at) = folder_name(e, &home);
+        let (e, all) = (e.clone(), list.clone());
+        let off = cx.on(move |cx, _| cx.set("search.indexFolders", Value::from(all.iter().filter(|x| **x != e).cloned().collect::<Vec<_>>())));
+        rows.push(Row::new(name).detail(at).visible(live).button("Remove", off));
+    }
+    let (all, h) = (list.clone(), home.clone());
+    let add = cx.on(move |cx, a| {
+        if a.i == 1 {
+            match with_folder(&all, &a.s, &h) {
+                Some(l) => cx.set("search.indexFolders", Value::from(l)),
+                None => cx.toast("Choose a folder inside your home folder or on a drive that isn't in the list yet", None),
+            }
+        } else {
+            cx.choose_file(&a.id, true, "Choose a folder to search in", &h, "");
+        }
+    });
+    let delete = cx.on(|cx, _| {
+        if cx.confirmed("indexDelete", "Press Delete again to delete the index. Your files aren't touched.") {
+            crate::shell::ask("index.delete", serde_json::json!([]));
+        }
+    });
+    let g = p.group("Search inside your files");
+    g.footer("The index stays on this computer, for you alone, and is never sent to the AI. Hidden files, keys, password files, code builds and network drives are left out. What you copied is searched from the clipboard history while Search is open and isn't kept in the index. Turning this off deletes the index.");
+    g.row(Row::new("Search inside my files").detail("Finds documents, screenshots and copied text by the words in them: “pdf last week”, “screenshot invoice”, “copied yesterday”").switch(live, flip));
+    for r in rows {
+        g.row(r);
+    }
+    g.row(Row::new("Add a folder").visible(live).button("Choose folder…", add));
+    let empty = state["files"].is_null();
+    g.row(Row::new("What the index holds").detail(holds(&state)).visible(live).button("Delete the index", delete).danger().enabled(!empty));
+}
+
 /// "Open links from Tessera in" (`apps.webLinks`): Tessera's quick-look
 /// browser, tessera-web (the default), or your browser (tessera_core::weblink)
 pub fn web_links_index(v: &Value) -> i32 {
@@ -139,6 +234,7 @@ pub fn page(cx: &mut Ctx, p: &mut Page) {
         g.row(r);
     }
     search(cx, p);
+    files(cx, p);
     web(cx, p);
     p.more(cx);
     let rows = vec![
@@ -161,6 +257,30 @@ mod tests {
         assert!(extensions_detail(0).ends_with("there are none yet"));
         assert_eq!(extensions_detail(1), "Results from 1 program in ~/.config/tessera/spotlight.d");
         assert_eq!(extensions_detail(3), "Results from 3 programs in ~/.config/tessera/spotlight.d");
+    }
+
+    #[test]
+    fn the_folders_searched() {
+        let list = vec!["xdg:documents".to_string(), "/srv/papers".to_string()];
+        assert_eq!(folder_name("/srv/papers", "/home/u"), ("papers".into(), "/srv/papers".into()));
+        assert_eq!(folder_name("xdg:documents", "/home/u").0, "Documents");
+        assert_eq!(with_folder(&list, "/srv/more/", "/home/u").unwrap().last().unwrap(), "/srv/more");
+        for p in ["/srv/papers/", "/home/u", "/", "", "relative"] {
+            assert_eq!(with_folder(&list, p, "/home/u"), None, "{p}");
+        }
+        // one of the usual folders put back keeps its name in every language
+        let d = tessera_core::search_index::folder_of("xdg:downloads").unwrap();
+        assert_eq!(with_folder(&list, &d.to_string_lossy(), "/home/u").unwrap()[2], "xdg:downloads");
+    }
+
+    #[test]
+    fn what_the_index_holds() {
+        use serde_json::json;
+        assert!(holds(&Value::Null).starts_with("Nothing yet"));
+        assert!(holds(&json!({"running": true})).starts_with("Looking"));
+        assert!(holds(&json!({"error": "sqlite"})).contains("sqlite package"));
+        assert_eq!(holds(&json!({"files": 1, "read": 1, "shots": 2, "bytes": 1_500_000, "left": 0, "pdf": true})), "The names of 1 file, the text of 1, the words of 2 screenshots; 1.5 MB");
+        assert!(holds(&json!({"files": 9, "left": 3, "held": true})).ends_with("3 files still to read, paused to save power or heat"));
     }
 
     #[test]

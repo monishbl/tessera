@@ -92,6 +92,8 @@ FROZEN_QML = {"loginBack", "loginSwitch",
     "health.setPolkit", "loginRefresh",  # (19 Nov: Rust only)
     "sys.update", "cache.delete",  # (19 Nov: background updates, Rust only)
     "sheet", "sheet.copy", "su.updateAll",  # (19 Nov: Software Update redesigned, Rust only)
+    # (24 Dec: Search inside your files, host localindex.rs; Rust only)
+    "files.reveal", "index.copy", "index.copyClip", "index.delete", "index.opened", "index.paste", "index.preview",
     "features.setUp", "features.skip", "features.done",  # (20 Nov: "Set up the rest of Tessera", Rust only)
     
     "ai.continueCircle",

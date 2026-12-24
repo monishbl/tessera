@@ -130,6 +130,40 @@ export struct QlRow {
     name: string,
 }
 
+// A line of the file that says what was searched for, its words marked
+export struct QlFound {
+    text: styled-text,
+    plain: string,
+}
+
+component FoundLine inherits Rectangle {
+    in property <QlFound> line;
+    // (the height as Text wraps it: StyledText's own is short)
+    measure := Text {
+        visible: false;
+        width: root.width - 28px;
+        text: line.plain;
+        font-size: Theme.body;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    height: measure.preferred-height + 24px;
+    border-radius: Theme.material ? 16px : Theme.radius-control;
+    background: Theme.material ? Theme.m3-surface-container-high : Theme.fill;
+    accessible-role: AccessibleRole.text;
+    accessible-label: line.plain;
+    StyledText {
+        x: 14px;
+        y: 12px;
+        width: measure.width;
+        height: measure.preferred-height;
+        text: line.text;
+        default-color: Theme.material ? Theme.m3-on-surface : Theme.label;
+        default-font-size: Theme.body;
+        default-font-family: Theme.font;
+    }
+}
+
 export component QuickLook inherits Window {
     in property <bool> shown;
     // image | video | audio | pdf | text | folder | other | "" (not known yet)
@@ -142,6 +176,10 @@ export component QuickLook inherits Window {
     in property <bool> picture-ready;
     in property <string> text-body;
     in property <[QlRow]> rows;
+    in property <[QlFound]> found;
+    in property <bool> has-found;
+    // (what it says about what was searched for, instead of the preview)
+    property <bool> on-found: has-found && text-mode && kind != "image";
     in property <image> file-icon;
     in property <bool> playing;
     in property <float> position; // 0..1
@@ -162,12 +200,15 @@ export component QuickLook inherits Window {
     in property <StIc> no-icon;
     in property <StIc> ic-x;
     in property <StIc> ic-markup;
+    in property <StIc> ic-found;
+    in property <StIc> ic-folder;
     in property <StIc> ic-share;
     in property <StIc> ic-trash;
     in property <StIc> ic-check;
     in property <bool> copied; // (Copy's check, for a moment)
     callback close-it();
     callback open-it();
+    callback reveal();
     callback share();
     callback copy-it();
     callback markup();
@@ -240,12 +281,12 @@ export component QuickLook inherits Window {
 
     property <length> header: 56px;
     // (wide enough for the whole toolbar and some of the name)
-    property <length> min-w: kind == "image" ? (Theme.material ? 600px : 560px) : (Theme.material ? 520px : 480px);
+    property <length> min-w: kind == "image" ? (Theme.material ? 644px : 600px) : (Theme.material ? 608px : 560px);
     property <length> footer: text-mode && kind == "image" ? (Theme.material ? 40px : 36px) + 12px : 0;
     property <length> max-w: root.width * 0.8;
     property <length> max-h: root.height * 0.8 - header - footer;
-    property <float> nat-w: kind == "image" && picture-ready ? natural-w : kind == "video" ? 1280 : kind == "pdf" ? natural-w : kind == "text" || kind == "folder" ? 760 : 420;
-    property <float> nat-h: kind == "image" && picture-ready ? natural-h : kind == "video" ? 720 : kind == "pdf" ? natural-h : kind == "text" || kind == "folder" ? 900 : 260;
+    property <float> nat-w: kind == "image" && picture-ready ? natural-w : kind == "video" ? 1280 : kind == "pdf" ? natural-w : kind == "text" || kind == "folder" || has-found ? 760 : 420;
+    property <float> nat-h: kind == "image" && picture-ready ? natural-h : kind == "video" ? 720 : kind == "pdf" ? natural-h : kind == "text" || kind == "folder" ? 900 : has-found ? 560 : 260;
     property <float> k: min(1, max-w / 1px / max(1, nat-w), max-h / 1px / max(1, nat-h));
     // the picture inside the body, fitted (PreserveAspectFit)
     property <length> body-w: card.width - 24px;
@@ -286,7 +327,7 @@ export component QuickLook inherits Window {
             height: body-h;
             clip: true;
 
-            if (kind == "image" || kind == "pdf" || kind == "video") && picture-ready: Image {
+            if (kind == "image" || kind == "pdf" || kind == "video") && picture-ready && !on-found: Image {
                 width: pic-w;
                 height: pic-h;
                 source: picture;
@@ -311,7 +352,7 @@ export component QuickLook inherits Window {
             }
 
             // Audio, other files, an empty folder: the icon (Material: on a shape)
-            if kind == "audio" || kind == "other" || (kind == "folder" && rows.length == 0): VerticalLayout {
+            if (kind == "audio" || kind == "other" || (kind == "folder" && rows.length == 0)) && !on-found: VerticalLayout {
                 alignment: center;
                 spacing: 16px;
                 HorizontalLayout {
@@ -417,7 +458,7 @@ export component QuickLook inherits Window {
             // Text and code: the first 200 KB. (A click in the text gives it
             // the keyboard: what it doesn't take, Esc, Space, Return, comes up
             // here to Quick Look's keys; they went nowhere; audit #200)
-            if kind == "text": FocusScope {
+            if kind == "text" && !on-found: FocusScope {
                 width: parent.width;
                 height: parent.height;
                 focus-on-click: false;
@@ -448,6 +489,25 @@ export component QuickLook inherits Window {
                         content-height: sb-list423.content-height;
                         view-height: sb-list423.height;
                     }
+                }
+            }
+
+            // What the file says about what was searched for
+            if on-found: found-list := Flickable {
+                content-height: found-lines.preferred-height;
+                found-lines := VerticalLayout {
+                    width: parent.width;
+                    height: self.preferred-height;
+                    spacing: 8px;
+                    for f in found: FoundLine { line: f; }
+                }
+                ScrollIndicator {
+                    x: found-list.width - self.width;
+                    y: -found-list.content-y;
+                    height: found-list.height;
+                    content-y: found-list.content-y;
+                    content-height: found-list.content-height;
+                    view-height: found-list.height;
                 }
             }
 
@@ -572,19 +632,37 @@ export component QuickLook inherits Window {
                     other-key(e) => { root.key(e.text, e.modifiers.control) }
                 }
             }
-            // The file's: Copy, Share, Move to Trash
+            // Found by Search: what it says, or the whole of it
+            if has-found && kind != "image": HorizontalLayout {
+                horizontal-stretch: 0;
+                QlButton {
+                    icon: ic-found;
+                    selected: text-mode;
+                    tooltip: text-mode ? "Show the file" : "Show what was found";
+                    shortcut: "T";
+                    clicked => { root.toggle-text(); }
+                    other-key(e) => { root.key(e.text, e.modifiers.control) }
+                }
+            }
+            // The file's: Show in folder, Copy, Share, Move to Trash
             HorizontalLayout {
                 horizontal-stretch: 0;
                 spacing: 4px;
                 padding-left: 4px;
                 padding-right: 4px;
+                if kind != "folder": QlButton {
+                    icon: ic-folder;
+                    tooltip: "Show in folder";
+                    clicked => { root.reveal(); }
+                    other-key(e) => { root.key(e.text, e.modifiers.control) }
+                }
                 QlButton {
                     icon: ic-copy;
                     done-icon: ic-check;
                     done: copied;
                     tooltip: kind == "image" ? "Copy picture" : kind == "text" ? "Copy text" : kind == "folder" ? "Copy folder" : "Copy file";
                     done-tooltip: "Copied";
-                    shortcut: text-mode ? "" : Theme.key-copy;
+                    shortcut: text-mode && kind == "image" ? "" : Theme.key-copy;
                     enabled: kind != "";
                     clicked => { root.copy-it(); }
                     other-key(e) => { root.key(e.text, e.modifiers.control) }

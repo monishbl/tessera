@@ -37,6 +37,10 @@ pub enum Run {
     SetupAi,
     /// a reading-list link, in reading mode (Search's "Reading list" section)
     Read(String),
+    /// Quick Look at this file, these words marked (search_index's screenshots)
+    Preview(String, String),
+    /// paste a clipboard entry by its number ("": this text, a pin's)
+    Paste(String, String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -804,7 +808,7 @@ pub fn icon_for_file(path: &str) -> &'static str {
 
 /// A folder with the home folder at its start written as ~ (only there,
 /// and only a whole folder name: /home/alexandra isn't /home/alex's)
-fn home_short(folder: &str, home: &str) -> String {
+pub fn home_short(folder: &str, home: &str) -> String {
     let home = home.trim_end_matches('/');
     if home.is_empty() {
         return folder.to_string();

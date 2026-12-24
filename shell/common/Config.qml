@@ -591,6 +591,8 @@ Singleton {
                 property string engine: "google" // (Rust shell) where every web search of Tessera's goes: google | duckduckgo | bing | brave | startpage
                 property bool webResults: true // (Rust shell) Search shows the engine's results page under yours, a moment after you stop typing
                 property bool extensions: true // (Rust shell) Search runs your programs in ~/.config/tessera/spotlight.d (docs/search-extensions.md); none there: nothing runs
+                property bool index: true // (Rust shell) Search finds words inside your files and screenshots, from an index kept on this computer alone; off deletes it
+                property list<string> indexFolders: ["xdg:documents", "xdg:downloads", "xdg:desktop", "xdg:screenshots"] // the folders it looks in: these names (right in every language) or whole paths
             }
             // (Rust shell) Text actions on a selection (Super+Alt+G)
             property JsonObject textActions: JsonObject {

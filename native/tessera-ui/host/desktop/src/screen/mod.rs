@@ -10,6 +10,7 @@ pub mod dictation;
 pub mod dictation_live;
 pub mod files;
 pub mod livetext;
+pub mod localindex;
 pub mod ocr;
 mod recorder;
 pub mod screentools;
@@ -25,7 +26,7 @@ pub mod voice_wake;
 use tessera_core::host::Service;
 
 /// Every service of this group (call prefixes: search, files, clipboard,
-/// screen, recorder, livetext, captions; IPC targets: screen, recorder,
+/// screen, recorder, livetext, captions, index; IPC targets: screen, recorder,
 /// shotEditor, captions, dictation)
 pub fn services() -> Vec<Box<dyn Service>> {
     vec![
@@ -33,6 +34,7 @@ pub fn services() -> Vec<Box<dyn Service>> {
         Box::new(files::FilesSvc),
         Box::new(clipboard::ClipboardSvc::new()),
         Box::new(service::ScreenSvc::new()),
+        Box::new(localindex::IndexSvc::default()),
         Box::new(captions::CaptionsSvc::new()),
         Box::new(dictation::DictationSvc::new()),
         Box::new(voice::VoiceSvc::new()),
