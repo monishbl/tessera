@@ -684,13 +684,15 @@ impl Settings {
     /// Clicks go through it at once; it goes when it's back in its control
     /// (Material's now, as the QML's)
     fn leave(&mut self, st: &mut State, l: Leaving) {
-        let s = match &l {
-            Leaving::Menu(m) => &m.surface,
-            Leaving::Popover(p) => &p.surface,
+        let (s, t) = match &l {
+            Leaving::Menu(m) => (&m.surface, m.ui.get_t()),
+            Leaving::Popover(p) => (&p.surface, p.ui.get_t()),
         };
         st.set_input_region(s, Some(&[]));
         self.leaving.push(l);
-        if st.shell.look.material {
+        // (closed before its first frame: it never moved, so nothing will
+        // say it's back; unseen, it kept the keys and took the next click)
+        if st.shell.look.material || t <= 0.001 {
             self.drop_leaving(st);
         }
     }
