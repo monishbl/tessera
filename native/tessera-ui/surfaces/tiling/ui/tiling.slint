@@ -1,11 +1,11 @@
 // The snap preview (src/surfaces/tiling; compare
 // shell/modules/tiling/SnapPreview.qml): where a dragged window will land,
-// gliding between zones (200 ms ease-out), fading and growing in (150 ms)
-// and out (100 ms). Glass: an accent tint and a light rim on the plugin's
+// gliding between zones, fading and growing in (150 ms) and out (100 ms);
+// Glass on the shared springs, its glass following (24 Dec). Glass: an accent tint and a light rim on the plugin's
 // glass (Rust sends its shape); Material: primary container at half alpha,
 // a 2 px primary outline. Full screen, takes no input.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 
 export component SnapPreview inherits Window {
@@ -31,9 +31,9 @@ export component SnapPreview inherits Window {
     property <float> ph: th;
     property <float> o: active ? 1 : 0;
     property <float> s: active ? 1 : 0.96;
-    animate px, py, pw, ph { duration: Theme.motion(200ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+    animate px, py, pw, ph { duration: Theme.material ? Theme.motion(200ms) : Theme.time-settle; easing: Theme.material ? Ease.out-cubic : Ease.settle; }
     animate o { duration: active ? 150ms : 100ms; }
-    animate s { duration: Theme.move-fast; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+    animate s { duration: Theme.material ? Theme.move-fast : active ? Theme.time-pop : Theme.time-out; easing: Theme.material ? Ease.out-cubic : active ? Ease.pop : Ease.leave; }
     changed o => {
         if !active && o <= 0.01 { faded(); }
     }

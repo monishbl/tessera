@@ -5,7 +5,7 @@
 // (Material: on a round chip). Click one to bring it forward; Shift+click
 // adds its windows to the stage in front.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 
 export struct StCard {
     picture: image,
@@ -38,8 +38,9 @@ export component StageStrip inherits Window {
         for s in stages: Rectangle {
             width: 140px;
             height: 104px;
-            transform-scale: ta.pressed ? 0.96 : ta.has-hover ? 1.04 : 1;
-            animate transform-scale { duration: Theme.move-fast; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+            // (Glass: the shared springs, 24 Dec)
+            transform-scale: ta.pressed ? (Theme.material ? 0.96 : Theme.press-to) : ta.has-hover ? 1.04 : 1;
+            animate transform-scale { duration: Theme.material ? Theme.move-fast : ta.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material || ta.pressed ? Ease.out-cubic : Ease.press; }
             transform-origin: { x: self.width / 2, y: self.height / 2 };
             accessible-role: button;
             accessible-label: s.label;
