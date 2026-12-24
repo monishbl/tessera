@@ -77,8 +77,15 @@ pub fn symbol(k: &str) -> Option<&'static str> {
 }
 
 /// A key bound by its keycode (`code:86`), as Hyprland lists it with an
-/// empty key name: the keypad's signs by name, others "Key 86"
+/// empty key name: the keypad's signs by name, the typing keys as a US keyboard
+/// has them (keypos.lua binds the defaults so where the layout hasn't got the
+/// key: Super and the first digit key still reads "1"), others "Key 95"
 pub fn keycode(code: i64) -> String {
+    for (first, keys) in [(10, "1234567890−="), (24, "QWERTYUIOP[]"), (38, "ASDFGHJKL;'`"), (52, "ZXCVBNM,./")] {
+        if let Some(c) = usize::try_from(code - first).ok().and_then(|i| keys.chars().nth(i)) {
+            return c.to_string();
+        }
+    }
     match code {
         86 => "Keypad +".into(),
         82 => "Keypad −".into(),
@@ -251,6 +258,12 @@ mod tests {
         // "$MOD + code:86": Hyprland lists key "" and keycode 86
         assert_eq!(bind_keys(64, "", 86, false), ["Super", "Keypad +"]);
         assert_eq!(bind_keys(64, "", 82, false), ["Super", "Keypad −"]);
+        // (a default bound by its place: the key's name on a US keyboard)
+        assert_eq!(bind_keys(64, "", 10, false), ["Super", "1"]);
+        assert_eq!(bind_keys(64, "", 19, false), ["Super", "0"]);
+        assert_eq!(bind_keys(64, "", 61, false), ["Super", "/"]);
+        assert_eq!(bind_keys(64, "", 54, false), ["Super", "C"]);
+        assert_eq!((keycode(35), keycode(48), keycode(22), keycode(95)), ("]".into(), "'".into(), "Key 22".into(), "Key 95".into()));
         // the switcher's "finish when Alt is let go"
         assert_eq!(bind_keys(8, "Alt_L", 0, true), ["Alt", "release"]);
         assert_eq!(bind_keys(0, "XF86AudioRaiseVolume", 0, false), ["Volume Up"]);
