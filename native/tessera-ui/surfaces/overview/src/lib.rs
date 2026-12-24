@@ -573,6 +573,7 @@ impl Overview {
             chip_hot: 0,
             expanded: None,
             pointer: (-1.0, -1.0),
+            naming: 0,
             menu: None,
             timers: Default::default(),
             l_cells,
