@@ -249,13 +249,21 @@ pub fn h24(env: Option<&str>, cfg: &serde_json::Value) -> bool {
     }
 }
 
-/// The shake's offsets, one per 16 ms frame: Glass's and plain's keyframes
-/// (NumberAnimations: 50, 70, 70, 60 ms, linear), Material's SpringAnimation
+/// The shake's offsets, one per 16 ms frame: Glass's as iOS's and the lock's
+/// (lock.slint `shake-x`: three and a half swings dying away over 420 ms,
+/// 24 Dec), plain's keyframes (50, 70, 70, 60 ms, linear), Material's SpringAnimation
 /// from 18 to 0 (spring 24, damping 0.19, epsilon 0.2, stepped as Qt steps
 /// it); none for the text style
 pub fn shake_frames(style: Style) -> Vec<f32> {
     let keys: &[(f32, f32)] = match style {
-        Style::Glass => &[(0.0, 0.0), (50.0, 12.0), (120.0, -10.0), (190.0, 5.0), (250.0, 0.0)],
+        Style::Glass => {
+            let mut out: Vec<f32> = (0..=26)
+                .map(|i| i as f32 * 16.0 / 420.0)
+                .map(|p| 13.0 * (1.0 - p) * (p * 1260f32.to_radians()).sin())
+                .collect();
+            out.push(0.0);
+            return out;
+        }
         Style::Plain => &[(0.0, 0.0), (50.0, 10.0), (120.0, -8.0), (190.0, 4.0), (250.0, 0.0)],
         Style::Text => return Vec::new(),
         Style::Material => {
@@ -454,7 +462,11 @@ mod tests {
         assert_eq!(g[0], 0.0);
         assert!(g.iter().cloned().fold(f32::MIN, f32::max) > 11.0 && g.iter().cloned().fold(f32::MAX, f32::min) < -7.0);
         assert_eq!(*g.last().unwrap(), 0.0);
-        assert!(g.len() * 16 >= 250 && g.len() * 16 <= 300);
+        assert!(g.len() * 16 >= 400 && g.len() * 16 <= 450);
+        // (as iOS's: six turns or more, each swing smaller than the last)
+        let peaks: Vec<f32> = g.windows(3).filter(|w| (w[1] - w[0]) * (w[2] - w[1]) < 0.0 && w[1].abs() > 0.5).map(|w| w[1].abs()).collect();
+        assert!(peaks.len() >= 6, "{peaks:?}");
+        assert!(peaks.windows(2).all(|p| p[1] < p[0] + 0.3), "{peaks:?}");
         let m = shake_frames(Style::Material);
         assert_eq!(m[0], 18.0);
         assert!(m.iter().any(|x| *x < -5.0), "it overshoots");

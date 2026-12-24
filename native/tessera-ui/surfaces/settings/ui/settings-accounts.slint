@@ -13,7 +13,7 @@
 //     place for Material's tile (0 between, 1 first, 2 last, 3 alone)
 //   "removed" (a block): "Removed “…”" with Undo (calendar.qml)
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SKeyStop, SSwitch, SSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled } from "settings-kit.slint";
 
 // A text field whose text follows the row's (TextField.qml's look)
@@ -84,8 +84,9 @@ component IconBtn inherits Rectangle {
     background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(ta.pressed ? 0.1 : ta.has-hover ? 0.08 : 0)
         : ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill : transparent;
     animate background { duration: SM.hover; }
-    transform-scale: ta.pressed ? 0.94 : 1;
-    animate transform-scale { duration: Theme.motion(SM.press); }
+    // (Glass: the shared springy press, 24 Dec)
+    transform-scale: !ta.pressed ? 1 : Theme.material ? 0.94 : Theme.press-to;
+    animate transform-scale { duration: Theme.material ? Theme.motion(SM.press) : ta.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material || ta.pressed ? linear : Ease.press; }
     accessible-role: AccessibleRole.button;
     accessible-label: label;
     accessible-action-default => { clicked(); }

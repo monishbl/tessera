@@ -13,7 +13,7 @@
 //   wallpaper-preview (block), wallpaper-grid (block), sets (row)  Wallpaper
 //   clock-faces (row), boot (row), intro (control)                 Lock
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Busy } from "@tessera/widgets.slint";
 import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SKeyStop, SSwitch, SSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled, STip } from "settings-kit.slint";
 
@@ -76,7 +76,7 @@ component LookPreview {
         y: ta.pressed ? parent.height * 0.01 : 0;
         width: parent.width * (ta.pressed ? 0.98 : 1);
         height: parent.height * (ta.pressed ? 0.98 : 1);
-        animate x, y, width, height { duration: Theme.motion(SM.press); easing: ease-out; }
+        animate x, y, width, height { duration: Theme.material ? Theme.motion(SM.press) : ta.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material || ta.pressed ? ease-out : Ease.press; }
         border-radius: mat ? 16px : 12px;
         background: black;
         clip: true;
@@ -568,7 +568,7 @@ component ClockFaces inherits Rectangle {
     property <int> chosen: r.index;
     property <float> pos: r.index;
     property <bool> snapping;
-    animate pos { duration: Theme.motion(snapping ? 0ms : 320ms); easing: cubic-bezier(0.2, 0, 0, 1); }
+    animate pos { duration: snapping ? 0ms : Theme.material ? Theme.motion(320ms) : Theme.time-settle; easing: Theme.material ? Ease.standard : Ease.settle; }
     changed chosen => { pos = chosen; }
     property <length> drag;
     property <length> grab-x;

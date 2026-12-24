@@ -5,7 +5,7 @@
 // MoreOptions, WordSlider, PathField). Every control reports through the
 // SBus global: act(row id, int, float, string).
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Switch, PillButton, IconButton, TextField, Chip, Dropdown } from "@tessera/widgets.slint";
 import { FocusRing } from "@tessera/focus.slint";
 
@@ -64,6 +64,7 @@ export struct SetRow {
     sub: string, // custom: which view
     data: [SOpt],
     image: image,
+    came: bool, // it just appeared (something changed on the page): it comes in (24 Dec)
 }
 
 // One block on a page (Group.qml, a PagePart's heading, MoreOptions'
@@ -84,6 +85,7 @@ export struct SBlock {
     data: [SOpt],
     num: float,
     image: image,
+    came: bool, // as a row's
 }
 
 export struct SSection {
@@ -511,7 +513,7 @@ export component SSegmented {
     property <length> ix;
     property <length> iw;
     property <bool> placed;
-    animate ix, iw { duration: Theme.motion(placed ? SM.popover : 0ms); easing: cubic-bezier(0.2, 0, 0, 1); }
+    animate ix, iw { duration: !placed ? 0ms : Theme.material ? Theme.motion(SM.popover) : Theme.time-settle; easing: Theme.material ? Ease.standard : Ease.settle; }
     height: Theme.material ? 36px : 30px;
     opacity: enabled || Theme.material ? 1 : Theme.disabled-alpha;
     accessible-role: AccessibleRole.tab-list;
@@ -957,6 +959,9 @@ export component SSwatch inherits Rectangle {
     height: 22px;
     border-radius: 11px;
     background: o.color;
+    // (Glass: a springy press, 24 Dec)
+    transform-scale: !Theme.material && sta.pressed ? Theme.press-to : 1;
+    animate transform-scale { duration: sta.pressed ? Theme.time-press-in : Theme.time-press; easing: sta.pressed ? linear : Ease.press; }
     border-width: o.on ? 3px : 0;
     border-color: Theme.material ? Theme.label : Theme.dark ? white : #00000080;
     accessible-role: AccessibleRole.radio-button;

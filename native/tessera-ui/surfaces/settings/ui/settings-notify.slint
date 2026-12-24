@@ -24,7 +24,7 @@
 //   search   back (act 0), the search field (typing: act 1, Enter: act 2)
 //   edithead back (act 0), the app, Remove rule (b.on: shown; act 1)
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SSwitch, SSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled, STip } from "settings-kit.slint";
 
 // A ghost icon button (IconButton.qml)
@@ -40,6 +40,9 @@ component Ghost inherits Rectangle {
     width: 28px;
     height: self.width;
     border-radius: Theme.material ? (ta.pressed ? 8px : self.height / 2) : Theme.radius-control - 2px;
+    // (Glass: a springy press, 24 Dec)
+    transform-scale: !Theme.material && ta.pressed ? Theme.press-to : 1;
+    animate transform-scale { duration: ta.pressed ? Theme.time-press-in : Theme.time-press; easing: ta.pressed ? linear : Ease.press; }
     animate border-radius { duration: Theme.move-fast; }
     background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(ta.pressed ? 0.1 : ta.has-hover ? 0.08 : 0) : ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill : transparent;
     animate background { duration: SM.hover; }

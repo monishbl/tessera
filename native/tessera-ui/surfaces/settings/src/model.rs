@@ -920,6 +920,7 @@ impl Row {
             sub: self.sub.as_str().into(),
             data: opts(&self.data),
             image: self.image.clone().unwrap_or_default(),
+            came: false, // (Pages::show says)
         }
     }
 }
@@ -1168,6 +1169,7 @@ pub fn to_ui(page: &Page, material: bool) -> Vec<(ui::SBlock, Vec<ui::SetRow>)> 
                 data: opts(&b.data),
                 num: b.num,
                 image: b.image.clone().unwrap_or_default(),
+                came: false,
             },
             rows,
         ));
@@ -1387,6 +1389,35 @@ pub struct Pages {
     /// page ids, the most recently shown last
     recent: Vec<String>,
     shown: String,
+    /// what a change just brought to the page on show, while it comes in
+    /// (24 Dec): its keys, and until when they're marked `came`
+    came: Vec<CameKey>,
+    came_until: Option<std::time::Instant>,
+}
+
+/// A group (no row), or a row in one
+type CameKey = (BlockKey, Option<RowKey>);
+
+/// Long enough for Ease.settle to come to rest: a build meanwhile (the
+/// feed's answer to the same change) must not cut the motion short
+const CAME_MS: u64 = 900;
+
+/// The groups and rows in `new` that `old` hadn't. By key, and only where
+/// their number changed: a row whose words changed is still that row
+fn came_keys(old: &[(ui::SBlock, Vec<ui::SetRow>)], new: &[(ui::SBlock, Vec<ui::SetRow>)]) -> Vec<CameKey> {
+    let mut out = Vec::new();
+    for (b, rows) in new {
+        let key = block_key(b);
+        match old.iter().find(|(o, _)| block_key(o) == key) {
+            None if old.len() != new.len() => out.push((key, None)),
+            None => {}
+            Some((_, had)) if had.len() != rows.len() => {
+                out.extend(rows.iter().map(row_key).filter(|r| !had.iter().any(|h| row_key(h) == *r)).map(|r| (key.clone(), Some(r))));
+            }
+            Some(_) => {}
+        }
+    }
+    out
 }
 
 /// `local`'s note of the keys `once` read, cleared when Settings opens again
@@ -1396,11 +1427,49 @@ pub const KEPT: usize = 8;
 
 impl Default for Pages {
     fn default() -> Self {
-        Self { model: Rc::new(VecModel::default()), kept: Vec::new(), recent: Vec::new(), shown: String::new() }
+        Self { model: Rc::new(VecModel::default()), kept: Vec::new(), recent: Vec::new(), shown: String::new(), came: Vec::new(), came_until: None }
     }
 }
 
 impl Pages {
+    /// A change the person made on the page on show, before `show` gets the
+    /// page as it is after it: what it brings is marked `came`. True when it
+    /// brought something. (Never for the feed's own news: the Wi-Fi list
+    /// filling itself in doesn't move, 24 Dec.)
+    pub fn mark_came(&mut self, page: &str, new: &mut [(ui::SBlock, Vec<ui::SetRow>)], by_hand: bool) -> bool {
+        if self.shown != page || self.came_until.is_some_and(|t| std::time::Instant::now() >= t) {
+            self.came.clear();
+            self.came_until = None;
+        }
+        let mut brought = false;
+        if let (true, true, Some((_, m))) = (by_hand, self.shown == page, self.kept.iter().find(|(id, _)| id == page)) {
+            let old: Vec<_> = (0..m.blocks.row_count())
+                .filter_map(|i| m.blocks.row_data(i))
+                .map(|b| {
+                    let rows = (0..b.rows.row_count()).filter_map(|i| b.rows.row_data(i)).collect();
+                    (b, rows)
+                })
+                .collect();
+            let keys = came_keys(&old, new);
+            if !keys.is_empty() {
+                self.came = keys;
+                self.came_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(CAME_MS));
+                brought = true;
+            }
+        }
+        if !self.came.is_empty() {
+            for (b, rows) in new.iter_mut() {
+                let key = block_key(b);
+                b.came = self.came.iter().any(|(k, r)| *k == key && r.is_none());
+                for r in rows.iter_mut() {
+                    let rk = row_key(r);
+                    r.came = self.came.iter().any(|(k, w)| *k == key && w.as_ref() == Some(&rk));
+                }
+            }
+        }
+        brought
+    }
+
     /// `page` built anew: shown, its rows changed in place when it was made
     /// before. True when it wasn't the one on show (another page, or new)
     pub fn show(&mut self, page: &str, new: Vec<(ui::SBlock, Vec<ui::SetRow>)>) -> bool {
@@ -1582,6 +1651,52 @@ mod tests {
         // (twice the same key: told apart by which one it is)
         sync(&m, vec!["a", "a", "c"], |v| *v, |_, v| v);
         assert_eq!((0..m.row_count()).filter_map(|i| m.row_data(i)).collect::<Vec<_>>(), ["a", "a", "c"]);
+    }
+
+    #[test]
+    fn what_a_change_brings_comes_in_and_news_does_not() {
+        let block = |title: &str, rows: &[&str]| {
+            let rows = rows.iter().map(|l| ui::SetRow { label: (*l).into(), ..Default::default() }).collect::<Vec<_>>();
+            (ui::SBlock { kind: "group".into(), title: title.into(), ..Default::default() }, rows)
+        };
+        let came = |v: &[(ui::SBlock, Vec<ui::SetRow>)]| -> Vec<String> {
+            let mut out = Vec::new();
+            for (b, rows) in v {
+                if b.came {
+                    out.push(b.title.to_string());
+                }
+                out.extend(rows.iter().filter(|r| r.came).map(|r| r.label.to_string()));
+            }
+            out
+        };
+        let mut p = Pages::default();
+        p.show("a", vec![block("A", &["on"])]);
+        // (a switch brings a row; the row above it is as it was)
+        let mut new = vec![block("A", &["on", "level"])];
+        assert!(p.mark_came("a", &mut new, true));
+        assert_eq!(came(&new), ["level"]);
+        p.show("a", new);
+        // (the feed answers meanwhile: still coming in, not started again)
+        let mut again = vec![block("A", &["on", "level"])];
+        assert!(!p.mark_came("a", &mut again, false));
+        assert_eq!(came(&again), ["level"]);
+        p.show("a", again);
+        // (rows that arrive by themselves don't move, nor a row reworded)
+        p.came.clear();
+        let mut news = vec![block("A", &["on", "level", "net"])];
+        assert!(!p.mark_came("a", &mut news, false));
+        assert!(came(&news).is_empty());
+        let mut words = vec![block("A", &["off", "level"])];
+        assert!(!p.mark_came("a", &mut words, true));
+        assert!(came(&words).is_empty());
+        // (More options: whole groups)
+        let mut more = vec![block("A", &["on", "level"]), block("B", &["x"])];
+        assert!(p.mark_came("a", &mut more, true));
+        assert_eq!(came(&more), ["B"]);
+        // (another page: nothing carries over)
+        let mut other = vec![block("B", &["x"])];
+        assert!(!p.mark_came("b", &mut other, true));
+        assert!(came(&other).is_empty());
     }
 
     #[test]

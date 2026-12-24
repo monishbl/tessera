@@ -7,7 +7,7 @@
 //   CaptionsVideo  over the bottom of the playing window, up to three lines
 // Rust (src/surfaces/captions) places the windows and trims the words.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { IconButton } from "@tessera/widgets.slint";
 
 // The sentence before (dimmer, one line) and what's being said (two lines)
@@ -92,7 +92,7 @@ export component CaptionsBar inherits Window {
         border-width: Theme.material ? 0 : 1px;
         border-color: #ffffff14;
         opacity: dim ? 0.35 : 1;
-        animate opacity { duration: 500ms; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+        animate opacity { duration: 500ms; easing: Ease.out-cubic; }
         accessible-role: groupbox;
         accessible-label: "Live captions";
 
@@ -182,6 +182,9 @@ export component CaptionsStrip inherits Window {
         y: (parent.height - self.height) / 2;
         icon: x-glyph;
         icon-color: #ffffffb3;
+        // (dark in every theme, as the bar: in the light theme its hover was
+        // a faint black on black, 24 Dec)
+        background: self.hovered ? #ffffff1f : transparent;
         label: "Turn off live captions";
         clicked => { turn-off(); }
     }
@@ -216,7 +219,7 @@ export component CaptionsVideo inherits Window {
         border-radius: Theme.radius-control;
         background: rgba(0, 0, 0, 0.62);
         opacity: dim ? 0 : 1;
-        animate opacity { duration: 500ms; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+        animate opacity { duration: 500ms; easing: Ease.out-cubic; }
         // (whole lines only: the newest three; the oldest go off the top)
         lines := Rectangle {
             x: 16px;

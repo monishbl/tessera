@@ -162,6 +162,7 @@ impl Osk {
         // (a finger presses a key as it goes down, and holds it: #1051)
         tessera_core::touch::press_at_once(NS);
         ui.show().expect("show keyboard");
+        ui.invoke_opened();
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
         publish(st, Some(output.clone()));
         self.win = Some(Win { output, surface, ui, a11y, size, glass_sent: String::new(), settled: false, rows });
@@ -292,7 +293,10 @@ impl Part for Osk {
         // inside the window's shadow room. Screen coordinates put it below
         // the screen, and the keyboard had no glass at all)
         let (ww, wh) = (w.size.0 as f32, w.size.1 as f32);
-        let shape = theme::shadow_margin(theme::glass_shape(&st.shell.look, M, M, ww - 2.0 * M, wh - 2.0 * M, 26.0, 1.0, 1.0), M);
+        // (coming up: scaled from the middle of the window's foot, as it's drawn)
+        let s = w.ui.get_shown_scale();
+        let (x, y, gw, gh) = theme::grown(M, M, ww - 2.0 * M, wh - 2.0 * M, s, ww / 2.0 - M, wh - M);
+        let shape = theme::shadow_margin(theme::glass_shape(&st.shell.look, x, y, gw, gh, 26.0 * s, w.ui.get_shown_opacity(), 1.0), M);
         let key = tessera_core::theme::glass_key(&shape);
         if key != w.glass_sent {
             st.shell.glass.set(&w.output, NS, std::slice::from_ref(&shape));

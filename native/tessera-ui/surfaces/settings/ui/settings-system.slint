@@ -14,7 +14,7 @@
 //   energy (a row control): an app's share of the CPU time (num, 0..1),
 //     and Quit (data[0]) unless it's a bare process
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SSwitch, SSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled } from "settings-kit.slint";
 
 // ── The add-a-finger sheet ──────────────────────────────────────────────
@@ -57,7 +57,7 @@ component FpSheet inherits Rectangle {
         }
     }
     property <float> bump: bumped ? 0.96 : 1;
-    animate bump { duration: Theme.motion(bumped ? 80ms : 260ms); easing: bumped ? ease-out : ease-out-back; }
+    animate bump { duration: bumped ? Theme.motion(80ms) : Theme.material ? Theme.motion(260ms) : Theme.time-press; easing: bumped ? ease-out : Theme.material ? ease-out-back : Ease.press; }
 
     property <color> card-color: Theme.material ? Theme.m3-surface-container-high : Theme.card-solid;
     property <color> faint: Theme.dark ? #ffffff29 : #00000021;
@@ -69,8 +69,12 @@ component FpSheet inherits Rectangle {
     property <bool> closing: has-meta && b.data[11].on;
     init => { progress = 1; keys.focus(); }
     changed closing => { progress = closing ? 0 : 1; }
-    animate progress { duration: Theme.motion(closing ? 200ms : 300ms); easing: closing ? cubic-bezier(0.3333, 0, 0.6667, 0) : cubic-bezier(0.3333, 1, 0.6667, 1); }
-    background: (Theme.dark ? #000000 : #000000).with-alpha((Theme.dark ? 0.5 : 0.3) * progress);
+    // (Glass: it pops as every dialog, and leaves quickly, 24 Dec)
+    animate progress {
+        duration: Theme.material ? Theme.motion(closing ? 200ms : 300ms) : closing ? Theme.time-out : Theme.time-pop;
+        easing: Theme.material ? (closing ? Ease.in-cubic : Ease.out-cubic) : closing ? Ease.leave : Ease.pop;
+    }
+    background: (Theme.dark ? #000000 : #000000).with-alpha((Theme.dark ? 0.5 : 0.3) * min(1, progress));
     TouchArea {}
     // (a click cleared a control's focus: Esc is this sheet's again, after
     // the window's keys took it; audit #196)
@@ -101,8 +105,8 @@ component FpSheet inherits Rectangle {
             card := Rectangle {
                 // (a narrow window: the sheet narrows with it, #308)
                 width: min(420px, root.width - 48px);
-                opacity: root.progress;
-                transform-scale: 0.96 + 0.04 * root.progress;
+                opacity: Theme.material ? root.progress : Theme.pop-fade(root.progress, !root.closing);
+                transform-scale: Theme.material ? 0.96 + 0.04 * root.progress : Theme.grow(Theme.dialog-from, root.progress);
                 border-radius: Theme.material ? 28px : 20px;
                 background: root.card-color;
                 border-width: Theme.material ? 0 : 1px;
@@ -162,7 +166,7 @@ component FpSheet inherits Rectangle {
                             // done: a check at the bottom right of the print
                             Rectangle {
                                 property <float> s: done ? 1 : 0.4;
-                                animate s { duration: Theme.motion(260ms); easing: ease-out-back; }
+                                animate s { duration: Theme.material ? Theme.motion(260ms) : Theme.time-pop; easing: Theme.material ? ease-out-back : Ease.pop; }
                                 x: parent.width - 52px;
                                 y: parent.height - 58px;
                                 width: 44px;

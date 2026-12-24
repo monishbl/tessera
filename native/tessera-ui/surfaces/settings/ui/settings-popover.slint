@@ -6,12 +6,18 @@
 // The panel: GlassPopupBackground (menu background, hairline, radius
 // control + 16); taller than it has room for, it scrolls.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { SBlock, SBus } from "settings-kit.slint";
 import { Advanced } from "settings-look.slint";
 
 export component SettingsPopover inherits Window {
     in property <SBlock> b;
+    // (as the menu's: it grows out of the button that opened it, 24 Dec)
+    in property <length> grow-x;
+    property <float> openness: Theme.material ? 1 : 0;
+    animate openness { duration: Theme.time-pop; easing: Ease.pop; }
+    // (Rust says when: not in init, which runs before the theme is given)
+    public function opened() { openness = 1; }
     callback dismiss();
     background: transparent;
     default-font-family: Theme.font;
@@ -28,6 +34,9 @@ export component SettingsPopover inherits Window {
             reject
         }
         Rectangle {
+            transform-scale: min(1, Theme.grow(Theme.pop-from, root.openness));
+            transform-origin: { x: root.grow-x, y: 0px };
+            opacity: Theme.pop-fade(root.openness, true);
             border-radius: Theme.radius-control + 16px;
             background: Theme.menu-bg;
             border-width: 1px;

@@ -7,7 +7,7 @@
 // Esc to close. Material: 44 px items, a state layer on the one under the
 // pointer or the keys, the checked one in the tertiary container.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { SOpt, SG, SM, SIcon } from "settings-kit.slint";
 
 export component SettingsMenu inherits Window {
@@ -25,6 +25,13 @@ export component SettingsMenu inherits Window {
     // a row's right-click menu (PointerMenu → ContextMenu.qml): 28 px rows,
     // 11 px separators, labels at 12 (28 beside a tick), the body size
     in property <bool> at-pointer;
+    // where the control that opened it is over the menu's top edge (Rust
+    // says, `grow_x`): Glass grows out of it (24 Dec)
+    in property <length> grow-x;
+    property <float> openness: Theme.material ? 1 : 0;
+    animate openness { duration: Theme.time-pop; easing: Ease.pop; }
+    // (Rust says when: not in init, which runs before the theme is given)
+    public function opened() { openness = 1; }
     callback pick(int);
     callback dismiss();
     background: transparent;
@@ -98,6 +105,10 @@ export component SettingsMenu inherits Window {
 
     // The menu (GlassPopupBackground / Material's menu surface)
     Rectangle {
+        // (it fills its window: past its size the bounce would be cut off)
+        transform-scale: min(1, Theme.grow(Theme.pop-from, root.openness));
+        transform-origin: { x: root.grow-x, y: 0px };
+        opacity: Theme.pop-fade(root.openness, true);
         border-radius: root.radius;
         background: Theme.material ? Theme.m3-surface-container : Theme.menu-bg;
         border-width: Theme.material ? 0 : 1px;
@@ -125,7 +136,7 @@ export component SettingsMenu inherits Window {
                 Rectangle {
                     height: root.item-h;
                     property <bool> lit: !it.off && (mta.has-hover || root.current == i);
-                    border-radius: Theme.material ? (it.on ? 12px : 8px) : root.dropdown ? 7px : 8px;
+                    border-radius: Theme.material ? (it.on ? 12px : 8px) : root.radius - 5px; // (Glass: it nests in the menu's corner, 5 px in)
                     background: Theme.material ? (it.on ? (root.dropdown ? Theme.m3-tertiary-container : Theme.m3-tertiary-container.mix(Theme.m3-on-tertiary-container, lit ? 0.92 : 1)) : lit ? (it.style == 2 ? Theme.m3-error : Theme.m3-on-surface).with-alpha(0.08) : transparent)
                         : lit ? (it.style == 2 ? Theme.danger : Theme.accent) : transparent;
                     accessible-role: AccessibleRole.list-item;

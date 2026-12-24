@@ -5,7 +5,7 @@
 // of the app. While windows move the strip steps out of the way (Rust says
 // when things settle).
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { WGlyph, WIcon } from "@tessera/wm.slint";
 
 export struct TbTab {
@@ -113,6 +113,9 @@ export component TabBar inherits Window {
                 width: 20px;
                 height: 20px;
                 border-radius: Theme.material ? 10px : 5px;
+                // (Glass: a springy press, 24 Dec)
+                transform-scale: !Theme.material && xa.pressed ? Theme.press-to : 1;
+                animate transform-scale { duration: xa.pressed ? Theme.time-press-in : Theme.time-press; easing: xa.pressed ? linear : Ease.press; }
                 background: Theme.material ? (t.front ? Theme.m3-on-secondary-container : Theme.m3-on-surface-variant).with-alpha(xa.pressed ? 0.16 : xa.has-hover ? 0.08 : 0)
                     : xa.pressed ? Theme.fill-pressed : xa.has-hover ? Theme.fill-hover : transparent;
                 accessible-role: button;
@@ -135,6 +138,9 @@ export component TabBar inherits Window {
             width: 24px;
             height: 24px;
             border-radius: Theme.material ? 12px : 7px;
+            // (Glass: a springy press, 24 Dec)
+            transform-scale: !Theme.material && pa.pressed ? Theme.press-to : 1;
+            animate transform-scale { duration: pa.pressed ? Theme.time-press-in : Theme.time-press; easing: pa.pressed ? linear : Ease.press; }
             background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(pa.pressed ? 0.1 : pa.has-hover ? 0.08 : 0) : pa.pressed ? Theme.fill-pressed : pa.has-hover ? Theme.fill : transparent;
             accessible-role: button;
             accessible-label: "New tab";

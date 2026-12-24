@@ -171,6 +171,14 @@ pub struct Settings {
     picking: Option<(String, String, model::Action)>,
     back: Vec<String>,
     forward: Vec<String>,
+    /// how the next page shown comes in (`arrival`), and the pages this
+    /// window has shown (their groups come in one by one once)
+    arrival: Option<(i32, i32)>,
+    seen: std::collections::HashSet<String>,
+    /// when something was last done on the page: rows that come with it move in
+    touched: Option<std::time::Instant>,
+    /// the field being typed in, by its id
+    typed: String,
     /// a row or part to show on the page (a search hit, an older link)
     target: String,
     flashing: String,
@@ -333,6 +341,27 @@ pub fn sep_h(kind: &MenuKind) -> f32 {
     if *kind == MenuKind::Pointer { 11.0 } else { 9.0 }
 }
 
+/// Rows that come within this of something done on the page came with it
+/// (a switch's own rows: the setting saved, then the feed's answer)
+const TOUCHED_MS: u64 = 400;
+
+/// Whether something done on the page is a letter typed (a field says 0 and
+/// its text; emptied, only the field's id tells): a list filtered as you
+/// type must not come in again at every key
+fn types(id: &str, arg: &Arg, typed: &str) -> bool {
+    arg.i == 0 && (!arg.s.is_empty() || id == typed)
+}
+
+/// Where the middle of the control (`aw` wide) is over its popup's top edge
+/// (`w` wide): the popup grows out of it. At the pointer: its corner; else
+/// the right edges line up, or the left ones when the popup is narrower
+pub fn grow_x(kind: &MenuKind, aw: f32, w: f32) -> f32 {
+    if *kind == MenuKind::Pointer {
+        return 0.0;
+    }
+    ((w - aw).max(0.0) + aw / 2.0).clamp(0.0, w)
+}
+
 /// A menu's size (logical px): its longest label (characters), its rows,
 /// its separators (`sep_h` each), the control's width
 pub fn menu_box(kind: &MenuKind, material: bool, longest: usize, n: usize, lines: usize, control_w: f32) -> (u32, u32) {
@@ -346,6 +375,36 @@ pub fn menu_box(kind: &MenuKind, material: bool, longest: usize, n: usize, lines
         _ => ((longest as f32 * per_char + pad).max(min_w).min(480.0), (n as f32 * item + lines as f32 * sep_h(kind) + 10.0).min(max_h)),
     };
     (w.ceil() as u32, h.ceil() as u32)
+}
+
+/// How a page comes in (Glass, 24 Dec): (x, y) as settings.slint's
+/// page-changed takes them. Along the toolbar's arrows and into or out of a
+/// subpage sideways, between sections up or down as they are in the sidebar
+pub fn travel(from: &str, to: &str, step: Option<bool>) -> (i32, i32) {
+    if from.is_empty() || from == to {
+        return (0, 0);
+    }
+    if let Some(forward) = step {
+        return (if forward { 1 } else { -1 }, 0);
+    }
+    let sub = |p: &str| p.contains('/') || map::standalone_part(p).is_some();
+    let depth = |p: &str| if sub(p) { p.matches('/').count().max(1) } else { 0 };
+    let (a, b) = (map::section_id_of(from), map::section_id_of(to));
+    if a == b {
+        return (if depth(to) < depth(from) { -1 } else { 1 }, 0);
+    }
+    if sub(to) {
+        return (1, 0);
+    }
+    let at = |id: &str| map::SECTIONS.iter().position(|s| s.id == id);
+    (0, if at(b) < at(a) { -1 } else { 1 })
+}
+
+/// The next page shown comes in: which way (`travel`), and its groups one
+/// after another if it's new. None with a row to show on it (a search hit):
+/// the page scrolls to it, and a page still moving would give the wrong place
+fn arrival(from: &str, to: &str, target: &str, step: Option<bool>) -> Option<(i32, i32)> {
+    target.is_empty().then(|| travel(from, to, step))
 }
 
 /// Back and forward, like a browser: going to a page puts the one shown on
@@ -390,6 +449,7 @@ impl Settings {
         let ui = ui::SettingsWindow::new().expect("SettingsWindow");
         st.shell.apply_theme(&ui.global::<ui::Theme>());
         self.pages.clear();
+        self.seen.clear();
         ui.set_pages(ModelRc::from(self.pages.model.clone()));
         ui.set_sections(self.sections.model());
         ui.set_results(self.found.model());
@@ -503,7 +563,9 @@ impl Settings {
             ui.on_pick(move |i| s(M::MenuPick(i)));
         }
         ui.on_dismiss(move || s(M::MenuDismiss));
+        ui.set_grow_x(grow_x(&kind, aw, w as f32));
         ui.show().expect("show the settings menu");
+        ui.invoke_opened();
         ui.invoke_settle(checked);
         win.ui.set_menu_id(id.as_str().into());
         win.ui.set_menu_open(true);
@@ -570,7 +632,9 @@ impl Settings {
         ui.on_dismiss(move || s(M::PopoverDismiss));
         let sub = b.sub.to_string();
         ui.set_b(b);
+        ui.set_grow_x(grow_x(&MenuKind::Menu, aw, w as f32));
         ui.show().expect("show the settings popover");
+        ui.invoke_opened();
         self.popover = Some(PopWin { surface, ui, key, sub });
     }
 
@@ -639,8 +703,9 @@ impl Settings {
         // from the pages as they are then)
         self.read_index(st);
         if !page.is_empty() || self.page.is_empty() {
-            self.go(st, page, target, false);
+            self.go(st, page, target, None);
         } else {
+            self.arrival = arrival("", &self.page, target, None);
             self.target = target.to_string();
             self.rebuild(st);
         }
@@ -749,13 +814,15 @@ impl Settings {
 
     // ── Paging ──────────────────────────────────────────────────────────
 
-    /// Go to a page (an older id goes where it lives) and show `target` on it
-    fn go(&mut self, st: &mut State, page: &str, target: &str, stepping: bool) {
+    /// Go to a page (an older id goes where it lives) and show `target` on it;
+    /// `step`: through the history, forward or back
+    fn go(&mut self, st: &mut State, page: &str, target: &str, step: Option<bool>) {
         let (page, target) = resolve(page, target);
-        if !stepping {
+        if step.is_none() {
             visit(&mut self.back, &mut self.forward, &self.page.clone(), &page);
         }
         let changed = page != self.page;
+        self.arrival = arrival(&self.page, &page, &target, step);
         self.page = page.clone();
         self.target = target;
         if changed {
@@ -792,7 +859,7 @@ impl Settings {
             self.forward.insert(0, self.page.clone());
             to
         };
-        self.go(st, &to, "", true);
+        self.go(st, &to, "", Some(forward));
     }
 
     /// The sidebar, the search results, the toolbar
@@ -887,7 +954,13 @@ impl Settings {
         self.menus = model::menus(&page, &out.menus);
         self.dropdowns = model::dropdowns(&page);
         let t = std::time::Instant::now();
-        let fresh = self.pages.show(&page_id, model::to_ui(&page, material));
+        let mut blocks = model::to_ui(&page, material);
+        let by_hand = self.touched.is_some_and(|t| t.elapsed() < Duration::from_millis(TOUCHED_MS));
+        let brought = self.pages.mark_came(&page_id, &mut blocks, by_hand);
+        let fresh = self.pages.show(&page_id, blocks);
+        // (taken by every build: one kept would play on a later one)
+        let arrival = self.arrival.take();
+        let first = fresh && self.seen.insert(page_id.clone());
         if fresh && crate::env::is_set("DEBUG") {
             eprintln!("debug: settings: {page_id} shown in {:.1} ms (kept: {})", t.elapsed().as_secs_f64() * 1000.0, self.pages.ids().join(" "));
         }
@@ -926,7 +999,10 @@ impl Settings {
             }
             w.ui.set_radius(self.cfg.f("appearance.windowRadius").clamp(0.0, 40.0) as f32);
             if fresh {
-                w.ui.invoke_page_changed();
+                let (dx, dy) = arrival.unwrap_or_default();
+                w.ui.invoke_page_changed(dx, dy, first && arrival.is_some());
+            } else if brought {
+                w.ui.invoke_unfold();
             }
         }
         self.sync_popover(st, model::popover_ui(&page));
@@ -980,13 +1056,16 @@ impl Settings {
             self.close(st, true);
         }
         if let Some((page, target)) = out.go.take() {
-            self.go(st, &page, &target, false);
+            self.go(st, &page, &target, None);
         }
     }
 
     fn act(&mut self, st: &mut State, id: &str, arg: Arg, no: u64) {
         let Some((f, left)) = action_of(no, (self.built_since, self.build_no.get()), &self.actions, &self.past, id) else { return };
         let left = left.is_some_and(|p| p != self.page);
+        let typing = types(id, &arg, &self.typed);
+        self.typed = if typing { id.to_string() } else { String::new() };
+        self.touched = (!typing).then(std::time::Instant::now);
         self.run(st, f, arg);
         if left {
             // (a page already left: what it keeps while it shows, a typed
@@ -1075,7 +1154,7 @@ impl Part for Settings {
             "page" => {
                 let (page, target) = resolve(&s("page"), &s("target"));
                 if page != self.page || !target.is_empty() {
-                    self.go(st, &page, &target, false);
+                    self.go(st, &page, &target, None);
                 }
             }
             other => eprintln!("tessera-ui: settings: no command {other:?}"),
@@ -1145,30 +1224,30 @@ impl Part for Settings {
                     // a search result: its page, and the row on it (not for a section)
                     let target = if arg.i == 1 { String::new() } else { arg.s.clone() };
                     let page = page.to_string();
-                    self.go(st, &page, &target, false);
+                    self.go(st, &page, &target, None);
                     return;
                 }
                 if let Some(to) = id.strip_prefix("go:") {
                     let (page, target) = to.split_once('\t').unwrap_or((to, ""));
                     let (page, target) = (page.to_string(), target.to_string());
-                    self.go(st, &page, &target, false);
+                    self.go(st, &page, &target, None);
                     return;
                 }
                 self.act(st, &id, arg, no);
             }
-            M::Go(p) => self.go(st, &p, "", false),
+            M::Go(p) => self.go(st, &p, "", None),
             M::Query(q) => self.search(st, &q),
             M::QueryCommit => {
                 if let Some(e) = self.results.first().cloned() {
                     let target = if e.section { String::new() } else { e.text.clone() };
-                    self.go(st, &e.page, &target, false);
+                    self.go(st, &e.page, &target, None);
                 }
             }
             M::Back => self.step(st, false),
             M::Forward => self.step(st, true),
             M::Crumb => {
                 let sec = map::section_id_of(&self.page).to_string();
-                self.go(st, &sec, "", false);
+                self.go(st, &sec, "", None);
             }
             M::Menu(id, x, y, w, h) => {
                 // (its control again while it's open: closes it, as Choice.qml)
@@ -1184,6 +1263,7 @@ impl Part for Settings {
                 let f = self.menu_action.take();
                 self.close_menu(st);
                 if let Some(f) = f {
+                    self.touched = Some(std::time::Instant::now());
                     self.run(st, f, Arg { i, f: 0.0, s: String::new(), id });
                 }
             }
@@ -1214,6 +1294,7 @@ impl Part for Settings {
                     w.ui.set_toast_shown(false);
                 }
                 if let Some(f) = self.toast_undo.take() {
+                    self.touched = Some(std::time::Instant::now());
                     self.run(st, f, Arg::default());
                 }
             }
@@ -1237,7 +1318,7 @@ impl Part for Settings {
                 } as usize;
                 if j as i32 != i {
                     let id = map::SECTIONS[j].id;
-                    self.go(st, id, "", false);
+                    self.go(st, id, "", None);
                 }
             }
             M::Local(k, v) => {
@@ -1507,6 +1588,48 @@ mod tests {
             assert!(transient(k), "{k}");
         }
         assert!(!transient("about.bk.file"));
+    }
+
+    #[test]
+    fn a_page_comes_from_where_you_go() {
+        // (down and up the sidebar)
+        assert_eq!(travel("appearance", "sound", None), (0, 1));
+        assert_eq!(travel("sound", "appearance", None), (0, -1));
+        // (into a subpage and out by the crumb)
+        assert_eq!(travel("appearance", "appearance/glass", None), (1, 0));
+        assert_eq!(travel("appearance/glass", "appearance", None), (-1, 0));
+        assert_eq!(travel("security", "biometrics", None), (1, 0));
+        // (a link to another section's subpage goes deeper)
+        assert_eq!(travel("lock", "appearance/glass", None), (1, 0));
+        // (the toolbar's arrows, whatever the pages)
+        assert_eq!(travel("sound", "appearance", Some(false)), (-1, 0));
+        assert_eq!(travel("sound", "appearance", Some(true)), (1, 0));
+        // (the window opening, the same page: nothing moves)
+        assert_eq!(travel("", "sound", None), (0, 0));
+        assert_eq!(travel("sound", "sound", None), (0, 0));
+        // (a search hit: the page is there at once, scrolled to the row)
+        assert_eq!(arrival("sound", "appearance", "Accent", None), None);
+        assert_eq!(arrival("sound", "appearance", "", None), Some((0, -1)));
+    }
+
+    #[test]
+    fn typing_brings_no_motion() {
+        let say = |i: i32, s: &str| Arg { i, f: 0.0, s: s.into(), id: "3".into() };
+        assert!(types("3", &say(0, "f"), ""));
+        // (the last letter deleted)
+        assert!(types("3", &say(0, ""), "3"));
+        // (a switch, More options, Return in a field)
+        assert!(!types("4", &say(1, ""), "3"));
+        assert!(!types("4", &say(0, ""), "3"));
+        assert!(!types("3", &say(1, "fire"), "3"));
+    }
+
+    #[test]
+    fn a_menu_grows_out_of_its_control() {
+        assert_eq!(grow_x(&MenuKind::Pointer, 1.0, 220.0), 0.0);
+        assert_eq!(grow_x(&MenuKind::Menu, 40.0, 220.0), 200.0);
+        // (a list narrower than its control: left edges line up)
+        assert_eq!(grow_x(&MenuKind::Dropdown, 300.0, 280.0), 150.0);
     }
 
     #[test]
