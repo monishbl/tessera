@@ -306,6 +306,9 @@ struct Win {
     ui: ui::CircleSearch,
     a11y: Option<crate::a11y::A11y>,
     glass_sent: String,
+    /// the buttons, in place (rows.rs): remade as one began to work, the one
+    /// under the pointer lost its hover and the next click could be lost
+    chips: tessera_core::rows::Rows<ui::CsChip>,
 }
 
 /// The edge light's thread: told to stop, whether the AI works, and whether
@@ -664,7 +667,9 @@ impl Circle {
         Self::icons(&ui, st.shell.look.material);
         ui.show().expect("show circle to search");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
-        self.win = Some(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new() });
+        let chips = tessera_core::rows::Rows::new();
+        ui.set_chips(chips.model());
+        self.win = Some(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), chips });
         true
     }
 
@@ -694,7 +699,7 @@ impl Circle {
                 ui::CsChip { label: label.into(), icon: ic(icon, m), busy, done }
             })
             .collect();
-        w.ui.set_chips(ModelRc::new(VecModel::from(v)));
+        w.chips.set(v);
     }
 
     /// Made ahead (a moment after start) and hidden at once, so the first

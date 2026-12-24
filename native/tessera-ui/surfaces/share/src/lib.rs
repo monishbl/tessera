@@ -669,6 +669,8 @@ enum M {
     LinkDone,
     LinkInstall,
     LinkKey(String),
+    /// a card's screen went (and is off the list now)
+    ScreenGone,
 }
 
 struct Win<T> {
@@ -832,6 +834,10 @@ impl Share {
         self.open = true;
         self.focus = -1;
         self.focus_on = None;
+        // (read afresh: a marked-up screenshot is shared under the same name
+        // each time, and the sheet showed the markup before)
+        self.thumb = None;
+        self.thumb_bad.clear();
         let w = self.sheet.as_ref().unwrap();
         w.ui.set_people_x(0.0);
         w.ui.set_focus_at(-1);
@@ -851,6 +857,12 @@ impl Share {
             w.ui.set_shown(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             w.surface.layer.commit();
+            // (closed before its first frame: it never moved, so no closing
+            // animation will call closed(); it stayed mapped, an invisible
+            // layer taking every click)
+            if w.ui.get_progress() <= 0.001 {
+                w.surface.hide();
+            }
         }
         if tell {
             crate::shell::closed(NAME);
@@ -1446,6 +1458,7 @@ impl Part for Share {
                 }
             }
             M::LinkKey(t) => self.link_key(&t),
+            M::ScreenGone => self.refresh(st),
         }
     }
 
@@ -1465,6 +1478,7 @@ impl Part for Share {
             w.surface.hide();
             st.drop_surface(&w.surface);
         }
+        let cards = self.card.as_ref().is_some_and(|w| w.output == name && w.up) || self.link.as_ref().is_some_and(|w| w.output == name && w.up);
         if self.card.as_ref().is_some_and(|w| w.output == name) {
             let w = self.card.take().unwrap();
             // (hidden first: Slint keeps a shown window, and with it the layer, alive)
@@ -1478,6 +1492,11 @@ impl Part for Share {
             let _ = w.ui.hide();
             w.surface.hide();
             st.drop_surface(&w.surface);
+        }
+        // (a file waiting for Accept, or the QR code, was gone with its
+        // screen: on one that's left, once this one is off the list)
+        if cards {
+            st.shell.sender(NAME)(Box::new(M::ScreenGone));
         }
     }
 
