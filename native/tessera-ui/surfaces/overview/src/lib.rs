@@ -516,7 +516,13 @@ impl Overview {
         {
             let o = o.clone();
             on!(on_menu_dismissed, | | M::MenuDismissed(o.clone()));
+        }
+        {
+            let o = o.clone();
             on!(on_name_done, |t| M::NameDone(o.clone(), t.to_string()));
+        }
+        {
+            let o = o.clone();
             on!(on_name_cancel, | | M::NameCancel(o.clone()));
         }
         {
