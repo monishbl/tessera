@@ -114,7 +114,7 @@ export component MissionControlPanel inherits Window {
     // until the picture is decoded)
     Rectangle {
         background: Theme.material ? (on-wall ? transparent : Theme.panel) : glass-fill;
-        opacity: veil;
+        opacity: Theme.material ? veil : behind;
     }
     if on-wall: Image {
         width: 100%;
@@ -128,7 +128,7 @@ export component MissionControlPanel inherits Window {
         background: Theme.m3-scrim.with-alpha(0.5 * veil);
     }
     if !Theme.material: Rectangle {
-        background: #000000.with-alpha(0.18 * veil);
+        background: #000000.with-alpha(0.18 * behind);
     }
 
     keys := FocusScope {
