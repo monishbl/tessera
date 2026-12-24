@@ -128,29 +128,6 @@ impl<T: Clone + PartialEq + 'static> Rows<T> {
     }
 }
 
-impl<T: Clone + PartialEq + 'static> Rows<T> {
-    /// `set_keyed`, with one row that must keep its element whatever moves
-    /// (`held`: a password is being typed in it). A row that moves up is taken
-    /// out and put back, which makes it again: here the rows above the held
-    /// one that belong below it are taken out instead
-    pub fn set_keyed_holding<K: PartialEq>(&self, new: Vec<T>, key: impl Fn(&T) -> K, held: &K) -> bool {
-        let m = &self.model;
-        let mut changed = false;
-        if let Some(to) = new.iter().position(|v| key(v) == *held) {
-            let mut i = 0;
-            while let Some(k) = m.row_data(i).map(|r| key(&r)).filter(|k| k != held) {
-                if new[..to].iter().any(|v| key(v) == k) {
-                    i += 1;
-                } else {
-                    m.remove(i);
-                    changed = true;
-                }
-            }
-        }
-        self.set_keyed(new, key) || changed
-    }
-}
-
 /// A list inside a row (a card's buttons, a block's options): the same model
 /// for the same contents. Slint compares models by identity, so a row
 /// holding a model made afresh never equals its old self: `Rows::set`
@@ -187,6 +164,29 @@ pub fn shared<T: Clone + PartialEq + 'static>(v: Vec<T>) -> ModelRc<T> {
     })
 }
 
+impl<T: Clone + PartialEq + 'static> Rows<T> {
+    /// `set_keyed`, with one row that must keep its element whatever moves
+    /// (`held`: a password is being typed in it). A row that moves is taken
+    /// out and put back, which makes it again: here the rows on the wrong
+    /// side of the held one go first, so it's never the one that moves
+    pub fn set_keyed_holding<K: PartialEq>(&self, new: Vec<T>, key: impl Fn(&T) -> K, held: &K) -> bool {
+        let m = &self.model;
+        let mut changed = false;
+        let at = m.iter().position(|v| key(&v) == *held);
+        if let (Some(at), Some(to)) = (at, new.iter().position(|v| key(v) == *held)) {
+            for i in (0..m.row_count()).rev().filter(|i| *i != at) {
+                let k = key(&m.row_data(i).unwrap());
+                let side = if i < at { &new[..to] } else { &new[to + 1..] };
+                if !side.iter().any(|v| key(v) == k) {
+                    m.remove(i);
+                    changed = true;
+                }
+            }
+        }
+        self.set_keyed(new, key) || changed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -215,7 +215,21 @@ mod tests {
     }
 
     #[test]
-    fn the_held_row_keeps_its_element_when_it_rises() {
+    fn by_key_keeps_moves_and_updates() {
+        let r = Rows::new();
+        let k = |v: &(u32, &'static str)| v.0;
+        r.set_keyed(vec![(1, "a"), (2, "b"), (3, "c")], k);
+        // a new one on top, one gone, one changed
+        assert!(r.set_keyed(vec![(4, "d"), (1, "a"), (3, "C")], k));
+        assert_eq!(all(&r), vec![(4, "d"), (1, "a"), (3, "C")]);
+        // reordered
+        r.set_keyed(vec![(3, "C"), (4, "d"), (1, "a")], k);
+        assert_eq!(all(&r), vec![(3, "C"), (4, "d"), (1, "a")]);
+        assert!(!r.set_keyed(vec![(3, "C"), (4, "d"), (1, "a")], k));
+    }
+
+    #[test]
+    fn the_held_row_keeps_its_element_when_it_moves() {
         // (a `for` keeps an element while its row is neither removed nor inserted)
         struct Seen(std::cell::RefCell<Vec<u32>>, std::cell::Cell<bool>);
         impl i_slint_core::model::ModelChangeListener for Seen {
@@ -244,19 +258,9 @@ mod tests {
         assert_eq!(all(&r), vec![(5, "e"), (3, "c"), (4, "d"), (1, "a")]);
         assert!(!seen.1.get());
         assert_eq!(*seen.0.borrow(), vec![0, 7, 0, 0]);
-    }
-
-    #[test]
-    fn by_key_keeps_moves_and_updates() {
-        let r = Rows::new();
-        let k = |v: &(u32, &'static str)| v.0;
-        r.set_keyed(vec![(1, "a"), (2, "b"), (3, "c")], k);
-        // a new one on top, one gone, one changed
-        assert!(r.set_keyed(vec![(4, "d"), (1, "a"), (3, "C")], k));
-        assert_eq!(all(&r), vec![(4, "d"), (1, "a"), (3, "C")]);
-        // reordered
-        r.set_keyed(vec![(3, "C"), (4, "d"), (1, "a")], k);
-        assert_eq!(all(&r), vec![(3, "C"), (4, "d"), (1, "a")]);
-        assert!(!r.set_keyed(vec![(3, "C"), (4, "d"), (1, "a")], k));
+        // and falls to the end, past all the others
+        r.set_keyed_holding(vec![(5, "e"), (4, "d"), (1, "a"), (3, "c")], k, &3);
+        assert_eq!(all(&r), vec![(5, "e"), (4, "d"), (1, "a"), (3, "c")]);
+        assert!(!seen.1.get());
     }
 }
