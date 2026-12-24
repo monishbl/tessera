@@ -9,6 +9,7 @@ import { Theme, Ease, Icons } from "@tessera/theme.slint";
 import { Spaces, Chip, Island, Live, Ctl, AlertRow, AlertAct, Ring, IslandStats, BatteryGlyph, ActRow, RecentRow, LevelRow, DictView, DictWord } from "island.slint";
 import { AsstView, AsstStep, AsstRow, AsstMsg } from "assistant.slint";
 import { TourView } from "tour.slint";
+import { Anchored } from "anchored.slint";
 import { Symbols, SymIcon } from "@tessera/symbols.slint";
 
 export { Chip, Live, Ctl, AlertRow, AlertAct, Ring, IslandStats, ActRow, RecentRow, LevelRow, DictView, DictWord, Symbols }
@@ -57,6 +58,16 @@ component Dot inherits Rectangle {
     animate transform-scale { duration: Theme.motion(200ms); easing: ease-out-back; }
 }
 
+// Glass: an item's highlight while what it opened is out of it (24 Dec). It
+// turns into the panel, so it fades as the panel leaves (to a faint one: still
+// which item is open) and is whole again as the panel comes back into it.
+// `t`: how far the panel is out; `up`: another item's panel took its place
+global Lit {
+    public pure function alpha(on: bool, t: float, up: bool) -> float {
+        return !on && t <= 0 ? 0 : !on && up ? 0.09 * min(1, t) : 0.22 - 0.13 * max(0, min(1, t / 0.5));
+    }
+}
+
 // One bar item (MenuBarItem): its icon or drawing, its text, a rounded
 // highlight on hover and while its menu is open
 component Item inherits Rectangle {
@@ -66,6 +77,11 @@ component Item inherits Rectangle {
     // a drag of files over the bar (the shelf item takes it: MenuBar.qml's DropArea)
     in property <bool> drag-over;
     in property <length> drag-x;
+    in property <bool> menu-up; // some item's menu is open on this bar
+    // (what these open comes from elsewhere, not out of the item: they stay lit)
+    property <bool> stays: e.id == "controlCenter" || e.id == "clock" || e.id == "ai" || e.id == "search" || e.id == "util:keyboard" || e.id == "util:screenshot";
+    property <float> out-t: e.active && !stays && !Theme.material ? 1 : 0;
+    animate out-t { duration: e.active ? Theme.time-morph : Theme.time-morph-back; easing: e.active ? Ease.decelerate : Ease.morph-back; }
     callback clicked(PointerEventButton, length);
     callback hovered(bool, length, string);
     callback drop-hot(bool);
@@ -79,8 +95,9 @@ component Item inherits Rectangle {
     border-radius: Theme.material ? self.height / 2 : Theme.radius-item;
     background: Theme.material
         ? tone.with-alpha(e.active ? 0.16 : touch.pressed ? 0.1 : touch.has-hover ? 0.08 : 0)
-        : tone.with-alpha(e.active ? 0.22 : touch.pressed ? 0.2 : touch.has-hover ? 0.12 : 0);
-    animate background { duration: Theme.hover; }
+        : tone.with-alpha(max(Lit.alpha(e.active, out-t, menu-up), e.active ? 0 : touch.pressed ? 0.2 : touch.has-hover ? 0.12 : 0));
+    // (following the panel, it has the panel's own time)
+    animate background { duration: out-t > 0 && out-t < 1 ? 0ms : Theme.hover; }
     accessible-role: button;
     accessible-label: e.tip != "" ? e.tip : e.glyph == 3 ? "In use:" + (e.camera ? " camera" : "") + (e.mic ? " microphone" : "") + (e.location ? " location" : "") + (e.share ? " screen" : "") : e.text;
     accessible-action-default => { root.clicked(PointerEventButton.left, self.absolute-position.x); }
@@ -288,12 +305,21 @@ component LeftItem inherits Rectangle {
     // its text no wider than this, then "…" (the app's name on a narrow bar; #383)
     in property <length> max-text: 10000px;
     out property <length> natural-w: row.preferred-width + 18px;
+    in property <bool> menu-up;
+    property <float> out-t: active && !Theme.material ? 1 : 0;
+    animate out-t { duration: active ? Theme.time-morph : Theme.time-morph-back; easing: active ? Ease.decelerate : Ease.morph-back; }
     callback clicked(length);
+    callback placed(length, length); // its left edge and width, as laid out
+    property <length> gx: self.absolute-position.x;
+    init => { root.placed(self.absolute-position.x, self.width); }
+    changed gx => { root.placed(self.absolute-position.x, self.width); }
+    changed width => { root.placed(self.absolute-position.x, self.width); }
     height: 24px;
     width: natural-w;
     border-radius: Theme.material ? self.height / 2 : Theme.radius-item;
-    background: ink.with-alpha(Theme.material ? (active ? 0.16 : t.pressed ? 0.1 : t.has-hover ? 0.08 : 0) : (active ? 0.22 : t.pressed ? 0.2 : t.has-hover ? 0.12 : 0));
-    animate background { duration: Theme.hover; }
+    background: ink.with-alpha(Theme.material ? (active ? 0.16 : t.pressed ? 0.1 : t.has-hover ? 0.08 : 0)
+        : max(Lit.alpha(active, out-t, menu-up), active ? 0 : t.pressed ? 0.2 : t.has-hover ? 0.12 : 0));
+    animate background { duration: out-t > 0 && out-t < 1 ? 0ms : Theme.hover; }
     accessible-role: button;
     accessible-label: label != "" ? label : text;
     accessible-expandable: true;
@@ -457,7 +483,10 @@ export component Bar inherits Window {
     property <length> name-cap: max(48px, side-room - logo-item.width - win-item.width);
     callback menu(string, length); // system | app | window, at x
     callback clicked(string, PointerEventButton, length); // an entry: its id
-    callback item-placed(string, length); // an entry's left edge, as laid out (menus opened by a shortcut go under it)
+    in property <bool> menu-up; // a bar item's menu or panel is open here
+    // an entry's (or the system | app | window item's) left edge, width and
+    // corners, as laid out: what it opens goes under it, and grows out of it
+    callback item-placed(string, length, length, length);
     callback go(int);
     callback space-menu(int, length);
     callback arrow(int);
@@ -711,6 +740,8 @@ export component Bar inherits Window {
                     ink: root.ink;
                     label: "System menu";
                     active: open-menu == "system";
+                    menu-up: root.menu-up;
+                    placed(x, w) => { root.item-placed("system", x, w, self.border-radius); }
                     clicked(x) => { root.menu("system", x); }
                 }
                 // (always made, no width while off: the side's room counts them)
@@ -722,6 +753,8 @@ export component Bar inherits Window {
                     ink: root.ink;
                     label: "Active app: " + app-name;
                     active: open-menu == "app";
+                    menu-up: root.menu-up;
+                    placed(x, w) => { root.item-placed("app", x, w, self.border-radius); }
                     max-text: root.name-cap - 18px;
                     clicked(x) => { root.menu("app", x); }
                 }
@@ -731,6 +764,8 @@ export component Bar inherits Window {
                     text: "Window";
                     ink: root.ink;
                     active: open-menu == "window";
+                    menu-up: root.menu-up;
+                    placed(x, w) => { root.item-placed("window", x, w, self.border-radius); }
                     clicked(x) => { root.menu("window", x); }
                 }
                 if window-title != "": Text {
@@ -775,8 +810,10 @@ export component Bar inherits Window {
                 for e in entries: Item {
                     // (its left edge on the bar, said as it moves: anchors.rs)
                     property <length> gx: right.x + self.x;
-                    init => { root.item-placed(e.id, self.absolute-position.x); }
-                    changed gx => { root.item-placed(e.id, self.absolute-position.x); }
+                    init => { root.item-placed(e.id, self.absolute-position.x, self.width, self.border-radius); }
+                    changed gx => { root.item-placed(e.id, self.absolute-position.x, self.width, self.border-radius); }
+                    changed width => { root.item-placed(e.id, self.absolute-position.x, self.width, self.border-radius); }
+                    menu-up: root.menu-up;
                     e: e;
                     ink: root.ink;
                     ink-dark: root.ink-dark;
@@ -1022,12 +1059,39 @@ export component Menu inherits Window {
     in-out property <int> tile-current: 0;
     changed current => { tile-current = 0; }
     property <int> tile-count: current >= 0 && current < rows.length ? rows[current].tiles.length : 0;
-    out property <float> openness: shown ? 1 : 0; // (Rust follows it for the glass shape)
+    // the bar item it opened from (from-w 0: none, the plain pop): Glass's
+    // menu is its highlight grown (Anchored)
+    in property <length> from-x;
+    in property <length> from-y;
+    in property <length> from-w;
+    in property <length> from-h;
+    in property <length> from-r;
+    in property <bool> gliding;
+    in property <bool> swapped;
+    // a tray submenu takes the menu's place: its rows rise from the row it is of
+    in property <length> drill-y;
+    // (the row the pointer or the keys were on last, where it is in the panel)
+    out property <length> hot-y;
+    // where it's drawn (Rust: its glass)
+    out property <float> openness: panel.openness;
     out property <length> panel-x: panel.x;
     out property <length> panel-y: panel.y;
     out property <length> panel-width: panel.width;
     out property <length> panel-height: panel.height;
-    out property <float> panel-scale: panel.transform-scale;
+    out property <length> panel-radius: panel.border-radius;
+    out property <float> panel-opacity: panel.opacity;
+    // its width once there (Rust places it by this)
+    out property <length> panel-want-w: menu-w + 2 * pad;
+    // Glass's stagger (Theme.cascade; Material: at rest). Rust starts it
+    // again when other rows take the place of these
+    in-out property <bool> rising;
+    out property <float> clock: rising || Theme.material ? 1 : 0;
+    animate clock { duration: rising && !Theme.material ? Theme.time-cascade : 0ms; }
+    changed clock => { }
+    changed shown => {
+        if shown { rising = true; }
+    }
+    property <length> under: 0.5 * Theme.cascade-rise / (1 - Theme.cascade-from);
     property <length> pad: m3 ? 4px : 5px;
     // a tray submenu: row 0 is "‹ back" (Left and Backspace take it)
     in property <bool> can-back;
@@ -1044,26 +1108,20 @@ export component Menu inherits Window {
     title: "Menu";
     default-font-family: Theme.font;
 
-    animate openness {
-        duration: Theme.material ? Theme.motion(shown ? 420ms : 140ms) : shown ? Theme.time-pop : Theme.time-out;
-        easing: Theme.material ? (shown ? spring(0.3) : ease-in) : shown ? Ease.pop : Ease.leave;
-    }
-    changed openness => {
-        if !shown && openness <= 0.001 { closed(); }
-    }
-
     public function open() {
         current = -1;
         keys.focus();
+    }
+
+    function outside(x: length, y: length) {
+        if y < 30px { root.bar-click(x, y); } else { dismissed(); }
     }
 
     // The whole screen while open (Popover.qml's catcher): a click outside
     // the panel closes it
     TouchArea {
         enabled: shown;
-        clicked => {
-            if self.mouse-y < 30px { root.bar-click(self.mouse-x, self.mouse-y); } else { dismissed(); }
-        }
+        clicked => { outside(self.mouse-x, self.mouse-y); }
     }
 
     keys := FocusScope {
@@ -1081,17 +1139,30 @@ export component Menu inherits Window {
             reject
         }
 
-        panel := Rectangle {
-            x: panel-left;
-            y: Theme.material ? 34px + (1 - openness) * -8px : 34px;
-            width: menu-w + 2 * pad;
-            height: min(content.preferred-height + 2 * pad, root.height - 34px - 24px);
-            transform-origin: { x: context ? self.width / 2 : 18px, y: 0px };
-            // (Glass: out of its bar item, 24 Dec; its glass follows panel-scale,
-            // this origin and this opacity, src/lib.rs)
-            transform-scale: !Theme.material ? Theme.grow(Theme.pop-from, openness) : context ? 0.94 + 0.06 * openness : 0.92 + 0.08 * openness;
-            opacity: min(1, openness * 1.6);
-            border-radius: Theme.radius-menu;
+        panel := Anchored {
+            want-x: panel-left;
+            want-y: 34px;
+            want-w: panel-want-w;
+            want-h: min(content.preferred-height + 2 * pad, root.height - 34px - 24px);
+            want-r: Theme.radius-menu;
+            from-x: root.from-x;
+            from-y: root.from-y;
+            from-w: root.from-w;
+            from-h: root.from-h;
+            from-r: root.from-r;
+            pop-ox: context ? self.want-w / 2 : 18px;
+            shown: root.shown;
+            gliding: root.gliding;
+            swapped: root.swapped;
+            clock: root.clock;
+            m3-time-out: Theme.motion(140ms);
+            m3-ease-out: ease-in;
+            m3-from: context ? 0.94 : 0.92;
+            m3-fade: 1.6;
+            gone => {
+                rising = false;
+                closed();
+            }
             // (Glass on the plugin: MenuPopover draws only the glass, with its
             // own tint and rim; this tint and hairline made it darker and edged twice)
             background: !m3 && Theme.plugin ? transparent : Theme.menu-bg;
@@ -1107,6 +1178,8 @@ export component Menu inherits Window {
 
             // (over the rows too: autoClose waits while it's pointed at)
             hover := TouchArea {
+                width: panel.want-w;
+                height: panel.want-h;
                 changed has-hover => { root.hovered(self.has-hover); }
             // (a long menu scrolls, at most the screen's height less the bar
             // and a margin: rows past the bottom couldn't be reached; audit #32)
@@ -1118,6 +1191,7 @@ export component Menu inherits Window {
                 content-width: menu-w;
                 content-height: content.preferred-height;
                 content := VerticalLayout {
+                    y: swapped && !Theme.material ? drill-y * (1 - Theme.cascade(clock, 0)) : 0px;
                     width: menu-w;
                     spacing: 0;
                     for r[i] in rows: Rectangle {
@@ -1125,6 +1199,7 @@ export component Menu inherits Window {
                         // (arrow keys in a long menu: the row is scrolled into view)
                         changed hot => {
                             if self.hot {
+                                root.hot-y = max(0px, self.y + scroller.content-y);
                                 if self.y + scroller.content-y < 0 {
                                     scroller.content-y = -self.y;
                                 } else if self.y + self.height + scroller.content-y > scroller.height {
@@ -1132,6 +1207,10 @@ export component Menu inherits Window {
                                 }
                             }
                         }
+                        // (scaled about a point under it, it rises as it comes: a row
+                        // in a layout can't be moved)
+                        transform-scale: Theme.material ? 1 : Theme.cascade-from + (1 - Theme.cascade-from) * Theme.cascade(clock, i);
+                        transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                         height: r.separator ? (m3 ? 2px : 11px) : (r.header ? (m3 ? 32px : context ? 26px : 22px) : r.tiles.length > 0 ? 36px : (m3 ? 40px : context ? 28px : 26px)) + (m3 && r.first ? 4px : 0) + (m3 && r.last ? 4px : 0);
                         // Material: the group's surface (corners 12 outside, 4 where groups meet)
                         background: m3 && !r.separator ? Theme.m3-surface-container-low : transparent;
@@ -1240,5 +1319,11 @@ export component Menu inherits Window {
             }
             }
         }
+    }
+
+    // (still on its way out of its item: a click is not for a row that
+    // happens to pass under the pointer)
+    if panel.early: TouchArea {
+        clicked => { outside(self.mouse-x, self.mouse-y); }
     }
 }

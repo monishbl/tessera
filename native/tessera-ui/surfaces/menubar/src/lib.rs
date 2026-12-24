@@ -61,6 +61,7 @@ use island::{Activity, Island, Mode};
 use menus::{Action, Row};
 use slint::{ComponentHandle, ModelRc, SharedString};
 use tessera_core::rows::Rows;
+use tessera_core::surfaces::anchors;
 use smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use smithay_client_toolkit::shell::WaylandSurface;
@@ -103,6 +104,21 @@ pub fn item_panel(id: &str) -> Option<&'static str> {
         "privacy" => "privacyMenu",
         _ => return None,
     })
+}
+
+/// Everything an item (or the system, app or Window item) opens, by the name
+/// its place is remembered under (anchors.rs): what opens there can grow out
+/// of the item. A tray item's menu: by the item's own id
+fn opens(id: &str) -> Option<&str> {
+    match id {
+        "system" => Some("systemMenu"),
+        "app" => Some("appMenu"),
+        "window" => Some("windowMenu"),
+        "controlCenter" => Some("controlCenter"),
+        "clock" => Some("notificationCenter"),
+        _ if id.starts_with("tray:") => Some(id),
+        _ => item_panel(id),
+    }
 }
 
 /// Its own messages (Msg::Part("menubar", …))
@@ -262,6 +278,53 @@ struct MenuEntry {
     hovered: bool,
     /// a tray menu's open submenus: (dbusmenu id, its label), deepest last
     trail: Vec<(i32, String)>,
+    /// a submenu asked for: how far down the panel its rows come from (its
+    /// own row; 0 on the way back)
+    drill: Option<f32>,
+    /// a tray menu still showing what it had last time: nothing in it can be chosen yet
+    waiting: bool,
+}
+
+impl MenuEntry {
+    /// What this menu's item is remembered under
+    fn anchor(&self) -> String {
+        match &self.kind {
+            MenuKind::System => "systemMenu".into(),
+            MenuKind::App => "appMenu".into(),
+            MenuKind::Window => "windowMenu".into(),
+            MenuKind::Tray(key, _) => format!("tray:{key}"),
+            MenuKind::Space(_) => String::new(),
+        }
+    }
+
+    /// The box it grows out of, or goes back into (Anchored)
+    fn set_from(&self, i: Option<anchors::Item>) {
+        let i = i.unwrap_or_default();
+        self.ui.set_from_x(i.x);
+        self.ui.set_from_y(i.y);
+        self.ui.set_from_w(i.w);
+        self.ui.set_from_h(i.h);
+        self.ui.set_from_r(i.r);
+    }
+
+    /// Other rows in the open menu: their stagger again
+    fn restage(&self, from: f32) {
+        self.ui.set_drill_y(from);
+        self.ui.set_swapped(true);
+        self.ui.set_rising(false);
+        // (read, or it never was at 0)
+        let _ = self.ui.get_clock();
+        self.ui.set_rising(true);
+    }
+
+    /// The way back, into its item where that is now
+    fn go_back(&mut self) {
+        self.open = false;
+        if !matches!(self.kind, MenuKind::Space(_)) && self.ui.get_from_w() > 0.0 && self.ui.get_openness() > 0.98 {
+            self.set_from(anchors::item(&self.output, &self.anchor()));
+        }
+        self.ui.set_shown(false); // the close animation, then MenuClosed hides it
+    }
 }
 
 #[derive(Default)]
@@ -286,6 +349,9 @@ pub struct Menubar {
     /// the tray item whose menu is open (its highlight)
     tray_menu: String,
     tray_images: HashMap<String, (tray::Icon, slint::Image)>,
+    /// each tray item's menu as it last was: shown at once, before its app
+    /// answers (it opened as "Loading…" and jumped to its size, 24 Dec)
+    tray_rows: HashMap<String, Vec<Row>>,
     app_icons: HashMap<String, Option<slint::Image>>,
     pictures: HashMap<String, Option<slint::Image>>,
     /// how many pictures have come in from the decoder: part of the rows'
@@ -516,6 +582,10 @@ impl Menubar {
                 a.update(false, f);
             }
             if m.open && m.surface.mapped.get() {
+                // (seen open: from now on it moves to a new place or size)
+                if m.ui.get_openness() > 0.0 {
+                    m.ui.set_gliding(true);
+                }
                 // the whole screen takes the pointer: a click outside the panel
                 // closes it; one on the bar's strip is passed on to the bar
                 let (w, h) = m.surface.logical_size();
@@ -568,13 +638,9 @@ impl Menubar {
                 return;
             }
             let ui = &m.ui;
-            let open = ui.get_openness();
-            let s = ui.get_panel_scale();
-            let (px, py, pw, ph) = (ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_width(), ui.get_panel_height());
-            // scaled about (18, 0) in the panel, as in menubar.slint
-            let x = px + (if ui.get_context() { pw / 2.0 } else { 18.0 }) * (1.0 - s);
-            let opacity = (open * 1.6).min(1.0);
-            let shape = theme::glass_shape(&look, x, py, pw * s, ph * s, 14.0 * s, opacity, 0.35);
+            // (as drawn, on its way out of its item or back into it: Anchored)
+            let opacity = ui.get_panel_opacity();
+            let shape = theme::glass_shape(&look, ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_width(), ui.get_panel_height(), ui.get_panel_radius(), opacity, 0.35);
             let key = format!("{shape:?}");
             if key != m.glass_sent {
                 st.shell.glass.set(&m.output, MENU_NS, if opacity > 0.002 { std::slice::from_ref(&shape) } else { &[] });
@@ -1178,6 +1244,7 @@ impl Menubar {
         // (only the icons still there: a key holds the app's bus name, so each
         // start of a tray app left its last icon here; 24 Dec)
         self.tray_images.retain(|k, _| tray_now.items.iter().any(|t| t.key == *k));
+        self.tray_rows.retain(|k, _| tray_now.items.iter().any(|t| t.key == *k));
         let tray_images: HashMap<String, slint::Image> = tray_now.items.clone().iter().map(|t| (t.key.clone(), self.tray_image(t))).collect();
         let bases: BTreeMap<String, i32> = shell.get("spaces.bases").as_object().map(|o| o.iter().filter_map(|(k, v)| v.as_i64().map(|b| (k.clone(), b as i32))).collect()).unwrap_or_default();
         let labels: BTreeMap<i32, String> = shell.get("spaces.labels").as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v.as_str()?.to_string()))).collect()).unwrap_or_default();
@@ -1426,6 +1493,9 @@ impl Menubar {
             let chrome = !over_fs || (cfg.auto_hide && (b.hovered || panel_here || menu_here));
             ui.set_revealed(revealed);
             ui.set_chrome(chrome);
+            // (nothing grows out of a bar nobody sees)
+            anchors::seen(&b.output, chrome);
+            ui.set_menu_up(panel_here || menu_here);
             // left
             ui.set_logo(logo.into());
             ui.set_has_logo_image(self.logo.1.is_some());
@@ -1658,6 +1728,12 @@ impl Menubar {
                 squeeze: b.squeeze,
             });
             let rows: Vec<ui::Entry> = entries.iter().map(|e| entry_struct(e, &tray_images)).collect();
+            // (an item gone: what it opened has nothing to go back into)
+            for old in slint::Model::iter(&b.entries.model()).filter(|o| !rows.iter().any(|r| r.id == o.id)) {
+                if let Some(panel) = opens(&old.id).filter(|_| old.id != "clock") {
+                    anchors::forget(&b.output, panel);
+                }
+            }
             b.entries.set_keyed(rows, |r| r.id.clone());
             // the surface: layer, reserved zone, height
             let lifted = cfg.island && over_fs && matches!(view.mode, Mode::Expanded | Mode::Pill);
@@ -1913,8 +1989,8 @@ impl Menubar {
                     .collect();
                 menus::space(*id, &here, &displays)
             }
-            // (rows come with the item's answer: "Loading…" until then)
-            MenuKind::Tray(..) => menus::tray_waiting(false),
+            // (rows come with the item's answer: last time's until then, or "Loading…")
+            MenuKind::Tray(key, _) => self.tray_rows.get(key).cloned().unwrap_or_else(|| menus::tray_waiting(false)),
         }
     }
 
@@ -1988,7 +2064,7 @@ impl Menubar {
         ui.set_rows(ui_rows.model());
         ui.show().expect("show menu");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
-        self.menu = Some(MenuEntry { output: output.to_string(), surface, ui, a11y, open: false, glass_sent: String::new(), kind: MenuKind::System, rows: Vec::new(), ui_rows, region_sent: String::new(), hovered: false, trail: Vec::new() });
+        self.menu = Some(MenuEntry { output: output.to_string(), surface, ui, a11y, open: false, glass_sent: String::new(), kind: MenuKind::System, rows: Vec::new(), ui_rows, region_sent: String::new(), hovered: false, trail: Vec::new(), drill: None, waiting: false });
         true
     }
 
@@ -2005,14 +2081,29 @@ impl Menubar {
         let material = st.shell.look.material;
         let m = self.menu.as_mut().unwrap();
         let first = !m.open;
+        // (open, or on its way back: it moves over to its new item)
+        let over = m.ui.get_openness() > 0.5;
         m.kind = kind.clone();
+        m.drill = None;
+        m.waiting = matches!(kind, MenuKind::Tray(..));
         Self::show_rows(m, rows, material);
+        // (no x, by a shortcut: under its item all the same)
+        let given = x;
+        let x = if x > 0.5 { x } else { anchors::recall(&output, &m.anchor()).unwrap_or(x) };
+        m.set_from(match kind {
+            // (a space's: out of its chip)
+            MenuKind::Space(_) => Some(anchors::Item { x: x - 12.0, y: 3.0, w: 24.0, h: 24.0, r: 12.0 }),
+            _ => anchors::clicked(given, &output, &m.anchor()),
+        });
+        if over {
+            m.restage(0.0);
+        }
         let screen_w = self.bars.iter().find(|b| b.output == output).map_or(1920.0, |b| b.surface.logical_size().0 as f32);
         // (a space's menu is a context menu: centred on the chip, Workspaces.openMenu)
         let px = if matches!(kind, MenuKind::Space(_)) {
-            (x - m.ui.get_panel_width() / 2.0).clamp(8.0, (screen_w - m.ui.get_panel_width() - 8.0).max(8.0))
+            (x - m.ui.get_panel_want_w() / 2.0).clamp(8.0, (screen_w - m.ui.get_panel_want_w() - 8.0).max(8.0))
         } else {
-            menus::panel_x(x, m.ui.get_panel_width(), screen_w, material)
+            menus::panel_x(x, m.ui.get_panel_want_w(), screen_w, material)
         };
         m.ui.set_panel_left(px);
         m.ui.set_context(matches!(kind, MenuKind::Space(_)));
@@ -2083,8 +2174,7 @@ impl Menubar {
         self.menu_timer.stop();
         if let Some(m) = &mut self.menu {
             if m.open {
-                m.open = false;
-                m.ui.set_shown(false); // the close animation, then MenuClosed hides it
+                m.go_back();
                 // (input passes through while it fades, as the QML's mask)
                 m.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
                 m.surface.layer.commit();
@@ -2111,6 +2201,8 @@ impl Menubar {
         if let Some(m) = self.menu.as_mut().filter(|m| !m.open) {
             st.shell.glass.set(&m.output, MENU_NS, &[]);
             m.glass_sent.clear();
+            m.ui.set_gliding(false);
+            m.ui.set_swapped(false);
             m.surface.hide();
         }
     }
@@ -2131,6 +2223,7 @@ impl Menubar {
                     if let Some(m) = self.menu.as_mut() {
                         let label = m.rows.iter().find(|r| r.action == Action::TraySub(id)).map(|r| r.text.trim_end_matches(" ›").trim_end().to_string()).unwrap_or_default();
                         m.trail.push((id, label));
+                        m.drill = Some(m.ui.get_hot_y());
                     }
                     tray::submenu(&key, &path, id, st.shell.sender(NAME));
                     tray::follow(&key, &path, id, st.shell.sender(NAME));
@@ -2140,6 +2233,7 @@ impl Menubar {
                 if let Some(MenuKind::Tray(key, path)) = self.menu.as_ref().map(|m| m.kind.clone()) {
                     let up = self.menu.as_mut().and_then(|m| {
                         m.trail.pop();
+                        m.drill = Some(0.0);
                         m.trail.last().map(|t| t.0)
                     });
                     match up {
@@ -2154,7 +2248,7 @@ impl Menubar {
 
     fn menu_activated(&mut self, st: &mut State, i: i32) {
         let Some(row) = self.menu.as_ref().and_then(|m| m.rows.get(i as usize).cloned()) else { return };
-        if row.separator || row.header || !row.enabled {
+        if row.separator || row.header || !row.enabled || self.menu.as_ref().is_some_and(|m| m.waiting) {
             return;
         }
         if !row.keep_open {
@@ -2168,7 +2262,7 @@ impl Menubar {
     fn toggle_at(output: &str, panel: &str, x: f32) {
         // (and where it is, for when it opens by a shortcut)
         if x > 0.0 {
-            tessera_core::surfaces::anchors::remember(output, panel, x);
+            anchors::remember(output, panel, x);
         }
         bridge::call(&["rustui", "act", "toggleAt", &format!("{panel} {output} {}", x.round())]);
     }
@@ -3600,13 +3694,15 @@ impl Part for Menubar {
             let clock = Rc::new(std::cell::Cell::new(None));
             let at = clock.clone();
             tessera_core::swipe::watch_bar(&surface, st.tx.clone(), move || at.get());
-            ui.on_item_placed(move |id, x| {
+            // (and its whole highlight, 3 px down the bar, 24 high: what it
+            // opens grows out of it)
+            ui.on_item_placed(move |id, x, w, r| {
                 if id == "clock" {
                     clock.set(Some(x));
-                    tessera_core::surfaces::anchors::remember(&o, tessera_core::swipe::CLOCK, x);
+                    anchors::remember(&o, tessera_core::swipe::CLOCK, x);
                 }
-                if let Some(panel) = item_panel(&id) {
-                    tessera_core::surfaces::anchors::remember(&o, panel, x);
+                if let Some(panel) = opens(&id) {
+                    anchors::remember_box(&o, panel, anchors::Item { x, y: 3.0, w, h: 24.0, r });
                 }
             });
         }
@@ -3796,6 +3892,7 @@ impl Part for Menubar {
             }
             let b = self.bars.remove(i);
             st.drop_surface(&b.surface);
+            anchors::seen(name, false);
             if moved {
                 self.inhibitor = self.bars.first().and_then(|b| st.inhibit_idle(&b.surface));
                 self.inhibitor_on = self.bars.first().map(|b| b.output.clone()).unwrap_or_default();
@@ -3924,8 +4021,7 @@ impl Part for Menubar {
                         // without telling Panels back)
                         if matches!(self.shell_open.as_str(), "systemMenu" | "windowMenu") {
                             if let Some(m) = self.menu.as_mut().filter(|m| m.open && matches!(m.kind, MenuKind::System | MenuKind::Window)) {
-                                m.open = false;
-                                m.ui.set_shown(false);
+                                m.go_back();
                                 self.refresh(st);
                             }
                         }
@@ -4075,6 +4171,10 @@ impl Part for Menubar {
                     let back_to = (!m.trail.is_empty()).then(|| if m.trail.len() >= 2 { m.trail[m.trail.len() - 2].1.clone() } else { String::new() });
                     let rows = menus::tray_answer(&t.root, back_to.as_deref(), t.failed);
                     m.ui.set_can_back(back_to.is_some());
+                    m.waiting = false;
+                    if back_to.is_none() && !t.failed {
+                        self.tray_rows.insert(t.key.clone(), rows.clone());
+                    }
                     if t.live {
                         // (the app changed it while open: in place, the highlight kept)
                         if m.rows != rows {
@@ -4082,7 +4182,11 @@ impl Part for Menubar {
                             Self::show_rows(m, rows, material);
                             m.ui.set_current(current);
                         }
-                    } else {
+                    } else if let Some(from) = m.drill.take() {
+                        // (a submenu: its rows rise out of its row, the panel stays put)
+                        Self::show_rows(m, rows, material);
+                        m.restage(from);
+                    } else if m.rows != rows {
                         Self::show_rows(m, rows, material);
                     }
                 }
@@ -4240,7 +4344,7 @@ mod meter_tests {
 
 #[cfg(test)]
 mod item_panel_tests {
-    use super::item_panel;
+    use super::{item_panel, opens};
 
     #[test]
     fn the_items_that_open_menus_under_them() {
@@ -4248,6 +4352,12 @@ mod item_panel_tests {
         assert_eq!(item_panel("wifi"), Some("wifiMenu"));
         assert_eq!(item_panel("nowPlaying"), Some("nowPlaying"));
         assert_eq!(item_panel("clock"), None);
+        // (and what else remembers its place, to grow out of)
+        assert_eq!(opens("clock"), Some("notificationCenter"));
+        assert_eq!(opens("window"), Some("windowMenu"));
+        assert_eq!(opens("battery"), Some("batteryMenu"));
+        assert_eq!(opens("tray:a"), Some("tray:a"));
+        assert_eq!(opens("shelf"), None);
     }
 }
 

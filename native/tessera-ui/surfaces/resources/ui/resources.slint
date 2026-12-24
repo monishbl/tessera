@@ -1,12 +1,12 @@
 // The resources popover (src/surfaces/resources; compare
 // shell/modules/resources/ResourcePopover.qml and ResourceRow.qml): rows
 // of stats under a hovered figure, each with an icon badge, its figures and
-// a graph of the last minute; the one pointed at is highlighted. Fades in
-// and drops 6 px. Glass: on the plugin's glass (Rust sends the shape);
+// a graph of the last minute; the one pointed at is highlighted. Grows out
+// of the bar's figures and goes back into them; Material fades in and drops 6 px. Glass: on the plugin's glass (Rust sends the shape);
 // Material: its solid surface, the graphs and badges in the scheme's roles.
 
 import { Theme, Ease } from "@tessera/theme.slint";
-import { Squircle } from "@tessera/squircle.slint";
+import { Anchored } from "../../menubar/ui/anchored.slint";
 import { Gl, GIcon } from "@tessera/small-icons.slint";
 
 export struct ResRow {
@@ -141,19 +141,34 @@ export component ResourcePopover inherits Window {
     in property <[ResRow]> rows;
     in property <bool> shown;
     in property <bool> on-glass;
-    out property <float> progress: shown ? 1 : 0;
-    animate progress { duration: Theme.material ? Theme.move-standard : Theme.time-pop; easing: Theme.material ? cubic-bezier(0.3333, 1, 0.6667, 1) : Ease.pop; }
-    // Glass: it grows out of the figure over it (Rust: where on its top
-    // edge), and its rows come in one after another (24 Dec)
+    in property <bool> gliding;
+    // the bar's figures it opened from, in this window (from-w 0: from the
+    // island, whose figures aren't an item: the plain pop, out of `origin-x`
+    // on its top edge)
+    in property <length> from-x;
+    in property <length> from-y;
+    in property <length> from-w;
+    in property <length> from-h;
+    in property <length> from-r;
     in property <length> origin-x: (root.width - 2 * m) / 2;
-    out property <float> scale: Theme.material ? 1 : Theme.grow(Theme.pop-from, progress);
-    out property <float> fade: Theme.material ? progress : Theme.pop-fade(progress, shown);
+    callback closed(); // gone back into it
+    // where it's drawn (Rust: its glass)
+    out property <float> openness: card.openness;
+    out property <length> card-x: card.x;
+    out property <length> card-y: card.y;
+    out property <length> card-w: card.width;
+    out property <length> card-h: card.height;
+    out property <length> card-r: card.border-radius;
+    out property <float> card-o: card.opacity;
+    // its rows come in one after another (24 Dec)
     property <float> come: 0;
     animate come { duration: shown ? Theme.time-cascade : 0ms; easing: linear; }
-    changed shown => { come = shown ? 1 : 0; }
+    changed shown => { if shown { come = 1; } }
     pure function turn(i: int) -> float {
         return Theme.material ? 1 : Theme.cascade(come, i);
     }
+    // the margin over it: up to the screen's top, where the bar's items are
+    in property <length> top: 38px;
     property <length> m: 24px;
     property <length> pad: 14px;
 
@@ -162,15 +177,25 @@ export component ResourcePopover inherits Window {
     title: "Resources";
     default-font-family: Theme.font;
 
-    Rectangle {
-        x: m;
-        y: m + (Theme.material ? (progress - 1) * 6px : 0px);
-        width: root.width - 2 * m;
-        height: root.height - 2 * m;
-        opacity: fade;
-        transform-origin: { x: origin-x, y: 0px };
-        transform-scale: scale;
-        border-radius: on-glass ? 18px : Theme.radius-popover; // (the glass shape's radius)
+    card := Anchored {
+        want-x: m;
+        want-y: top;
+        want-w: root.width - 2 * m;
+        want-h: root.height - top - m;
+        want-r: on-glass ? 18px : Theme.radius-popover; // (the glass shape's radius)
+        from-x: root.from-x;
+        from-y: root.from-y;
+        from-w: root.from-w;
+        from-h: root.from-h;
+        from-r: root.from-r;
+        pop-ox: origin-x;
+        shown: root.shown;
+        gliding: root.gliding;
+        m3-time-in: Theme.move-standard;
+        m3-time-out: 0ms;
+        m3-ease-in: cubic-bezier(0.3333, 1, 0.6667, 1);
+        m3-rise: 6px;
+        gone => { closed(); }
         // (on the plugin's glass: GlassPopupBackground's tint over it, its
         // rim the plugin's; deeper than the QML's 55 %: it opens over the
         // island's Recent list, whose light text must not read through)
@@ -183,14 +208,12 @@ export component ResourcePopover inherits Window {
         drop-shadow-offset-y: on-glass ? 0 : 6px;
         drop-shadow-color: on-glass ? transparent : Theme.dark ? #00000040 : #0000001a;
         // (that tint, on the glass's own curve)
-        if on-glass: Squircle {
-            radius: 18px;
-            fill: Theme.dark ? #1c1c21c7 : #f7f7fcd1;
-        }
+        plate: on-glass;
+        plate-fill: Theme.dark ? #1c1c21c7 : #f7f7fcd1;
         VerticalLayout {
             x: pad;
             y: pad;
-            width: parent.width - 2 * pad;
+            width: card.want-w - 2 * pad;
             height: self.preferred-height;
             spacing: 2px;
             for r[i] in rows: Rectangle {

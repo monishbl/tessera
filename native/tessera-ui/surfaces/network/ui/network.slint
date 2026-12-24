@@ -12,7 +12,7 @@
 
 import { Theme, Ease } from "@tessera/theme.slint";
 import { SymIcon } from "@tessera/symbols.slint";
-import { MenuPlate } from "@tessera/squircle.slint";
+import { Anchored } from "../../menubar/ui/anchored.slint";
 import { ScrollIndicator, Spinner, Switch } from "@tessera/widgets.slint";
 
 // Phosphor glyphs (SymIcon draws Material Symbols for them in Material)
@@ -513,23 +513,35 @@ export component WifiMenu inherits Window {
     in property <length> menu-x;
     in property <length> menu-y;
 
-    out property <float> openness: shown ? 1 : 0;
-    out property <length> panel-x: panel.x;
-    out property <length> panel-y: panel.y;
-    out property <length> panel-w: panel.width;
-    out property <length> panel-h: panel.height;
-    out property <float> panel-opacity: panel.opacity;
-    out property <length> panel-radius: panel.border-radius;
-    // Glass: it grows out of its bar item (its glass with it, lib.rs)
-    out property <float> panel-scale: m3 ? 1 : Theme.grow(Theme.pop-from, openness);
-    out property <length> panel-ox: max(0px, min(panel.width, anchor-x + 14px - panel.x));
+    // the bar item it opened from (core anchors.rs; from-w 0: none, the
+    // plain pop): Glass's panel is its highlight grown (Anchored)
+    in property <length> from-x;
+    in property <length> from-y;
+    in property <length> from-w;
+    in property <length> from-h;
+    in property <length> from-r;
+    in property <bool> gliding;
+
+    // where it's drawn (its glass with it, lib.rs)
+    out property <float> openness: pnl.openness;
+    out property <length> panel-x: pnl.x;
+    out property <length> panel-y: pnl.y;
+    out property <length> panel-w: pnl.width;
+    out property <length> panel-h: pnl.height;
+    out property <float> panel-opacity: pnl.opacity;
+    out property <length> panel-radius: pnl.border-radius;
     out property <length> menu-w: 200px;
     out property <length> menu-h: mlist.preferred-height + 2 * mpad;
-    // (it fades and grows in as Control Center's menus, its glass with it; away at once)
-    property <float> menu-k: menu-open ? 1 : 0;
-    animate menu-k { duration: !menu-open ? 0ms : m3 ? Theme.motion(300ms) : Theme.time-pop; easing: m3 ? spring(0.36) : Ease.pop; }
-    out property <float> menu-go: m3 ? max(0, min(1, menu-k)) : Theme.pop-fade(menu-k, menu-open);
-    out property <float> menu-scale: m3 ? 0.94 + 0.06 * menu-k : Theme.grow(Theme.pop-from, menu-k);
+    // where the click was: the menu grows out of a small box there, and goes
+    // back into it; and where it's drawn, its glass with it (lib.rs)
+    in property <length> menu-px;
+    in property <length> menu-py;
+    out property <length> menu-dx: rmenu.x;
+    out property <length> menu-dy: rmenu.y;
+    out property <length> menu-dw: rmenu.width;
+    out property <length> menu-dh: rmenu.height;
+    out property <length> menu-dr: rmenu.border-radius;
+    out property <float> menu-go: rmenu.opacity;
 
     callback key(string, bool) -> bool;
     callback switch-toggled();
@@ -562,16 +574,6 @@ export component WifiMenu inherits Window {
     property <angle> spin;
     animate spin { duration: Theme.motion(500ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
 
-    animate openness {
-        duration: m3 ? Theme.motion(shown ? 420ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
-        easing: m3 ? (shown ? spring(0.3) : cubic-bezier(0.3, 0, 0.8, 0.15)) : shown ? Ease.pop : Ease.leave;
-    }
-    changed openness => {
-        if !shown && openness <= 0.001 {
-            rising = false;
-            closed();
-        }
-    }
     // Glass's stagger: the rows come in one after another off one clock,
     // started as it opens (Theme.cascade; Material: at rest)
     property <bool> rising;
@@ -609,16 +611,26 @@ export component WifiMenu inherits Window {
             reject
         }
 
-        panel := Rectangle {
+        pnl := Anchored {
             // (Popover.qml: under its item, kept on screen, room for the shadow)
-            x: max(24px, min(anchor-x - 20px, root.width - Theme.popover-width - 2 * pad - 24px));
-            y: m3 ? 34px + (1 - openness) * -8px : 34px;
-            width: Theme.popover-width + 2 * pad;
-            height: content.preferred-height + 2 * pad;
-            opacity: m3 ? min(1, openness) : Theme.pop-fade(openness, shown);
-            transform-scale: panel-scale;
-            transform-origin: { x: panel-ox, y: 0px };
-            border-radius: Theme.radius-popover-panel;
+            want-x: max(24px, min(anchor-x - 20px, root.width - Theme.popover-width - 2 * pad - 24px));
+            want-y: 34px;
+            want-w: Theme.popover-width + 2 * pad;
+            want-h: content.preferred-height + 2 * pad;
+            want-r: Theme.radius-popover-panel;
+            from-x: root.from-x;
+            from-y: root.from-y;
+            from-w: root.from-w;
+            from-h: root.from-h;
+            from-r: root.from-r;
+            pop-ox: max(0px, min(self.want-w, anchor-x + 14px - self.want-x));
+            shown: root.shown;
+            gliding: root.gliding;
+            clock: root.clock;
+            gone => {
+                rising = false;
+                closed();
+            }
             // (Glass: Popover.qml draws only the plugin's glass, its tint and rim
             // the glass's own; this tint and hairline made it darker, edged twice)
             background: m3 ? Theme.m3-surface-container.with-alpha(Theme.panel-alpha) : Theme.plugin ? transparent : Theme.panel;
@@ -631,6 +643,8 @@ export component WifiMenu inherits Window {
             accessible-label: "Wi-Fi";
 
             hover := TouchArea {
+                width: pnl.want-w;
+                height: pnl.want-h;
                 changed has-hover => { root.hovered(self.has-hover); }
 
                 content := VerticalLayout {
@@ -1062,30 +1076,48 @@ export component WifiMenu inherits Window {
         }
     }
 
+    // (still on its way out of its item: a click is not for a row that
+    // happens to pass under the pointer)
+    if pnl.early: TouchArea {
+        clicked => { dismissed(); }
+    }
+
     // A row's menu (PointerMenu): a click elsewhere puts it away
     TouchArea {
         visible: menu-open;
         clicked => { menu-close(); }
     }
-    Rectangle {
-        visible: menu-open;
-        x: menu-x;
-        y: menu-y;
-        width: menu-w;
-        height: menu-h;
-        opacity: menu-go;
-        transform-scale: menu-scale;
-        transform-origin: { x: 0, y: 0 };
-        border-radius: Theme.radius-menu;
+    rmenu := Anchored {
+        visible: menu-open || self.openness > 0.001;
+        shown: menu-open;
+        want-x: menu-x;
+        want-y: menu-y;
+        want-w: menu-w;
+        want-h: menu-h;
+        want-r: Theme.radius-menu;
+        // (inside the menu's own place, whose near corner is at the pointer
+        // unless the screen's edge pushed it away)
+        from-x: max(menu-x, min(menu-px, menu-x + menu-w - 28px));
+        from-y: max(menu-y, min(menu-py, menu-y + menu-h - 28px));
+        from-w: 28px;
+        from-h: 28px;
+        from-r: 10px;
+        m3-time-in: Theme.motion(300ms);
+        m3-time-out: 0ms;
+        m3-ease-in: spring(0.36);
+        m3-rise: 0px;
+        m3-from: 0.94;
         // (close to solid: the panel's rows are in this surface, under it)
+        plate: true;
+        plate-fill: Theme.menu-solid;
+        plate-line: m3 ? 0px : 0.5px;
         background: transparent;
         drop-shadow-blur: 16px;
         drop-shadow-offset-y: 4px;
         drop-shadow-color: #00000040;
         accessible-role: AccessibleRole.list;
         accessible-label: "Network menu";
-        MenuPlate { }
-        TouchArea { }
+        TouchArea { width: menu-w; height: menu-h; }
         mlist := VerticalLayout {
             x: mpad;
             y: mpad;
