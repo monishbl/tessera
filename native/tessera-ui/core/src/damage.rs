@@ -26,7 +26,7 @@ use i_slint_core::graphics::euclid;
 use i_slint_core::item_rendering::{
     CachedRenderingData, ItemRenderer, ItemRendererFeatures, RenderBorderRectangle, RenderImage, RenderRectangle, RenderText,
 };
-use i_slint_core::items::{BoxShadow, ItemRc, Path, TextInput};
+use i_slint_core::items::{BackdropBlur, BoxShadow, ItemRc, Path, TextInput};
 use i_slint_core::lengths::{ItemTransform, LogicalBorderRadius, LogicalRect, LogicalSize, LogicalVector, ScaleFactor};
 use i_slint_core::partial_renderer::PartialRenderingState;
 use i_slint_core::window::WindowInner;
@@ -233,6 +233,9 @@ impl Probe<'_> {
 
 impl ItemRendererFeatures for Probe<'_> {
     const SUPPORTS_TRANSFORMATIONS: bool = true;
+    // (a blur is redrawn whole, with all it reads, when anything under it
+    // changes: a part of it alone blurred the blur again, a darker box)
+    const SUPPORTS_BACKDROP_BLUR: bool = true;
 }
 
 impl ItemRenderer for Probe<'_> {
@@ -268,6 +271,9 @@ impl ItemRenderer for Probe<'_> {
     }
     fn draw_box_shadow(&mut self, shadow: Pin<&BoxShadow>, _: &ItemRc, _: LogicalSize) {
         let _ = (shadow.color(), shadow.blur(), shadow.offset_x(), shadow.offset_y(), shadow.spread(), shadow.inset(), shadow.logical_border_radius());
+    }
+    fn draw_backdrop_blur(&mut self, blur: Pin<&BackdropBlur>, _: &ItemRc, _: LogicalSize) {
+        let _ = (blur.blur(), blur.logical_border_radius());
     }
     fn combine_clip(&mut self, rect: LogicalRect, _: LogicalBorderRadius) -> bool {
         let f = self.top();
@@ -325,6 +331,11 @@ impl ItemRenderer for Probe<'_> {
 mod tests {
     use super::*;
     use i_slint_core::lengths::LogicalPoint;
+
+    #[test]
+    fn a_blur_is_redrawn_whole() {
+        const { assert!(<Probe<'static> as ItemRendererFeatures>::SUPPORTS_BACKDROP_BLUR) }
+    }
 
     #[test]
     fn rectangles_reach_the_buffer_whole_and_inside() {

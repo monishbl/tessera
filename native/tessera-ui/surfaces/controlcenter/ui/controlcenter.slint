@@ -2471,7 +2471,7 @@ export component ControlCenter inherits Window {
     // They stay where they are behind it, blurred and dimmed, as iOS's
     // Control Center (they faded away and left a hole, 24 Dec)
     out property <float> behind: Theme.material ? 0 : max(0, min(1, max(sub-shown, menu-t)));
-    out property <float> body-opacity: panel-opacity * (1 - 0.35 * behind);
+    out property <float> body-opacity: panel-opacity * (1 - 0.25 * behind);
     out property <length> footer-y: Theme.material ? 0 : g-grid-view + 12px;
     // Glass: the grid as scrolled, and the height of its view (lib.rs: the
     // chips' glass follows; #359)
@@ -3407,7 +3407,8 @@ export component ControlCenter inherits Window {
             y: max(0px, panel-y - 24px);
             width: root.width - self.x;
             height: min(root.height - self.y, panel-h + 48px);
-            backdrop-blur: behind * 12px;
+            // (soft, but each control still told by its icon)
+            backdrop-blur: behind * 4px;
         }
         // under the page, more of it and the panel's colour: its glass is
         // under this window, and the bright sliders read through its words
