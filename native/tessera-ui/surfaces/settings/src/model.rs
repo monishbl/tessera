@@ -1780,6 +1780,23 @@ mod tests {
     }
 
     #[test]
+    fn a_page_built_again_the_same_keeps_every_list() {
+        let page = || {
+            let mut p = Page::default();
+            p.custom("g", "view").data(vec![Opt::new("One"), Opt::new("Two")]);
+            p.group("Apps").row(Row::new("a").buttons(vec![btn("Up"), btn("Down")], "x".into()));
+            to_ui(&p, false)
+        };
+        let mut m = Models::default();
+        m.apply(page(), true);
+        let before: Vec<ui::SBlock> = m.blocks.iter().collect();
+        m.apply(page(), false);
+        // (equal: the very same lists, so nothing is made again)
+        assert!(m.blocks.iter().collect::<Vec<_>>() == before);
+        assert!(before.iter().all(|b| b.rows.row_count() + b.data.row_count() > 0));
+    }
+
+    #[test]
     fn what_was_read_shows_until_it_is_read_again() {
         let mut local = HashMap::new();
         assert!(unread(&local, "k"));

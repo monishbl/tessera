@@ -304,6 +304,7 @@ impl Welcome {
         // smallest box and shown blurred; after_frame starts it)
         if w.surface.logical_size().0 <= 1 {
             self.player = None;
+            self.clip_gen += 1;
             self.clip_key.clear();
             return;
         }

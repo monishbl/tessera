@@ -789,10 +789,12 @@ impl Part for AppStore {
                 }
                 // (words just typed are searched for now: the debounce behind
                 // them cleared these results and searched again)
-                if self.long_enough() {
+                if self.debounce.running() && self.long_enough() {
                     self.debounce.stop();
+                    self.go(st, "search", "");
+                } else {
+                    self.load(st);
                 }
-                self.load(st);
             }
             M::Open(s, i) => {
                 if let Some(app) = self.app_at(s, i) {
