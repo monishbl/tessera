@@ -1524,7 +1524,8 @@ component Translate inherits Rectangle {
         x: list-open == 1 ? fb.x : tb.x;
         y: bar-h + 4px;
         width: fb.width;
-        height: min(260px, ll.preferred-height + 10px);
+        // (half a row shows at the end: there are more)
+        height: min(Theme.material ? 252px : 265px, ll.preferred-height + 10px);
         sb-list1590 := Flickable {
             x: 5px;
             y: 5px;

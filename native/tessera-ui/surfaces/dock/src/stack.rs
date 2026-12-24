@@ -106,7 +106,7 @@ fn file_rows(st: &State, files: &[String], material: bool) -> Vec<ui::StackFile>
     files
         .iter()
         .map(|p| {
-            let name: slint::SharedString = middle(&file_name(p), if material { 14 } else { 13 }).into();
+            let name: slint::SharedString = middle(&file_name(p), if material { 12 } else { 11 }).into();
             let path = match icons {
                 Some(i) => i.path(&[tessera_core::rank::icon_for_file(p)], &["text-x-generic"]),
                 None => tessera_core::icon_theme::find(tessera_core::rank::icon_for_file(p), None).or_else(|| tessera_core::icon_theme::find("text-x-generic", None)),
