@@ -146,6 +146,11 @@ impl State {
         true
     }
 
+    /// A drag this process started is still going
+    pub fn dragging_out(&self) -> bool {
+        self.dnd.source.is_some()
+    }
+
     /// Tell the parts; then say to the source whether it can drop here
     fn tell_drag(&mut self, s: &Rc<Surface>, ev: Drag, offer: Option<&DragOffer>) {
         self.dnd.refused = false;

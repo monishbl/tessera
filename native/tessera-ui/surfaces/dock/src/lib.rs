@@ -1265,16 +1265,19 @@ impl Part for Dock {
                 if let Some(w) = self.win(&o) {
                     w.files = false;
                 }
+                self.from_drawer = self.from_drawer.take().filter(|_| st.dragging_out());
                 self.drop_icon(st, &o, false);
                 self.pointer(st, &o, -1.0, -1.0, false);
                 return;
             }
         };
         if let Drag::Enter { mimes, ours, .. } = ev {
-            if !(*ours && mimes.iter().any(|m| m == apps::DRAG_MIME)) {
+            // (an app's own .desktop file is never one to open or put in the Trash)
+            let app = mimes.iter().any(|m| m == apps::DRAG_MIME);
+            if !(*ours && app) {
                 self.from_drawer = None;
             }
-            let files = self.from_drawer.is_none() && mimes.iter().any(|m| m == dnd::URIS);
+            let files = !app && mimes.iter().any(|m| m == dnd::URIS);
             if let Some(w) = self.win(&o) {
                 w.files = files;
             }
@@ -1291,10 +1294,6 @@ impl Part for Dock {
                 self.pointer(st, &o, -1.0, -1.0, false);
             }
             return;
-        }
-        // (its drop comes after the data is read: the place is worked out again)
-        if let (Drag::Drop { .. }, Some(w)) = (ev, self.win(&o)) {
-            w.files = true;
         }
         self.pointer(st, &o, x, y, true);
         let hot = self.win(&o).and_then(|w| w.hot.filter(|_| w.files));
@@ -1336,7 +1335,9 @@ impl Part for Dock {
         };
         let msg = match msg.downcast::<serde_json::Value>() {
             Ok(v) => {
-                self.from_drawer = v["appDrag"].as_str().map(String::from);
+                if let Some(id) = v["appDrag"].as_str() {
+                    self.from_drawer = Some(id.to_string());
+                }
                 return;
             }
             Err(m) => m,

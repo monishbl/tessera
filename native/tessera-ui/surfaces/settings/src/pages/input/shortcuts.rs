@@ -351,6 +351,8 @@ fn layouts(cx: &mut Ctx, p: &mut Page, all: &[Value]) {
     let k = feed(cx)["layouts"].clone();
     let list = super::strings(&k["list"]);
     if list.is_empty() {
+        // (the title still there, for Settings' search)
+        p.group("Keyboard layouts").row(Row::new("Reading your layouts…"));
         return;
     }
     let login = super::strings(&k["login"]);
@@ -417,6 +419,8 @@ fn layouts(cx: &mut Ctx, p: &mut Page, all: &[Value]) {
                 set_field(cx, "kb.name", "Next keyboard layout");
                 set(cx, "kind", "shell");
                 set(cx, "shell", "keyboardLayoutNext");
+                // (on the lock screen too: the password may need it)
+                set(cx, "locked", true);
                 rec_load(cx, "CTRL + ALT + Space");
             }
         });
@@ -428,7 +432,7 @@ fn layouts(cx: &mut Ctx, p: &mut Page, all: &[Value]) {
     } else if custom {
         "Your custom.lua sets kb_layout, so the layouts are chosen there.".to_string()
     } else {
-        "A change is tried first, and goes back by itself if you don't keep it. The login screen isn't changed: it keeps the system's layout, which stays in this list so your password can always be typed.".to_string()
+        "A change is tried first, and goes back by itself if you don't keep it. The login screen isn't changed: it keeps the system's layout, which stays in this list and is used on the lock screen, so your password can always be typed.".to_string()
     });
     for r in rows {
         g.row(r);

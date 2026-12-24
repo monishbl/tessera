@@ -11,7 +11,8 @@
 //! (<config dir>/keyboard-layouts.lua, which hyprland.lua loads after the
 //! system's), so a layout nobody could type with never outlives the wait. The
 //! layout the login screen uses stays in the list: the password is typed
-//! with it there.
+//! with it there, and the lock screen, which has no switch of its own, comes
+//! up with it too (then back to the one you were using).
 
 use super::common::*;
 use serde_json::{json, Value};
@@ -105,6 +106,11 @@ pub fn refused(now: &[String], next: &[String], login: &[String], known: &[tesse
     None
 }
 
+/// Which layout the lock screen should have, when it isn't the one in use
+pub fn for_lock(list: &[String], login: &[String], active: usize) -> Option<usize> {
+    list.iter().position(|c| login.contains(c)).filter(|i| *i != active)
+}
+
 /// The login screen's layouts (greeter.lua: none written means "us"), else
 /// what the installer took from the system
 fn login_layouts() -> Vec<String> {
@@ -122,6 +128,7 @@ fn custom_sets() -> bool {
 enum M {
     Devices(Value, Vec<String>, bool),
     Countdown(u64),
+    AtLock,
     Saved(Result<(), String>),
 }
 
@@ -136,6 +143,9 @@ pub struct KeyboardLayout {
     /// a list being tried: what was there before, and the seconds left
     trying: Option<(Vec<String>, i64)>,
     try_gen: u64,
+    locked: bool,
+    /// the layout in use before the lock took the login screen's
+    before_lock: Option<usize>,
     error: String,
 }
 
@@ -188,11 +198,24 @@ impl KeyboardLayout {
         }
     }
 
+    /// The screen locked: the password is typed as at login. Only with
+    /// layouts chosen in Settings: another setup is left as it is
+    fn at_lock(&mut self) {
+        let ours = tessera_core::theme::config_path().with_file_name("keyboard-layouts.lua").exists();
+        let active = self.active.unwrap_or(0);
+        if let Some(i) = for_lock(&codes(&self.layouts, &self.variants), &self.login, active).filter(|_| ours) {
+            self.before_lock = Some(active);
+            hyprctl(&["switchxkblayout", "all", &i.to_string()]);
+        }
+    }
+
     fn keep(&mut self, h: &mut Host) {
         if self.trying.is_none() {
             return;
         }
-        // (the wait goes on until it's written: a full disk puts the old one back)
+        // (no going back while it's written)
+        self.try_gen += 1;
+        // (a full disk puts the old ones back)
         let text = format!("-- Written by Tessera: your keyboard layouts from Settings → Keyboard, the first one used at login.\n-- Changes here are overwritten; kb_layout in ~/.config/hypr/custom.lua wins over this.\n{}\n", lua(&codes(&self.layouts, &self.variants)));
         let file = tessera_core::theme::config_path().with_file_name("keyboard-layouts.lua");
         let send = h.sender("KeyboardLayout");
@@ -231,6 +254,24 @@ impl Service for KeyboardLayout {
             _ => {}
         }
     }
+    fn settled(&mut self, h: &mut Host) {
+        let locked = h.state("locked").as_bool().unwrap_or(false);
+        if locked == self.locked {
+            return;
+        }
+        self.locked = locked;
+        if !locked {
+            if let Some(i) = self.before_lock.take() {
+                hyprctl(&["switchxkblayout", "all", &i.to_string()]);
+            }
+        } else if self.trying.is_some() {
+            // (a list still being tried goes first: nobody can answer now)
+            self.undo(h);
+            after(h.sender("KeyboardLayout"), 700, M::AtLock);
+        } else {
+            self.at_lock();
+        }
+    }
     fn message(&mut self, h: &mut Host, msg: Box<dyn Any + Send>) {
         let msg = match msg.downcast::<Raw>() {
             Ok(_) => {
@@ -252,6 +293,12 @@ impl Service for KeyboardLayout {
                     } else {
                         after(h.sender("KeyboardLayout"), 1000, M::Countdown(g));
                         self.publish(h);
+                    }
+                    return;
+                }
+                M::AtLock => {
+                    if self.locked {
+                        self.at_lock();
                     }
                     return;
                 }
@@ -284,6 +331,14 @@ mod tests {
     use super::*;
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn the_lock_has_the_login_screens_layout() {
+        assert_eq!(for_lock(&v(&["ru", "us"]), &v(&["us"]), 0), Some(1));
+        assert_eq!(for_lock(&v(&["ru", "us"]), &v(&["us"]), 1), None);
+        assert_eq!(for_lock(&v(&["us"]), &v(&["us"]), 0), None);
+        assert_eq!(for_lock(&v(&["de"]), &v(&["us"]), 0), None);
     }
 
     #[test]
