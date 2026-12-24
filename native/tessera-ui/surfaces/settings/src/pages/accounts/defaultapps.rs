@@ -1,10 +1,13 @@
-//! Default Apps (pages/defaultapps.qml): what the shortcuts and the shell
-//! open. Each list offers the ones installed (Tools.has: the shell says,
+//! Default Apps (pages/defaultapps.qml): the system's own defaults, for every
+//! app (tessera_core::services::mimeapps; the browser, mail, PDFs…), then
+//! what the shortcuts and the shell open. Each list offers the ones installed (Tools.has: the shell says,
 //! feed.accounts.tools; else this process looks on the PATH).
 
 use super::super::super::model::{Ctx, Page, Row};
 use super::feed;
+use crate::services::apps::Apps;
 use serde_json::Value;
+use tessera_core::services::mimeapps::{self, Role};
 
 /// Whether a program is on the PATH
 pub fn on_path(name: &str) -> bool {
@@ -50,6 +53,44 @@ fn row(cx: &mut Ctx, label: &str, keys: &str, key: &str, auto: &str, all: &[&str
         r = r.placeholder(cur);
     }
     r
+}
+
+/// The app every link or file of this kind opens in, for the whole system.
+/// Nothing is written until one is chosen
+fn system_row(cx: &mut Ctx, row: Row, role: Role) -> Row {
+    let Some(apps) = cx.shell.get::<Apps>() else { return row.choice(&[], -1, String::new()).placeholder("Looking…").width(220.0).enabled(false) };
+    let list = mimeapps::choices(apps, role);
+    let cur = mimeapps::current(&mimeapps::read(), apps, role);
+    let index = cur.as_ref().and_then(|c| list.iter().position(|(id, _)| id == c)).map_or(-1, |i| i as i32);
+    // (chosen by hand for an app that doesn't say it opens these: its name)
+    let shown = match &cur {
+        Some(id) => apps.by_id(id).map_or_else(|| id.clone(), |e| e.name.clone()),
+        None if list.is_empty() => "None installed".into(),
+        None => "Not chosen".into(),
+    };
+    let labels: Vec<String> = list.iter().map(|c| c.1.clone()).collect();
+    let none = list.is_empty();
+    let pick = cx.on(move |cx, a| {
+        let entry = usize::try_from(a.i).ok().and_then(|i| list.get(i)).and_then(|(id, _)| cx.shell.get::<Apps>()?.by_id(id).cloned());
+        let Some(e) = entry else { return };
+        match mimeapps::set(&e, role) {
+            // (one choice: the shortcut and the shell follow the system's)
+            Ok(()) if role == Role::Browser => cx.set("defaultApps.browser", ""),
+            Ok(()) => {}
+            Err(x) => cx.toast(format!("Couldn't save the choice: {x}"), None),
+        }
+    });
+    row.choice(&labels, index, pick).placeholder(shown).width(220.0).enabled(!none)
+}
+
+/// What the browser row says: a browser chosen for the shell alone, from
+/// before one choice did it all (24 Dec), is still the shortcut's
+fn browser_detail(keys: &str, own: &str) -> String {
+    if own.is_empty() {
+        format!("Links in every app, and {keys}")
+    } else {
+        format!("Links in other apps. {keys} still opens {own}; choosing here changes both")
+    }
 }
 
 /// Tessera's quick-look browser (tessera-web): its history and website
@@ -125,16 +166,30 @@ fn web_links_row(cx: &mut Ctx) -> Row {
 }
 
 pub fn page(cx: &mut Ctx, p: &mut Page) {
+    cx.want("apps");
+    let keys = super::super::input::keymap::said(cx, "browser", "SUPER W");
+    let own = cx.s("defaultApps.browser");
+    let rows = vec![
+        system_row(cx, Row::new("Web browser").detail(browser_detail(&keys, &own)), Role::Browser),
+        system_row(cx, Row::new("Mail").detail("Mail links and saved messages"), Role::Mail),
+        system_row(cx, Row::new("PDFs"), Role::Pdf),
+        system_row(cx, Row::new("Pictures"), Role::Pictures),
+        system_row(cx, Row::new("Videos"), Role::Videos),
+        system_row(cx, Row::new("Music"), Role::Music),
+    ];
+    let g = p.group("Every app");
+    g.footer("What opens links and files, wherever you click them. The Files app is set in Desktop & Widgets.");
+    for r in rows {
+        g.row(r);
+    }
     let rows = vec![
         row(cx, "Terminal", "SUPER Return", "terminal", "Automatic", &["kitty", "foot", "alacritty", "wezterm", "ghostty", "konsole", "gnome-terminal", "kgx", "ptyxis", "xfce4-terminal", "xterm"]),
-        row(cx, "Browser", "SUPER W", "browser", "Automatic (system default)", &["zen-browser", "firefox", "google-chrome-stable", "chromium", "brave"]),
         web_links_row(cx),
         row(cx, "Code editor", "SUPER C", "code", "Automatic", &["code", "codium", "zed", "cursor", "windsurf"]),
         row(cx, "Text editor", "SUPER X", "text", "Automatic", &["gnome-text-editor", "kate", "mousepad"]),
     ];
-    // (no heading: the page is Default Apps already)
-    let g = p.group("");
-    g.footer("Used by keyboard shortcuts and the shell. Automatic picks the first one installed. The Files app is set in Desktop & Widgets.");
+    let g = p.group("Shortcuts");
+    g.footer("Used by keyboard shortcuts and the shell. Automatic picks the first one installed.");
     for r in rows {
         g.row(r);
     }
@@ -161,6 +216,12 @@ mod tests {
         assert!(extensions_detail(0).ends_with("there are none yet"));
         assert_eq!(extensions_detail(1), "Results from 1 program in ~/.config/tessera/spotlight.d");
         assert_eq!(extensions_detail(3), "Results from 3 programs in ~/.config/tessera/spotlight.d");
+    }
+
+    #[test]
+    fn a_browser_chosen_before_is_said_until_you_choose_again() {
+        assert_eq!(browser_detail("Super W", ""), "Links in every app, and Super W");
+        assert!(browser_detail("Super W", "firefox").contains("Super W still opens firefox"));
     }
 
     #[test]

@@ -31,6 +31,8 @@ pub struct Entry {
     pub generic_name: String,
     pub comment: String,
     pub keywords: Vec<String>,
+    /// MimeType=: what it says it opens (services/mimeapps.rs)
+    pub mime: Vec<String>,
 }
 
 /// One desktop file's [Desktop Entry] group (None: not an application, or
@@ -127,6 +129,7 @@ pub fn parse_for(id: &str, text: &str, desktops: &[String], locales: &[String], 
             "GenericName" => e.generic_name = v,
             "Comment" => e.comment = v,
             "Keywords" => e.keywords = v.split(';').map(str::trim).filter(|k| !k.is_empty()).map(String::from).collect(),
+            "MimeType" => e.mime = v.split(';').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect(),
             "OnlyShowIn" => only = Some(v),
             "NotShowIn" => not = Some(v),
             "TryExec" => try_exec = Some(v),
