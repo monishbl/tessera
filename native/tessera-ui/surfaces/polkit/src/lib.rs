@@ -161,6 +161,13 @@ pub struct Ask {
     pub supplementary: String,
 }
 
+/// Whether what's typed shows as dots: always, but for a question whose
+/// answer may be read. Before the helper has asked (as the dialog opens, and
+/// after each wrong password) it isn't known yet, and what's typed ahead is a password
+fn masked(ask: &Ask) -> bool {
+    ask.secret || ask.prompt.is_empty()
+}
+
 /// The dialog's folded Details (audit #768): which program asks and what it
 /// will run, so two requests with the same message can be told apart and a
 /// surprising one spotted before the password is typed. pkexec names its
@@ -448,7 +455,7 @@ impl Polkit {
             let rows: Vec<ui::PkDetail> = rows.into_iter().map(|(k, v)| ui::PkDetail { label: k.into(), value: v.into() }).collect();
             ui.set_details(slint::ModelRc::new(slint::VecModel::from(rows)));
             ui.set_prompt(if self.preview { "Password".into() } else { prompt_of(&self.ask.prompt).into() });
-            ui.set_secret(self.preview || self.ask.secret);
+            ui.set_secret(self.preview || masked(&self.ask));
             ui.set_error(self.error.clone().into());
             ui.set_error_count(self.error_count);
             ui.set_waiting(self.waiting);
@@ -1053,6 +1060,13 @@ mod tests {
         assert_eq!(prompt_of("Password: "), "Password");
         assert_eq!(prompt_of("  "), "Password");
         assert_eq!(prompt_of("PIN:"), "PIN");
+    }
+
+    #[test]
+    fn typed_ahead_of_the_question_is_hidden() {
+        assert!(masked(&Ask::default()));
+        assert!(masked(&Ask { prompt: "Password: ".into(), secret: true, ..Default::default() }));
+        assert!(!masked(&Ask { prompt: "User name: ".into(), secret: false, ..Default::default() }));
     }
 
     #[test]
