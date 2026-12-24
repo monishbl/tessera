@@ -331,10 +331,9 @@ fn front_as_folded(e: &Entry, i: usize, n: usize, folding: bool, gap: f32) -> (f
 
 /// The clock's box in the menu bar on `output` (x, y, w, h, corners; its
 /// highlight, as the bar draws it), which the panel grows out of when it has a
-/// ground. None: it pops out under the clock, as before. The bar tells only
-/// where its clock starts yet (surfaces::anchors)
-fn clock_box(_output: &str) -> Option<[f32; 5]> {
-    None
+/// ground. None (no clock, or its bar isn't seen): it pops out under it
+fn clock_box(output: &str) -> Option<[f32; 5]> {
+    tessera_core::surfaces::anchors::item(output, "notificationCenter").map(|i| [i.x, i.y, i.w, i.h, i.r])
 }
 
 /// A card's act, for the timing log (its kind and id only)
