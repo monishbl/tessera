@@ -63,6 +63,7 @@ use tessera_core::*;
 
 pub mod layout;
 pub mod searching;
+mod setups;
 
 tessera_spotlight::search_view!(ui, OverviewPanel);
 
@@ -484,6 +485,7 @@ impl Overview {
             let o = o.clone();
             on!(on_closed, | | M::Closed(o.clone()));
         }
+        setups::wire(&ui);
         let (l_cells, l_tiles, l_labels, l_pluses, l_zones, l_menu) = (Rows::new(), Rows::new(), Rows::new(), Rows::new(), Rows::new(), Rows::new());
         ui.set_cells(l_cells.model());
         ui.set_tiles(l_tiles.model());
@@ -710,6 +712,7 @@ impl Overview {
         let all_geo: Vec<Geo> = wins.monitors.iter().map(|mo| geo_of(&wins, &mo.name, (1920.0, 1080.0))).collect();
         let mut live: HashMap<String, (u32, u32)> = HashMap::new();
         let visible: Vec<i32> = snap.active.values().copied().collect();
+        self.wins.iter().for_each(|w| setups::show(st, &w.ui));
         for i in 0..self.wins.len() {
             let (ww, wh) = {
                 let s = self.wins[i].surface.logical_size();

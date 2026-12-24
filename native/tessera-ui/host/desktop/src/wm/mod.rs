@@ -9,7 +9,8 @@
 //!   Spaces.qml, SpaceMap.js  spaces.rs, spacemap.rs
 //!   StageManager.qml    stage.rs
 //!   Tiling.qml          tiling.rs
-//!   (Rust only)         layouts.rs     saved layouts, arrange by kind, suggestions
+//!   (Rust only)         layouts.rs     saved layouts, arrange by kind
+//!   (Rust only)         setups.rs      where apps usually go, the usual setups
 //!   Decorations.qml     decorations.rs
 //!   Focus.qml           focusmodes.rs  (the Focus modes)
 //!   FocusDecision.js, FocusHistory.qml  focushist.rs
@@ -40,6 +41,7 @@ mod layouts;
 mod reopen;
 mod rules;
 mod screentime;
+mod setups;
 mod spacemap;
 mod spaces;
 mod spaceswitch;
@@ -179,6 +181,7 @@ pub struct Wm {
     stage: stage::Stage,
     tiling: tiling::Tiling,
     layouts: layouts::Layouts,
+    setups: setups::Setups,
     hist: focushist::FocusHistory,
     apps: apps::AppsSvc,
     desk: desk::Desk,
@@ -215,6 +218,7 @@ impl Wm {
             stage: stage::Stage::new(),
             tiling: Default::default(),
             layouts: Default::default(),
+            setups: Default::default(),
             hist: Default::default(),
             apps: Default::default(),
             desk: Default::default(),
@@ -237,7 +241,10 @@ impl Wm {
         self.hist.event(name, data);
         self.desk.event(name);
         self.tiling.event(&mut self.io, name, data);
-        self.layouts.event(h, &mut self.io, name, data);
+        // (before layouts and reopen let go of what they wait for)
+        let awaited = self.reopen.waits_for(name, data);
+        self.setups.event(h, &mut self.io, name, data, awaited);
+        self.layouts.event(&mut self.io, name, data);
         self.stage.event(h, &mut self.io, name, data);
         self.spaces.event(&mut self.io, name, data);
         spaceswitch::event(&self.spaces, h, name, data); // (the cue on the display you moved to)
@@ -278,7 +285,12 @@ impl Wm {
             "spaces.tidy" => self.spaces.tick_tidy(io),
             "spaces.adopt" => self.spaces.tick_adopt(io),
             "stage.start" => self.stage.tick_start(h, io),
-            "layouts.check" => layouts::Layouts::tick_check(io),
+            "layouts.late" => self.layouts.tick_late(io, false),
+            "layouts.last" => self.layouts.tick_late(io, true),
+            "layouts.order" => layouts::Layouts::tick_order(io),
+            "setups.look" => self.setups.tick_look(h, io),
+            "setups.late" => self.setups.tick_late(io),
+            "setups.side" => self.setups.tick_side(io),
             "layouts.auto" => layouts::Layouts::tick_auto(io),
             "stage.refresh" => self.stage.tick_refresh(h),
             "apps.recent" => self.apps.note_active(h),
@@ -342,7 +354,7 @@ impl Wm {
     /// title-bar plugin, a rules error; told when they change
     fn settings_feed(&mut self, h: &mut Host) {
         let (plugin, controls) = self.deco.settings_feed(h);
-        let f = json!({"focus": self.modes.settings_feed(), "decorationsPlugin": plugin, "pluginControls": controls, "rulesError": self.rules.error});
+        let f = json!({"focus": self.modes.settings_feed(), "decorationsPlugin": plugin, "pluginControls": controls, "rulesError": self.rules.error, "setups": self.setups.feed});
         let text = f.to_string();
         if text != self.settings_sent {
             self.settings_sent = text;
@@ -352,8 +364,8 @@ impl Wm {
 
     // ── the `wm` call (RustWindows.qml) and the rest of this module's calls ──
     fn wm_call(&mut self, h: &mut Host, name: &str, a: &[Value]) {
-        // saved layouts, arrange by kind, the suggestions (layouts.rs)
-        if layouts::call(self, h, name, a) {
+        // saved layouts, arrange by kind (layouts.rs), learned setups (setups.rs)
+        if layouts::call(self, name, a) || setups::call(self, h, name, a) {
             return;
         }
         let s = |i: usize| a.get(i).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -510,6 +522,8 @@ impl Service for Wm {
             self.reopen.look(&mut self.io);
             // (names and icons once the apps are known; sent only when changed)
             self.reopen.publish(h);
+            self.setups.publish(h);
+            self.settings_feed(h);
         }
     }
     /// Whether the screen is locked, said as soon as it changes (polled
@@ -545,6 +559,7 @@ impl Service for Wm {
         // (the pointer staying put, at login too, not from the next change on)
         spaceswitch::config_changed(h);
         self.reopen.begin(h, &mut io);
+        self.setups.begin(&mut io);
         io.arm("wm.sendall", 800);
         self.io.restore(io);
     }
@@ -582,9 +597,15 @@ impl Service for Wm {
     fn ipc(&mut self, h: &mut Host, target: &str, func: &str, args: &[String]) -> Option<String> {
         match target {
             // (saveLayout [name], restoreLayout <name>, arrange smart: layouts.rs)
-            "tiling" if matches!(func, "saveLayout" | "restoreLayout" | "deleteLayout" | "clearLearning") || (func == "arrange" && args.first().map(String::as_str) == Some("smart")) => {
+            "tiling" if matches!(func, "saveLayout" | "restoreLayout" | "deleteLayout") || (func == "arrange" && args.first().map(String::as_str) == Some("smart")) => {
                 let a: Vec<Value> = args.iter().map(|x| json!(x)).collect();
-                layouts::call(self, h, &format!("tiling.{func}"), &a);
+                layouts::call(self, &format!("tiling.{func}"), &a);
+                None
+            }
+            // (openSetup <id>, neverPlace <app>, clearLearning …: setups.rs)
+            "tiling" if setups::CALLS.contains(&func) => {
+                let a: Vec<Value> = args.iter().map(|x| json!(x)).collect();
+                setups::call(self, h, &format!("tiling.{func}"), &a);
                 None
             }
             "tiling" => self.tiling.ipc(&mut self.io, func, args),
@@ -642,6 +663,7 @@ impl Service for Wm {
         spaceswitch::config_changed(h);
         self.spaces.config_changed(h, &mut io);
         self.io.restore(io);
+        self.setups.publish(h); // (its switch, the apps never placed)
         self.spaces.resend(h); // (the always-shown count may have changed)
         self.settings_feed(h);
     }

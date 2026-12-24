@@ -191,7 +191,7 @@
  "welcome.step": -1,
  "windowRules.defaultLayout": "tiled",
  "workspaces.autoRestoreLayouts": false,
- "workspaces.layoutSuggestions": true,
+ "workspaces.learnSetups": true,
  "workspaces.spacesReturn": true,
  "workspaces.warpPointer": true
 }

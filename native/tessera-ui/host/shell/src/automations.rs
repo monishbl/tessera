@@ -378,6 +378,10 @@ impl Automations {
                     self.placing.push(Place { app: id.clone(), space: *space, since: Instant::now(), known: wins.iter().cloned().collect() });
                 }
                 if wins.is_empty() || *space == 0 {
+                    // (its usual place isn't followed: nobody may be here)
+                    if wins.is_empty() {
+                        tessera_core::services::apps::unattended(&id);
+                    }
                     h.ask("apps.launch", json!([id]));
                 }
             }

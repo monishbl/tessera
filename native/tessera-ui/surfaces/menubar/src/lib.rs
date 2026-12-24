@@ -1885,7 +1885,17 @@ impl Menubar {
                 let entry = desktop_entry(&class).and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
                 menus::app(&name, &entry, &class)
             }
-            MenuKind::Window => menus::window(&snapshot.window, style),
+            MenuKind::Window => {
+                let rows = menus::window(&snapshot.window, style);
+                let setups = Self::shell_state(st).get("setups").clone();
+                if setups["on"].as_bool() != Some(true) {
+                    return rows;
+                }
+                let class = &snapshot.window.class;
+                let entry = desktop_entry(class).and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
+                let not = setups["never"].as_array().is_some_and(|l| l.iter().filter_map(|a| a.as_str()).any(|a| a.eq_ignore_ascii_case(class) || a.eq_ignore_ascii_case(&entry)));
+                menus::with_never_place(rows, class, not)
+            }
             MenuKind::Space(id) => {
                 let shell = Self::shell_state(st);
                 let labels = shell.get("spaces.labels");

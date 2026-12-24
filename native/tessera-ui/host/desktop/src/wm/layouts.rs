@@ -10,15 +10,15 @@
 //!   dynamic spaces number them), the windows already open moved there and
 //!   into place (tiling.rs' place, so Restore still knows their old size),
 //!   the missing apps started and placed as their windows open.
-//! - **Suggestions:** which apps share a space is learned here, on this
-//!   computer only (each pair of apps counted at most once per space per
-//!   half hour, at most MAX_PAIRS pairs, in the state folder's
-//!   layout-learning.json; Settings clears it). Once apps on the space in
-//!   front have been together THRESHOLD times, an island alert offers to
-//!   arrange them by kind (editor large on the left, browser on the right,
-//!   terminal bottom right), save them as a layout, or not now. At most one
-//!   suggestion per space per hour; workspaces.layoutSuggestions turns the
-//!   learning and the suggestions off.
+//!   (24 Dec) What made restoring miss in practice: a started app's window
+//!   was matched by the class it opened with against the one it had when
+//!   saved, and the first window won, a splash or a dialog too (`claims`, a
+//!   second look, a last one); the space kept its number while the spaces
+//!   closed up, so a late window made a space of its own (`renumbered`);
+//!   tiled windows were never put in their order (`swaps`); dialogs were
+//!   saved as windows of the app, which was then started twice.
+//! - **Learned setups** are wm/setups.rs'; they come back through `bring`.
+//!   (The island's "Arrange these apps?" and its pair counting went 24 Dec.)
 //!
 //! - **Layouts for these displays (9 Dec):** a layout keeps the set of
 //!   displays connected when it was saved (their identities, spacemap's
@@ -29,31 +29,27 @@
 //!   windows already open are arranged, no app is started (the Overview's
 //!   or Search's Restore still starts the missing ones).
 //!
-//! The planning is pure (capture, plan_restore, plan_many, Learner, Limiter,
+//! The planning is pure (capture, plan_restore, plan_many, claims, swaps,
 //! arrange) and tested below; `Layouts` runs it with Hyprland's lists.
 
 use super::hx::{self, Fresh};
 use super::spacemap;
 use super::tiling::{self, Area};
 use super::{Io, Wm};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
 use tessera_core::host::Host;
 use tessera_core::services::apps::{self as entries, Apps as Entries};
 use tessera_core::services::clients::Client;
 use tessera_core::wm::layouts::{self as store, Layout, SavedWin};
+use tessera_core::wm::setups as learned;
 
-/// Times a pair of apps must have shared a space before they're suggested
-pub const THRESHOLD: u32 = 3;
-/// At most this many pairs are remembered (the least seen go first)
-pub const MAX_PAIRS: usize = 60;
-/// A pair counts once per space in this long
-pub const SESSION_MS: i64 = 30 * 60_000;
-/// At most one suggestion per space in this long
-pub const HOUR_MS: i64 = 3_600_000;
 /// A started app's window is waited for this long
 const PENDING_MS: i64 = 45_000;
+/// A window that wasn't one waited for is looked at again after this (its
+/// class set late)
+const LATE_MS: u64 = 1200;
+/// Tiled windows are put in order this long after one arrives
+const ORDER_MS: u64 = 600;
 /// Docked or undocked: the displays' layouts are restored this long after
 /// the last change (a dock's displays come one by one; a cable wiggles)
 pub const AUTO_SETTLE_MS: u64 = 2000;
@@ -67,6 +63,8 @@ const TILES: &[&str] = &["left", "right", "top", "bottom", "topLeft", "topRight"
 pub struct CapIn {
     pub app: String,
     pub class: String,
+    /// the class it opened with
+    pub initial: String,
     pub title: String,
     pub floating: bool,
     pub at: (i32, i32),
@@ -93,16 +91,20 @@ pub fn tile_of(f: [f64; 4]) -> String {
         .unwrap_or_default()
 }
 
+/// A window as it's kept. Its opening class only when that's another.
+pub fn saved(w: &CapIn, a: Area) -> SavedWin {
+    let rect = fractions(w.at, w.size, a);
+    let initial = if w.initial.eq_ignore_ascii_case(&w.class) { String::new() } else { w.initial.clone() };
+    SavedWin { app: w.app.clone(), class: w.class.clone(), initial, title: w.title.clone(), floating: w.floating, rect, tile: tile_of(rect) }
+}
+
 /// A space's windows as a layout: left to right, then top to bottom
 pub fn capture(name: &str, display: &str, now: i64, wins: &[CapIn], a: Area) -> Layout {
     let mut list: Vec<&CapIn> = wins.iter().collect();
     list.sort_by_key(|w| (w.at.0, w.at.1));
     let windows = list
         .into_iter()
-        .map(|w| {
-            let rect = fractions(w.at, w.size, a);
-            SavedWin { app: w.app.clone(), class: w.class.clone(), title: w.title.clone(), floating: w.floating, rect, tile: tile_of(rect) }
-        })
+        .map(|w| saved(w, a))
         .collect();
     Layout { name: name.to_string(), display: display.to_string(), saved: now, windows, ..Default::default() }
 }
@@ -125,8 +127,14 @@ pub struct Open {
     pub address: String,
     pub app: String,
     pub class: String,
+    pub initial: String,
     pub title: String,
     pub ws: i32,
+    pub floating: bool,
+    /// its place, fractions of its display's usable area
+    pub rect: [f64; 4],
+    /// a dialog or a picker, by its class and title
+    pub dialog: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -137,8 +145,41 @@ pub struct RestorePlan {
     pub launch: Vec<usize>,
 }
 
+/// The same app: its entry, else a class it has or opened with (a class many
+/// programs share says nothing of an app known by its entry)
 fn same_app(s: &SavedWin, o: &Open) -> bool {
-    (!s.app.is_empty() && s.app.eq_ignore_ascii_case(&o.app)) || (!s.class.is_empty() && s.class.eq_ignore_ascii_case(&o.class))
+    let same = |a: &str, b: &str| !a.is_empty() && a.eq_ignore_ascii_case(b) && (!learned::generic(a) || learned::generic(&s.app));
+    same(&s.app, &o.app) || [&s.class, &s.initial].iter().any(|a| same(a, &o.class) || same(a, &o.initial))
+}
+
+/// Which of the windows waited for a newly opened one is. A dialog is none;
+/// a splash (`setups::passing`) isn't either, unless it's the `last` look and
+/// nothing better came. `floats`: new windows float.
+pub fn claims(waiting: &[SavedWin], o: &Open, floats: bool, last: bool) -> Option<usize> {
+    if o.dialog {
+        return None;
+    }
+    waiting.iter().position(|s| same_app(s, o) && (last || !learned::passing(o.floating, floats, o.rect, Some(s.floating), s.floating.then_some(s.rect))))
+}
+
+/// Tiled windows into the order they were saved in, as swaps of two:
+/// (address, place) now and as wanted; left to right, then top to bottom
+pub fn swaps(now: &[(String, [f64; 4])], want: &[(String, [f64; 4])]) -> Vec<(String, String)> {
+    let order = |l: &[(String, [f64; 4])], among: &[(String, [f64; 4])]| -> Vec<String> {
+        let mut v: Vec<&(String, [f64; 4])> = l.iter().filter(|(a, _)| among.iter().any(|(b, _)| a == b)).collect();
+        v.sort_by_key(|(_, r)| ((r[0] * 20.0).round() as i64, (r[1] * 20.0).round() as i64));
+        v.into_iter().map(|(a, _)| a.clone()).collect()
+    };
+    let (mut cur, to) = (order(now, want), order(want, now));
+    let mut out = Vec::new();
+    for k in 0..to.len().min(cur.len()) {
+        if cur[k] != to[k] {
+            let Some(j) = cur.iter().position(|a| *a == to[k]) else { continue };
+            out.push((to[k].clone(), cur[k].clone()));
+            cur.swap(k, j);
+        }
+    }
+    out
 }
 
 /// Which open window takes each saved one's place (the same app; the same
@@ -155,6 +196,7 @@ pub fn plan_restore(l: &Layout, open: &[Open], here: i32) -> RestorePlan {
             }
             let pick = open.iter().enumerate().find(|(k, o)| {
                 !taken[*k]
+                    && !o.dialog
                     && same_app(s, o)
                     && match pass {
                         0 => !s.title.is_empty() && s.title == o.title,
@@ -196,148 +238,14 @@ pub fn plan_many(layouts: &[Layout], open: &[Open], here: &[i32]) -> Vec<Restore
 }
 
 /// The space a layout goes to: the one you're on when nothing else is on it
-/// (its windows that the layout takes don't count), else a new one after
-/// the display's last. (space, whether it's new)
-pub fn target_space(here: i32, others_here: usize, after_last: i32) -> (i32, bool) {
-    if here > 0 && others_here == 0 {
-        (here, false)
-    } else {
-        (after_last, true)
-    }
-}
-
-// ── learning ────────────────────────────────────────────────────────────────
-
-fn pair_key(a: &str, b: &str) -> String {
-    if a <= b {
-        format!("{a}\t{b}")
-    } else {
-        format!("{b}\t{a}")
-    }
-}
-
-/// What's kept: how often each pair of apps shared a space
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Learned {
-    pub pairs: BTreeMap<String, u32>,
-}
-
-#[derive(Default)]
-pub struct Learner {
-    pub learned: Learned,
-    /// (space, pair) -> when it was last counted (not kept)
-    seen: HashMap<(i32, String), i64>,
-}
-
-impl Learner {
-    pub fn count(&self, a: &str, b: &str) -> u32 {
-        self.learned.pairs.get(&pair_key(a, b)).copied().unwrap_or(0)
-    }
-
-    /// The apps on one space now: each pair counted, at most once per space
-    /// per SESSION_MS. Whether anything changed.
-    pub fn observe(&mut self, space: i32, apps: &[String], now: i64) -> bool {
-        let mut list: Vec<&String> = apps.iter().filter(|a| !a.is_empty()).collect();
-        list.sort();
-        list.dedup();
-        list.truncate(6);
-        let mut changed = false;
-        for i in 0..list.len() {
-            for j in i + 1..list.len() {
-                let k = pair_key(list[i], list[j]);
-                let fresh = self.seen.get(&(space, k.clone())).is_some_and(|t| now - *t < SESSION_MS);
-                if fresh {
-                    continue;
-                }
-                self.seen.insert((space, k.clone()), now);
-                let c = self.learned.pairs.entry(k).or_insert(0);
-                *c = c.saturating_add(1);
-                changed = true;
-            }
-        }
-        if changed {
-            self.prune();
-        }
-        // (the session marks of long ago go)
-        self.seen.retain(|_, t| now - *t < SESSION_MS);
-        changed
-    }
-
-    fn renumbered(&mut self, from: i32, to: i32) {
-        self.seen.retain(|(ws, _), _| *ws != to);
-        self.seen = std::mem::take(&mut self.seen).into_iter().map(|((ws, k), t)| ((if ws == from { to } else { ws }, k), t)).collect();
-    }
-
-    fn prune(&mut self) {
-        while self.learned.pairs.len() > MAX_PAIRS {
-            let Some(k) = self.learned.pairs.iter().min_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.cmp(b.0))).map(|(k, _)| k.clone()) else { break };
-            self.learned.pairs.remove(&k);
-        }
-    }
-
-    pub fn clear(&mut self) {
-        self.learned = Learned::default();
-        self.seen.clear();
-    }
-
-    /// The largest group (2 to 4) of these apps where every pair has been
-    /// together THRESHOLD times or more (more times together wins a tie);
-    /// in the order given. Empty when there's none.
-    pub fn often_together(&self, apps: &[String]) -> Vec<String> {
-        let mut list: Vec<&String> = Vec::new();
-        for a in apps {
-            if !a.is_empty() && !list.contains(&a) {
-                list.push(a);
-            }
-        }
-        list.truncate(8);
-        let n = list.len();
-        let mut best: (usize, u32, Vec<String>) = (0, 0, Vec::new());
-        for mask in 1u32..(1 << n) {
-            let pick: Vec<&String> = (0..n).filter(|i| mask & (1 << i) != 0).map(|i| list[i]).collect();
-            if pick.len() < 2 || pick.len() > 4 {
-                continue;
-            }
-            let mut total = 0;
-            let mut ok = true;
-            'pairs: for i in 0..pick.len() {
-                for j in i + 1..pick.len() {
-                    let c = self.count(pick[i], pick[j]);
-                    if c < THRESHOLD {
-                        ok = false;
-                        break 'pairs;
-                    }
-                    total += c;
-                }
-            }
-            if ok && (pick.len(), total) > (best.0, best.1) {
-                best = (pick.len(), total, pick.into_iter().cloned().collect());
-            }
-        }
-        best.2
-    }
-}
-
-/// At most one suggestion per space per HOUR_MS
-#[derive(Default)]
-pub struct Limiter {
-    last: HashMap<i32, i64>,
-}
-
-impl Limiter {
-    pub fn allow(&self, space: i32, now: i64) -> bool {
-        self.last.get(&space).is_none_or(|t| now - *t >= HOUR_MS)
-    }
-    fn renumbered(&mut self, from: i32, to: i32) {
-        self.last.remove(&to);
-        if let Some(t) = self.last.remove(&from) {
-            self.last.insert(to, t);
-        }
-    }
-    pub fn note(&mut self, space: i32, now: i64) {
-        self.last.insert(space, now);
-        self.last.retain(|_, t| now - *t < HOUR_MS);
+/// (its windows that the layout takes don't count), else the one its windows
+/// already share (`together`), else a new one after the display's last.
+/// (space, whether it's new)
+pub fn target_space(here: i32, others_here: usize, together: Option<i32>, after_last: i32) -> (i32, bool) {
+    match together {
+        _ if here > 0 && others_here == 0 => (here, false),
+        Some(id) => (id, false),
+        None => (after_last, true),
     }
 }
 
@@ -390,12 +298,6 @@ pub fn arrange(kinds: &[Kind]) -> Vec<Option<[f64; 4]>> {
     out
 }
 
-/// Whether the windows already sit where the plan puts them (each edge
-/// within 4% of the area)
-pub fn arranged_already(now: &[[f64; 4]], plan: &[Option<[f64; 4]>]) -> bool {
-    now.len() == plan.len() && now.iter().zip(plan).all(|(n, p)| p.is_none_or(|p| (0..4).all(|i| (n[i] - p[i]).abs() < 0.04)))
-}
-
 // ── the service's half ──────────────────────────────────────────────────────
 
 /// A started app whose window is waited for
@@ -405,24 +307,26 @@ struct Pending {
     ws: i32,
     display: String,
     until: i64,
+    /// the windows open before it was started (never its window)
+    had: Vec<String>,
+}
+
+/// The tiled windows put on a space, for their order: (address key, place)
+#[derive(Clone, Debug)]
+struct Order {
+    ws: i32,
+    want: Vec<(String, [f64; 4])>,
+    until: i64,
 }
 
 #[derive(Default)]
 pub struct Layouts {
-    learner: Learner,
-    loaded: bool,
-    limiter: Limiter,
     pending: Vec<Pending>,
+    orders: Vec<Order>,
+    /// the windows put in place lately (setups.rs leaves them alone)
+    took: Vec<String>,
     /// the set of displays layouts were last restored for (automatically)
     auto_last: Vec<String>,
-}
-
-fn learning_path() -> std::path::PathBuf {
-    tessera_core::util::state_dir().join("layout-learning.json")
-}
-
-pub fn enabled(cfg: &Value) -> bool {
-    cfg["workspaces"]["layoutSuggestions"].as_bool().unwrap_or(true)
 }
 
 /// Settings → Windows: Restore layouts when displays change
@@ -445,22 +349,71 @@ fn monitor_for<'a>(f: &'a Fresh, l: &Layout) -> Option<&'a Value> {
         .or_else(|| f.focused_monitor())
 }
 
+/// A window as the planning takes it
+fn open_of(h: &Host, f: &Fresh, c: &Client) -> Open {
+    let app = app_of_client(h, c);
+    let a = tiling::area(tiling::monitor_of(f, c), tiling::gaps(h.cfg()).1);
+    Open {
+        address: hx::addr(&c.address),
+        dialog: dialog(c, &app),
+        app,
+        class: c.class.clone(),
+        initial: c.initial_class.clone(),
+        title: c.title.clone(),
+        ws: c.workspace.id,
+        floating: c.floating,
+        rect: fractions(c.at, c.size, a),
+    }
+}
+
 /// The windows a layout may take: not pinned, not the shell's, on a space
+/// (minimized or put aside by Show Desktop too: it comes back)
 fn open_windows(h: &Host, f: &Fresh) -> Vec<Open> {
     f.clients
         .iter()
-        .filter(|c| !c.pinned && !c.class.is_empty() && c.workspace.id != 0 && !c.workspace.name.starts_with("special:tessera"))
-        .map(|c| Open { address: hx::addr(&c.address), app: app_of(h, &c.class), class: c.class.clone(), title: c.title.clone(), ws: c.workspace.id })
+        .filter(|c| !c.pinned && !(c.class.is_empty() && c.initial_class.is_empty()) && c.workspace.id != 0 && (!c.workspace.name.starts_with("special:tessera") || c.aside()))
+        .map(|c| open_of(h, f, c))
         .collect()
 }
 
+/// A dialog, a picker, a password prompt or the shell's own window, by its
+/// class and title (reopen.rs' list)
+pub(super) fn dialog(c: &Client, app: &str) -> bool {
+    let s = super::reopen::Seen {
+        class: c.class.clone(),
+        initial_class: c.initial_class.clone(),
+        title: c.title.clone(),
+        initial_title: c.initial_title.clone(),
+        workspace_name: c.workspace.name.clone(),
+        ..Default::default()
+    };
+    !super::reopen::worth_keeping(&s, Some(app).filter(|a| !a.is_empty()))
+}
+
+/// New windows float (Settings → Windows)
+pub(super) fn floats(cfg: &Value) -> bool {
+    cfg["windowRules"]["defaultLayout"].as_str().unwrap_or("tiled") == "floating"
+}
+
+/// The entry id of a window's app, by its class, else by the one it opened
+/// with; else the class
+pub(super) fn app_of_client(h: &Host, c: &Client) -> String {
+    let apps = h.st.shell.get::<Entries>();
+    let class = if c.class.is_empty() { &c.initial_class } else { &c.class };
+    apps.and_then(|a| a.entry_for(&c.class).or_else(|| a.entry_for(&c.initial_class))).map(|e| e.id.clone()).unwrap_or_else(|| class.clone())
+}
+
+pub(super) fn cap_of(h: &Host, c: &Client) -> CapIn {
+    CapIn { app: app_of_client(h, c), class: c.class.clone(), initial: c.initial_class.clone(), title: c.title.clone(), floating: c.floating, at: c.at, size: c.size }
+}
+
 /// The entry id a window's class belongs to, else the class
-fn app_of(h: &Host, class: &str) -> String {
+pub(super) fn app_of(h: &Host, class: &str) -> String {
     h.st.shell.get::<Entries>().and_then(|a| a.entry_for(class)).map(|e| e.id.clone()).unwrap_or_else(|| class.to_string())
 }
 
 /// An app's name as people know it ("Code", "Firefox")
-fn name_of(h: &Host, app: &str, class: &str) -> String {
+pub(super) fn name_of(h: &Host, app: &str, class: &str) -> String {
     let e = h.st.shell.get::<Entries>();
     e.and_then(|a| a.by_id(app).or_else(|| a.entry_for(class)))
         .map(|e| e.name.clone())
@@ -475,53 +428,58 @@ fn name_of(h: &Host, app: &str, class: &str) -> String {
 
 /// The windows a space shows that a layout cares about: mapped, not
 /// pinned, not hidden, not the shell's own; front-most first
-fn space_windows<'a>(h: &Host, f: &'a Fresh, ws: i32) -> Vec<&'a Client> {
+pub(super) fn space_windows<'a>(h: &Host, f: &'a Fresh, ws: i32) -> Vec<&'a Client> {
     let mut l: Vec<&Client> = f.clients.iter().filter(|c| c.workspace.id == ws && !c.hidden && !c.pinned && !c.class.is_empty() && !tessera_core::wm::own_window(&app_of(h, &c.class))).collect();
     l.sort_by_key(|c| c.focus_history_id);
     l
 }
 
 /// Every regular space's id
-fn space_ids(f: &Fresh) -> Vec<i32> {
+pub(super) fn space_ids(f: &Fresh) -> Vec<i32> {
     f.workspaces.iter().filter_map(|w| w["id"].as_i64()).map(|i| i as i32).filter(|i| *i > 0).collect()
 }
 
 /// The monitor (raw j/monitors) a space is on
-fn monitor_of_ws<'a>(f: &'a Fresh, ws: i32) -> Option<&'a Value> {
+pub(super) fn monitor_of_ws<'a>(f: &'a Fresh, ws: i32) -> Option<&'a Value> {
     let name = f.workspaces.iter().find(|w| w["id"].as_i64() == Some(ws as i64)).and_then(|w| w["monitor"].as_str());
     name.and_then(|n| f.monitors.iter().find(|m| m["name"].as_str() == Some(n)))
         .or_else(|| f.monitors.iter().find(|m| m["activeWorkspace"]["id"].as_i64() == Some(ws as i64)))
         .or_else(|| f.focused_monitor())
 }
 
-fn island(h: &mut Host, title: &str, subtitle: &str) {
+pub(super) fn island(h: &mut Host, title: &str, subtitle: &str) {
     let color = tessera_core::theme::accent_hex("blue", h.st.shell.look.dark);
     h.ask("island.post", json!([{"kind": "custom", "key": "layouts", "icon": "layout", "title": title, "subtitle": subtitle, "color": color}, 3500]));
 }
 
+/// Two tiled windows change places
+fn swap(a: &str, b: &str) {
+    hx::window_action(a, "swap", &[("target", hx::q(&format!("address:{}", hx::addr(b))))]);
+}
+
+/// Two windows side by side, saved side by side: the left one and the place
+/// it had, when its width is another now
+pub fn split(now: &[(String, [f64; 4])], want: &[(String, [f64; 4])]) -> Option<(String, [f64; 4])> {
+    let beside = |l: &[(String, [f64; 4])]| l.len() == 2 && (l[0].1[0] - l[1].1[0]).abs() > 0.15 && l.iter().all(|(_, r)| r[3] > 0.9);
+    if !beside(now) || !beside(want) || !now.iter().all(|(a, _)| want.iter().any(|(b, _)| a == b)) {
+        return None;
+    }
+    let left = |l: &[(String, [f64; 4])]| if l[0].1[0] < l[1].1[0] { l[0].clone() } else { l[1].clone() };
+    let w = left(want);
+    ((left(now).1[2] - w.1[2]).abs() > 0.04).then_some(w)
+}
+
+/// The window in the way of `k` sitting at `rect`: the tiled one whose
+/// middle is nearest that place's, when `k`'s own isn't
+pub fn on_side(now: &[(String, [f64; 4])], k: &str, rect: [f64; 4]) -> Option<String> {
+    let mid = |r: [f64; 4]| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let (x, y) = mid(rect);
+    let far = |r: [f64; 4]| (mid(r).0 - x).hypot(mid(r).1 - y);
+    let own = now.iter().find(|(a, _)| a == k).map(|(_, r)| far(*r))?;
+    now.iter().filter(|(a, _)| a != k).map(|(a, r)| (a, far(*r))).filter(|(_, d)| *d + 0.1 < own).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(a, _)| a.clone())
+}
+
 impl Layouts {
-    fn load_learning(&mut self) {
-        if !self.loaded {
-            self.loaded = true;
-            if let Ok(t) = std::fs::read_to_string(learning_path()) {
-                self.learner.learned = serde_json::from_str(&t).unwrap_or_default();
-                self.learner.prune();
-            }
-        }
-    }
-    fn store_learning(&self) {
-        let text = serde_json::to_string(&self.learner.learned).unwrap_or_default();
-        tessera_core::cfgfile::write_later(learning_path(), text.into_bytes());
-    }
-
-    /// Settings → Windows: Clear what was learned
-    pub fn clear_learning(&mut self, h: &mut Host) {
-        self.loaded = true;
-        self.learner.clear();
-        self.store_learning();
-        island(h, "Learned apps cleared", "Layout suggestions start again from nothing");
-    }
-
     // ── saving ──
 
     /// Save a space (the one in front when `ws` is 0) as a layout; an empty
@@ -529,13 +487,14 @@ impl Layouts {
     pub fn save(io: &mut Io, name: String, ws: i32) {
         io.fetch_then(move |_wm, h, io, f| {
             let ws = if ws > 0 { ws } else { f.focused_ws() };
-            let wins = space_windows(h, &f, ws);
+            // (an app's dialogs aren't windows of its own: restoring started the app for each)
+            let wins: Vec<&Client> = space_windows(h, &f, ws).into_iter().filter(|c| !dialog(c, &app_of_client(h, c))).collect();
             if wins.is_empty() {
                 return island(h, "Nothing to save", "This space has no windows");
             }
             let Some(mon) = monitor_of_ws(&f, ws).cloned() else { return };
             let a = tiling::area(Some(&mon), tiling::gaps(h.cfg()).1);
-            let input: Vec<CapIn> = wins.iter().map(|c| CapIn { app: app_of(h, &c.class), class: c.class.clone(), title: c.title.clone(), floating: c.floating, at: c.at, size: c.size }).collect();
+            let input: Vec<CapIn> = wins.iter().map(|c| cap_of(h, c)).collect();
             let auto = name.trim().is_empty();
             let want = if auto {
                 let mut names: Vec<String> = Vec::new();
@@ -557,24 +516,30 @@ impl Layouts {
             layout.monitors = spacemap::set_of(&mons);
             layout.screens = layout.monitors.iter().filter_map(|k| mons.iter().find(|m| spacemap::key_in(m, &mons) == *k)).map(|m| spacemap::label_of(m, sandbox)).collect();
             layout.display_key = mons.iter().find(|m| Some(m.name.as_str()) == mon["name"].as_str()).map(|m| spacemap::key_in(m, &mons)).unwrap_or_default();
-            io.thread_then(
-                move || {
-                    let mut list = store::load();
-                    let mut layout = layout;
-                    if auto {
-                        let taken: Vec<String> = list.iter().map(|l| l.name.clone()).collect();
-                        layout.name = store::unique_name(&layout.name, &taken);
-                    }
-                    let name = layout.name.clone();
-                    store::put(&mut list, layout);
-                    store::store(&list).map(|_| name).map_err(|e| e.to_string())
-                },
-                |_wm, h, _io, r| match r {
-                    Ok(name) => island(h, "Layout saved", &format!("“{name}” · restore it from the Overview or Search")),
-                    Err(e) => island(h, "Couldn't save the layout", &e),
-                },
-            );
+            Self::keep(io, layout, auto);
         });
+    }
+
+    /// A layout into the file; `unique`: another of that name stays, this one
+    /// is "… 2"
+    pub fn keep(io: &mut Io, layout: Layout, unique: bool) {
+        io.thread_then(
+            move || {
+                let mut list = store::load();
+                let mut layout = layout;
+                if unique {
+                    let taken: Vec<String> = list.iter().map(|l| l.name.clone()).collect();
+                    layout.name = store::unique_name(&layout.name, &taken);
+                }
+                let name = layout.name.clone();
+                store::put(&mut list, layout);
+                store::store(&list).map(|_| name).map_err(|e| e.to_string())
+            },
+            |_wm, h, _io, r| match r {
+                Ok(name) => island(h, "Layout saved", &format!("“{name}” · restore it from the Overview or Search")),
+                Err(e) => island(h, "Couldn't save the layout", &e),
+            },
+        );
     }
 
     pub fn delete(io: &mut Io, name: String) {
@@ -596,22 +561,37 @@ impl Layouts {
             let Some(l) = store::find(&list, &name).cloned() else {
                 return island(h, "No such layout", &format!("“{name}” isn't saved"));
             };
-            if f.monitors.is_empty() {
-                return;
-            }
-            let here = monitor_for(&f, &l).and_then(|m| m["activeWorkspace"]["id"].as_i64()).unwrap_or(0) as i32;
-            let plan = plan_restore(&l, &open_windows(h, &f), here);
-            let used: Vec<String> = plan.matched.iter().map(|(_, a)| hx::key(a)).collect();
-            let mut ids = space_ids(&f);
-            let started = wm.layouts.apply(&wm.spaces, &mut wm.tiling, h, io, &l, &f, &plan, &used, true, &mut ids);
-            let missing = plan.launch.len() - started;
-            let sub = match (started, missing) {
-                (0, 0) => "Windows moved into place".to_string(),
-                (n, 0) => format!("Opening {n} app{}", if n == 1 { "" } else { "s" }),
-                (_, m) => format!("{m} app{} not installed", if m == 1 { " is" } else { "s are" }),
-            };
-            island(h, &format!("Restored “{}”", l.name), &sub);
+            let title = format!("Restored “{}”", l.name);
+            wm.layouts.bring(&wm.spaces, &mut wm.tiling, h, io, &l, &f, &title);
         });
+    }
+
+    /// A layout that isn't saved (a learned setup), by its apps' names
+    pub fn restore_this(io: &mut Io, l: Layout) {
+        io.fetch_then(move |wm, h, io, f| {
+            let title = l.name.clone();
+            wm.layouts.bring(&wm.spaces, &mut wm.tiling, h, io, &l, &f, &title);
+        });
+    }
+
+    /// The open windows into place, the missing apps started
+    #[allow(clippy::too_many_arguments)]
+    fn bring(&mut self, spaces: &super::spaces::Spaces, tile: &mut tiling::Tiling, h: &mut Host, io: &mut Io, l: &Layout, f: &Fresh, title: &str) {
+        if f.monitors.is_empty() {
+            return;
+        }
+        let here = monitor_for(f, l).and_then(|m| m["activeWorkspace"]["id"].as_i64()).unwrap_or(0) as i32;
+        let plan = plan_restore(l, &open_windows(h, f), here);
+        let used: Vec<String> = plan.matched.iter().map(|(_, a)| hx::key(a)).collect();
+        let mut ids = space_ids(f);
+        let started = self.apply(spaces, tile, h, io, l, f, &plan, &used, true, &mut ids);
+        let missing = plan.launch.len() - started;
+        let sub = match (started, missing) {
+            (0, 0) => "Windows moved into place".to_string(),
+            (n, 0) => format!("Opening {n} app{}", if n == 1 { "" } else { "s" }),
+            (_, m) => format!("{m} app{} not installed", if m == 1 { " is" } else { "s are" }),
+        };
+        island(h, title, &sub);
     }
 
     /// The displays changed (spaces.rs, AUTO_SETTLE_MS after): with
@@ -666,13 +646,23 @@ impl Layouts {
     /// in place; with `launch`, the missing apps started and waited for.
     /// `used`: the windows the restore takes (not in the way). The apps started.
     #[allow(clippy::too_many_arguments)]
-    fn apply(&mut self, spaces: &super::spaces::Spaces, tile: &mut tiling::Tiling, h: &mut Host, _io: &mut Io, l: &Layout, f: &Fresh, plan: &RestorePlan, used: &[String], launch: bool, ids: &mut Vec<i32>) -> usize {
+    fn apply(&mut self, spaces: &super::spaces::Spaces, tile: &mut tiling::Tiling, h: &mut Host, io: &mut Io, l: &Layout, f: &Fresh, plan: &RestorePlan, used: &[String], launch: bool, ids: &mut Vec<i32>) -> usize {
         let mon = monitor_for(f, l).cloned().unwrap_or(Value::Null);
         let display = mon["name"].as_str().unwrap_or("").to_string();
         let here = mon["activeWorkspace"]["id"].as_i64().unwrap_or(0) as i32;
-        let others = space_windows(h, f, here).into_iter().filter(|c| !used.contains(&hx::key(&c.address))).count();
+        let others_on = |ws: i32| space_windows(h, f, ws).into_iter().filter(|c| !used.contains(&hx::key(&c.address))).count();
+        // (its windows share a space of their own on that display already: there)
+        let mut on: Vec<i32> = plan.matched.iter().filter_map(|(_, a)| f.client(a)).map(|c| c.workspace.id).collect();
+        on.sort();
+        on.dedup();
+        let on_display = |ws: i32| monitor_of_ws(f, ws).and_then(|m| m["name"].as_str()) == Some(display.as_str());
+        let together = match on.as_slice() {
+            [ws] if *ws > 0 && on_display(*ws) && others_on(*ws) == 0 => Some(*ws),
+            _ => None,
+        };
+        let others = others_on(here);
         let base = if spaces.bases.contains_key(&display) { spaces.base_of(&display) } else { spacemap::base_of_id(here.max(1)) };
-        let (ws, new) = target_space(here, others, spacemap::after_last(base, ids));
+        let (ws, new) = target_space(here, others, together, spacemap::after_last(base, ids));
         if new {
             ids.push(ws);
         }
@@ -682,18 +672,20 @@ impl Layouts {
         }
         let (gap_in, gap_out) = tiling::gaps(h.cfg());
         let a = tiling::area(Some(&mon), gap_out);
+        let now = tessera_core::util::now_ms();
         for (i, addr) in &plan.matched {
             let Some(c) = f.client(addr).cloned() else { continue };
             if c.workspace.id != ws {
                 hx::window_action(&c.address, "move", &[("workspace", ws.to_string()), ("follow", "false".into())]);
             }
             Self::put_in_place(tile, &c, &l.windows[*i], a, gap_in);
+            self.arrived(io, &c, &l.windows[*i], ws, now);
         }
         if !launch {
             return 0;
         }
-        let now = tessera_core::util::now_ms();
         self.pending.retain(|p| p.until > now);
+        let had: Vec<String> = f.clients.iter().map(|c| hx::key(&c.address)).collect();
         let mut started = 0;
         for i in &plan.launch {
             let s = &l.windows[*i];
@@ -701,15 +693,18 @@ impl Layouts {
             if let Some(e) = e {
                 entries::launch(&e);
                 started += 1;
-                self.pending.push(Pending { win: s.clone(), ws, display: display.clone(), until: now + PENDING_MS });
+                self.pending.push(Pending { win: s.clone(), ws, display: display.clone(), until: now + PENDING_MS, had: had.clone() });
             }
+        }
+        if started > 0 {
+            io.arm("layouts.last", PENDING_MS as u64);
         }
         started
     }
 
     /// One window where its saved one sat: floating into its rect (the snap
     /// layout's own when it filled one), or tiled again
-    fn put_in_place(tile: &mut tiling::Tiling, c: &Client, s: &SavedWin, a: Area, gap_in: f64) {
+    pub(super) fn put_in_place(tile: &mut tiling::Tiling, c: &Client, s: &SavedWin, a: Area, gap_in: f64) {
         if s.floating {
             let r = if s.tile.is_empty() { tiling::rect_of(s.rect, a, 0.0) } else { tiling::rect(&s.tile, a, gap_in).unwrap_or_else(|| tiling::rect_of(s.rect, a, 0.0)) };
             tile.place(c, r);
@@ -718,15 +713,48 @@ impl Layouts {
         }
     }
 
-    /// Spaces took other numbers: the apps still starting go to theirs, and
-    /// what was suggested or counted for a space stays that space's
+    /// A window of a layout is on its space: remembered, and the tiled ones
+    /// put in order once Hyprland has laid them out
+    fn arrived(&mut self, io: &mut Io, c: &Client, s: &SavedWin, ws: i32, now: i64) {
+        let k = hx::key(&c.address);
+        self.took.retain(|x| *x != k);
+        self.took.push(k.clone());
+        if self.took.len() > 40 {
+            self.took.remove(0);
+        }
+        self.orders.retain(|o| o.until > now);
+        if s.floating {
+            return;
+        }
+        let until = now + PENDING_MS + 5000;
+        match self.orders.iter_mut().find(|o| o.ws == ws) {
+            Some(o) => {
+                o.want.retain(|(x, _)| *x != k);
+                o.want.push((k, s.rect));
+                o.until = until;
+            }
+            None => self.orders.push(Order { ws, want: vec![(k, s.rect)], until }),
+        }
+        io.arm("layouts.order", ORDER_MS);
+    }
+
+    /// Whether a window is a layout's, or may be one it waits for
+    pub fn has(&self, h: &Host, c: &Client) -> bool {
+        let k = hx::key(&c.address);
+        if self.took.contains(&k) {
+            return true;
+        }
+        let now = tessera_core::util::now_ms();
+        let o = Open { app: app_of_client(h, c), class: c.class.clone(), initial: c.initial_class.clone(), ..Default::default() };
+        self.pending.iter().any(|p| p.until > now && !p.had.contains(&k) && same_app(&p.win, &o))
+    }
+
+    /// Spaces took other numbers, (from, to) in order: what's waited for
+    /// still goes to the same space
     pub fn renumbered(&mut self, pairs: &[(i32, i32)]) {
         for (from, to) in pairs {
-            for p in self.pending.iter_mut().filter(|p| p.ws == *from) {
-                p.ws = *to;
-            }
-            self.limiter.renumbered(*from, *to);
-            self.learner.renumbered(*from, *to);
+            self.pending.iter_mut().filter(|p| p.ws == *from).for_each(|p| p.ws = *to);
+            self.orders.iter_mut().filter(|o| o.ws == *from).for_each(|o| o.ws = *to);
         }
     }
 
@@ -736,22 +764,80 @@ impl Layouts {
         if self.pending.is_empty() {
             return;
         }
-        let p: Vec<&str> = data.splitn(4, ',').collect();
-        let (Some(addr), Some(class)) = (p.first(), p.get(2)) else { return };
+        let Some(addr) = data.split(',').next().map(hx::key).filter(|a| !a.is_empty()) else { return };
+        io.fetch_then(move |wm, h, io, f| wm.layouts.claim(&mut wm.tiling, h, io, &f, Some(addr.as_str()), false));
+        io.arm("layouts.late", LATE_MS);
+    }
+
+    /// The windows opened since, looked at again; `last`: the wait is over
+    pub fn tick_late(&mut self, io: &mut Io, last: bool) {
+        if !self.pending.is_empty() {
+            io.fetch_then(move |wm, h, io, f| wm.layouts.claim(&mut wm.tiling, h, io, &f, None, last));
+        }
+    }
+
+    fn claim(&mut self, tile: &mut tiling::Tiling, h: &mut Host, io: &mut Io, f: &Fresh, only: Option<&str>, last: bool) {
         let now = tessera_core::util::now_ms();
-        self.pending.retain(|x| x.until > now);
-        let Some(k) = self.pending.iter().position(|x| x.win.class.eq_ignore_ascii_case(class) || x.win.app.eq_ignore_ascii_case(class)) else { return };
-        let pend = self.pending.remove(k);
-        let addr = hx::addr(addr);
-        io.fetch_then(move |wm, h, _io, f| {
-            let Some(c) = f.client(&addr).cloned() else { return };
-            if c.workspace.id != pend.ws {
-                hx::window_action(&c.address, "move", &[("workspace", pend.ws.to_string()), ("follow", "false".into())]);
+        if !last {
+            self.pending.retain(|x| x.until > now);
+        }
+        let free = floats(h.cfg());
+        let mut list: Vec<&Client> = f.clients.iter().filter(|c| only.is_none_or(|a| hx::key(&c.address) == a)).collect();
+        // (the largest first: the app's own window before what came with it)
+        list.sort_by_key(|c| std::cmp::Reverse(c.size.0 as i64 * c.size.1 as i64));
+        for c in list {
+            let k = hx::key(&c.address);
+            if self.took.contains(&k) || c.pinned {
+                continue;
             }
-            let mon = f.monitors.iter().find(|m| m["name"].as_str() == Some(pend.display.as_str())).or_else(|| f.focused_monitor()).cloned();
+            let at: Vec<usize> = (0..self.pending.len()).filter(|i| !self.pending[*i].had.contains(&k)).collect();
+            let waiting: Vec<SavedWin> = at.iter().map(|i| self.pending[*i].win.clone()).collect();
+            let Some(i) = claims(&waiting, &open_of(h, f, c), free, last) else { continue };
+            let p = self.pending.remove(at[i]);
+            if c.workspace.id != p.ws {
+                hx::window_action(&c.address, "move", &[("workspace", p.ws.to_string()), ("follow", "false".into())]);
+            }
+            let mon = f.monitors.iter().find(|m| m["name"].as_str() == Some(p.display.as_str())).or_else(|| f.focused_monitor());
             let (gap_in, gap_out) = tiling::gaps(h.cfg());
-            let a = tiling::area(mon.as_ref(), gap_out);
-            Self::put_in_place(&mut wm.tiling, &c, &pend.win, a, gap_in);
+            Self::put_in_place(tile, c, &p.win, tiling::area(mon, gap_out), gap_in);
+            self.arrived(io, c, &p.win, p.ws, now);
+        }
+        if last {
+            self.pending.retain(|x| x.until > now);
+        }
+    }
+
+    /// Hyprland has laid the tiled windows out: into their saved order, and
+    /// two side by side to their saved widths
+    pub fn tick_order(io: &mut Io) {
+        io.fetch_then(|wm, h, _io, f| {
+            let gap_out = tiling::gaps(h.cfg()).1;
+            for o in &wm.layouts.orders {
+                let Some(mon) = monitor_of_ws(&f, o.ws) else { continue };
+                let a = tiling::area(Some(mon), gap_out);
+                let now: Vec<(String, [f64; 4])> = f.clients.iter().filter(|c| c.workspace.id == o.ws && !c.floating && !c.hidden && c.fullscreen == 0).map(|c| (hx::key(&c.address), fractions(c.at, c.size, a))).collect();
+                for (x, y) in swaps(&now, &o.want) {
+                    swap(&x, &y);
+                }
+                if let Some((k, rect)) = split(&now, &o.want) {
+                    let r = tiling::rect_of(rect, a, 0.0);
+                    hx::window_action(&k, "resize", &[("x", r.w.to_string()), ("y", r.h.to_string())]);
+                }
+            }
+        });
+    }
+
+    /// One app's window among the tiled ones on its space (setups.rs): on
+    /// the side it's usually on, by changing places with the one there
+    pub fn side(io: &mut Io, address: &str, rect: [f64; 4]) {
+        let k = hx::key(address);
+        io.fetch_then(move |_wm, h, _io, f| {
+            let Some(c) = f.client(&k).filter(|c| !c.floating) else { return };
+            let a = tiling::area(tiling::monitor_of(&f, c), tiling::gaps(h.cfg()).1);
+            let now: Vec<(String, [f64; 4])> = f.clients.iter().filter(|x| x.workspace.id == c.workspace.id && !x.floating && !x.hidden && x.fullscreen == 0).map(|x| (hx::key(&x.address), fractions(x.at, x.size, a))).collect();
+            if let Some(other) = on_side(&now, &k, rect) {
+                swap(&k, &other);
+            }
         });
     }
 
@@ -780,95 +866,16 @@ impl Layouts {
         });
     }
 
-    // ── suggestions ──
-
-    /// Something opened or moved: look again once things settle
-    pub fn event(&mut self, h: &Host, io: &mut Io, name: &str, data: &str) {
+    pub fn event(&mut self, io: &mut Io, name: &str, data: &str) {
         if name == "openwindow" {
             self.window_opened(io, data);
         }
-        if matches!(name, "openwindow" | "movewindowv2" | "workspacev2") && enabled(h.cfg()) {
-            io.arm("layouts.check", 6000);
-        }
-    }
-
-    /// The timer: learn what shares each space, then perhaps suggest
-    pub fn tick_check(io: &mut Io) {
-        io.fetch_then(|wm, h, _io, f| wm.layouts.check(h, &f));
-    }
-
-    fn check(&mut self, h: &mut Host, f: &Fresh) {
-        if !enabled(h.cfg()) || h.state("locked").as_bool().unwrap_or(false) {
-            return;
-        }
-        self.load_learning();
-        let now = tessera_core::util::now_ms();
-        let mut by_space: BTreeMap<i32, Vec<String>> = BTreeMap::new();
-        for c in f.clients.iter().filter(|c| c.workspace.id > 0 && !c.hidden && !c.pinned && !c.class.is_empty()) {
-            let app = app_of(h, &c.class);
-            if !tessera_core::wm::own_window(&app) {
-                by_space.entry(c.workspace.id).or_default().push(app);
-            }
-        }
-        let mut changed = false;
-        for (ws, apps) in &by_space {
-            changed |= self.learner.observe(*ws, apps, now);
-        }
-        if changed {
-            self.store_learning();
-        }
-        // the space in front: its windows, front-most first
-        let ws = f.focused_ws();
-        let wins = space_windows(h, f, ws);
-        let apps: Vec<String> = wins.iter().map(|c| app_of(h, &c.class)).collect();
-        let group = self.learner.often_together(&apps);
-        if group.len() < 2 || !self.limiter.allow(ws, now) {
-            return;
-        }
-        // (each app's front-most window)
-        let picked: Vec<&Client> = group.iter().filter_map(|g| wins.iter().find(|c| app_of(h, &c.class) == *g).copied()).collect();
-        if picked.len() < 2 || picked.iter().any(|c| c.fullscreen > 0) {
-            return;
-        }
-        let Some(mon) = monitor_of_ws(f, ws) else { return };
-        let a = tiling::area(Some(mon), tiling::gaps(h.cfg()).1);
-        let kinds: Vec<Kind> = picked.iter().map(|c| kind_of(&app_of(h, &c.class), &c.class)).collect();
-        let plan = arrange(&kinds);
-        let now_at: Vec<[f64; 4]> = picked.iter().map(|c| fractions(c.at, c.size, a)).collect();
-        if arranged_already(&now_at, &plan) {
-            return;
-        }
-        self.limiter.note(ws, now);
-        // (named in the order they'll sit: the large one first)
-        let mut order: Vec<usize> = (0..picked.len()).collect();
-        order.sort_by_key(|i| kinds[*i]);
-        let names: Vec<String> = order.iter().map(|i| name_of(h, &app_of(h, &picked[*i].class), &picked[*i].class)).collect();
-        let addrs: Vec<String> = picked.iter().map(|c| hx::addr(&c.address)).collect();
-        let color = tessera_core::theme::accent_hex("blue", h.st.shell.look.dark);
-        h.ask(
-            "island.post",
-            json!([{
-                "kind": "custom", "key": "layouts:suggest", "icon": "layout", "color": color,
-                // (29 Nov: short enough to show whole; the apps on one line under it)
-                "title": format!("Arrange these {} apps?", names.len()),
-                "subtitle": joined(&names),
-                "action": "Arrange", "onAction": {"call": "tiling.suggestArrange", "args": [ws, addrs]},
-                "action2": "Save as layout", "onAction2": {"call": "tiling.saveLayout", "args": ["", ws]},
-                "more": [{"text": "Not now", "act": {"call": "tiling.suggestNo", "args": [ws]}}]
-            }, 15000]),
-        );
-    }
-
-    /// "Not now": nothing more for this space this hour (already noted when
-    /// it was shown; noted again from now)
-    pub fn suggest_no(&mut self, ws: i32) {
-        self.limiter.note(ws, tessera_core::util::now_ms());
     }
 }
 
 /// The calls (`tiling.saveLayout` …) and `tiling` IPC functions this module
 /// answers; false: not one of them
-pub fn call(wm: &mut Wm, h: &mut Host, name: &str, a: &[Value]) -> bool {
+pub fn call(wm: &mut Wm, name: &str, a: &[Value]) -> bool {
     let s = |i: usize| a.get(i).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let n = |i: usize| a.get(i).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0.0) as i32;
     let mut io = wm.io.take();
@@ -877,13 +884,6 @@ pub fn call(wm: &mut Wm, h: &mut Host, name: &str, a: &[Value]) -> bool {
         "tiling.restoreLayout" => Layouts::restore(&mut io, s(0)),
         "tiling.deleteLayout" => Layouts::delete(&mut io, s(0)),
         "tiling.arrange" if s(0) == "smart" => Layouts::arrange_smart(&mut io, Vec::new()),
-        "tiling.suggestArrange" => {
-            let list: Vec<String> = a.get(1).and_then(|v| v.as_array()).map(|l| l.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-            Layouts::arrange_smart(&mut io, list);
-            h.ask("island.dismiss", json!([]));
-        }
-        "tiling.suggestNo" => wm.layouts.suggest_no(n(0)),
-        "tiling.clearLearning" => wm.layouts.clear_learning(h),
         _ => {
             wm.io.restore(io);
             return false;
@@ -900,26 +900,13 @@ mod tests {
     const A: Area = Area { x: 0.0, y: 30.0, w: 1000.0, h: 600.0 };
 
     fn cap(app: &str, floating: bool, at: (i32, i32), size: (i32, i32)) -> CapIn {
-        CapIn { app: app.into(), class: app.into(), title: format!("{app} window"), floating, at, size }
+        CapIn { app: app.into(), class: app.into(), initial: app.into(), title: format!("{app} window"), floating, at, size }
     }
     fn open(addr: &str, app: &str, title: &str, ws: i32) -> Open {
-        Open { address: addr.into(), app: app.into(), class: app.into(), title: title.into(), ws }
+        Open { address: addr.into(), app: app.into(), class: app.into(), title: title.into(), ws, ..Default::default() }
     }
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
-    }
-
-    #[test]
-    fn what_is_kept_by_space_follows_its_number() {
-        let mut l = Limiter::default();
-        l.note(4, 1000);
-        l.renumbered(4, 3);
-        assert!(!l.allow(3, 2000) && l.allow(4, 2000));
-        let mut n = Learner::default();
-        let apps = ["a".to_string(), "b".to_string()];
-        assert!(n.observe(4, &apps, 1000));
-        n.renumbered(4, 3);
-        assert!(!n.observe(3, &apps, 2000), "the same space, not counted twice");
     }
 
     #[test]
@@ -950,7 +937,7 @@ mod tests {
         assert_eq!(p.matched, vec![(0, "0xb".to_string()), (1, "0xc".to_string())]);
         assert_eq!(p.launch, vec![2]);
         // a class match counts too (an app id that differs)
-        let o2 = vec![Open { address: "0xd".into(), app: "org.codeberg.foot".into(), class: "FOOT".into(), title: String::new(), ws: 9 }];
+        let o2 = vec![Open { address: "0xd".into(), app: "org.codeberg.foot".into(), class: "FOOT".into(), ws: 9, ..Default::default() }];
         assert_eq!(plan_restore(&l, &o2, 1).matched, vec![(2, "0xd".to_string())]);
         assert_eq!(plan_restore(&l, &o2, 1).launch, vec![0, 1]);
     }
@@ -976,72 +963,93 @@ mod tests {
 
     #[test]
     fn a_layout_goes_to_the_space_you_are_on_only_when_it_is_empty() {
-        assert_eq!(target_space(3, 0, 5), (3, false));
-        assert_eq!(target_space(3, 1, 5), (5, true));
-        assert_eq!(target_space(0, 0, 5), (5, true));
+        assert_eq!(target_space(3, 0, Some(2), 5), (3, false));
+        assert_eq!(target_space(3, 1, None, 5), (5, true));
+        assert_eq!(target_space(0, 0, None, 5), (5, true));
+        // its windows already share a space: that one, no new one
+        assert_eq!(target_space(3, 1, Some(2), 5), (2, false));
+    }
+
+    /// "Chat left, Files right", as the user saved it
+    fn chat_and_files(floating: bool) -> Layout {
+        capture("Chat left, Files right", "eDP-1", 0, &[cap("chat", floating, (0, 30), (500, 600)), cap("files", floating, (500, 30), (500, 600))], A)
     }
 
     #[test]
-    fn learning_counts_a_pair_once_per_space_per_session() {
-        let mut l = Learner::default();
-        let apps = s(&["code", "firefox", "foot"]);
-        assert!(l.observe(1, &apps, 0));
-        assert!(!l.observe(1, &apps, 60_000));
-        assert_eq!(l.count("firefox", "code"), 1);
-        // another space counts at once; the same one after the session
-        assert!(l.observe(2, &apps, 60_000));
-        assert!(l.observe(1, &apps, SESSION_MS + 1));
-        assert_eq!(l.count("code", "foot"), 3);
-        // one app alone, or the same twice, is no pair
-        assert!(!l.observe(3, &s(&["code", "code"]), 0));
-        l.clear();
-        assert_eq!(l.count("code", "foot"), 0);
+    fn a_started_apps_window_is_known_by_any_of_its_names() {
+        let mut l = chat_and_files(false);
+        // (an app that opens as "electron" or "chat-desktop" and renames itself)
+        l.windows[0] = SavedWin { app: "com.example.Chat".into(), class: "Chat".into(), initial: "chat-desktop".into(), ..l.windows[0].clone() };
+        let o = |app: &str, class: &str, initial: &str| Open { app: app.into(), class: class.into(), initial: initial.into(), ..Default::default() };
+        assert_eq!(claims(&l.windows, &o("chat-desktop", "chat-desktop", "chat-desktop"), false, false), Some(0));
+        assert_eq!(claims(&l.windows, &o("com.example.chat", "", ""), false, false), Some(0));
+        assert_eq!(claims(&l.windows, &o("CHAT", "CHAT", "electron"), false, false), Some(0));
+        assert_eq!(claims(&l.windows, &o("mail", "mail", "mail"), false, false), None);
+        // a name many programs share is nobody's
+        l.windows[0] = SavedWin { app: "com.example.Chat".into(), class: "electron".into(), ..Default::default() };
+        assert_eq!(claims(&l.windows, &o("other", "electron", "electron"), false, true), None);
     }
 
     #[test]
-    fn apps_are_suggested_only_past_the_threshold() {
-        let mut l = Learner::default();
-        let three = s(&["code", "firefox", "foot"]);
-        for i in 0..(THRESHOLD as i64 - 1) {
-            l.observe(1, &three, i * SESSION_MS);
-        }
-        assert!(l.often_together(&three).is_empty());
-        l.observe(1, &three, 10 * SESSION_MS);
-        assert_eq!(l.often_together(&three), three);
-        // a fourth app seen with only one of them stays out of the group
-        for i in 0..5 {
-            l.observe(1, &s(&["code", "gimp"]), (20 + i) * SESSION_MS);
-        }
-        assert_eq!(l.often_together(&s(&["gimp", "code", "firefox", "foot"])), three);
-        // (the largest group wins; a pair alone when that's all there is)
-        assert_eq!(l.often_together(&s(&["gimp", "code"])), s(&["gimp", "code"]));
-        assert!(l.often_together(&s(&["gimp", "foot"])).is_empty());
+    fn a_splash_or_a_dialog_doesnt_take_the_apps_place() {
+        let tiled = chat_and_files(false).windows;
+        let o = |floating: bool, rect: [f64; 4]| Open { app: "chat".into(), class: "chat".into(), floating, rect, ..Default::default() };
+        let (small, whole) = ([0.4, 0.4, 0.2, 0.2], [0.0, 0.0, 1.0, 1.0]);
+        // floats by itself among tiled windows: the one after it is meant
+        assert_eq!(claims(&tiled, &o(true, small), false, false), None);
+        assert_eq!(claims(&tiled, &o(false, whole), false, false), Some(0));
+        // where windows float: much smaller than its place
+        let free = chat_and_files(true).windows;
+        assert_eq!(claims(&free, &o(true, small), true, false), None);
+        assert_eq!(claims(&free, &o(true, [0.2, 0.2, 0.5, 0.7]), true, false), Some(0));
+        // nothing better came: the last look takes it, never a dialog
+        assert_eq!(claims(&free, &o(true, small), true, true), Some(0));
+        assert_eq!(claims(&free, &Open { dialog: true, ..o(true, small) }, true, true), None);
     }
 
     #[test]
-    fn learning_stays_small() {
-        let mut l = Learner::default();
-        l.observe(0, &s(&["a0", "b0"]), 0);
-        l.observe(0, &s(&["a0", "b0"]), SESSION_MS);
-        for i in 1..200 {
-            l.observe(i, &[format!("a{i}"), format!("b{i}")], SESSION_MS);
-        }
-        assert_eq!(l.learned.pairs.len(), MAX_PAIRS);
-        // (the pair seen twice is kept)
-        assert_eq!(l.count("a0", "b0"), 2);
-        let text = serde_json::to_string(&l.learned).unwrap();
-        assert!(text.len() < 4096, "{}", text.len());
+    fn tiled_windows_go_back_to_their_sides() {
+        let l = |v: &[(&str, [f64; 4])]| v.iter().map(|(a, r)| (a.to_string(), *r)).collect::<Vec<_>>();
+        let (left, right) = ([0.0, 0.0, 0.5, 1.0], [0.5, 0.0, 0.5, 1.0]);
+        let want = l(&[("chat", left), ("files", right)]);
+        assert_eq!(swaps(&l(&[("files", left), ("chat", right)]), &want), vec![("chat".to_string(), "files".to_string())]);
+        assert!(swaps(&l(&[("chat", left), ("files", right)]), &want).is_empty());
+        // one isn't there yet: nothing to do; three in a circle: two swaps
+        assert!(swaps(&l(&[("files", left)]), &want).is_empty());
+        let third = |i: usize| [i as f64 / 3.0, 0.0, 1.0 / 3.0, 1.0];
+        let three = swaps(&l(&[("c", third(0)), ("a", third(1)), ("b", third(2))]), &l(&[("a", third(0)), ("b", third(1)), ("c", third(2))]));
+        assert_eq!(three, vec![("a".to_string(), "c".to_string()), ("b".to_string(), "c".to_string())]);
+        // a third and two thirds: the left one's width again
+        let thirds = l(&[("chat", third(0)), ("files", [1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0])]);
+        assert_eq!(split(&want, &thirds), Some(("chat".to_string(), third(0))));
+        assert_eq!(split(&thirds, &thirds), None);
+        // one app to its usual side: changes places with the one there
+        assert_eq!(on_side(&want, "files", left), Some("chat".to_string()));
+        assert_eq!(on_side(&want, "files", right), None);
+        assert_eq!(on_side(&want, "mail", right), None);
     }
 
     #[test]
-    fn one_suggestion_per_space_per_hour() {
-        let mut r = Limiter::default();
-        assert!(r.allow(1, 0));
-        r.note(1, 0);
-        assert!(!r.allow(1, 1000));
-        assert!(!r.allow(1, HOUR_MS - 1));
-        assert!(r.allow(2, 1000));
-        assert!(r.allow(1, HOUR_MS));
+    fn a_window_waited_for_follows_its_space_when_numbers_change() {
+        // (Chat came from space 2 to the new space 3; 2 closed up, and Files
+        // opened on a space 3 of its own)
+        let l = chat_and_files(false);
+        let mut s = Layouts::default();
+        s.pending.push(Pending { win: l.windows[1].clone(), ws: 3, display: "eDP-1".into(), until: i64::MAX, had: Vec::new() });
+        s.orders.push(Order { ws: 3, want: vec![("chat".into(), l.windows[0].rect)], until: i64::MAX });
+        s.renumbered(&[(3, 2)]);
+        assert_eq!((s.pending[0].ws, s.orders[0].ws), (2, 2));
+        // (two that change places, through numbers no space has)
+        s.renumbered(&[(2, -1000), (4, -1001), (-1000, 4), (-1001, 2)]);
+        assert_eq!(s.pending[0].ws, 4);
+    }
+
+    #[test]
+    fn the_class_it_opened_with_is_kept_when_its_another() {
+        let mut w = cap("chat", false, (0, 30), (500, 600));
+        assert_eq!(saved(&w, A).initial, "");
+        w.initial = "electron".into();
+        assert_eq!(saved(&w, A).initial, "electron");
     }
 
     #[test]
@@ -1080,13 +1088,6 @@ mod tests {
             let total: f64 = p.iter().map(|r| r[2] * r[3]).sum();
             assert!((total - 1.0).abs() < 1e-9, "{n}: {total}");
         }
-    }
-
-    #[test]
-    fn already_arranged_windows_are_not_suggested_again() {
-        let plan = arrange(&[Kind::Editor, Kind::Browser]);
-        assert!(arranged_already(&[[0.0, 0.0, 0.49, 1.0], [0.51, 0.0, 0.49, 1.0]], &plan));
-        assert!(!arranged_already(&[[0.1, 0.1, 0.5, 0.5], [0.51, 0.0, 0.49, 1.0]], &plan));
     }
 
     #[test]

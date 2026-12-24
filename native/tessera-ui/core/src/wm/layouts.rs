@@ -18,6 +18,10 @@ pub struct SavedWin {
     pub app: String,
     /// the window's class (to find it again among the open windows)
     pub class: String,
+    /// (24 Dec) the class it opened with, when that's another (some apps
+    /// change it once they're up); "" in layouts saved before
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub initial: String,
     pub title: String,
     pub floating: bool,
     /// [x, y, w, h] as fractions of its display's usable area

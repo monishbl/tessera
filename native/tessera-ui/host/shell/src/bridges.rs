@@ -110,8 +110,13 @@ pub fn settings_act(h: &mut Host, ctx: &mut Ctx, group: &str, what: &str, a: &[V
             "removeMode" => h.ask("focus.removeMode", json!([s(0)])),
             "restoreMode" => h.ask("focus.restoreMode", json!([a.get(0).cloned().unwrap_or(Value::Null)])),
             "installHyprbars" => h.ask("decorations.installPlugin", json!([])),
-            // Settings → Windows → Layouts: forget which apps were used together
-            "clearLayoutLearning" => h.ask("tiling.clearLearning", json!([])),
+            // Settings → Windows → Learned setups: [what, …] (wm/setups.rs)
+            "setups" => {
+                let what = s(0);
+                if ["saveSetup", "forgetSetup", "forgetApp", "neverPlace", "clearLearning"].contains(&what.as_str()) {
+                    h.ask(&format!("tiling.{what}"), json!(a.iter().skip(1).collect::<Vec<_>>()));
+                }
+            }
             other => eprintln!("tessera-ui: host: settings (notify): no act {other}"),
         }
         return;

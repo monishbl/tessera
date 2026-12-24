@@ -119,6 +119,17 @@ pub fn upgrade_config() {
     }
 }
 
+/// 24 Dec: the island's layout suggestions became learned setups. Turned off,
+/// they also stopped the learning ("which apps you use together"), so that
+/// answer is kept: learned setups start off there, on everywhere else. The
+/// old setting goes back to its default, so this is asked once.
+fn setups_from_suggestions(cfg: &Value) -> Vec<(&'static str, Value)> {
+    if cfg["workspaces"]["layoutSuggestions"].as_bool() != Some(false) {
+        return vec![];
+    }
+    vec![("workspaces.learnSetups", json!(false)), ("workspaces.layoutSuggestions", json!(true))]
+}
+
 /// What upgrade_config writes for a settings file, in order: (key, value)
 /// pairs (none for a file that isn't an object)
 pub fn upgrades(cfg: &Value) -> Vec<(&'static str, Value)> {
@@ -139,6 +150,7 @@ pub fn upgrades(cfg: &Value) -> Vec<(&'static str, Value)> {
         out.push(("workspaces.switchCue", json!(if cfg["workspaces"]["dimOthers"].as_bool().unwrap_or(true) { "glow" } else { "off" })));
     }
     out.extend(saver_fold(cfg));
+    out.extend(setups_from_suggestions(cfg));
     // 28 Nov: the assistant always opens in the centre (the island only when
     // a conversation is pinned there); the old "Show the assistant" choice
     // (island | centre) is cleared, so nothing reads it again
@@ -765,6 +777,17 @@ mod tests {
         // done, or never there: nothing (once only)
         assert!(saver_fold(&json!({"power": {"batterySaver": false, "batterySaverAuto": true}})).is_empty());
         assert!(saver_fold(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn suggestions_turned_off_keep_the_learning_off() {
+        let off = json!({"defaultsVersion": 3, "workspaces": {"layoutSuggestions": false}});
+        assert_eq!(upgrades(&off), vec![("workspaces.learnSetups", json!(false)), ("workspaces.layoutSuggestions", json!(true))]);
+        // on, or never set: learned setups are on by default; nothing written
+        assert!(upgrades(&json!({"defaultsVersion": 3, "workspaces": {"layoutSuggestions": true}})).is_empty());
+        assert!(upgrades(&json!({"defaultsVersion": 3, "workspaces": {}})).is_empty());
+        // turned on by hand later: it stays on
+        assert!(upgrades(&json!({"defaultsVersion": 3, "workspaces": {"layoutSuggestions": true, "learnSetups": true}})).is_empty());
     }
 
     #[test]

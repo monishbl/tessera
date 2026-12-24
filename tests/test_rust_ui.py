@@ -87,7 +87,9 @@ FROZEN_QML = {"loginBack", "loginSwitch",
     "tts.toggle",
     "welcome.failed",
     "digest.run",
-    "clearLayoutLearning",
+    "setups",  # (24 Dec: learned setups, Rust only)
+    "tiling.openSetup",
+    "tiling.saveSetup",
     "klipySave",
     "health.setPolkit", "loginRefresh",  # (19 Nov: Rust only)
     "sys.update", "cache.delete",  # (19 Nov: background updates, Rust only)

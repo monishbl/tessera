@@ -764,9 +764,13 @@ Singleton {
                 // How spaces are numbered (tessera-ui, with menubar.spacesShown open):
                 // perDisplay (each display its own 1..n) | sequential (1..n across all displays, left to right)
                 property string numbering: "perDisplay"
-                // Smart layouts (tessera-ui): suggest arranging apps often used together on a space;
-                // off also stops learning which apps those are (state folder layout-learning.json)
-                property bool layoutSuggestions: true
+                // Learned setups (tessera-ui, on this computer only: state folder learned-setups.json): an app
+                // opens on the space and in the place you usually keep it, and the setups you use often are
+                // offered in the Overview and Search. Off: nothing is learned, placed or offered
+                property bool learnSetups: true
+                // Apps never placed (desktop entry ids)
+                property list<string> neverPlace: []
+                property bool layoutSuggestions: true // (older setting, the island's suggestions; read once to set learnSetups)
                 // Docking or undocking restores the layouts saved with exactly those displays
                 // connected (tessera-ui; open windows only, no app is started)
                 property bool autoRestoreLayouts: false
