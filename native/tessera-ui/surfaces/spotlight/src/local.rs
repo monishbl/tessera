@@ -215,6 +215,16 @@ pub fn merge(text: &str, mine: &[Row], rows: &mut Vec<Row>) {
     let theirs: Vec<Row> = theirs.into_iter().filter(|r| !add.iter().any(|m| m.path == r.path)).collect();
     let at = add.iter().rposition(|r| r.section == "Screenshots").or_else(|| add.iter().rposition(|r| r.section == "Files")).map_or(0, |i| i + 1);
     add.splice(at..at, theirs);
+    // (what's yours goes before apps to install, and the "Looking for apps…"
+    // line is no answer once something here is: it was the one picked, and
+    // Enter opened the App Store)
+    let mut store: Vec<Row> = Vec::new();
+    if !add.is_empty() {
+        let (s, rest): (Vec<Row>, Vec<Row>) = std::mem::take(rows).into_iter().partition(|r| r.section == "Software");
+        *rows = rest;
+        store = s.into_iter().filter(|r| !r.loading).collect();
+    }
+    add.append(&mut store);
     let at = rows.iter().position(|r| r.section == "Ask AI" || r.section == "Web").unwrap_or(rows.len());
     rows.splice(at..at, add);
 }
@@ -230,6 +240,24 @@ mod tests {
         {"src": "clip", "id": "12", "time": 7, "text": "invoice 4", "marks": [[0, 7]]},
         {"src": "clip", "copy": "pinned\ninvoice", "time": 0, "text": "pinned invoice", "marks": []},
         {"src": "clip", "time": 0, "text": "nothing to paste"}]}"#;
+
+    #[test]
+    fn yours_come_before_apps_to_install() {
+        let r = |section: &str, loading: bool| Row { section: section.into(), title: section.into(), loading, ..Default::default() };
+        let mut rows = vec![r("Software", true), r("Ask AI", false), r("Web", false)];
+        let hits = mine();
+        merge("invoice", &hits, &mut rows);
+        assert_eq!(rows[0].section, "Files");
+        assert!(rows.iter().all(|x| x.section != "Software"));
+        let mut rows = vec![r("Software", false), r("Ask AI", false)];
+        merge("invoice", &hits, &mut rows);
+        let at = |s: &str| rows.iter().position(|x| x.section == s).unwrap();
+        assert!(at("Files") < at("Software") && at("Software") < at("Ask AI"));
+        // nothing of yours: as it was
+        let mut rows = vec![r("Software", true), r("Ask AI", false)];
+        merge("invoice", &[], &mut rows);
+        assert_eq!(rows[0].section, "Software");
+    }
 
     fn mine() -> Vec<Row> {
         let (id, hits) = parse(&LINE.replace('\n', "")).unwrap();

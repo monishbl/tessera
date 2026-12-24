@@ -606,3 +606,5 @@ Removed: the passkeys daemon, its Settings group, its polkit-dialog requests and
 | Dock: an app's own file is never taken for a dropped file. Keyboard layouts: the lock screen has the login screen's; the switch keys work there | 24 Dec | done (unit tests) | 983280a3 |
 | Lock: each display's own picture looked up once a minute and on changes, not every frame | 24 Dec | done (unit tests) | b48583cb |
 | Island: a build's or activity's title gets room (180 px), its percentage the bar's ink; tiling.rs names Host again | 24 Dec | done (unit tests) | 3141be17 |
+| Search: your own files, screenshots and copies come before apps to install, and "Looking for apps…" goes once something of yours matches (it was the row picked, and Enter opened the App Store) | 24 Dec | done (unit tests) | this branch |
+| Unplugging a display onto an empty space brings the window you were in to the front with its space (never a minimised one); Settings opened or toggled as a panel (ipc) is told what the shell knows, and says nothing of the glass plugin's age before it knows its version | 24 Dec | done (unit tests, sandbox) | this branch |
