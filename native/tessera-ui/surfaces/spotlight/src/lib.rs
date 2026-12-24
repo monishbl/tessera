@@ -1005,6 +1005,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_centres_home_changes_in_place() {
+        use slint::Model;
+        let state = |starter: &str| {
+            serde_json::json!({"stage": "typing", "home": {"starters": [{"id": "a", "title": starter, "icon": "globe"}], "recent": [{"i": 0, "question": "q", "answer": "a"}]},
+                "models": [{"key": "local:x", "name": "x", "local": true, "chosen": true}]})
+        };
+        let a = asst_view(&state("One"), true);
+        let b = asst_view(&state("One"), true);
+        // (the same models: nothing is made again under the pointer)
+        assert!(a == b);
+        let c = asst_view(&state("Two"), true);
+        assert!(c.starters == a.starters && c.recent == a.recent && c.models == a.models);
+        assert_eq!(c.starters.row_data(0).unwrap().title, "Two");
+        assert_eq!(asst_view(&serde_json::json!({"stage": "typing"}), true).starters.row_count(), 0);
+    }
+
+    #[test]
     fn a_tap_is_search_a_hold_is_the_assistant() {
         // (pressed with Search closed: Panels opens it a moment later, and the fill starts then)
         let mut h = Hold::default();

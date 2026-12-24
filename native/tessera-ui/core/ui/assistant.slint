@@ -93,6 +93,7 @@ export struct AsstView {
     chat: bool,
     partial: string,
     mode: string,
+    run: int, // which question it is
 }
 
 // One row of the chat (core assistant_ui::chat_rows)
@@ -1909,7 +1910,11 @@ export component AsstThread inherits Rectangle {
     function to-end() {
         flick.content-y = end-y();
     }
-    changed count => {
+    changed count => { if follow { to-end(); } }
+    // (a new question: the end again. Not every new row: a step added while
+    // you read further up pulled you back down)
+    property <string> asked: a.run + " " + a.request;
+    changed asked => {
         follow = true;
         to-end();
     }

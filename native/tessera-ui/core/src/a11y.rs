@@ -23,10 +23,18 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 thread_local! {
-    // Slint moved the keyboard focus between items (WindowAdapterInternal)
-    pub static FOCUS_DIRTY: Cell<bool> = const { Cell::new(false) };
+    // Slint moved the keyboard focus between items (WindowAdapterInternal):
+    // how many times. Each surface compares it with what it has seen: one flag
+    // for all was cleared by the first surface looked at (the menu bar), and a
+    // screen reader never heard the focus move in the panel it moved in
+    static FOCUS_MOVES: Cell<u64> = const { Cell::new(0) };
 }
 static NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// The keyboard focus moved between items
+pub fn focus_moved() {
+    FOCUS_MOVES.set(FOCUS_MOVES.get().wrapping_add(1));
+}
 
 struct Activation(u64, Sender<Msg>);
 impl ActivationHandler for Activation {
@@ -54,6 +62,8 @@ pub struct A11y {
     tracker: Pin<Box<PropertyTracker>>,
     active: bool,
     focused: bool,
+    /// FOCUS_MOVES as of the last tree
+    focus_seen: u64,
     components: ComponentIds,
     by_id: HashMap<u32, ItemTreeWeak>,
 }
@@ -99,6 +109,7 @@ impl A11y {
             tracker: Box::pin(PropertyTracker::default()),
             active: false,
             focused: false,
+            focus_seen: FOCUS_MOVES.get(),
             components: ComponentIds::default(),
             by_id: HashMap::new(),
         })
@@ -115,7 +126,7 @@ impl A11y {
             self.focused = focused;
             self.adapter.update_window_focus_state(focused);
         }
-        if !self.active || !(force || self.tracker.is_dirty() || FOCUS_DIRTY.get()) {
+        if !self.active || !(force || self.tracker.is_dirty() || self.focus_seen != FOCUS_MOVES.get()) {
             return;
         }
         let Some(s) = self.surface.upgrade() else { return };
@@ -183,7 +194,7 @@ impl A11y {
                 self.encode(&f)
             })
             .unwrap_or(root_id);
-        FOCUS_DIRTY.set(false);
+        self.focus_seen = FOCUS_MOVES.get();
         let mut info = TreeInfo::new(root_id);
         info.toolkit_name = Some("Slint (tessera-ui)".into());
         info.toolkit_version = Some("1.18.1".into());

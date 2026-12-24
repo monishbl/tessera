@@ -604,7 +604,7 @@ impl i_slint_core::window::WindowAdapterInternal for Surface {
         IME_DIRTY.set(true);
     }
     fn handle_focus_change(&self, _old: Option<i_slint_core::items::ItemRc>, _new: Option<i_slint_core::items::ItemRc>) {
-        crate::a11y::FOCUS_DIRTY.set(true);
+        crate::a11y::focus_moved();
     }
     // (a TouchArea's mouse-cursor: applied after the pointer event that changed it)
     fn set_mouse_cursor(&self, cursor: i_slint_core::cursor::MouseCursorInner) -> i_slint_core::cursor::MouseCursorHandling {
