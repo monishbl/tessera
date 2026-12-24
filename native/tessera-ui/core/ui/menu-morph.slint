@@ -1,0 +1,139 @@
+// A menu that comes out of what opened it, as iOS's do (24 Dec), and goes
+// back into it: one plate whose place, size and corners go from the opener's
+// box to the menu's (Theme's morph), its rows laid out at the menu's own size
+// and scaled with its width, from the edge nearest the opener. The dock's,
+// the desktop's, WMenu's (Overview, Launchpad), the emoji tones, the
+// Downloads and desktop stacks, Quick Preview, Widget Options.
+//
+//   MenuMorph {
+//       open: …;                       // it stays while it goes back
+//       home-x: …; home-y: …; home-w: …; home-h: …;   // the menu at rest
+//       from-x: …; … from-r: …;        // the control's box, or
+//       at-point: true; point-x: …; point-y: …;       // the pointer
+//       Rectangle { width: …home-w; height: …home-h; … }   // what's in it
+//   }
+//
+// It is always there (nothing drawn and nothing taken while closed), so its
+// at-x … at-o can be a window's out properties: the glass under it takes
+// exactly those (theme::morph_glass). In what's inside, `parent` is this
+// plate as it moves: wrap the content in one rectangle of the menu's size.
+// Neither a box nor a point: the plain pop about pop-x, pop-y. Material
+// keeps its own motion, a scale about that point (material-t).
+
+import { Theme, Ease } from "theme.slint";
+import { MenuPlate } from "squircle.slint";
+
+export component MenuMorph inherits Rectangle {
+    in property <bool> open;
+    // back to closed at once, before it opens somewhere else: Rust sets it,
+    // reads `t`, and clears it
+    in property <bool> cut;
+    in property <length> home-x;
+    in property <length> home-y;
+    in property <length> home-w;
+    in property <length> home-h;
+    in property <length> home-r: Theme.radius-menu;
+    in property <length> from-x;
+    in property <length> from-y;
+    in property <length> from-w; // 0: not known
+    in property <length> from-h;
+    in property <length> from-r: 10px;
+    in property <bool> at-point;
+    in property <length> point-x;
+    in property <length> point-y;
+    // where the plain pop and Material's scale start from, in the menu
+    in property <length> pop-x: home-w / 2;
+    in property <length> pop-y: home-h / 2;
+    in property <float> pop-from: Theme.pop-from;
+    // in a window no larger than the menu: never past its size
+    in property <bool> bound;
+    // The plate: `solid` is the menus' inside their panel's own surface;
+    // else a fill, with a hairline off the plugin's glass
+    in property <bool> solid;
+    in property <bool> on-glass: Theme.plugin && !Theme.material;
+    in property <brush> fill: Theme.material ? Theme.menu-bg : on-glass ? transparent : Theme.panel;
+    in property <length> shadow: Theme.material ? 12px : 0px;
+    in property <length> shadow-y: 2px;
+    in property <color> shadow-color: Theme.dark ? #00000066 : #00000029;
+    // Material: in on its spring, gone at once (or a caller's own progress)
+    in property <float> material-from: 0.94;
+    in property <float> material-t: own-material;
+    property <float> own-material: cut ? 0 : open ? 1 : 0;
+    animate own-material { duration: open && !cut ? Theme.motion(350ms) : 0ms; easing: spring(0.36); }
+    callback gone(); // closed, and back where it came from
+
+    // The 28 px box at the pointer: inside the menu, in its corner there (it
+    // opened away from a screen's edge), so that corner stays put
+    pure function nub(home: length, len: length, at: length) -> length {
+        return home + max(0, min(1, (at - home) / max(1px, len))) * max(0px, len - 28px);
+    }
+    property <bool> boxed: !Theme.material && (at-point || from-w > 0px);
+    property <length> fx: at-point ? nub(home-x, home-w, point-x) : from-w > 0px ? from-x : home-x + pop-x * (1 - pop-from);
+    property <length> fy: at-point ? nub(home-y, home-h, point-y) : from-w > 0px ? from-y : home-y + pop-y * (1 - pop-from);
+    property <length> fw: at-point ? min(28px, home-w) : from-w > 0px ? from-w : home-w * pop-from;
+    property <length> fh: at-point ? min(28px, home-h) : from-w > 0px ? from-h : home-h * pop-from;
+    property <length> fr: boxed ? from-r : home-r * pop-from;
+
+    property <float> glass-t: cut ? 0 : open ? 1 : 0;
+    animate glass-t {
+        duration: cut ? 0ms : boxed ? (open ? Theme.time-morph : Theme.time-morph-back) : open ? Theme.time-pop : Theme.time-out;
+        easing: boxed ? (open ? Ease.morph : Ease.morph-back) : open ? Ease.pop : Ease.leave;
+    }
+    out property <float> t: Theme.material ? material-t : glass-t;
+    changed t => {
+        if !open && t <= 0.001 { root.gone(); }
+    }
+    property <float> k: Theme.material ? 1 : bound ? min(1, t) : t;
+    // (as drawn: the glass's)
+    out property <length> at-x: Theme.mix(fx, home-x, k);
+    out property <length> at-y: Theme.mix(fy, home-y, k);
+    out property <length> at-w: max(0px, Theme.mix(fw, home-w, k));
+    out property <length> at-h: max(0px, Theme.mix(fh, home-h, k));
+    out property <length> at-r: max(0px, Theme.mix(fr, home-r, k));
+    // (over a control that's still there: it melts into it at the very end)
+    out property <float> at-o: Theme.material || boxed ? max(0, min(1, Theme.material ? t : t * 6)) : Theme.pop-fade(t, open);
+    // what's inside: scaled with the width, held to the edge by the opener
+    property <float> content-k: Theme.material ? 1 : at-w / max(1px, home-w);
+    property <bool> from-below: boxed ? fy + fh / 2 > home-y + home-h / 2 : pop-y > home-h / 2;
+
+    x: at-x;
+    y: at-y;
+    width: at-w;
+    height: at-h;
+    opacity: at-o;
+    visible: at-o > 0.002;
+    transform-scale: Theme.material ? material-from + (1 - material-from) * t : 1;
+    transform-origin: { x: pop-x, y: pop-y };
+    border-radius: at-r;
+    background: solid ? transparent : fill;
+    // (the plugin's glass has its own rim, on its own curve)
+    border-width: solid || Theme.material || on-glass ? 0px : 0.5px;
+    border-color: Theme.separator;
+    drop-shadow-blur: solid ? 0px : shadow;
+    drop-shadow-offset-y: shadow-y;
+    // (none on the plugin's glass: Slint's shadow is a filled box, and
+    // darkened the see-through menu, 24 Dec)
+    drop-shadow-color: solid || shadow == 0px ? transparent : shadow-color;
+    if solid: MenuPlate { radius: at-r; }
+    // (clicks between rows stay in the menu)
+    TouchArea { }
+    Rectangle {
+        width: at-w;
+        height: at-h;
+        // (only on its way: a rounded clip is a layer)
+        clip: boxed && abs(root.k - 1) > 0.002;
+        border-radius: at-r;
+        Rectangle {
+            x: 0px;
+            y: from-below ? at-h - home-h * content-k : 0px;
+            width: home-w;
+            height: home-h;
+            opacity: boxed ? Theme.morph-in(t, open) : 1;
+            transform-scale: content-k;
+            transform-origin: { x: 0px, y: 0px };
+            @children
+        }
+    }
+    // (going back: a click on it chooses nothing)
+    if !open: TouchArea { }
+}

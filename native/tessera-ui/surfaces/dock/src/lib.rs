@@ -150,6 +150,15 @@ impl Win {
         let (x, size, pill) = if self.ui.get_magnified() { (slot.x, slot.size, self.ui.get_pill_width()) } else { (slot.rest_x, m.base, self.ui.get_rest_pill_width()) };
         (self.surface.logical_size().0 as f32 - pill) / 2.0 + x + size / 2.0
     }
+
+    /// The icon's box, for what grows out of it and goes back into it: its
+    /// left edge, how far its bottom is above the screen's, its size; at rest
+    /// (a menu open, the row settles), else as `centre` has it
+    fn icon_box(&self, slot: &ui::DockSlot, m: &Metrics, rest: bool) -> [f32; 3] {
+        let big = !rest && self.ui.get_magnified();
+        let (x, size, pill) = if big { (slot.x, slot.size, self.ui.get_pill_width()) } else { (slot.rest_x, m.base, self.ui.get_rest_pill_width()) };
+        [(self.surface.logical_size().0 as f32 - pill) / 2.0 + x, m.bottom_gap + m.pad, size]
+    }
 }
 
 struct MenuWin {
@@ -164,6 +173,15 @@ struct MenuWin {
     glass_sent: String,
     /// the panel open when it came up: another one opening closes it (DockLogic)
     open_was: String,
+}
+
+impl MenuWin {
+    /// The icon it grows out of and goes back into (Win::icon_box; size 0: none)
+    fn set_from(&self, [x, bottom, size]: [f32; 3]) {
+        self.ui.set_from_x(x);
+        self.ui.set_from_bottom(bottom);
+        self.ui.set_from_size(size);
+    }
 }
 
 #[derive(Default)]
@@ -516,6 +534,8 @@ impl Dock {
         }
         let dividers: Vec<bool> = self.items.iter().map(|i| i.divider).collect();
         let popup = self.menu.as_ref().is_some_and(|mw| mw.open) || self.stack_open;
+        // (still going back into its icon: the dock stays until it has)
+        let held = popup || self.menu.is_some();
         let windows = st.shell.get::<Windows>().cloned().unwrap_or_default();
         let plugin = st.shell.plugin;
         // (the on-screen keyboard's panel and its screen)
@@ -657,7 +677,7 @@ impl Dock {
                 w.surface.layer.set_exclusive_zone(layout::zone_with_keyboard(m.exclusive(s.auto_hide), kb));
                 w.surface.wl.commit();
             }
-            let hidden = layout::hidden(auto, w.reveal.revealed, popup || w.carry.is_some()) || kb;
+            let hidden = layout::hidden(auto, w.reveal.revealed, held || w.carry.is_some()) || kb;
             ui.set_hidden(hidden);
             if ww > 0.0 && w.surface.mapped.get() {
                 let rects = if kb { Vec::new() } else { layout::input(&m, &dividers, ww, wh, auto, hidden) };
@@ -911,7 +931,9 @@ impl Dock {
         let Some(w) = self.wins.iter().find(|w| w.output == output) else { return };
         let slot = w.slots.get(i).unwrap_or_default();
         let at = w.centre(&slot, &m);
-        st.shell.sender("downloadsstack")(Box::new(serde_json::json!({"open": true, "screen": output, "x": at, "barH": m.bar_h, "gap": m.bottom_gap})));
+        // (out of the icon, and back into it at rest)
+        let (from, back) = (w.icon_box(&slot, &m, false), w.icon_box(&slot, &m, true));
+        st.shell.sender("downloadsstack")(Box::new(serde_json::json!({"open": true, "screen": output, "x": at, "barH": m.bar_h, "gap": m.bottom_gap, "from": from, "back": back})));
         self.stack_open = true;
         self.update(st);
     }
@@ -925,13 +947,16 @@ impl Dock {
         // the screen x the menu points at: the icon's centre
         let slot = w.slots.get(i).unwrap_or_default();
         let at = w.centre(&slot, &m);
+        let from = w.icon_box(&slot, &m, false);
         // (the Trash's count is the watcher's, counted on its thread: a
         // read_dir of a big Trash here held up the menu)
         let mut rows = model::menu(&it, self.trash);
         // (the recently closed windows: the host's list, in the shell's state)
         let closed = st.shell.get::<ShellState>().map(|s| model::closed_of(s.get("recentlyClosed"))).unwrap_or_default();
         model::with_closed(&mut rows, &it, &closed);
-        if self.menu.as_ref().is_some_and(|mw| mw.output != output) {
+        // (another icon's, still going back there: this one starts at its own;
+        // the same icon's comes out again from where it is)
+        if self.menu.as_ref().is_some_and(|mw| mw.output != output || (!mw.open && mw.item.key() != it.key())) {
             let mw = self.menu.take().unwrap();
             st.shell.glass.set(&mw.output, MENU_NS, &[]);
             st.drop_surface(&mw.surface);
@@ -974,9 +999,13 @@ impl Dock {
         mw.ui_rows.set(ui_rows);
         mw.ui.set_point_x(at);
         mw.ui.set_point_bottom(m.bar_h + m.bottom_gap + 8.0);
+        mw.set_from(from);
         mw.ui.set_glass_plugin(st.shell.plugin && !st.shell.look.material);
         mw.item = it;
         mw.rows = rows;
+        // (takes the whole screen's clicks and the keyboard while open)
+        st.set_input_region(&mw.surface, None);
+        mw.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         mw.surface.show(0, 0);
         mw.open = true;
         mw.ui.set_shown(true);
@@ -984,16 +1013,25 @@ impl Dock {
         self.update(st);
     }
 
+    /// Close the menu: clicks and keys are the screen's again at once, while
+    /// it goes back into its icon (M::MenuClosed then drops it). Material's
+    /// is gone at once, as the QML's
     fn close_menu(&mut self, st: &mut State) {
-        if let Some(mw) = &mut self.menu {
-            if mw.open {
-                mw.open = false;
-                mw.ui.set_shown(false);
-            }
+        let m = self.metrics(st);
+        if let Some(mw) = self.menu.as_mut().filter(|mw| mw.open) {
+            // (where the icon is now; none if it's gone: it just fades)
+            let key = mw.item.key();
+            let back = self.wins.iter().find(|w| w.output == mw.output).and_then(|w| (0..w.slots.len()).filter_map(|i| w.slots.get(i)).find(|s| s.key == key.as_str()).map(|s| w.icon_box(&s, &m, true)));
+            mw.set_from(back.unwrap_or_default());
+            mw.open = false;
+            mw.ui.set_shown(false);
+            st.set_input_region(&mw.surface, Some(&[]));
+            mw.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            mw.surface.wl.commit();
         }
-        // (gone at once, as the QML's: ContextMenu.qml has no exit animation,
-        // its Loader drops it on `dismissed`)
-        self.menu_closed(st);
+        if m.material {
+            self.menu_closed(st);
+        }
         self.update(st);
     }
 
@@ -1008,7 +1046,7 @@ impl Dock {
     }
 
     fn menu_chosen(&mut self, st: &mut State, row: i32) {
-        let Some(mw) = &self.menu else { return };
+        let Some(mw) = self.menu.as_ref().filter(|m| m.open) else { return };
         let Some(action) = mw.rows.get(row as usize).and_then(|r| r.action) else { return };
         let (it, output) = (mw.item.clone(), mw.output.clone());
         self.close_menu(st);
@@ -1405,7 +1443,10 @@ impl Part for Dock {
             }
             M::MenuChosen(i) => self.menu_chosen(st, i),
             M::MenuDismissed => self.close_menu(st),
-            M::MenuClosed => self.menu_closed(st),
+            M::MenuClosed => {
+                self.menu_closed(st);
+                self.update(st);
+            }
         }
     }
 
@@ -1498,15 +1539,10 @@ impl Part for Dock {
                 return;
             }
             let ui = &mw.ui;
-            let s = ui.get_panel_scale();
-            let (px, py, pw, ph) = (ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_width(), ui.get_panel_height());
-            // scaled about its bottom edge, over the icon it's for, as dock.slint
-            let (x, y, gw, gh) = theme::grown(px, py, pw, ph, s, ui.get_panel_from_x(), ph);
-            let opacity = ui.get_panel_opacity();
-            let shape = theme::glass_shape(&look, x, y, gw, gh, ui.get_radius() * s, opacity, 1.0);
+            let shape = theme::morph_glass(&look, [ui.get_at_x(), ui.get_at_y(), ui.get_at_w(), ui.get_at_h(), ui.get_at_r()], ui.get_at_o(), 1.0);
             let key = format!("{shape:?}");
             if key != mw.glass_sent {
-                st.shell.glass.set(&mw.output, MENU_NS, if opacity > 0.002 { std::slice::from_ref(&shape) } else { &[] });
+                st.shell.glass.set(&mw.output, MENU_NS, shape.as_slice());
                 mw.glass_sent = key;
             }
         }

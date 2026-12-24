@@ -13,6 +13,7 @@ import { Theme, Ease } from "@tessera/theme.slint";
 import { SymIcon, Symbols } from "@tessera/symbols.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { MenuRow } from "@tessera/widgets.slint";
+import { MenuMorph } from "@tessera/menu-morph.slint";
 
 // Colours Theme doesn't carry: Glass's accents (Theme.accents) and two more
 // Material roles
@@ -1730,20 +1731,27 @@ export component Desktop inherits Window {
     in property <int> stack-more;
     in property <length> stack-x;
     in property <length> stack-y;
-    // (Glass: the panel pops out, its files one after another; it goes at
-    // once, as it did. Its glass in Rust takes the same scale and opacity)
-    property <float> stack-pop: 0;
-    animate stack-pop { duration: stack-open ? Theme.time-pop : 0ms; easing: Ease.pop; }
-    property <float> stack-clock: 0;
+    // the stack's icon: the panel grows out of it and goes back into it
+    // (menu-morph.slint), its files a row at a time (Glass, 24 Dec)
+    in property <length> stack-from-x;
+    in property <length> stack-from-y;
+    in property <length> stack-from-w; // 0: it isn't there
+    in property <length> stack-from-h;
+    in property <bool> stack-cut; // (another stack's: from its own icon)
+    // the panel as drawn, for its glass
+    out property <float> stack-t: stack-panel.t;
+    out property <length> stack-at-x: stack-panel.at-x;
+    out property <length> stack-at-y: stack-panel.at-y;
+    out property <length> stack-at-w: stack-panel.at-w;
+    out property <length> stack-at-h: stack-panel.at-h;
+    out property <length> stack-at-r: stack-panel.at-r;
+    out property <float> stack-at-o: stack-panel.at-o;
+    // (kept at its end while the panel leaves)
+    property <float> stack-clock: stack-open || stack-panel.t > 0.001 ? 1 : 0;
     animate stack-clock { duration: stack-open ? Theme.time-cascade : 0ms; easing: linear; }
-    changed stack-open => {
-        stack-pop = stack-open ? 1 : 0;
-        stack-clock = stack-open ? 1 : 0;
-    }
-    out property <float> stack-scale: Theme.material ? 1 : Theme.grow(Theme.pop-from, stack-pop);
-    out property <float> stack-fade: Theme.material ? 1 : Theme.pop-fade(stack-pop, true);
-    pure function stack-turn(i: int) -> float {
-        return Theme.material ? 1 : Theme.cascade(stack-clock, i);
+    changed stack-clock => { }
+    pure function stack-turn(row: int) -> float {
+        return Theme.material ? 1 : Theme.cascade(stack-clock, row);
     }
     // Lock and unlock (LockFx.desktop): set back to 0 at once, then run to 1
     // linearly over fx-ms; each widget and icon eases its own share
@@ -1858,27 +1866,35 @@ export component Desktop inherits Window {
     }
 
     // An open stack: its files in a panel beside it
-    if stack-open: Rectangle {
-        x: stack-x;
-        y: stack-y;
-        width: 4 * 96px + 24px;
-        height: min(4, ceil((stack-files.length + (stack-more > 0 ? 1 : 0)) / 4)) * 96px + 48px;
-        opacity: root.stack-fade;
-        transform-origin: { x: self.width / 2, y: self.height / 2 };
-        transform-scale: root.stack-scale;
-        border-radius: Theme.radius-popover;
-        // (Material: its glass is a see-through surface container)
-        background: Theme.material ? Theme.m3-surface-container.with-alpha(0.72) : glass-plugin ? transparent : Theme.panel;
+    stack-panel := MenuMorph {
+        open: stack-open;
+        cut: stack-cut;
+        home-x: stack-x;
+        home-y: stack-y;
+        home-w: 4 * 96px + 24px;
+        home-h: min(4, ceil((stack-files.length + (stack-more > 0 ? 1 : 0)) / 4)) * 96px + 48px;
+        home-r: Theme.radius-popover;
+        from-x: stack-from-x;
+        from-y: stack-from-y;
+        from-w: stack-from-w;
+        from-h: stack-from-h;
+        // (Material: its glass is a see-through surface container; there at once)
+        fill: Theme.material ? Theme.m3-surface-container.with-alpha(0.72) : glass-plugin ? transparent : Theme.panel;
+        on-glass: true;
+        shadow: 0px;
+        material-t: stack-open ? 1 : 0;
+        material-from: 1;
+        if stack-open || stack-panel.t > 0.001: Rectangle {
+        width: stack-panel.home-w;
+        height: stack-panel.home-h;
         accessible-role: list;
         accessible-label: stack-name;
-        TouchArea {} // (clicks stay inside)
         T { x: 14px; y: 10px; text: stack-name; font-size: Theme.body; font-weight: 600; }
         for f[i] in stack-files: Rectangle {
             x: 12px + Math.mod(i, 4) * 96px;
-            y: 36px + floor(i / 4) * 96px + (1 - root.stack-turn(i)) * Theme.cascade-rise;
+            y: 36px + floor(i / 4) * 96px + (1 - root.stack-turn(floor(i / 4))) * Theme.cascade-rise;
             width: 96px;
             height: 96px;
-            transform-scale: root.stack-turn(i) == 1 ? 1 : Theme.grow(Theme.cascade-from, root.stack-turn(i));
             accessible-role: list-item;
             accessible-label: f.name;
             accessible-action-default => { root.stack-file(i, false); }
@@ -1904,7 +1920,7 @@ export component Desktop inherits Window {
         // the rest: "+N more", the Desktop folder in the file manager
         if stack-more > 0: Rectangle {
             x: 12px + Math.mod(stack-files.length, 4) * 96px;
-            y: 36px + floor(stack-files.length / 4) * 96px;
+            y: 36px + floor(stack-files.length / 4) * 96px + (1 - root.stack-turn(floor(stack-files.length / 4))) * Theme.cascade-rise;
             width: 96px;
             height: 96px;
             accessible-role: button;
@@ -1923,6 +1939,7 @@ export component Desktop inherits Window {
             ma := TouchArea {
                 clicked => { root.open-stack-more(); }
             }
+        }
         }
     }
 }
@@ -1944,28 +1961,21 @@ export component DeskMenu inherits Window {
     in property <bool> shown;
     in property <bool> glass-plugin;
     in-out property <int> current: -1;
-    // (ContextMenu.qml: spring 5 / damping 0.36 in; no exit animation, it goes
-    // at once. Glass: out of the pointer, from its corner there, 24 Dec)
-    out property <float> progress: shown ? 1 : 0;
-    animate progress {
-        duration: !shown ? 0ms : Theme.material ? Theme.motion(350ms) : Theme.time-pop;
-        easing: Theme.material ? spring(0.36) : Ease.pop;
-    }
-    out property <length> panel-x: panel.x;
-    out property <length> panel-y: panel.y;
-    out property <length> panel-width: panel.width;
-    out property <length> panel-height: panel.height;
-    out property <float> panel-scale: panel.transform-scale;
-    out property <length> panel-ox: Theme.material ? 0px : max(0px, min(panel.width, point-x - panel.x));
-    out property <length> panel-oy: Theme.material ? 0px : max(0px, min(panel.height, point-y - panel.y));
-    out property <float> panel-fade: Theme.material ? min(1, progress) : Theme.pop-fade(progress, shown);
-    out property <length> radius: Theme.radius-menu;
+    // It comes out of the pointer, its corner there staying put, and goes
+    // back there (menu-morph.slint, 24 Dec); Material's springs in and goes
+    // at once
+    in property <bool> cut; // (it opens somewhere else while going back)
+    // the menu as drawn, for its glass
+    out property <float> t: panel.t;
+    out property <length> at-x: panel.at-x;
+    out property <length> at-y: panel.at-y;
+    out property <length> at-w: panel.at-w;
+    out property <length> at-h: panel.at-h;
+    out property <length> at-r: panel.at-r;
+    out property <float> at-o: panel.at-o;
     callback chosen(int);
     callback dismissed();
     callback closed();
-    changed progress => {
-        if !shown && progress <= 0.001 { closed(); }
-    }
     background: transparent;
     no-frame: true;
     title: "Desktop menu";
@@ -2009,29 +2019,27 @@ export component DeskMenu inherits Window {
             if (e.text == Key.Return || e.text == " ") && ok(current) { root.chosen(current); return accept; }
             reject
         }
-        panel := Rectangle {
-            width: root.menu-width;
+        panel := MenuMorph {
+            open: root.shown;
+            cut: root.cut;
+            home-w: root.menu-width;
             // (never taller than the screen: the rows scroll, so the last ones
             // (Edit Widgets…, Remove Widget) stay in reach on a short screen)
-            height: min(rows-layout.preferred-height, root.height - 16px);
-            x: max(8px, min(root.width - self.width - 8px, root.point-x));
-            y: root.point-y + self.height + 8px > root.height ? max(8px, root.point-y - self.height) : root.point-y;
-            opacity: root.panel-fade;
-            transform-origin: { x: root.panel-ox, y: root.panel-oy };
-            transform-scale: Theme.material ? 0.94 + 0.06 * root.progress : Theme.grow(Theme.pop-from, root.progress);
-            border-radius: root.radius;
-            background: Theme.material ? Theme.menu-bg : (root.glass-plugin ? transparent : Theme.panel);
-            // (the plugin's glass has its own rim, on its own curve)
-            border-width: Theme.material || root.glass-plugin ? 0 : 0.5px;
-            border-color: Theme.separator;
-            drop-shadow-blur: Theme.material ? 12px : 0;
-            drop-shadow-offset-y: 2px;
-            // (none on the plugin's glass: Slint's shadow is a filled box, and
-            // darkened the see-through menu, 24 Dec)
-            drop-shadow-color: root.glass-plugin ? transparent : Theme.dark ? #00000066 : #00000029;
+            home-h: min(rows-layout.preferred-height, root.height - 16px);
+            home-x: max(8px, min(root.width - self.home-w - 8px, root.point-x));
+            home-y: root.point-y + self.home-h + 8px > root.height ? max(8px, root.point-y - self.home-h) : root.point-y;
+            at-point: true;
+            point-x: root.point-x;
+            point-y: root.point-y;
+            pop-x: 0px;
+            pop-y: 0px;
+            on-glass: root.glass-plugin;
+            gone => { root.closed(); }
+            Rectangle {
+            width: panel.home-w;
+            height: panel.home-h;
             accessible-role: list;
             accessible-label: "Desktop menu";
-            TouchArea {}
             Flickable {
                 width: parent.width;
                 height: parent.height;
@@ -2049,6 +2057,7 @@ export component DeskMenu inherits Window {
                     hovered => { root.current = i; }
                     activate => { root.chosen(i); }
                 }
+            }
             }
             }
         }

@@ -9,6 +9,7 @@
 // out of the dock.
 
 import { Theme, Ease, Icon } from "@tessera/theme.slint";
+import { MenuMorph } from "@tessera/menu-morph.slint";
 import { SymIcon, Symbols } from "@tessera/symbols.slint";
 export { Symbols }
 
@@ -26,28 +27,32 @@ export component StackGlass inherits Window {
     callback quick-look(int);
     callback folder();
     callback dismissed();
-    // the card, for the glass (window px)
-    out property <float> card-x: (body.x + m) / 1px;
-    out property <float> card-y: (body.y + m) / 1px;
-    out property <float> card-w: (body.width - 2 * m) / 1px;
-    out property <float> card-h: (body.height - 2 * m) / 1px;
-    // (24 Dec: it grows out of the dock's icon, and the files fan out of it,
-    // the ones nearest the dock first, off one clock; it closes at once, its
-    // window gone, so nothing puts the clock back)
-    out property <float> fade: Theme.pop-fade(progress, shown);
-    out property <float> scale: Theme.grow(Theme.pop-from, progress);
-    out property <float> from-x: max(0, min(body.width / 1px, (stack-x - body.x) / 1px)); // (in body)
-    property <float> clock: shown ? 1 : 0;
+    callback closed(); // it's back in the icon
+    // the dock's icon, as it's drawn: its left edge, how far its bottom is
+    // above the screen's, its size (0: not known). The card grows out of it
+    // and goes back into it (menu-morph.slint), its rows of files coming in
+    // from the dock up, off one clock (24 Dec)
+    in property <length> from-x;
+    in property <length> from-bottom;
+    in property <length> from-size;
+    // the card as drawn, for its glass
+    out property <length> at-x: card.at-x;
+    out property <length> at-y: card.at-y;
+    out property <length> at-w: card.at-w;
+    out property <length> at-h: card.at-h;
+    out property <length> at-r: card.at-r;
+    out property <float> at-o: card.at-o;
+    // (kept at its end as the card leaves: nothing goes back row by row)
+    property <bool> came;
+    changed shown => { if shown { came = true; } }
+    property <float> clock: came ? 1 : 0;
     animate clock { duration: Theme.time-cascade; }
     public function focus-keys() {
         keys.focus();
     }
-    property <length> m: 24px;
     property <length> cell: 96px;
     property <int> n: files.length;
     property <int> rows: ceil(max(1, n) / 4);
-    property <float> progress: shown ? 1 : 0;
-    animate progress { duration: Theme.time-pop; easing: Ease.pop; }
     background: transparent;
     no-frame: true;
     title: "Downloads";
@@ -70,41 +75,34 @@ export component StackGlass inherits Window {
             }
             reject
         }
-        body := Rectangle {
-            width: 4 * cell + 24px + 2 * m;
-            height: rows * (cell + 8px) + 24px + 44px + 2 * m;
-            x: max(0px, min(root.width - self.width, stack-x - self.width / 2));
-            y: root.height - bar-height - bottom-gap - 8px - self.height + m;
-            opacity: fade;
-            transform-scale: scale;
-            transform-origin: { x: from-x * 1px, y: self.height };
-
-            Rectangle {
-                x: m;
-                y: m;
-                width: parent.width - 2 * m;
-                height: parent.height - 2 * m;
-                border-radius: Theme.radius-popover;
-                background: on-glass ? transparent : Theme.panel;
-                border-width: on-glass ? 0px : 0.5px;
-                border-color: Theme.separator;
-                drop-shadow-blur: 24px;
-                drop-shadow-offset-y: 6px;
-                // (none on the plugin's glass: a filled box under the see-through card)
-                drop-shadow-color: on-glass ? transparent : Theme.dark ? #0000003d : #0000001a;
-                // (clicks on the card don't close it)
-                TouchArea { }
-            }
+        card := MenuMorph {
+            open: root.shown;
+            home-w: 4 * cell + 24px;
+            home-h: rows * (cell + 8px) + 24px + 44px;
+            home-r: Theme.radius-popover;
+            // (24 px clear of the screen's sides)
+            home-x: max(24px, min(root.width - self.home-w - 24px, stack-x - self.home-w / 2));
+            home-y: root.height - bar-height - bottom-gap - 8px - self.home-h;
+            from-x: root.from-x;
+            from-y: root.height - root.from-bottom - root.from-size;
+            from-w: root.from-size;
+            from-h: root.from-size;
+            from-r: root.from-size * 0.225;
+            pop-x: max(0px, min(self.home-w, stack-x - self.home-x));
+            pop-y: self.home-h;
+            on-glass: root.on-glass;
+            shadow: 24px;
+            shadow-y: 6px;
+            shadow-color: Theme.dark ? #0000003d : #0000001a;
+            gone => { root.closed(); }
+            body := Rectangle {
+            width: 4 * cell + 24px;
+            height: rows * (cell + 8px) + 24px + 44px;
             for f[i] in files: Rectangle {
-                // (its turn: from half way back to the icon out to its place)
-                property <float> k: Theme.cascade(clock, n - 1 - i);
-                property <length> home-x: m + 12px + mod(i, 4) * cell;
-                property <length> home-y: m + 12px + floor(i / 4) * (cell + 8px);
-                x: home-x + (1 - k) * 0.5 * (from-x * 1px - cell / 2 - home-x);
-                y: home-y + (1 - k) * 0.5 * (body.height - m - cell - home-y);
-                opacity: min(1, k * 2);
-                transform-scale: Theme.grow(0.5, k);
-                transform-origin: { x: self.width / 2, y: self.height / 2 };
+                // (its row's turn, the one by the dock first)
+                property <float> k: Theme.cascade(clock, rows - 1 - floor(i / 4));
+                x: 12px + mod(i, 4) * cell;
+                y: 12px + floor(i / 4) * (cell + 8px) + (1 - k) * Theme.cascade-rise;
                 width: cell;
                 height: cell;
                 border-radius: Theme.radius-control;
@@ -165,9 +163,9 @@ export component StackGlass inherits Window {
                 }
             }
             if n == 0: Text {
-                x: m;
+                x: 0px;
                 y: body.height / 2 - self.height / 2 - 20px;
-                width: parent.width - 2 * m;
+                width: parent.width;
                 text: "Nothing downloaded yet";
                 color: Theme.secondary;
                 font-size: Theme.body;
@@ -176,7 +174,7 @@ export component StackGlass inherits Window {
             // Open the folder
             Rectangle {
                 x: (parent.width - self.width) / 2;
-                y: parent.height - m - 12px - self.height;
+                y: parent.height - 12px - self.height;
                 width: openl.preferred-width + 28px;
                 height: 28px;
                 border-radius: 14px;
@@ -197,6 +195,7 @@ export component StackGlass inherits Window {
                     mouse-cursor: pointer;
                     clicked => { root.folder(); }
                 }
+            }
             }
         }
     }

@@ -476,6 +476,13 @@ impl Launchpad {
                 w.menu_rows.set(rows);
                 ui.set_menu_w(wdt);
                 ui.set_menu_h(mn.items.iter().map(|i| if i.header { 26.0 } else { 28.0 }).sum());
+                // (the last one still going back, and this one's elsewhere: out of
+                // the pointer anew)
+                if !ui.get_menu_shown() && (ui.get_menu_x(), ui.get_menu_y()) != (mn.x + wdt / 2.0, mn.y) {
+                    ui.set_menu_cut(true);
+                    ui.get_menu_t();
+                    ui.set_menu_cut(false);
+                }
                 ui.set_menu_x(mn.x + wdt / 2.0);
                 ui.set_menu_y(mn.y);
                 ui.set_menu_current(mn.current);
@@ -807,17 +814,8 @@ impl Launchpad {
         let (x, y, gw, gh) = (ui.get_gx(), ui.get_gy(), ui.get_gw(), ui.get_gh());
         let (cx, cy) = (x + gw / 2.0, y + gh / 2.0);
         let mut shapes = vec![theme::glass_shape(&st.shell.look, cx - gw * k / 2.0, cy - gh * k / 2.0, gw * k, gh * k, 28.0 * k, p, 1.0)];
-        if let Some(mn) = &self.menu {
-            let wdt = 200f32.max(mn.items.iter().map(|i| i.text.chars().count()).max().unwrap_or(0) as f32 * 7.5 + 40.0);
-            let h: f32 = mn.items.iter().map(|i| if i.header { 26.0 } else { 28.0 }).sum::<f32>() + 10.0;
-            let (sw, sh) = w.surface.logical_size();
-            let (sw, sh) = (sw as f32, sh as f32);
-            let mx = 0f32.max((sw - wdt).min(mn.x));
-            let below = sh - mn.y;
-            let up = h > below && mn.y > below;
-            let my = 8f32.max((sh - 8.0 - h).min(if up { mn.y - h } else { mn.y }));
-            shapes.push(theme::glass_shape(&st.shell.look, mx, my, wdt, h, 14.0, 1.0, 0.35));
-        }
+        // (the menu as it's drawn, going back to the pointer too)
+        shapes.extend(theme::morph_glass(&st.shell.look, [ui.get_menu_at_x(), ui.get_menu_at_y(), ui.get_menu_at_w(), ui.get_menu_at_h(), ui.get_menu_at_r()], ui.get_menu_at_o() * p, 0.35));
         let key = format!("{shapes:?}");
         if key != w.glass_sent {
             st.shell.glass.set(&w.output, NS, &shapes);

@@ -70,6 +70,16 @@ export component LaunchpadPanel inherits Window {
     in property <length> menu-w;
     in property <length> menu-h;
     in-out property <int> menu-current: -1;
+    // (Rust: before it opens at another place while it's still going back)
+    in property <bool> menu-cut;
+    // the menu as drawn, for its glass
+    out property <float> menu-t: wmenu.t;
+    out property <length> menu-at-x: wmenu.at-x;
+    out property <length> menu-at-y: wmenu.at-y;
+    out property <length> menu-at-w: wmenu.at-w;
+    out property <length> menu-at-h: wmenu.at-h;
+    out property <length> menu-at-r: wmenu.at-r;
+    out property <float> menu-at-o: wmenu.at-o;
 
     // Theme.motion: 0 standard, 1 expressive, 2 snappy (Glass's choice), and its pace
     // (Theme.motion's kind, live from core: 0 standard, 1 expressive, 2 snappy)
@@ -808,7 +818,9 @@ export component LaunchpadPanel inherits Window {
     }
 
     // An app's menu
-    if menu-shown: WMenu {
+    wmenu := WMenu {
+        open: menu-shown;
+        cut: menu-cut;
         rows: menu-rows;
         point-x: menu-x;
         point-y: menu-y;

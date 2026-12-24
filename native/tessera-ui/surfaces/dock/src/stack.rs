@@ -31,6 +31,8 @@ enum S {
     Quick(i32),
     Folder,
     Dismissed,
+    /// back in the dock's icon: its window can go
+    Gone,
     Refresh,
     /// Downloads as listed on a worker (newest first)
     Listed(Vec<String>),
@@ -54,6 +56,10 @@ struct StackWin {
     open_was: String,
     glass_sent: String,
     settled: bool,
+    /// Glass: closed, and on its way back into the dock's icon
+    leaving: bool,
+    /// that icon at rest (Win::icon_box)
+    back: [f32; 3],
 }
 
 #[derive(Default)]
@@ -112,8 +118,11 @@ fn file_rows(st: &State, files: &[String], material: bool) -> Vec<ui::StackFile>
 }
 
 impl DownloadsStack {
-    fn open(&mut self, st: &mut State, output: &str, x: f32, bar_h: f32, gap: f32) {
-        self.close(st, false);
+    /// `from`, `back`: the dock's icon as it's drawn now, and at rest (its
+    /// left edge, its bottom above the screen's, its size; 0: not known)
+    fn open(&mut self, st: &mut State, output: &str, x: f32, bar_h: f32, gap: f32, from: [f32; 3], back: [f32; 3]) {
+        // (not told to the dock: it is opening this one)
+        self.unmake(st);
         let Some(wl) = st.output_named(output) else { return };
         let material = st.shell.look.material;
         let surface = overlay_surface(st, &wl, output);
@@ -149,6 +158,9 @@ impl DownloadsStack {
             u.set_bar_height(bar_h);
             u.set_bottom_gap(gap);
             u.set_on_glass(st.shell.plugin);
+            set_from(&u, from);
+            let to2 = to.clone();
+            u.on_closed(move || to2(Box::new(S::Gone)));
             let (a, b, c, d) = (to.clone(), to.clone(), to.clone(), to);
             u.on_open(move |i, right| a(Box::new(S::Open(i, right))));
             u.on_quick_look(move |i| b(Box::new(S::Quick(i))));
@@ -162,17 +174,45 @@ impl DownloadsStack {
         let refresh = slint::Timer::default();
         let to = st.shell.sender(STACK_NAME);
         refresh.start(slint::TimerMode::Repeated, Duration::from_secs(2), move || to(Box::new(S::Refresh)));
-        self.win = Some(StackWin { output: output.to_string(), surface, ui, files, rows, material, _refresh: refresh, open_was, glass_sent: String::new(), settled: false });
+        self.win = Some(StackWin { output: output.to_string(), surface, ui, files, rows, material, _refresh: refresh, open_was, glass_sent: String::new(), settled: false, leaving: false, back });
     }
 
-    /// Close it (instantly, as the QML's Loader), and tell the dock
-    fn close(&mut self, st: &mut State, _tell_dock: bool) {
-        let Some(w) = self.win.take() else { return };
+    /// Close it. Glass: clicks and keys are the screen's again at once, while
+    /// it goes back into the dock's icon (S::Gone then drops it); Material's
+    /// is gone at once, as the QML's Loader
+    fn close(&mut self, st: &mut State) {
+        let Some(w) = self.win.as_mut() else { return };
+        let StackUi::Glass(u) = &w.ui else { return self.drop_win(st) };
+        if w.leaving {
+            return;
+        }
+        w.leaving = true;
+        w._refresh.stop();
+        set_from(u, w.back);
+        u.set_shown(false);
+        st.set_input_region(&w.surface, Some(&[]));
+        w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        w.surface.wl.commit();
+    }
+
+    /// Its window gone now, and the dock told (it may hide again)
+    fn drop_win(&mut self, st: &mut State) {
+        if self.unmake(st) {
+            st.shell.sender("dock")(Box::new(M::StackClosed));
+        }
+    }
+
+    fn unmake(&mut self, st: &mut State) -> bool {
+        let Some(w) = self.win.take() else { return false };
         st.shell.glass.set(&w.output, STACK_NS, &[]);
         w.surface.hide(); // (unmapped now: dropping the window alone leaves it on screen)
         st.drop_surface(&w.surface);
-        // (the dock may hide again)
-        st.shell.sender("dock")(Box::new(M::StackClosed));
+        true
+    }
+
+    /// It is up (not on its way out)
+    fn up(&self) -> bool {
+        self.win.as_ref().is_some_and(|w| !w.leaving)
     }
 
     fn said(&mut self, st: &mut State, v: &serde_json::Value) {
@@ -180,12 +220,27 @@ impl DownloadsStack {
             Some(true) => {
                 let screen = v["screen"].as_str().unwrap_or("").to_string();
                 let Some(out) = Some(screen).filter(|s| !s.is_empty()).or_else(|| st.outputs_now().into_iter().next().map(|o| o.1)) else { return };
-                self.open(st, &out, v["x"].as_f64().unwrap_or(0.0) as f32, v["barH"].as_f64().unwrap_or(64.0) as f32, v["gap"].as_f64().unwrap_or(16.0) as f32);
+                self.open(st, &out, v["x"].as_f64().unwrap_or(0.0) as f32, v["barH"].as_f64().unwrap_or(64.0) as f32, v["gap"].as_f64().unwrap_or(16.0) as f32, box_of(&v["from"]), box_of(&v["back"]));
             }
-            Some(false) => self.close(st, true),
+            Some(false) => self.close(st),
             None => {}
         }
     }
+}
+
+/// The dock's icon in a message (Win::icon_box): none if it isn't there
+fn box_of(v: &serde_json::Value) -> [f32; 3] {
+    let n = |i: usize| v[i].as_f64().map(|n| n as f32);
+    match (n(0), n(1), n(2)) {
+        (Some(x), Some(bottom), Some(size)) => [x, bottom, size],
+        _ => [0.0; 3],
+    }
+}
+
+fn set_from(u: &ui::StackGlass, [x, bottom, size]: [f32; 3]) {
+    u.set_from_x(x);
+    u.set_from_bottom(bottom);
+    u.set_from_size(size);
 }
 
 /// A layer surface over a whole output that takes the keyboard (Escape)
@@ -217,14 +272,14 @@ impl Part for DownloadsStack {
                 }
                 self.said(st, &v);
             }
-            "close" => self.close(st, true),
+            "close" => self.close(st),
             _ => {}
         }
     }
 
     fn message(&mut self, st: &mut State, msg: Box<dyn Any + Send>) {
         if msg.is::<tessera_core::outside::Elsewhere>() {
-            return self.close(st, true);
+            return self.close(st);
         }
         let msg = match msg.downcast::<serde_json::Value>() {
             Ok(v) => return self.said(st, &v),
@@ -232,10 +287,19 @@ impl Part for DownloadsStack {
         };
         let Ok(m) = msg.downcast::<S>() else { return };
         let path = |w: &Option<StackWin>, i: i32| w.as_ref().and_then(|w| w.files.get(i.max(0) as usize).cloned());
+        // (on its way out: only its end is news)
+        if !self.up() && !matches!(*m, S::Gone) {
+            return;
+        }
         match *m {
+            S::Gone => {
+                if !self.up() {
+                    self.drop_win(st);
+                }
+            }
             S::Open(i, right) => {
                 let Some(p) = path(&self.win, i) else { return };
-                self.close(st, true);
+                self.close(st);
                 // right-click: share it with a nearby device
                 if right {
                     crate::shell::ask("panels.share", serde_json::json!([[p]]));
@@ -249,17 +313,14 @@ impl Part for DownloadsStack {
                 }
             }
             S::Folder => {
-                self.close(st, true);
+                self.close(st);
                 let cfg = st.shell.cfg.clone();
                 open_folder(&cfg, &downloads_dir());
             }
-            S::Dismissed => self.close(st, true),
+            S::Dismissed => self.close(st),
             // (listed off the UI thread: a big or network Downloads folder
             // stalled the stack's spring and every surface every 2 s)
             S::Refresh => {
-                if self.win.is_none() {
-                    return;
-                }
                 // (one at a time: a drive that doesn't answer got a waiting thread every 2 s)
                 static LISTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 if LISTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -291,33 +352,33 @@ impl Part for DownloadsStack {
         }
         let now = st.shell.get::<ShellState>().map(|s| s.str("open").to_string()).unwrap_or_default();
         if self.win.as_ref().is_some_and(|w| w.open_was != now) {
-            self.close(st, true);
+            self.close(st);
         }
     }
 
     fn config_changed(&mut self, st: &mut State, look: bool) {
         // (each look has its own stack: it closes)
         if look && self.win.is_some() {
-            self.close(st, true);
+            self.drop_win(st);
         }
     }
 
     fn output_removed(&mut self, st: &mut State, name: &str) {
         if self.win.as_ref().is_some_and(|w| w.output == name) {
-            self.close(st, true);
+            self.drop_win(st);
         }
     }
 
     fn surface_closed(&mut self, st: &mut State, s: &Rc<Surface>) {
         if self.win.as_ref().is_some_and(|w| Rc::ptr_eq(&w.surface, s)) {
-            self.close(st, true);
+            self.drop_win(st);
         }
     }
 
-    /// Glass: the card's shape on the plugin's glass, scaled about the dock
+    /// Glass: the card on the plugin's glass, as it's drawn
     fn after_frame(&mut self, st: &mut State) {
         // (open, it closes on a press on another screen too: outside.rs)
-        match self.win.as_ref() {
+        match self.win.as_ref().filter(|w| !w.leaving) {
             Some(w) => tessera_core::outside::open(&st.tx, STACK_NAME, &w.output),
             None => tessera_core::outside::close(&st.tx, STACK_NAME),
         }
@@ -327,15 +388,10 @@ impl Part for DownloadsStack {
         if !st.shell.plugin || !w.surface.mapped.get() {
             return;
         }
-        let (cx, cy, cw, ch) = (u.get_card_x(), u.get_card_y(), u.get_card_w(), u.get_card_h());
-        let (p, s) = (u.get_fade(), u.get_scale());
-        // (the card scales about the bottom of the body it sits in, over the
-        // dock's icon: the body is 24 px wider than the card all round)
-        let (x, y, gw, gh) = theme::grown(cx, cy, cw, ch, s, u.get_from_x() - 24.0, ch + 24.0);
-        let shape = theme::glass_shape(&st.shell.look, x, y, gw, gh, 18.0 * s, p, 1.0);
+        let shape = theme::morph_glass(&st.shell.look, [u.get_at_x(), u.get_at_y(), u.get_at_w(), u.get_at_h(), u.get_at_r()], u.get_at_o(), 1.0);
         let key = format!("{shape:?}");
         if key != w.glass_sent {
-            st.shell.glass.set(&w.output, STACK_NS, if p > 0.002 { std::slice::from_ref(&shape) } else { &[] });
+            st.shell.glass.set(&w.output, STACK_NS, shape.as_slice());
             w.glass_sent = key;
         }
     }
@@ -350,6 +406,14 @@ impl Part for DownloadsStack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_icon_it_grows_out_of() {
+        assert_eq!(box_of(&serde_json::json!([812.5, 18.0, 48.0])), [812.5, 18.0, 48.0]);
+        // (opened by the shell, or an older dock: the plain pop)
+        assert_eq!(box_of(&serde_json::Value::Null), [0.0; 3]);
+        assert_eq!(box_of(&serde_json::json!([812.5, 18.0])), [0.0; 3]);
+    }
 
     #[test]
     fn long_names_are_cut_in_the_middle() {

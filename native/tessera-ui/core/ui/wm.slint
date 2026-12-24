@@ -5,7 +5,7 @@
 
 import { Theme, Ease } from "theme.slint";
 import { MenuRow } from "widgets.slint";
-import { MenuPlate } from "squircle.slint";
+import { MenuMorph } from "menu-morph.slint";
 
 // A glyph as Icon.qml picks it (Material: a Material Symbol, 1.2× the size)
 export struct WGlyph {
@@ -147,18 +147,32 @@ export component WMenu inherits Rectangle {
     out property <length> mh: natural;
     // (a row's top and height in the list: scrolled into sight when current)
     function reveal(y: length, h: length) {
-        if y < -list.content-y {
-            list.content-y = -y;
-        } else if y + h > -list.content-y + list.height {
-            list.content-y = -(y + h - list.height);
+        if y < -scroll {
+            scroll = -y;
+        } else if y + h > -scroll + natural {
+            scroll = -(y + h - natural);
         }
     }
-    out property <float> openness: 0;
-    init => { openness = 1; }
-    animate openness { duration: Theme.motion(300ms); easing: spring(0.36); }
+    // It comes out of the pointer and goes back there (menu-morph.slint), so
+    // it is always in its window, `open` while it's up: made and removed with
+    // an `if`, it vanished at once on closing (24 Dec)
+    in property <bool> open;
+    in property <bool> cut;
+    // (as drawn, for its glass)
+    out property <float> t: body.t;
+    out property <length> at-x: body.at-x;
+    out property <length> at-y: body.at-y;
+    out property <length> at-w: body.at-w;
+    out property <length> at-h: body.at-h;
+    out property <length> at-r: body.at-r;
+    out property <float> at-o: body.at-o;
+    property <length> scroll;
+    changed open => {
+        if open { scroll = 0; }
+    }
     // a click outside closes it (a right or middle one too, as the dock's
     // and the desktop's menus)
-    TouchArea {
+    if open: TouchArea {
         clicked => { dismissed(); }
         pointer-event(e) => {
             if e.kind == PointerEventKind.down && e.button != PointerEventButton.left {
@@ -166,36 +180,45 @@ export component WMenu inherits Rectangle {
             }
         }
     }
-    body := Rectangle {
-        x: mx;
-        y: my;
-        width: menu-w;
-        height: natural;
-        border-radius: Theme.radius-menu; // (every menu's corner: the bar's, the dock's, the desktop's)
-        background: transparent;
-        opacity: min(1, openness);
-        accessible-role: AccessibleRole.list;
-        MenuPlate { }
-        TouchArea { }
-        list := Flickable {
-            width: parent.width;
-            height: parent.height;
-            content-height: rows-h + 10px;
-            VerticalLayout {
-                padding: 5px;
-                // (the kit's menu row: the dock's and the desktop's menus draw the same)
-                for r[i] in rows: MenuRow {
-                    text: r.text;
-                    header: r.header;
-                    separator: r.separator;
-                    enabled: r.enabled;
-                    hot: current == i;
-                    hovered => { root.current = i; }
-                    activate => { root.activate(i); }
-                    property <bool> is-current: current == i;
-                    changed is-current => {
-                        // (the row's place in the list: the layout's padding and the row's own y)
-                        if is-current { root.reveal(self.y, self.height); }
+    body := MenuMorph {
+        open: root.open;
+        cut: root.cut;
+        home-x: mx;
+        home-y: my;
+        home-w: menu-w;
+        home-h: natural;
+        // (it opens with a corner at the pointer: point-x is its middle)
+        at-point: true;
+        point-x: root.point-x - menu-w / 2;
+        point-y: root.point-y;
+        solid: true;
+        material-from: 1;
+        // (its rows only while it's there)
+        if root.open || body.t > 0.001: Rectangle {
+            width: menu-w;
+            height: natural;
+            accessible-role: AccessibleRole.list;
+            Flickable {
+                width: parent.width;
+                height: parent.height;
+                content-height: rows-h + 10px;
+                content-y <=> root.scroll;
+                VerticalLayout {
+                    padding: 5px;
+                    // (the kit's menu row: the dock's and the desktop's menus draw the same)
+                    for r[i] in rows: MenuRow {
+                        text: r.text;
+                        header: r.header;
+                        separator: r.separator;
+                        enabled: r.enabled;
+                        hot: current == i;
+                        hovered => { root.current = i; }
+                        activate => { root.activate(i); }
+                        property <bool> is-current: current == i;
+                        changed is-current => {
+                            // (the row's place in the list: the layout's padding and the row's own y)
+                            if is-current { root.reveal(self.y, self.height); }
+                        }
                     }
                 }
             }

@@ -233,8 +233,9 @@ impl Menu {
     fn rows_h(&self) -> f32 {
         self.items.iter().map(|i| if i.separator { 11.0 } else if i.header { 26.0 } else { 28.0 }).sum()
     }
-    /// Where it sits (ContextMenu.qml's body), for its glass; at most the
+    /// Where WMenu puts it (its glass is the drawn one's); at most the
     /// screen's height less 8 px each side, its rows scrolling inside (WMenu, #882)
+    #[cfg(test)]
     fn rect(&self, w: f32, h: f32) -> Rect {
         let (mw, natural) = (self.width(), (self.rows_h() + 10.0).min((h - 16.0).max(0.0)));
         let (px, py) = (self.x + mw / 2.0, self.y);
@@ -1029,6 +1030,13 @@ impl Overview {
             Some(mn) => {
                 let rows: Vec<ui::WMenuRow> = mn.items.iter().map(|i| ui::WMenuRow { text: i.text.as_str().into(), header: i.header, separator: i.separator, enabled: i.enabled }).collect();
                 w.l_menu.set(rows);
+                // (the last one still going back, and this one's elsewhere: out of
+                // the pointer anew)
+                if !ui.get_menu_shown() && (ui.get_menu_x(), ui.get_menu_y()) != (mn.x + mn.width() / 2.0, mn.y) {
+                    ui.set_menu_cut(true);
+                    ui.get_menu_t();
+                    ui.set_menu_cut(false);
+                }
                 ui.set_menu_x(mn.x + mn.width() / 2.0);
                 ui.set_menu_y(mn.y);
                 ui.set_menu_w(mn.width());
@@ -1790,10 +1798,8 @@ impl Overview {
             // Search: the field where it is (resting, or rising to Search's
             // place), the results' and web results' panels as they grow
             shapes.extend(search::glass_shapes(&*w.view, &look));
-            if let Some(mn) = &w.menu {
-                let r = mn.rect(w.w, w.h);
-                shapes.push(theme::glass_shape(&look, r.x, r.y, r.w, r.h, 14.0, o, 0.35));
-            }
+            // (the menu as it's drawn, going back to the pointer too)
+            shapes.extend(theme::morph_glass(&look, [ui.get_menu_at_x(), ui.get_menu_at_y(), ui.get_menu_at_w(), ui.get_menu_at_h(), ui.get_menu_at_r()], ui.get_menu_at_o() * o, 0.35));
             let key = tessera_core::theme::glass_key(&shapes);
             if key != w.glass_sent {
                 st.shell.glass.set(&w.output, NS, &shapes);
