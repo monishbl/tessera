@@ -8,6 +8,7 @@
 import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { PillButton } from "@tessera/widgets.slint";
+import { Swiped } from "@tessera/swipe.slint";
 
 // Glass without the tessera-glass plugin (Glass.qml's frosted fallback,
 // Theme.glass.frost): this tint over Hyprland's blur of what's behind (it
@@ -908,6 +909,11 @@ export component Banners inherits Window {
     in property <[StackPill]> pills;
     in property <bool> glass-plugin; // Glass: the plugin draws the glass under each card
     out property <bool> hovered: hover.has-hover;
+    // the card a finger has (its id; 0 none): its time waits (lib.rs `timers`)
+    in-out property <int> swiping;
+    // two fingers sideways on the touchpad (lib.rs, Surface::sideways)
+    in property <bool> side-held;
+    in property <length> side-x;
     property <length> m: 24px; // room round the cards (Glass's shadow; the window's edge)
     property <length> card-w: 360px;
     property <length> pill-h: Theme.material ? 32px : 26px;
@@ -971,26 +977,46 @@ export component Banners inherits Window {
             // plate under that translucent card; moving, the plate
             property <bool> settled: !live && b.depth > 0 && abs(place-y - b.ty / 1px) < 0.5 && abs(sc - b.tscale) < 0.002 && abs(drawn-h - b.plate / 1px) < 0.5;
             property <brush> surface: Theme.material ? Theme.m3-surface-container-high.with-alpha(Theme.blur ? 1 - 0.4 * (1 - Theme.panel-alpha) / 0.55 : 1) : glass-plugin ? transparent : Frost.tint;
-            // Swiped sideways (both looks, touch or a drag; #397): past a
-            // third of the way, or flung, it slides off and is dismissed;
-            // otherwise it springs back (Notification Center's Material rows)
-            property <length> sw-live: bswipe.current-position.x - bswipe.pressed-position.x;
-            property <length> sw-off: 0;
-            property <length> sw-dx: bswipe.swiping ? sw-live : sw-off;
-            animate sw-dx { duration: Theme.motion(bswipe.swiping ? 0ms : sw-off != 0 ? 150ms : Theme.material ? 322ms : Theme.time-settle); easing: sw-off != 0 ? cubic-bezier(0.3333, 0, 0.6667, 0) : Theme.material ? spring(0.5) : Ease.settle; }
-            property <length> sw-last-x;
-            property <duration> sw-last-t;
-            property <float> sw-vel;
+            // Swiped away (both looks; a finger, a drag, or two fingers on the
+            // touchpad; #397): it follows the finger, and goes off at its
+            // speed or springs back (swipe.slint, 24 Dec)
+            property <bool> may-swipe: live && !b.replying && !b.leaving && b.tfade > 0;
+            sw := Swiped {
+                across: card-w;
+                away: card-w + m;
+                both: Theme.material;
+                gone => { root.dismiss-banner(b.id); }
+            }
             property <int> bid: b.id;
-            changed bid => { self.sw-off = 0; }
+            changed bid => { sw.reset(); }
+            // (the touchpad's fingers take the card under the pointer, to their end)
+            property <bool> side-on;
+            property <length> side-from;
+            property <bool> side: root.side-held;
+            changed side => {
+                if side {
+                    if may-swipe && card-hover.has-hover {
+                        side-from = sw.dx;
+                        side-on = true;
+                        root.swiping = b.id;
+                        sw.follow(side-from + root.side-x);
+                    }
+                } else if side-on {
+                    side-on = false;
+                    root.swiping = 0;
+                    sw.let-go();
+                }
+            }
+            property <length> side-at: root.side-x;
+            changed side-at => { if side-on { sw.follow(side-from + side-at); } }
 
-            x: m + sw-dx + (1 - enter) * card-w * (Theme.material ? 0.4 : 0.55);
+            x: m + sw.dx + (1 - enter) * card-w * (Theme.material ? 0.4 : 0.55);
             y: m + place-y * 1px + (1 - enter) * (Theme.material ? -16px : -30px);
             width: card-w;
             height: drawn-h * 1px;
             transform-origin: { x: self.width / 2, y: self.height };
             transform-scale: size;
-            opacity: shown * (1 - 0.6 * min(1, abs(sw-dx) / card-w));
+            opacity: shown * (1 - 0.6 * min(1, abs(sw.dx) / card-w));
             // Glass: no plugin (Hyprland's blur behind the window): a tint;
             // Material: its tonal card, elevation 3 when it's in front
             border-radius: Theme.material ? 24px : 22px;
@@ -1006,42 +1032,34 @@ export component Banners inherits Window {
             accessible-action-default => { root.activated(b.id); }
 
             // Glass: where the plugin draws its glass, as it moves and fades
-            property <string> geometry: self.x / 1px + " " + self.y / 1px + " " + self.width / 1px + " " + self.height / 1px + " " + size + " " + shown;
-            changed geometry => { root.moved(b.id, self.x, self.y, self.width, self.height, shown, size); }
+            property <string> geometry: self.x / 1px + " " + self.y / 1px + " " + self.width / 1px + " " + self.height / 1px + " " + size + " " + self.opacity;
+            changed geometry => { root.moved(b.id, self.x, self.y, self.width, self.height, self.opacity, size); }
             changed natural => { root.measured(b.id, natural); }
             init => {
                 root.measured(b.id, natural);
-                root.moved(b.id, self.x, self.y, self.width, self.height, shown, size);
+                root.moved(b.id, self.x, self.y, self.width, self.height, self.opacity, size);
             }
 
-            sw-fly := Timer {
-                interval: 150ms;
-                running: false;
-                triggered => {
-                    self.running = false;
-                    root.dismiss-banner(b.id);
-                }
-            }
             bswipe := SwipeGestureHandler {
-                enabled: live && !b.replying && !b.leaving && b.tfade > 0;
+                enabled: may-swipe;
                 handle-swipe-left: true;
                 handle-swipe-right: true;
+                // (its positions are the card's own, and the card moves with
+                // the finger: where it is now is added, or it lagged and shook)
                 moved => {
-                    let dt = max(1, (animation-tick() - parent.sw-last-t) / 1ms);
-                    parent.sw-vel = (parent.sw-live - parent.sw-last-x) / 1px / dt;
-                    parent.sw-last-x = parent.sw-live;
-                    parent.sw-last-t = animation-tick();
-                }
-                // (past a third, or flung over 900 px/s its way)
-                swiped => {
-                    if abs(parent.sw-live) > card-w / 3 || (abs(parent.sw-vel) > 0.9 && parent.sw-vel * parent.sw-live / 1px > 0) {
-                        parent.sw-off = (parent.sw-live > 0 ? 1 : -1) * (card-w + m);
-                        sw-fly.running = true;
-                    } else {
-                        parent.sw-off = 0;
+                    if self.swiping {
+                        root.swiping = b.id;
+                        sw.follow(self.current-position.x - self.pressed-position.x + sw.dx);
                     }
                 }
-                cancelled => { parent.sw-off = 0; }
+                swiped => {
+                    root.swiping = 0;
+                    sw.let-go();
+                }
+                cancelled => {
+                    root.swiping = 0;
+                    sw.back();
+                }
             card-hover := TouchArea {
                 // (a card waiting behind the last that fits, fanned out: no clicks; #212)
                 enabled: live && b.tfade > 0;

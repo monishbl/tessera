@@ -203,7 +203,7 @@ pub fn gestures(cx: &mut Ctx, p: &mut Page) {
             cx.menu(&menu, items);
             rows.push(Row::custom(G, "gesture").data(opts).detail(what).tone(if warn { 4 } else { 1 }).id(menu).enabled(!disabled));
         }
-        let g = p.group("Gestures").footer("“Left or right” covers both directions, “Any direction” every swipe, “Pinch or spread” both pinches. A long press (fingers resting still) needs Tessera's glass plugin.");
+        let g = p.group("Gestures").footer("“Left or right” covers both directions, “Any direction” every swipe, “Pinch or spread” both pinches. A long press (fingers resting still) needs Tessera's glass plugin. With the pointer on the menu bar's right end, a swipe down pulls Quick Settings or, on the clock, Notification Center down with your fingers; a swipe up pushes it back.");
         for r in rows {
             g.row(r);
         }

@@ -10,6 +10,7 @@ import { Theme, Ease } from "@tessera/theme.slint";
 import { Squircle, MenuPlate } from "@tessera/squircle.slint";
 import { RowRing } from "@tessera/focus.slint";
 import { ScrollIndicator, Switch, IconButton, PillButton } from "@tessera/widgets.slint";
+import { Pulled } from "@tessera/swipe.slint";
 
 // An icon: Phosphor, or in Material the matching Material Symbols glyph (sym)
 export struct CcIc {
@@ -2395,16 +2396,27 @@ export component ControlCenter inherits Window {
     in property <int> page-kbd-sub; // in a row of buttons, which one
     in property <length> page-cap: 4000px; // its list scrolls past this (Wi-Fi, Bluetooth: 360)
 
-    out property <float> openness: shown ? 1 : 0;
+    // by itself, and under a finger that pulls it down or pushes it up
+    // (swipe.slint, lib.rs `pulled`)
+    property <float> openness-auto: shown ? 1 : 0;
+    // (kept up to date while the finger has it, else its next closing had nothing to animate from)
+    changed openness-auto => { }
+    hand := Pulled { auto: openness-auto; }
+    out property <float> openness: hand.at;
+    public function pull-take(o: float) { hand.take(o); }
+    public function pull-let-go(open: bool, v: float) { hand.let-go(open, v); }
+    public function pull-over() { hand.by-hand = false; }
+    // a press on nothing: the panel's own ground, or outside it
+    out property <bool> empty-pressed: outside.pressed || ground.pressed;
     out property <bool> page-hover: (Theme.material ? m-page.hovered : sub-page.hovered) && paging;
     out property <length> panel-x: self.width - 24px - panel-w;
     // (Glass doesn't slide: it grows out of its bar item, 24 Dec)
-    out property <length> panel-y: Theme.material ? 34px - (1 - min(1, openness)) * 8px : 34px;
+    out property <length> panel-y: Theme.material ? 34px - (1 - min(1, openness)) * (hand.by-hand ? 48px : 8px) : 34px;
     out property <float> panel-scale: Theme.material ? 1 : Theme.grow(Theme.pop-from, openness);
     out property <length> panel-ox: max(0px, min(panel-w, anchor-x + 14px - panel-x));
     out property <length> panel-w: content-w + 2 * pad;
     out property <length> panel-h: body-h + 2 * pad;
-    out property <float> panel-opacity: Theme.material ? min(1, max(0, openness)) : Theme.pop-fade(openness, shown);
+    out property <float> panel-opacity: Theme.material ? min(1, max(0, openness)) : Theme.pop-fade(openness, shown || hand.by-hand);
     out property <float> sub-show: paging && !Theme.material ? 1 : 0;
     out property <length> sub-w: 320px + 32px;
     out property <length> sub-h: sub-page.preferred-height + 32px;
@@ -2491,11 +2503,13 @@ export component ControlCenter inherits Window {
     }
     // Glass's stagger: one clock for the tiles and the footer, one for the
     // rows of the page beside it (Theme.cascade; at rest, 1, in Material)
-    out property <float> clock: rising || Theme.material ? 1 : 0;
-    animate clock { duration: rising && !Theme.material ? Theme.time-cascade : 0ms; }
+    property <float> clock-auto: rising || Theme.material ? 1 : 0;
+    // (pulled: the pieces come and go with the finger)
+    out property <float> clock: hand.by-hand && !Theme.material ? hand.cascade : clock-auto;
+    animate clock-auto { duration: rising && !Theme.material ? Theme.time-cascade : 0ms; }
     // (read here, so that it is back at 0 after a close even while hidden:
     // else it stays at 1 and the next opening does not cascade)
-    changed clock => { }
+    changed clock-auto => { }
     property <bool> sub-rising;
     property <float> sub-clock: sub-rising || Theme.material ? 1 : 0;
     animate sub-clock { duration: sub-rising && !Theme.material ? Theme.time-cascade : 0ms; }
@@ -2515,11 +2529,15 @@ export component ControlCenter inherits Window {
     property <float> dim-shown: paging && !Theme.material ? 1 : 0;
     animate dim-shown { duration: Theme.move-standard; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
 
-    animate openness {
-        duration: Theme.material ? Theme.motion(shown ? 370ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
+    animate openness-auto {
+        duration: hand.by-hand ? 0ms : Theme.material ? Theme.motion(shown ? 370ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
         easing: Theme.material ? (shown ? spring(0.3) : cubic-bezier(0.3, 0, 0.8, 0.15)) : shown ? Ease.pop : Ease.leave;
     }
-    changed openness => {
+    changed openness => { gone-by-now(); }
+    // (pushed all the way up before it's let go: openness has nothing left to change)
+    property <bool> away: !shown && openness <= 0.001;
+    changed away => { gone-by-now(); }
+    function gone-by-now() {
         if !shown && openness <= 0.001 {
             rising = false;
             sub-rising = false;
@@ -2533,7 +2551,7 @@ export component ControlCenter inherits Window {
             return reject;
         }
         // A click outside closes it
-        TouchArea {
+        outside := TouchArea {
             enabled: shown;
             clicked => { dismissed(); }
         }
@@ -2568,7 +2586,7 @@ export component ControlCenter inherits Window {
             // clicks on the panel's empty parts stay here (Glass: a press
             // there closes the page beside it; on a control the control
             // closes it and still acts: GlassModule.pressed-any)
-            TouchArea {
+            ground := TouchArea {
                 pointer-event(e) => {
                     if e.kind == PointerEventKind.down && paging && !Theme.material { back(); }
                 }

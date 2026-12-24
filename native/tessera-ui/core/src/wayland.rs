@@ -155,6 +155,12 @@ pub struct Surface {
     /// the pointer's shape Slint asked for over this surface (a TouchArea's
     /// `mouse-cursor`); None: hidden (`MouseCursor.none`: Bedside Mode)
     pub cursor: Cell<Option<Shape>>,
+    /// offered its pointer events first: a pull (swipe.rs `watch`)
+    pub pull: RefCell<Option<Box<dyn Fn(&WindowEvent) -> crate::swipe::Taken>>>,
+    /// a touchpad's two fingers sideways over it: how far to the right, None
+    /// as they lift; without this they scroll it, as ever (swipe.rs `Side`)
+    pub sideways: RefCell<Option<Box<dyn Fn(Option<f32>)>>>,
+    side: Cell<crate::swipe::Side>,
     /// the part that made it: its input runs as that part's code, and it
     /// goes with that part if it panics (contain.rs)
     pub owner: &'static str,
@@ -251,6 +257,51 @@ impl Surface {
     /// An event for its window: Slint runs the part's callbacks inside, so
     /// as that part's code (contain.rs: a panic there is the part's)
     pub fn dispatch(&self, e: WindowEvent) {
+        use crate::swipe::Taken;
+        let taken = self.pull.borrow().as_ref().map_or(Taken::No, |f| f(&e));
+        match taken {
+            Taken::No => {}
+            Taken::Yes => return,
+            Taken::Now => {
+                // (the press comes up outside, so nothing is clicked: as touch.rs)
+                let position = LogicalPosition::new(-1.0e5, -1.0e5);
+                self.dispatch_now(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+                return self.dispatch_now(WindowEvent::PointerExited);
+            }
+        }
+        self.dispatch_now(e)
+    }
+    /// A touchpad's scroll sideways, for a part that asked (`sideways`): true
+    /// when it's that, not a scroll of its lists
+    fn scrolled_sideways(&self, e: &PointerEventKind) -> bool {
+        use crate::swipe::Sided;
+        let sideways = self.sideways.borrow();
+        let Some(f) = sideways.as_ref() else { return false };
+        let mut side = self.side.get();
+        let told = match e {
+            PointerEventKind::Axis { horizontal, vertical, source, .. } => {
+                use smithay_client_toolkit::reexports::client::protocol::wl_pointer::{AxisRelativeDirection, AxisSource};
+                // (the fingers' own way: natural scrolling turns the axis round)
+                let d = |a: &smithay_client_toolkit::seat::pointer::AxisScroll| if a.relative_direction == Some(AxisRelativeDirection::Identical) { a.absolute as f32 } else { -(a.absolute as f32) };
+                side.feed(d(horizontal), d(vertical), *source == Some(AxisSource::Finger), horizontal.stop || vertical.stop)
+            }
+            PointerEventKind::Press { .. } | PointerEventKind::Leave { .. } => side.end(),
+            _ => Sided::No,
+        };
+        self.side.set(side);
+        match told {
+            Sided::No => false,
+            Sided::By(x) => {
+                crate::contain::guard(self.owner, || f(Some(x)));
+                true
+            }
+            Sided::End => {
+                crate::contain::guard(self.owner, || f(None));
+                matches!(e, PointerEventKind::Axis { .. })
+            }
+        }
+    }
+    fn dispatch_now(&self, e: WindowEvent) {
         crate::contain::guard(self.owner, || self.window.dispatch_event(e));
     }
     fn physical(&self) -> PhysicalSize {
@@ -1036,6 +1087,9 @@ impl State {
             ime: RefCell::new(None),
             stats: RefCell::new(Default::default()),
             cursor: Cell::new(Some(Shape::Default)),
+            pull: RefCell::new(None),
+            sideways: RefCell::new(None),
+            side: Cell::new(Default::default()),
             owner: crate::contain::current(),
         });
         NEXT.with(|n| *n.borrow_mut() = Some(surface.clone()));
@@ -1674,6 +1728,9 @@ impl State {
             }
             let shown = at.unwrap_or(e.position);
             let position = LogicalPosition::new(shown.0 as f32, shown.1 as f32);
+            if s.scrolled_sideways(&e.kind) {
+                continue;
+            }
             match &e.kind {
                 PointerEventKind::Enter { serial } => {
                     POINTER_SERIAL.set(*serial);

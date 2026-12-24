@@ -1,0 +1,132 @@
+// Motion that follows the finger, then goes on at its speed (24 Dec;
+// core/src/swipe.rs has the maths, and says when it's a swipe at all).
+// A surface exports `Swipe` in its ui/main.slint and binds it (swipe_global!).
+import { Theme } from "theme.slint";
+
+export global Swipe {
+    // where a card is drawn for the finger's px: raw, both ways?, the room it gives the wrong way
+    pure callback drawn(float, bool, float) -> float;
+    // after letting go: t 0..1, from, to, speed over the whole time, going off?
+    pure callback glide(float, float, float, float, bool) -> float;
+    pure callback fly-ms(float, float) -> float; // distance, speed
+    // one finger: it began, it is here, it let go (-1 left, 1 right, 0 back), how fast (px per ms)
+    callback begin();
+    callback follow(float);
+    callback release(float, float, bool) -> int; // raw, the card's width, both ways?
+    callback speed() -> float;
+}
+
+// A card that's swiped away sideways: `x: … + swiped.dx`
+export component Swiped inherits Rectangle {
+    in property <length> across; // the card's width
+    in property <length> away; // how far it goes to be gone
+    in property <bool> both; // either way (Material); else to the right, and the left only gives
+    in property <length> give: 16px;
+    callback gone(); // off: dismiss it
+
+    out property <bool> held; // the finger has it
+    out property <length> dx: (held ? Swipe.drawn(raw, both, give / 1px) : clock >= 1 ? goal : Swipe.glide(clock, start, goal, speed * ms, off)) * 1px;
+    out property <bool> loose: held || dx != 0px;
+
+    property <float> raw;
+    property <float> start;
+    property <float> goal;
+    property <float> speed;
+    property <bool> off;
+    property <float> ms: 1;
+    property <bool> snap;
+    property <float> clock: 1;
+    animate clock { duration: snap ? 0ms : Theme.motion(ms * 1ms); easing: linear; }
+
+    width: 0px;
+    height: 0px;
+
+    done := Timer {
+        interval: max(1ms, Theme.motion(ms * 1ms));
+        running: false;
+        triggered => {
+            self.running = false;
+            root.gone();
+        }
+    }
+
+    function go(way: int) {
+        start = dx / 1px;
+        speed = way == 0 && raw < 0 && !both ? 0 : Swipe.speed();
+        goal = way * (away / 1px);
+        off = way != 0;
+        ms = off ? Swipe.fly-ms(goal - start, speed) : Theme.material ? 322 : 330;
+        held = false;
+        snap = true;
+        clock = 0;
+        snap = false;
+        clock = 1;
+        if off { done.running = true; }
+    }
+    public function follow(x: length) {
+        if off { return; }
+        if !held {
+            held = true;
+            Swipe.begin();
+        }
+        raw = x / 1px;
+        Swipe.follow(raw);
+    }
+    public function let-go() {
+        if held { go(Swipe.release(raw, across / 1px, both)); }
+    }
+    // (the finger was taken away: back to its place)
+    public function back() {
+        if held { go(0); }
+    }
+    // Another card is in its place now: at rest
+    public function reset() {
+        held = false;
+        off = false;
+        goal = 0;
+        done.running = false;
+        snap = true;
+        clock = 1;
+        snap = false;
+    }
+}
+
+// A panel pulled open or pushed closed: `auto` is its openness by itself
+// (its own animation); while and after a pull, `at` is the finger's
+export component Pulled inherits Rectangle {
+    in property <float> auto;
+    // from a pull's start until the panel next opens or closes by itself;
+    // `auto` doesn't animate meanwhile
+    in-out property <bool> by-hand;
+    out property <float> at: !by-hand ? auto : held ? pull : clock >= 1 ? goal : Swipe.glide(clock, pull, goal, speed * ms, false);
+    // a cascade's clock for a pull: the pieces come and go with it
+    out property <float> cascade: max(0, min(1, at));
+
+    property <bool> held;
+    property <float> pull;
+    property <float> goal;
+    property <float> speed;
+    property <float> ms: 1;
+    property <bool> snap;
+    property <float> clock: 1;
+    animate clock { duration: snap ? 0ms : Theme.motion(ms * 1ms); easing: linear; }
+
+    width: 0px;
+    height: 0px;
+
+    public function take(o: float) {
+        by-hand = true;
+        held = true;
+        pull = o;
+    }
+    public function let-go(open: bool, v: float) {
+        goal = open ? 1 : 0;
+        speed = v;
+        ms = open ? (Theme.material ? 370 : 340) : 260;
+        held = false;
+        snap = true;
+        clock = 0;
+        snap = false;
+        clock = 1;
+    }
+}

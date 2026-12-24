@@ -11,6 +11,7 @@ import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { IconButton, StateShape, Segmented, ScrollIndicator } from "@tessera/widgets.slint";
 import { FocusRing, RowRing } from "@tessera/focus.slint";
+import { Swiped, Pulled } from "@tessera/swipe.slint";
 import { CalendarTab, TodoTab, NcDay, NcItem, NcTodo, NcTarget, NcDraft } from "@tessera/calendar.slint";
 import { Banner, GlassCard, MaterialCard, Expander, Frost, Sliver } from "notifications.slint";
 import { DigestCard, DigestLine, DigestButton } from "digest.slint";
@@ -238,7 +239,7 @@ component FocusTab {
                     icon-size: 18px;
                     icon: "\u{e038}";
                     label: "Reset";
-                    clicked => { act("sw.reset"); }
+                    clicked => { act("swept-card.reset"); }
                 }
             }
             for l in laps: HorizontalLayout {
@@ -355,7 +356,20 @@ export component Center inherits Window {
     out property <length> list-height: flick.height;
     out property <length> clear-left: body.x + pad + content-w - clear-w;
     out property <length> clear-top: body.y + pad + outer.content-y + 1px;
-    out property <float> openness: shown ? 1 : 0;
+    // by itself, and under a finger that pulls it down or pushes it up
+    // (swipe.slint; panel.rs `nc_pulled`)
+    property <float> openness-auto: shown ? 1 : 0;
+    changed openness-auto => { }
+    hand := Pulled { auto: openness-auto; }
+    out property <float> openness: hand.at;
+    public function pull-take(o: float) { hand.take(o); }
+    public function pull-let-go(open: bool, v: float) { hand.let-go(open, v); }
+    public function pull-over() { hand.by-hand = false; }
+    // a press on nothing: the panel's own ground, or outside it
+    out property <bool> empty-pressed: outside.pressed || ground.pressed;
+    // two fingers sideways on the touchpad (panel.rs, Surface::sideways)
+    in property <bool> side-held;
+    in property <length> side-x;
     // the widgets' card, in the panel (Glass without the panel: its glass)
     out property <length> widgets-y: pad + outer.content-y + widgets-at.y + widgets.y;
     out property <length> widgets-h: widgets.height;
@@ -403,7 +417,7 @@ export component Center inherits Window {
     }
     callback focus-mode-set(int);
     callback act(string);
-    callback card(int, length, length, length, length, float, float); // a row's card as drawn: index, its top in the list, height (Glass's chips), width, its stack's peek, scale (about its foot) and opacity
+    callback card(int, length, length, length, length, float, float, length); // a row's card as drawn: index, its top in the list, height (Glass's chips), width, its stack's peek, scale (about its foot), opacity, and how far it's swiped
 
     background: transparent;
     no-frame: true;
@@ -412,11 +426,15 @@ export component Center inherits Window {
 
     // (Material: Popover.qml, closes in Theme.motion.popover × 0.7 on its
     // exit curve, as Control Center and the status menus)
-    animate openness {
-        duration: Theme.material ? Theme.motion(shown ? 420ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
+    animate openness-auto {
+        duration: hand.by-hand ? 0ms : Theme.material ? Theme.motion(shown ? 420ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
         easing: Theme.material ? (shown ? spring(0.3) : cubic-bezier(0.3, 0, 0.8, 0.15)) : shown ? Ease.pop : Ease.leave;
     }
-    changed openness => {
+    changed openness => { gone-by-now(); }
+    // (pushed all the way up before it's let go: openness has nothing left to change)
+    property <bool> away: !shown && openness <= 0.001;
+    changed away => { gone-by-now(); }
+    function gone-by-now() {
         if !shown && openness <= 0.001 {
             opening = 0;
             closed();
@@ -447,7 +465,7 @@ export component Center inherits Window {
     property <int> rows-from: digest-shown ? 1 : 0;
     out property <int> widgets-piece: rows-from + (anything ? min(rows.length, 4) : 1);
     pure function piece(n: int) -> float {
-        return Theme.material ? 1 : Theme.cascade(opening, n);
+        return Theme.material ? 1 : Theme.cascade(hand.by-hand ? hand.cascade : opening, n); // (pulled: they come and go with the finger)
     }
     // (a piece as it comes: px below its place, its scale about its middle,
     // its opacity; Rust gives its glass the same)
@@ -505,7 +523,7 @@ export component Center inherits Window {
     animate col-held { duration: glide ? Theme.time-settle : 0ms; easing: Ease.standard; }
 
     // A click outside closes it (Popover.qml's catcher)
-    TouchArea {
+    outside := TouchArea {
         enabled: shown;
         clicked => { dismissed(); }
     }
@@ -570,8 +588,8 @@ export component Center inherits Window {
             width: content-w + 2 * pad;
             height: min((Theme.material ? col.preferred-height : max(col.preferred-height, col-held)) + 2 * pad, root.height - 34px - m);
             x: parent.width - self.width - m;
-            y: 34px + (Theme.material ? (1 - openness) * -8px : 0px);
-            opacity: Theme.material ? min(1, openness) : Theme.pop-fade(openness, shown);
+            y: 34px + (Theme.material ? (1 - min(1, openness)) * (hand.by-hand ? -48px : -8px) : 0px);
+            opacity: Theme.material ? min(1, openness) : Theme.pop-fade(openness, shown || hand.by-hand);
             transform-origin: { x: root.body-ox, y: 0px };
             transform-scale: root.body-scale;
             border-radius: radius;
@@ -589,19 +607,21 @@ export component Center inherits Window {
             accessible-role: groupbox;
             accessible-label: "Notification Center";
             // (clicks inside stay inside)
-            TouchArea { }
+            ground := TouchArea { }
 
             // (no taller than the screen below the bar: on 1366x768, or 1080p
             // scaled, the calendar, to-dos and editor ran off the bottom; the
             // rest scrolls; audit #34)
+            // (as wide as the panel: a card swiped away goes to its edge)
             outer := Flickable {
-                x: pad;
+                x: 0px;
                 y: pad;
-                width: content-w;
+                width: content-w + 2 * pad;
                 height: body.height - 2 * pad;
-                content-width: content-w;
+                content-width: content-w + 2 * pad;
                 content-height: col.preferred-height;
                 col := VerticalLayout {
+                    x: pad;
                     width: content-w;
                     height: self.preferred-height;
                     spacing: Theme.material ? 16px : 10px;
@@ -814,14 +834,15 @@ export component Center inherits Window {
                         }
                         flick := Flickable {
                             visible: anything;
-                            // (Glass: 8 px more on the left and top, for the close badges)
-                            x: Theme.material ? 0 : -8px;
+                            // (Glass: 8 px more at the top, for the close badges, and the
+                            // panel's own margin at the sides, for a card swiped away)
+                            x: Theme.material ? 0 : -pad;
                             y: root.list-lag;
-                            width: parent.width + (Theme.material ? 0 : 8px);
+                            width: parent.width + (Theme.material ? 0 : 2 * pad);
                             height: Theme.material ? parent.height : max(parent.height, root.list-held);
                             content-height: list.preferred-height + (Theme.material ? 0 : 8px);
                             list := VerticalLayout {
-                                x: Theme.material ? 0 : 8px;
+                                x: Theme.material ? 0 : pad;
                                 y: Theme.material ? 0 : 8px;
                                 width: content-w;
                                 height: self.preferred-height;
@@ -862,13 +883,13 @@ export component Center inherits Window {
                                     property <length> top: self.height - r.peek - card-h;
                                     // (its index too: a row moved by one put in above it,
                                     // at the same place, says its new index)
-                                    property <string> geo: i + " " + (self.y + top + slide) / 1px + " " + card-h / 1px + " " + self.width / 1px + " " + r.peek / 1px + " " + sc + " " + op;
-                                    changed geo => { root.card(i, self.y + top + slide, card-h, self.width, r.peek, sc, op); }
+                                    property <string> geo: i + " " + (self.y + top + slide) / 1px + " " + card-h / 1px + " " + self.width / 1px + " " + r.peek / 1px + " " + sc + " " + op + " " + swept-card.dx / 1px;
+                                    changed geo => { root.card(i, self.y + top + slide, card-h, self.width, r.peek, sc, op, swept-card.dx); }
                                     init => {
                                         born = true;
                                         late = !Theme.material && root.opening >= 1 && r.fan <= 0;
                                         pop = 1;
-                                        root.card(i, self.y + top + slide, card-h, self.width, r.peek, sc, op);
+                                        root.card(i, self.y + top + slide, card-h, self.width, r.peek, sc, op, swept-card.dx);
                                     }
                                     // (the keys' row: scrolled into view, ringed)
                                     property <bool> kb: root.kb-shown && root.kb-row == i;
@@ -882,6 +903,41 @@ export component Center inherits Window {
                                             }
                                         }
                                     }
+
+                                    // Swiped away, as a banner: past a third of its
+                                    // width or flung it goes off, else it springs back
+                                    // (Glass: to the right; 24 Dec)
+                                    property <bool> may-swipe: r.kind != 2 && !r.b.replying && !root.sweeping;
+                                    swept-card := Swiped {
+                                        across: content-w;
+                                        away: content-w + 2 * pad;
+                                        both: Theme.material;
+                                        give: Theme.material ? 16px : 14px;
+                                        // (a folded stack goes whole; one card of an open group, just it)
+                                        gone => {
+                                            if r.count > 1 && !r.open { clear-group(r.gkey); } else if r.b.alert { alert-close(r.b.id); } else { row-close(r.b.id); }
+                                        }
+                                    }
+                                    // (a row now showing another card: back in place)
+                                    property <int> rid: r.b.id;
+                                    changed rid => { swept-card.reset(); }
+                                    property <bool> side-on;
+                                    property <length> side-from;
+                                    property <bool> side: root.side-held;
+                                    changed side => {
+                                        if side {
+                                            if may-swipe && (Theme.material ? mtouch.has-hover : gtouch.has-hover) {
+                                                side-from = swept-card.dx;
+                                                side-on = true;
+                                                swept-card.follow(side-from + root.side-x);
+                                            }
+                                        } else if side-on {
+                                            side-on = false;
+                                            swept-card.let-go();
+                                        }
+                                    }
+                                    property <length> side-at: root.side-x;
+                                    changed side-at => { if side-on { swept-card.follow(side-from + side-at); } }
 
                                     // ── Glass ──
                                     if !Theme.material && r.kind == 2: Rectangle {
@@ -955,13 +1011,15 @@ export component Center inherits Window {
                                     // a card, and (a folded stack) the cards peeking out under it
                                     Rectangle {
                                         visible: !Theme.material && r.kind != 2;
+                                        x: swept-card.dx;
+                                        width: content-w;
                                         y: top + slide + root.row-y(i) * 1px;
                                         height: card-h + r.peek;
                                         // (its turn as the panel opens, or its going as
                                         // the list is cleared: the whole stack)
                                         transform-origin: { x: self.width / 2, y: self.height / 2 };
                                         transform-scale: root.row-scale(i);
-                                        opacity: root.row-fade(i);
+                                        opacity: root.row-fade(i) * (1 - 0.6 * min(1, abs(swept-card.dx) / content-w));
                                         for d in r.edges: Sliver {
                                             width: parent.width;
                                             height: parent.height;
@@ -1006,35 +1064,43 @@ export component Center inherits Window {
                                                 height: card-h;
                                                 border-radius: 18px;
                                             }
-                                            gtouch := TouchArea {
-                                                y: 0;
-                                                height: card-h;
-                                                // (its text shows only once it's out of the stack)
-                                                opacity: r.fan > 0 ? max(0, min(1, (g - 0.3) / 0.7)) : 1;
-                                                gcard := GlassCard {
-                                                    badge-inside: true;
-                                                    corner: 18px;
-                                                    width: content-w;
-                                                    b: r.b;
-                                                    hovered: gtouch.has-hover;
-                                                    // (a long body: a click on it shows it whole)
-                                                    expandable: r.count <= 1 || r.open;
-                                                    // a folded stack: "2 more"; a click fans it
-                                                    // out, close clears the group
-                                                    more: r.count > 1 && !r.open ? r.count - 1 : 0;
-                                                    tap-expands: r.count > 1 && !r.open;
-                                                    close-label: r.count > 1 && !r.open ? "Clear " + r.count + " notifications from " + r.group : "";
-                                                    group-toggled => { toggle-group(r.gkey); }
-                                                    activated => { root.row-activated(r.b.id); }
-                                                    close => {
-                                                        if r.count > 1 && !r.open { root.clear-group(r.gkey); } else if r.b.alert { root.alert-close(r.b.id); } else { root.row-close(r.b.id); }
+                                            gswipe := SwipeGestureHandler {
+                                                enabled: !Theme.material && may-swipe;
+                                                handle-swipe-left: true;
+                                                handle-swipe-right: true;
+                                                moved => { if self.swiping { swept-card.follow(self.current-position.x - self.pressed-position.x + swept-card.dx); } }
+                                                swiped => { swept-card.let-go(); }
+                                                cancelled => { swept-card.back(); }
+                                                gtouch := TouchArea {
+                                                    y: 0;
+                                                    height: card-h;
+                                                    // (its text shows only once it's out of the stack)
+                                                    opacity: r.fan > 0 ? max(0, min(1, (g - 0.3) / 0.7)) : 1;
+                                                    gcard := GlassCard {
+                                                        badge-inside: true;
+                                                        corner: 18px;
+                                                        width: content-w;
+                                                        b: r.b;
+                                                        hovered: gtouch.has-hover;
+                                                        // (a long body: a click on it shows it whole)
+                                                        expandable: r.count <= 1 || r.open;
+                                                        // a folded stack: "2 more"; a click fans it
+                                                        // out, close clears the group
+                                                        more: r.count > 1 && !r.open ? r.count - 1 : 0;
+                                                        tap-expands: r.count > 1 && !r.open;
+                                                        close-label: r.count > 1 && !r.open ? "Clear " + r.count + " notifications from " + r.group : "";
+                                                        group-toggled => { toggle-group(r.gkey); }
+                                                        activated => { root.row-activated(r.b.id); }
+                                                        close => {
+                                                            if r.count > 1 && !r.open { root.clear-group(r.gkey); } else if r.b.alert { root.alert-close(r.b.id); } else { root.row-close(r.b.id); }
+                                                        }
+                                                        action(k) => { root.action(r.b.id, k); }
+                                                        reply-open => { root.reply-open(r.b.id); }
+                                                        reply-cancel => { root.reply-cancel(r.b.id); }
+                                                        reply-send(t) => { root.reply-send(r.b.id, t); }
+                                                        draft(t) => { root.draft(r.b.id, t); }
+                                                        link(u) => { root.link(u); }
                                                     }
-                                                    action(k) => { root.action(r.b.id, k); }
-                                                    reply-open => { root.reply-open(r.b.id); }
-                                                    reply-cancel => { root.reply-cancel(r.b.id); }
-                                                    reply-send(t) => { root.reply-send(r.b.id, t); }
-                                                    draft(t) => { root.draft(r.b.id, t); }
-                                                    link(u) => { root.link(u); }
                                                 }
                                             }
                                         }
@@ -1043,28 +1109,16 @@ export component Center inherits Window {
                                     // ── Material: one segmented list ──
                                     seg := Rectangle {
                                         visible: Theme.material;
-                                        property <length> live: swipe.current-position.x - swipe.pressed-position.x;
-                                        in-out property <length> off: 0;
-                                        property <length> dx: swipe.swiping ? live : off;
-                                        // (back on the default spring; off in 150 ms, InCubic)
-                                        animate dx { duration: Theme.motion(swipe.swiping ? 0ms : off != 0 ? 150ms : 322ms); easing: off != 0 ? cubic-bezier(0.3333, 0, 0.6667, 0) : spring(0.5); }
-                                        // the pointer's speed (px per ms), for a fling
-                                        property <length> last-x;
-                                        property <duration> last-t;
-                                        property <float> vel;
-                                        // (a row now showing another card: back in place)
-                                        property <int> rid: r.b.id;
-                                        changed rid => { self.off = 0; }
-                                        property <bool> loose: swipe.swiping || dx != 0;
+                                        property <bool> loose: swept-card.loose;
                                         y: top;
-                                        x: dx;
+                                        x: swept-card.dx;
                                         // (fanning out: from its place in the stack)
                                         transform-origin: { x: self.width / 2, y: self.height };
                                         transform-scale: sc;
                                         width: content-w;
                                         height: r.kind == 2 ? 52px : mcard.height;
                                         background: Theme.m3-surface-container-high.with-alpha(Theme.blur ? 1 - 0.4 * (1 - Theme.panel-alpha) / 0.55 : 1);
-                                        opacity: op * (1 - 0.6 * min(1, abs(dx) / max(1px, self.width)));
+                                        opacity: op * (1 - 0.6 * min(1, abs(swept-card.dx) / max(1px, self.width)));
                                         border-top-left-radius: loose || r.first ? 24px : 6px;
                                         border-top-right-radius: self.border-top-left-radius;
                                         border-bottom-left-radius: loose || r.last ? 24px : 6px;
@@ -1090,37 +1144,14 @@ export component Center inherits Window {
                                             mouse-cursor: pointer;
                                             clicked => { toggle-group(r.gkey); }
                                         }
-                                        fly := Timer {
-                                            interval: 150ms;
-                                            running: false;
-                                            triggered => {
-                                                self.running = false;
-                                                // (a folded stack goes whole; one card of an open group, just it)
-                                                if r.count > 1 && !r.open { clear-group(r.gkey); } else if r.b.alert { alert-close(r.b.id); } else { row-close(r.b.id); }
-                                            }
-                                        }
-                                        // Swipe sideways to dismiss: past a third of the way it
-                                        // slides off, otherwise it springs back
                                         swipe := SwipeGestureHandler {
-                                            enabled: Theme.material && r.kind != 2;
+                                            enabled: Theme.material && may-swipe;
                                             handle-swipe-left: true;
                                             handle-swipe-right: true;
-                                            moved => {
-                                                let dt = max(1, (animation-tick() - seg.last-t) / 1ms);
-                                                seg.vel = (seg.live - seg.last-x) / 1px / dt;
-                                                seg.last-x = seg.live;
-                                                seg.last-t = animation-tick();
-                                            }
-                                            // (past a third, or flung over 900 px/s its way)
-                                            swiped => {
-                                                if abs(live) > seg.width / 3 || (abs(seg.vel) > 0.9 && seg.vel * live / 1px > 0) {
-                                                    seg.off = (live > 0 ? 1 : -1) * (seg.width + 24px);
-                                                    fly.running = true;
-                                                } else {
-                                                    seg.off = 0;
-                                                }
-                                            }
-                                            cancelled => { seg.off = 0; }
+                                            // (its own place added: see the banners)
+                                            moved => { if self.swiping { swept-card.follow(self.current-position.x - self.pressed-position.x + swept-card.dx); } }
+                                            swiped => { swept-card.let-go(); }
+                                            cancelled => { swept-card.back(); }
                                             mtouch := TouchArea {
                                                 opacity: r.fan > 0 ? max(0, min(1, (g - 0.3) / 0.7)) : 1;
                                                 mcard := MaterialCard {
@@ -1193,7 +1224,7 @@ export component Center inherits Window {
                             // (the kit's scroll indicator, held still over the list's right
                             // edge while the content moves under it, #358 #1037)
                             ScrollIndicator {
-                                x: flick.width - self.width;
+                                x: flick.width - self.width - (Theme.material ? 0 : pad);
                                 y: -flick.content-y;
                                 height: flick.height;
                                 content-y: flick.content-y;

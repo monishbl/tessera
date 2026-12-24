@@ -25,8 +25,8 @@
 //! buttons go back as acts (digest.run, send, cancel, never, read, close).
 //! A line's tap, and {"do":"digestOpen","app":…}, open that app's group.
 //!
-//! Not like the QML yet: a swipe's fling speed (only how far it went counts), Esc while a field has
-//! the keys (it leaves the field first), and Material's Phosphor icons where
+//! Not like the QML yet: Esc while a field has the keys (it leaves the field
+//! first), and Material's Phosphor icons where
 //! the QML draws Material Symbols.
 
 use super::center::{self, Alert, Day, Entry, Group, Kind};
@@ -45,6 +45,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 use tessera_core::rows::Rows;
+use tessera_core::shell;
+use tessera_core::swipe::{self, Pull, SwipeGlobal};
 
 const NS: &str = "tessera:notification-center";
 
@@ -79,7 +81,7 @@ pub enum C {
     CalRestore,
     FocusMode(i32),
     Act(String),
-    Card(i32, [f32; 6]),
+    Card(i32, [f32; 7]),
     Minute,
     /// a group's fold is over (its number): it closes
     Folded(u64),
@@ -136,8 +138,13 @@ pub struct Panel {
     /// what the shell last said: the widgets, the calendar's days
     widgets: Value,
     calendar: Value,
-    /// each row's card as laid out (y in the list, height, width, edges)
-    cards: HashMap<i32, [f32; 6]>,
+    /// each row's card as drawn (its place in the list, height, width, its
+    /// stack's peek, scale, opacity, how far it's swiped)
+    cards: HashMap<i32, [f32; 7]>,
+    /// a finger is pulling the panel down or pushing it up (swipe.rs)
+    pull: Option<swipe::Held>,
+    /// the pull counts as let go when nothing is heard of it (swipe::LOST)
+    pull_lost: slint::Timer,
     minute: slint::Timer,
     /// small lists inside rows, the same model while the same (stable.rs)
     alert_buttons: super::stable::Stable<ui::NoteButton>,
@@ -176,6 +183,8 @@ impl Default for Panel {
             widgets: Value::Null,
             calendar: Value::Null,
             cards: HashMap::new(),
+            pull: None,
+            pull_lost: slint::Timer::default(),
             minute: slint::Timer::default(),
             alert_buttons: Default::default(),
             day_colors: Default::default(),
@@ -402,7 +411,18 @@ impl Notifications {
         on!(on_focus_mode_set, |i| C::FocusMode(i));
         on!(on_act, |a| C::Act(a.to_string()));
         on!(on_digest_line, |i| C::DigestLine(i));
-        on!(on_card, |i, y, h, w, e, s, o| C::Card(i, [y, h, w, e, s, o]));
+        on!(on_card, |i, y, h, w, e, s, o, dx| C::Card(i, [y, h, w, e, s, o, dx]));
+        ui.global::<ui::Swipe>().bind();
+        let weak = ui.as_weak();
+        swipe::watch_up(&surface, st.tx.clone(), NAME, move || weak.upgrade().is_some_and(|u| u.get_empty_pressed()));
+        let weak = ui.as_weak();
+        *surface.sideways.borrow_mut() = Some(Box::new(move |x| {
+            let Some(u) = weak.upgrade() else { return };
+            if let Some(x) = x {
+                u.set_side_x(x);
+            }
+            u.set_side_held(x.is_some());
+        }));
         ui.set_outline(crate::surfaces::shapes::outline("cookie9").into());
         let (rows, days, day_items, todos, laps, targets) = (Rows::new(), Rows::new(), Rows::new(), Rows::new(), Rows::new(), Rows::new());
         ui.set_rows(rows.model());
@@ -449,13 +469,24 @@ impl Notifications {
             }
         }
         let w = self.nc.win.as_ref().unwrap();
-        w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
+        let held = self.nc.pull.as_ref().map(|p| p.shown());
+        if !was {
+            match held {
+                // (under the finger: no keys till it's let go, as Control Center)
+                Some(o) => w.ui.invoke_pull_take(o),
+                None => w.ui.invoke_pull_over(),
+            }
+        }
+        let keys = if held.is_some() && !was { KeyboardInteractivity::None } else { tessera_core::outside::POPOVER_KEYS };
+        w.surface.layer.set_keyboard_interactivity(keys);
         w.surface.show(0, 0);
         self.nc_refresh(st);
         let ui = &self.nc.win.as_ref().unwrap().ui;
         ui.set_shown(true);
         if !was {
-            ui.invoke_take_keys();
+            if held.is_none() {
+                ui.invoke_take_keys();
+            }
             self.nc_fine();
         }
         let tx = st.tx.clone();
@@ -464,6 +495,58 @@ impl Notifications {
         });
         // (the banners hide under it)
         self.refresh(st);
+    }
+
+    /// A finger pulls it down (from the menu bar, or on the touchpad) or
+    /// pushes it back up: as Control Center (24 Dec)
+    pub(super) fn nc_pulled(&mut self, st: &mut State, p: Pull) {
+        match p {
+            Pull::Begin { output, open } => {
+                let here = self.nc_open && self.nc.win.as_ref().is_some_and(|w| w.output == output);
+                if self.nc.pull.is_some() || (!here && !open) {
+                    return;
+                }
+                self.nc.pull = Some(swipe::Held::new(here, swipe::now()));
+                if here {
+                    if let Some(w) = &self.nc.win {
+                        w.ui.invoke_pull_take(1.0);
+                    }
+                } else {
+                    // (the shell opens it, as ever: `nc_open_on` finds the pull)
+                    shell::ask("panels.show", json!(["notificationCenter", output]));
+                }
+            }
+            Pull::By(px) => {
+                let Some(h) = &mut self.nc.pull else { return };
+                let o = h.to(px, swipe::now());
+                if let Some(w) = self.nc.win.as_ref().filter(|_| self.nc_open) {
+                    w.ui.invoke_pull_take(o);
+                }
+            }
+            Pull::End { cancelled } => {
+                self.nc.pull_lost.stop();
+                let Some(h) = self.nc.pull.take() else { return };
+                let (stays, speed) = h.end(cancelled, swipe::now());
+                let Some(w) = self.nc.win.as_ref().filter(|_| self.nc_open) else {
+                    // (let go before it came up: not to come, then)
+                    if !stays {
+                        nc("close", json!({}));
+                    }
+                    return;
+                };
+                w.ui.invoke_pull_let_go(stays, speed);
+                if !stays {
+                    self.nc_close_from(st, true, true);
+                } else if !h.was_open() {
+                    w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
+                    w.surface.layer.commit();
+                    w.ui.invoke_take_keys();
+                }
+                return;
+            }
+        }
+        let to = st.shell.sender(NAME);
+        self.nc.pull_lost.start(slint::TimerMode::SingleShot, swipe::LOST, move || to(Box::new(Pull::End { cancelled: false })));
     }
 
     /// Clear all: the cards go one after another (Glass, seen, with motion).
@@ -493,8 +576,24 @@ impl Notifications {
     }
 
     fn nc_close(&mut self, st: &mut State, tell_shell: bool) {
+        self.nc_close_from(st, tell_shell, false);
+    }
+
+    /// (`by_hand`: let go of on its way up; else it closes as ever, and a
+    /// finger still on it has lost it)
+    fn nc_close_from(&mut self, st: &mut State, tell_shell: bool, by_hand: bool) {
         if !self.nc_open {
             return;
+        }
+        if !by_hand {
+            self.nc.pull_lost.stop();
+            if let Some(w) = &self.nc.win {
+                if self.nc.pull.take().is_some() {
+                    w.ui.invoke_pull_let_go(false, 0.0);
+                } else {
+                    w.ui.invoke_pull_over();
+                }
+            }
         }
         self.nc_open = false;
         self.nc.minute.stop();
@@ -1157,7 +1256,7 @@ impl Notifications {
                         if r.kind == 2 {
                             continue;
                         }
-                        let Some(&[y, h, cw, peek, sc, op]) = self.nc.cards.get(&(i as i32)) else { continue };
+                        let Some(&[y, h, cw, peek, sc, op, dx]) = self.nc.cards.get(&(i as i32)) else { continue };
                         // (8 px of room above the list for the close badges)
                         let v = 8.0 + y - scroll;
                         if op <= 0.002 || top + v > hi || top + v + h + peek < lo {
@@ -1169,19 +1268,24 @@ impl Notifications {
                         if cf <= 0.002 {
                             continue;
                         }
+                        // (swiped: with the card, fading as it, and cut at the
+                        // panel's edge as the card is)
+                        let cf = cf * (1.0 - 0.6 * (dx.abs() / cw.max(1.0)).min(1.0));
+                        let edges = (bx, bx + bw);
+                        let x = x + dx;
                         let front = stack::RBox::new(x, top + v + dy, cw, h, 18.0);
                         let (mx, my) = (x + cw / 2.0, front.y + (h + peek) / 2.0);
                         // the cards peeking out (no shadow: it fell over the
                         // front card's glass), then the card; each cut to
                         // what the list shows of it
                         for d in (1..=r.edges.max(0) as usize).rev() {
-                            let Some((b, fade)) = stack::behind(front, d).scaled(cs, mx, my).clipped(lo, hi) else { continue };
+                            let Some((b, fade)) = stack::behind(front, d).scaled(cs, mx, my).between(edges.0, edges.1).and_then(|b| b.clipped(lo, hi)) else { continue };
                             let g = theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * cf * stack::fade(d), 1.0);
                             shapes.push(theme::shadow_margin(g, 0.0));
                         }
                         // (fanning out: scaled about its foot, fading in)
                         let (sw, sh) = (cw * sc, h * sc);
-                        let Some((b, fade)) = stack::RBox::new(x + (cw - sw) / 2.0, front.y + h - sh, sw, sh, 18.0 * sc).scaled(cs, mx, my).clipped(lo, hi) else { continue };
+                        let Some((b, fade)) = stack::RBox::new(x + (cw - sw) / 2.0, front.y + h - sh, sw, sh, 18.0 * sc).scaled(cs, mx, my).between(edges.0, edges.1).and_then(|b| b.clipped(lo, hi)) else { continue };
                         shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * op * cf, 1.0));
                     }
                 } else {
