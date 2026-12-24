@@ -45,6 +45,7 @@ pub mod health; // (the health record Settings → Health shows: health.rs)
 pub mod global_shortcuts; // (Hyprland's global shortcuts, as Quickshell's GlobalShortcut: standalone)
 pub mod host; // (wave 4: the QML shell's side, in Rust; standalone only)
 pub mod icon_theme;
+pub mod iconmark;
 pub mod idle; // (ext-idle-notify-v1 readings, wayland.rs State::idle_set)
 pub mod icons;
 pub mod paste; // (the clipboard read through data-control, no wl-paste: paste.rs)
