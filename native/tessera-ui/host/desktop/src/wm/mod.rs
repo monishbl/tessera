@@ -272,6 +272,8 @@ impl Wm {
             "spaces.shown" => self.spaces.tick_shown(io),
             "spaces.tidy" => self.spaces.tick_tidy(io),
             "stage.start" => self.stage.tick_start(h, io),
+            "tiling.settle" => self.tiling.tick_settle(io),
+            "tiling.refit" => self.tiling.tick_refit(io),
             "layouts.check" => layouts::Layouts::tick_check(io),
             "layouts.auto" => layouts::Layouts::tick_auto(io),
             "stage.refresh" => self.stage.tick_refresh(h),
@@ -529,6 +531,7 @@ impl Service for Wm {
 
         let mut io = self.io.take();
         self.stage.begin(h, &mut io);
+        self.tiling.begin(h, &mut io);
         self.rules.begin(h, &mut io);
         self.deco.begin(h, &mut io);
         self.desk.recover();
@@ -623,6 +626,7 @@ impl Service for Wm {
     fn config_changed(&mut self, h: &mut Host) {
         let mut io = self.io.take();
         self.stage.config_changed(h, &mut io);
+        self.tiling.config_changed(h, &mut io);
         self.rules.config_changed(h, &mut io);
         self.apptheme.config_changed(h, &mut io);
         self.deco.config_changed(h, &mut io);
@@ -647,6 +651,7 @@ impl Service for Wm {
 
     fn outputs_changed(&mut self, _h: &mut Host) {
         self.spaces.reconcile(&mut self.io, 250);
+        self.tiling.refit_soon(&mut self.io);
     }
 
     fn message(&mut self, h: &mut Host, msg: Box<dyn Any + Send>) {
@@ -661,6 +666,7 @@ impl Service for Wm {
                 || {
                     let mut io = self.io.take();
                     f(self, h, &mut io);
+                    self.tiling.placed(&mut io);
                     self.io.restore(io);
                 },
             ),
