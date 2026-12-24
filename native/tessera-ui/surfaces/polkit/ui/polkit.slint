@@ -344,7 +344,8 @@ export component PolkitDialog inherits Window {
             }
             HorizontalLayout {
                 spacing: Theme.material ? 8px : 10px;
-                padding-top: Theme.material ? 12px : 6px;
+                // (the field away: its row's own gap is still there, enough)
+                padding-top: (finger-wait || !field-shown) && error == "" ? 0px : Theme.material ? 12px : 6px;
                 for b in finger-wait || !ok-shown ? [{ t: "Cancel", p: false }] : [{ t: "Cancel", p: false }, { t: waiting ? "Checking…" : ok-label, p: true }]: Rectangle {
                     property <bool> off: b.p && ok-needs-text && root.text == "";
                     property <color> ink: !Theme.material ? (b.p ? Theme.on-accent : Theme.label)
