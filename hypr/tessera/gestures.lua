@@ -142,7 +142,11 @@ local function addOne(g)
         end
         return
     end
-    if TESSERA_UI_STANDALONE and type(action) == "function" and (g.direction == "up" or g.direction == "down") then
+    -- (asked by version, 24 Dec: Hyprland shows a refused gesture's error on
+    -- screen even inside pcall; 0.56 is the oldest whose source has these)
+    local major, minor = tostring(hl.version and hl.version() or ""):match("(%d+)%.(%d+)")
+    local canFollow = major and (tonumber(major) > 0 or tonumber(minor) >= 56)
+    if canFollow and TESSERA_UI_STANDALONE and type(action) == "function" and (g.direction == "up" or g.direction == "down") then
         local follows = pulling(g.action.shell, g.direction, action)
         if pcall(hl.gesture, { fingers = g.fingers, direction = g.direction, action = follows }) then return end
         -- (a Hyprland without gestures that follow the fingers: the plain swipe)

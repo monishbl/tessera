@@ -20,13 +20,15 @@ POINTER = { x = 1920 + 500, y = 600 }
 LAYERS = { { mapped = true, namespace = 'tessera:bar', w = 1280, keyboard_interactivity = 0, monitor = { name = 'DP-2' } } }
 OLD = false
 hl = {
+    version = function() return OLD and '0.55.4' or '0.57.2' end,
     dsp = {
         global = function(n) return 'global ' .. n end,
         event = function(t) return 'event ' .. t end,
     },
     dispatch = function(d) table.insert(SENT, d) end,
     gesture = function(g)
-        if OLD and type(g.action) == 'table' then error('action must be a string or a function') end
+        -- (an older one shows its error on screen, pcall or not: never asked)
+        if OLD and type(g.action) == 'table' then print('asked an older Hyprland'); os.exit(1) end
         G[g.fingers .. ' ' .. g.direction] = g.action
     end,
     -- (a scaled screen, right of another: its width is not the bar's)
