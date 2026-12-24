@@ -221,6 +221,21 @@ ShellRoot {
     Snap { layout: "bottom" }
     Snap { layout: "fill" }
     Snap { layout: "center" }
+    Snap { layout: "topLeft" }
+    Snap { layout: "topRight" }
+    Snap { layout: "bottomLeft" }
+    Snap { layout: "bottomRight" }
+    Snap { layout: "leftThird" }
+    Snap { layout: "centerThird" }
+    Snap { layout: "rightThird" }
+    Snap { layout: "leftTwoThirds" }
+    Snap { layout: "rightTwoThirds" }
+    // (keymap.json's names for the Rust shell, so the keys work in this one too: compat, 24 Dec)
+    GlobalShortcut { appid: "tessera"; name: "minimize"; description: "Minimise window"; onPressed: if (Hyprland.activeToplevel) Apps.minimize(Hyprland.activeToplevel) }
+    GlobalShortcut { appid: "tessera"; name: "keyboardLayoutNext"; description: "Next keyboard layout"; onPressed: KeyboardLayout.next() }
+    GlobalShortcut { appid: "tessera"; name: "mediaPlay"; description: "Play or pause"; onPressed: Quickshell.execDetached(["playerctl", "play-pause"]) }
+    GlobalShortcut { appid: "tessera"; name: "mediaNext"; description: "Next track"; onPressed: Quickshell.execDetached(["playerctl", "next"]) }
+    GlobalShortcut { appid: "tessera"; name: "mediaPrev"; description: "Previous track"; onPressed: Quickshell.execDetached(["playerctl", "previous"]) }
     GlobalShortcut {
         appid: "tessera"
         name: "tabs"

@@ -77,6 +77,8 @@ enum M {
     StackClosed,
     /// a swipe's 4 s are over (touchHold)
     TouchHold(String),
+    /// a dragged app was let go a moment ago: the row is at rest
+    Sorted(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -87,6 +89,18 @@ struct IconKey {
     /// a symbolic icon's colour
     ink: Option<[u8; 3]>,
 }
+
+/// An app dragged along the dock: one of its own, or one from the App Drawer
+struct Carry {
+    id: String,
+    /// from the App Drawer (the compositor's drag, not a press here)
+    from_drawer: bool,
+    /// from the window's bottom centre
+    at: (f32, f32),
+}
+
+/// A press moved this far drags the icon
+const DRAG_AT: f32 = 8.0;
 
 struct Win {
     output: String,
@@ -103,6 +117,13 @@ struct Win {
     /// the pressed item's key: a release activates it only if the item
     /// under the pointer is still that one (the list can change between)
     pressed_key: String,
+    /// where the left button went down (window coordinates), until it drags
+    press_at: Option<(f32, f32)>,
+    carry: Option<Carry>,
+    /// files are dragged over it
+    files: bool,
+    /// the row moves on a spring while an app is dragged, and just after
+    sorted: slint::Timer,
     hovered: bool,
     reveal: Reveal,
     reveal_timer: slint::Timer,
@@ -174,6 +195,11 @@ pub struct Dock {
     badges: HashMap<String, i64>,
     /// minimized windows' last frames
     thumbs: Thumbs,
+    /// the pinned apps as just changed here, until config.json says so too
+    /// (the old order showed for a moment)
+    ahead: Option<Vec<String>>,
+    /// the app the App Drawer is dragging out
+    from_drawer: Option<String>,
 }
 
 fn rgb(c: slint::Color) -> [u8; 3] {
@@ -290,9 +316,47 @@ fn count_trash() -> usize {
     std::fs::read_dir(trash_dir()).map(|d| d.count()).unwrap_or(0)
 }
 
+/// Files can be dropped on it: an app opens them, the Trash takes them
+fn takes_files(it: &Item) -> bool {
+    it.kind == Kind::Trash || (it.kind.is_app() && it.entry.is_some())
+}
+
+/// Where a dragged app would go, from the row at rest
+fn carry_to(items: &[Item], m: &Metrics, c: &Carry) -> layout::To {
+    let dividers: Vec<bool> = items.iter().map(|i| i.divider).collect();
+    let (placed, w) = layout::place(m, &dividers, None);
+    let own = items.iter().position(|i| i.kind.is_app() && i.id == c.id);
+    let pinned = own.is_some_and(|i| items[i].pinned);
+    let others: Vec<f32> = items.iter().zip(&placed).filter(|(i, _)| i.pinned && i.id != c.id).map(|(_, p)| p.x + p.size / 2.0 - w / 2.0).collect();
+    // (one from the App Drawer goes anywhere on the dock)
+    let edge = own.filter(|_| !pinned && !c.from_drawer).map(|i| placed[i].x - w / 2.0);
+    layout::drag_to(m, &others, pinned && !c.from_drawer, edge, c.at)
+}
+
+/// Files to the Trash (the desktop's own, never deleted), said when it can't
+fn to_trash(files: Vec<String>) {
+    std::thread::spawn(move || {
+        let n = files.len();
+        let ok = std::process::Command::new("gio").args(["trash", "--"]).args(&files).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+        if !ok {
+            let what = if n == 1 { "The file" } else { "Some of the files" };
+            tessera_core::util::notify("Files", "user-trash", "normal", "Couldn't move to the Trash", &format!("{what} couldn't be moved to the Trash. Nothing was deleted."));
+        }
+    });
+}
+
 impl Dock {
     fn settings(st: &State) -> Settings {
         Settings::read(&st.shell.cfg)
+    }
+
+    /// The settings with the pinned apps as last changed here
+    fn settings_now(&self, st: &State) -> Settings {
+        let mut s = Self::settings(st);
+        if let Some(p) = &self.ahead {
+            s.pinned = p.clone();
+        }
+        s
     }
 
     /// The dock's sizes, made smaller when its items wouldn't fit the
@@ -325,7 +389,7 @@ impl Dock {
 
     /// The items again, from the data (and their icons, rendered as needed)
     fn rebuild(&mut self, st: &mut State) {
-        let s = Self::settings(st);
+        let s = self.settings_now(st);
         let empty_apps = Apps::default();
         let apps = st.shell.get::<Apps>().unwrap_or(&empty_apps);
         let empty_windows = Windows::default();
@@ -487,13 +551,19 @@ impl Dock {
         }
         let to = st.shell.sender(NAME);
         let mut slots: Vec<ui::DockSlot> = Vec::with_capacity(base_slots.len());
+        let items = &self.items;
+        let takes: Vec<bool> = items.iter().map(takes_files).collect();
         for w in &mut self.wins {
             let ui = &w.ui;
             let (ww, wh) = w.surface.logical_size();
             let (ww, wh) = (ww as f32, wh as f32);
             let settled = ui.get_slide() < 0.001;
             let rel = w.pointer.map(|(x, y)| (x - ww / 2.0, y - wh));
-            let hit = layout::hit(&m, &dividers, rel, settled, popup);
+            let going = w.carry.as_ref().map(|c| carry_to(items, &m, c));
+            let mut hit = layout::hit(&m, &dividers, rel.filter(|_| going.is_none()), settled, popup);
+            if w.files {
+                hit.hot = hit.hot.filter(|i| takes[*i]);
+            }
             // Material's tooltips wait a moment the first time, then follow the pointer
             if hit.hovered != w.hovered {
                 w.hovered = hit.hovered;
@@ -513,10 +583,28 @@ impl Dock {
             if magnified {
                 w.mag_x = rel.map(|(x, _)| x);
             }
-            let (rest, rest_w) = layout::place(&m, &dividers, None);
-            let (big, big_w) = if magnified { (hit.placed, hit.pill_w) } else { layout::place(&m, &dividers, w.mag_x.filter(|_| !m.material)) };
-            for (i, ((slot, p), r)) in base_slots.iter().zip(&big).zip(&rest).enumerate() {
+            // (an app dragged along it: the others make room)
+            let row: Vec<(Option<usize>, bool)> = match (&w.carry, going) {
+                (Some(c), Some(to)) => model::arrange(items, &c.id, to),
+                _ => dividers.iter().enumerate().map(|(i, d)| (Some(i), *d)).collect(),
+            };
+            let row_dividers: Vec<bool> = row.iter().map(|r| r.1).collect();
+            let (rest, rest_w) = layout::place(&m, &row_dividers, None);
+            let (big, big_w) = if magnified { (hit.placed, hit.pill_w) } else { layout::place(&m, &row_dividers, w.mag_x.filter(|_| !m.material)) };
+            let mut ghost = None;
+            for (i, slot) in base_slots.iter().enumerate() {
                 let mut slot = slot.clone();
+                if w.carry.as_ref().is_some_and(|c| items[i].kind.is_app() && items[i].id == c.id) {
+                    slot.carried = true;
+                    ghost = Some(slot.icon.clone());
+                }
+                // (dragged off the dock: it has no place, and isn't drawn)
+                let Some(at) = row.iter().position(|r| r.0 == Some(i)) else {
+                    slots.push(slot);
+                    continue;
+                };
+                let (p, r) = (big[at], rest[at]);
+                slot.divider = row[at].1;
                 slot.x = p.x;
                 slot.size = p.size;
                 slot.rest_x = r.x;
@@ -528,6 +616,18 @@ impl Dock {
             // (by item: an app opening or closing adds or removes only its
             // icon; the others keep theirs, mid-hop included)
             w.slots.set_keyed(std::mem::take(&mut slots), |s| s.key.clone());
+            if let Some(c) = &w.carry {
+                ui.set_sorting(true);
+                ui.set_ghost_x(c.at.0 + ww / 2.0);
+                ui.set_ghost_y(c.at.1 + wh);
+            }
+            ui.set_ghost_shown(ghost.is_some() && w.carry.as_ref().is_some_and(|c| !c.from_drawer));
+            ui.set_ghost(ghost.unwrap_or_default());
+            ui.set_ghost_says(match (going, &w.carry) {
+                (Some(layout::To::Away), _) => "Remove from Dock".into(),
+                (Some(layout::To::Row(_)), Some(c)) if !items.iter().any(|i| i.pinned && i.id == c.id) => "Keep in Dock".into(),
+                _ => slint::SharedString::new(),
+            });
             ui.set_pill_width(big_w);
             ui.set_rest_pill_width(rest_w);
             ui.set_magnified(magnified);
@@ -557,7 +657,7 @@ impl Dock {
                 w.surface.layer.set_exclusive_zone(layout::zone_with_keyboard(m.exclusive(s.auto_hide), kb));
                 w.surface.wl.commit();
             }
-            let hidden = layout::hidden(auto, w.reveal.revealed, popup) || kb;
+            let hidden = layout::hidden(auto, w.reveal.revealed, popup || w.carry.is_some()) || kb;
             ui.set_hidden(hidden);
             if ww > 0.0 && w.surface.mapped.get() {
                 let rects = if kb { Vec::new() } else { layout::input(&m, &dividers, ww, wh, auto, hidden) };
@@ -592,13 +692,85 @@ impl Dock {
         }
     }
 
+    /// The left button is down and the pointer moved: past a few pixels the
+    /// icon under the press comes along (24 Dec). True while one does
+    fn drag_icon(&mut self, output: &str, x: f32, y: f32) -> bool {
+        let Some(w) = self.wins.iter_mut().find(|w| w.output == output) else { return false };
+        let (ww, wh) = w.surface.logical_size();
+        let at = (x - ww as f32 / 2.0, y - wh as f32);
+        if let Some(c) = w.carry.as_mut() {
+            if !c.from_drawer {
+                c.at = at;
+            }
+            return true;
+        }
+        let Some(from) = w.press_at else { return false };
+        let (dx, dy) = (x - from.0, y - from.1);
+        if dx.hypot(dy) < DRAG_AT {
+            return false;
+        }
+        w.press_at = None;
+        // (a finger going up is the swipe that shows the dock: never an app
+        // taken off it)
+        if w.finger.is_some() && dx.abs() <= dy.abs() {
+            return false;
+        }
+        let Some(it) = self.items.iter().find(|i| i.key() == w.pressed_key && i.kind.is_app() && i.entry.is_some()) else { return false };
+        w.carry = Some(Carry { id: it.id.clone(), from_drawer: false, at });
+        w.pressed = None;
+        w.pressed_key.clear();
+        true
+    }
+
+    /// The dragged app is let go: kept where it was dropped (`keep`), or back
+    fn drop_icon(&mut self, st: &mut State, output: &str, keep: bool) {
+        let m = self.metrics(st);
+        let to = st.shell.sender(NAME);
+        let Some(w) = self.wins.iter_mut().find(|w| w.output == output) else { return };
+        let Some(c) = w.carry.take() else { return };
+        let o = output.to_string();
+        w.sorted.start(slint::TimerMode::SingleShot, Duration::from_millis(450), move || to(Box::new(M::Sorted(o.clone()))));
+        let was = self.settings_now(st).pinned;
+        let now = match carry_to(&self.items, &m, &c) {
+            _ if !keep => was.clone(),
+            layout::To::Back => was.clone(),
+            layout::To::Away => was.iter().filter(|x| !x.eq_ignore_ascii_case(&c.id)).cloned().collect(),
+            layout::To::Row(at) => {
+                let shown: Vec<String> = self.items.iter().filter(|i| i.pinned && i.id != c.id).map(|i| i.id.clone()).collect();
+                settings::pinned_at(&was, &shown, &c.id, at)
+            }
+        };
+        if now == was {
+            self.update(st);
+            return;
+        }
+        settings::write("pinned", serde_json::json!(now));
+        self.ahead = Some(now);
+        self.rebuild(st);
+    }
+
+    /// Something dropped on an item: files to the Trash, or opened with an app
+    fn drop_files(&mut self, st: &mut State, i: usize, uris: &[String]) {
+        let files: Vec<String> = uris.iter().filter_map(|u| apps::uri_path(u)).collect();
+        let Some(it) = self.items.get(i).filter(|_| !files.is_empty()) else { return };
+        if it.kind == Kind::Trash {
+            to_trash(files);
+        } else if let Some(e) = it.entry.as_ref().filter(|_| it.kind.is_app()) {
+            apps::open_with(e, &files);
+            if !it.running {
+                *self.bounces.entry(it.id.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+
     fn pointer(&mut self, st: &mut State, output: &str, x: f32, y: f32, on: bool) {
+        let carried = self.drag_icon(output, x, y);
         let m = self.metrics(st);
         let dividers: Vec<bool> = self.items.iter().map(|i| i.divider).collect();
         let Some(w) = self.win(output) else { return };
         // (the tracker says a diagonal move twice, x then y, with the same
         // place: the second changes nothing, so the dock isn't worked out again)
-        if w.pointer == on.then_some((x, y)) {
+        if !carried && w.pointer == on.then_some((x, y)) {
             return;
         }
         w.pointer = on.then_some((x, y));
@@ -610,12 +782,18 @@ impl Dock {
     }
 
     fn press(&mut self, st: &mut State, output: &str, x: f32, y: f32, button: i32) {
+        // (another button while an app is dragged puts it back)
+        if self.win(output).is_some_and(|w| w.carry.is_some()) {
+            self.drop_icon(st, output, false);
+            return;
+        }
         self.pointer(st, output, x, y, true);
         let Some(hot) = self.win(output).map(|w| w.hot) else { return };
         let key = hot.and_then(|i| self.items.get(i)).map(|it| it.key()).unwrap_or_default();
         let Some(w) = self.win(output) else { return };
         w.pressed = hot.map(|i| (i, button));
         w.pressed_key = key;
+        w.press_at = (button == 0 && hot.is_some()).then_some((x, y));
         self.update(st);
     }
 
@@ -624,6 +802,11 @@ impl Dock {
             self.pointer(st, output, x, y, true);
         }
         let Some(w) = self.win(output) else { return };
+        w.press_at = None;
+        if w.carry.is_some() {
+            self.drop_icon(st, output, button == 0);
+            return;
+        }
         let pressed = w.pressed.take();
         let pressed_key = std::mem::take(&mut w.pressed_key);
         let hot = w.hot;
@@ -677,10 +860,11 @@ impl Dock {
                     tessera_core::wm::ask("apps.activateOrLaunch", serde_json::json!([it.id]));
                     return;
                 }
-                // its newest window you can see, else bring back its newest one
-                if let Some(c) = mine.iter().rev().find(|c| !c.aside()) {
+                // the window you can see that was used last, else bring back the
+                // last used of the minimized ones
+                if let Some(c) = clients::latest(mine.iter().copied().filter(|c| !c.aside())) {
                     clients::focus(&c.address);
-                } else if let Some(c) = mine.last() {
+                } else if let Some(c) = clients::latest(mine.iter().copied()) {
                     clients::restore(&c.address, windows.focused_monitor().map_or(1, |m| m.active.id));
                 }
             }
@@ -830,7 +1014,7 @@ impl Dock {
         self.close_menu(st);
         let cfg = st.shell.cfg.clone();
         let windows = st.shell.get::<Windows>().cloned().unwrap_or_default();
-        let s = Self::settings(st);
+        let s = self.settings_now(st);
         match action {
             Action::OpenDrawer => panels("open", "launchpad", output),
             Action::RemoveLauncher => settings::write("appsButton", serde_json::json!(false)),
@@ -950,6 +1134,7 @@ impl Part for Dock {
         ui.show().expect("show dock");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
         touch::bind(st, &surface.wl);
+        st.accept_drops(&surface, true);
         self.wins.push(Win {
             output: name.to_string(),
             surface,
@@ -962,6 +1147,10 @@ impl Part for Dock {
             hot: None,
             pressed: None,
             pressed_key: String::new(),
+            press_at: None,
+            carry: None,
+            files: false,
+            sorted: slint::Timer::default(),
             hovered: false,
             reveal: Reveal::default(),
             reveal_timer: slint::Timer::default(),
@@ -990,6 +1179,7 @@ impl Part for Dock {
     }
 
     fn config_changed(&mut self, st: &mut State, look: bool) {
+        self.ahead = None;
         let s = Self::settings(st);
         // Settings → Dock → Show the dock off: no dock windows at all
         if !s.enabled {
@@ -1033,7 +1223,7 @@ impl Part for Dock {
             // — a terminal's spinner, many times a second — rebuilt the
             // model and redrew the dock each time)
             if self.recent_read && st.shell.get::<Apps>().is_some() {
-                let items = model::build(&Self::settings(st), st.shell.get::<Apps>().unwrap(), &w, &self.recent);
+                let items = model::build(&self.settings_now(st), st.shell.get::<Apps>().unwrap(), &w, &self.recent);
                 if items == self.items && w.urgent == self.urgent {
                     return;
                 }
@@ -1065,6 +1255,63 @@ impl Part for Dock {
         }
     }
 
+    /// Files dragged over the dock, or an app from the App Drawer (24 Dec)
+    fn drag(&mut self, st: &mut State, surface: &Rc<Surface>, ev: &dnd::Drag) {
+        use dnd::Drag;
+        let Some(o) = self.wins.iter().find(|w| Rc::ptr_eq(&w.surface, surface)).map(|w| w.output.clone()) else { return };
+        let (x, y) = match ev {
+            Drag::Enter { x, y, .. } | Drag::Motion { x, y } | Drag::Drop { x, y, .. } => (*x, *y),
+            Drag::Leave => {
+                if let Some(w) = self.win(&o) {
+                    w.files = false;
+                }
+                self.from_drawer = self.from_drawer.take().filter(|_| st.dragging_out());
+                self.drop_icon(st, &o, false);
+                self.pointer(st, &o, -1.0, -1.0, false);
+                return;
+            }
+        };
+        if let Drag::Enter { mimes, ours, .. } = ev {
+            // (an app's own .desktop file is never one to open or put in the Trash)
+            let app = mimes.iter().any(|m| m == apps::DRAG_MIME);
+            if !(*ours && app) {
+                self.from_drawer = None;
+            }
+            let files = !app && mimes.iter().any(|m| m == dnd::URIS);
+            if let Some(w) = self.win(&o) {
+                w.files = files;
+            }
+        }
+        if let Some(id) = self.from_drawer.clone() {
+            if let Some(w) = self.win(&o) {
+                let (ww, wh) = w.surface.logical_size();
+                w.carry = Some(Carry { id, from_drawer: true, at: (x - ww as f32 / 2.0, y - wh as f32) });
+            }
+            self.pointer(st, &o, x, y, true);
+            if matches!(ev, Drag::Drop { .. }) {
+                self.from_drawer = None;
+                self.drop_icon(st, &o, true);
+                self.pointer(st, &o, -1.0, -1.0, false);
+            }
+            return;
+        }
+        self.pointer(st, &o, x, y, true);
+        let hot = self.win(&o).and_then(|w| w.hot.filter(|_| w.files));
+        match ev {
+            Drag::Drop { uris, .. } => {
+                if let Some(i) = hot {
+                    self.drop_files(st, i, uris);
+                }
+                if let Some(w) = self.win(&o) {
+                    w.files = false;
+                }
+                self.pointer(st, &o, -1.0, -1.0, false);
+            }
+            _ if hot.is_none() => st.refuse_drop(),
+            _ => {}
+        }
+    }
+
     fn message(&mut self, st: &mut State, msg: Box<dyn Any + Send>) {
         // (a press on another screen: the open menu closes, as one outside it here)
         if msg.is::<tessera_core::outside::Elsewhere>() {
@@ -1084,6 +1331,15 @@ impl Part for Dock {
         };
         let msg = match msg.downcast::<touch::Touch>() {
             Ok(t) => return self.touch(st, *t),
+            Err(m) => m,
+        };
+        let msg = match msg.downcast::<serde_json::Value>() {
+            Ok(v) => {
+                if let Some(id) = v["appDrag"].as_str() {
+                    self.from_drawer = Some(id.to_string());
+                }
+                return;
+            }
             Err(m) => m,
         };
         let Ok(m) = msg.downcast::<M>() else { return };
@@ -1110,6 +1366,11 @@ impl Part for Dock {
                     w.reveal.hold_over();
                 }
                 self.update(st);
+            }
+            M::Sorted(o) => {
+                if let Some(w) = self.win(&o).filter(|w| w.carry.is_none()) {
+                    w.ui.set_sorting(false);
+                }
             }
             M::TipsWarm(o) => {
                 if let Some(w) = self.win(&o) {

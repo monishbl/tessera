@@ -172,6 +172,7 @@ Super is the key with the logo. Press **Super+/** for the full list, which is re
 | Super+G / Super+K | Overlay widgets / on-screen keyboard |
 | Super+L / Super+Ctrl+Q | Lock |
 | Super+Q / Super+F / Super+D | Close, full screen, zoom window |
+| Super+M | Minimise (it waits in the dock) |
 | Super+Ctrl+Alt+Left / Super+Ctrl+Alt+Right | Tile to the left / right half |
 | Super+Ctrl+F / Super+Ctrl+C / Super+Ctrl+Backspace | Fill, centre, back to the previous size |
 | Super+Alt+P | Picture in Picture |

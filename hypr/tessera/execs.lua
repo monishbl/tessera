@@ -12,7 +12,9 @@ hl.on("hyprland.start", function()
     -- config it starts `tessera-ui --standalone` instead of Quickshell, and falls
     -- back to Quickshell when that binary is missing)
     hl.exec_cmd(q(cfg .. "/quickshell/tessera/assets/scripts/launch-shell.sh") .. " -c tessera")
-    hl.exec_cmd("wl-paste --watch cliphist store")
+    -- (started again when it ends, or nothing copied is kept until the next
+    -- login; a pause between, and none once this Hyprland is gone. 24 Dec)
+    hl.exec_cmd(q(cfg .. "/quickshell/tessera/assets/scripts/clipboard-watch.sh"))
     -- Passwords for apps (the Secret Service), unless something already
     -- provides it: a keyring unlocked at login (PAM), KWallet, KeePassXC
     hl.exec_cmd("busctl --user status org.freedesktop.secrets >/dev/null 2>&1 || gnome-keyring-daemon --start --components=secrets")

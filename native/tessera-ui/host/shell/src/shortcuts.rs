@@ -19,8 +19,12 @@ use tessera_core::host::{Host, Service};
 /// Panels a shortcut name toggles on the focused display
 const PANELS: &[&str] = &["spotlight", "controlCenter", "notificationCenter", "missionControl", "sidebar", "wallpaper", "session", "cheatsheet", "overlay", "keyboard", "clipboard", "launchpad", "quickNote", "screenTools", "overview", "emoji", "textActions"];
 
-/// The layouts Tiling names (`snap-<layout>`)
-const SNAPS: &[&str] = &["left", "right", "top", "bottom", "fill", "center"];
+/// The layouts Tiling names (`snap-<layout>`: host-desktop wm/tiling.rs layout;
+/// the quarters and thirds have no key of their own, Settings offers them, 24 Dec)
+const SNAPS: &[&str] = &[
+    "left", "right", "top", "bottom", "fill", "center", "topLeft", "topRight", "bottomLeft", "bottomRight", "leftThird", "centerThird", "rightThird", "leftTwoThirds",
+    "rightTwoThirds",
+];
 
 /// Every other name `run` answers (beside PANELS and snap-*): all of them are
 /// registered as Hyprland global shortcuts `tessera:<name>`, as the QML's
@@ -30,6 +34,7 @@ const OTHERS: &[&str] = &[
     "askScreen", "circleSearch", "circleSearchPointer", "lens", "searchSelection", "darkMode", "caffeine", "replyLatest", "shareSelection", "shelf", "pointerDown", "pointerUp", "dictate",
     "dictateRelease", "dictateEscape", "voice", "voiceRelease", "assistant", "spotlightRelease", "tabs", "pip", "snap-restore", "switcher", "switcherBack", "switcherCommit", "captions", "findPointer", "superTap",
     "superTapCancel", "superTapRelease", "closeFront", "dismiss", "reopenClosed", "volumeUp", "volumeDown", "volumeMute", "micMute", "brightnessUp", "brightnessDown",
+    "minimize", "mediaPlay", "mediaNext", "mediaPrev", "keyboardLayoutNext",
 ];
 
 /// A name keybinds.lua binds to a key coming up (`release = true`)
@@ -383,6 +388,14 @@ impl Shortcuts {
                     }
                 }
             }
+            // (the window in front; it waits in the dock)
+            "minimize" => h.ask("apps.minimize", json!([""])),
+            // play, next, previous: the player the island shows (or the one
+            // picked there), not playerctl's first (host-desktop today/media.rs)
+            "mediaPlay" => h.ask("media", json!(["toggle"])),
+            "mediaNext" => h.ask("media", json!(["next"])),
+            "mediaPrev" => h.ask("media", json!(["previous"])),
+            "keyboardLayoutNext" => h.ask("keyboardlayout.next", json!([])),
             // the media keys (Osd.qml)
             "volumeUp" | "volumeDown" => {
                 self.set_volume(h, if name == "volumeUp" { 0.05 } else { -0.05 });
@@ -463,6 +476,24 @@ mod tests {
         assert_eq!(picked_area("10 20 300 200 1930,20 300x200 DP-2\n"), Some(((10.0, 20.0, 300.0, 200.0), "1930,20 300x200".to_string(), "DP-2".to_string())));
         assert_eq!(picked_area(""), None);
         assert_eq!(picked_area("10 20 300 200 1930,20 300x200"), None);
+    }
+
+    /// Every Tessera action the default keys use is one this answers (a key
+    /// bound to a name nobody registers does nothing, and says nothing)
+    #[test]
+    fn the_default_keys_name_shortcuts_that_exist() {
+        let j: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../hypr/tessera/keymap.json")).unwrap()).unwrap();
+        let n = names();
+        for b in j.as_array().unwrap() {
+            for k in ["shell", "release"] {
+                if let Some(s) = b["action"][k].as_str() {
+                    assert!(n.iter().any(|x| x == s), "{}: {s}", b["id"]);
+                }
+            }
+        }
+        for s in ["keyboardLayoutNext", "minimize", "mediaPlay", "mediaNext", "mediaPrev", "snap-topLeft", "snap-rightTwoThirds"] {
+            assert!(n.iter().any(|x| x == s), "{s}");
+        }
     }
 
     #[test]

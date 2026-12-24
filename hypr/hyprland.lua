@@ -21,6 +21,7 @@ hl.config({
     }
 })
 pcall(dofile, dir .. "/tessera/keyboard.lua") -- your keyboard layout (written by the installer, from localectl)
+pcall(dofile, TESSERA_USER_DIR .. "/keyboard-layouts.lua") -- your layouts from Settings → Keyboard, once kept there
 
 dofile(dir .. "/tessera/look.lua")
 pcall(dofile, dir .. "/tessera/cursor.lua") -- macOS cursor when installed

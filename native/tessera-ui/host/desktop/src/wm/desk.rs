@@ -1,8 +1,8 @@
 //! Desktop.qml and Windows.qml. Windows.qml groups Hyprland's windows by
 //! space for the views: that is `Windows` in core (services::clients, with
 //! `covered`, fullscreen and minimized helpers), so nothing is kept here.
-//! Desktop.qml's Show Desktop is: the focused space's windows step aside to a
-//! hidden special workspace, and come back on the next call, or when the
+//! Desktop.qml's Show Desktop is: the windows of the space on each display (24
+//! Dec: only the focused display's went before) step aside to a hidden special workspace, and come back on the next call, or when the
 //! space changes or a window opens.
 
 use super::hx;
@@ -34,6 +34,13 @@ fn follow(stashed: &mut [(String, i32)], pairs: &[(i32, i32)]) {
     }
 }
 
+/// The windows to step aside, with the space each goes back to: those on the
+/// space every display shows
+fn to_stash(w: &Windows) -> Vec<(String, i32)> {
+    let shown: Vec<i32> = w.monitors.iter().map(|m| m.active.id).filter(|id| *id > 0).collect();
+    w.clients.iter().filter(|c| shown.contains(&c.workspace.id)).map(|c| (hx::addr(&c.address), c.workspace.id)).collect()
+}
+
 impl Desk {
     /// At start: windows a shell before this one stepped aside come back
     pub fn recover(&mut self) {
@@ -53,11 +60,7 @@ impl Desk {
             return self.restore_desktop();
         }
         let Some(w) = h.st.shell.get::<Windows>() else { return };
-        let ws = w.focused_monitor().map(|m| m.active.id).unwrap_or(0);
-        if ws <= 0 {
-            return;
-        }
-        self.stashed = w.clients.iter().filter(|c| c.workspace.id == ws).map(|c| (hx::addr(&c.address), ws)).collect();
+        self.stashed = to_stash(w);
         if self.stashed.is_empty() {
             return;
         }
@@ -97,6 +100,22 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tessera_core::services::clients::{Client, Monitor, WsRef};
+
+    #[test]
+    fn every_display_shows_its_desktop() {
+        let ws = |id: i32| WsRef { id, name: id.to_string() };
+        let c = |a: &str, id: i32| Client { address: a.into(), workspace: ws(id), ..Default::default() };
+        let m = |name: &str, id: i32, focused: bool| Monitor { name: name.into(), active: ws(id), focused, ..Default::default() };
+        let w = Windows {
+            clients: vec![c("0xa", 1), c("0xb", 4), c("0xc", 2), c("0xm", -99)],
+            monitors: vec![m("eDP-1", 1, true), m("DP-1", 4, false)],
+            ..Default::default()
+        };
+        // each goes back to its own space; a space not in sight (2) stays as it is
+        assert_eq!(to_stash(&w), vec![("0xa".to_string(), 1), ("0xb".to_string(), 4)]);
+        assert!(to_stash(&Windows::default()).is_empty());
+    }
 
     #[test]
     fn windows_put_aside_go_back_to_the_renumbered_space() {

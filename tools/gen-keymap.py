@@ -119,9 +119,11 @@ b("zoom-in-pad", "$MOD + code:86", "Screen", "Zoom in (keypad)", {"zoom": 0.3}, 
 b("zoom-out-pad", "$MOD + code:82", "Screen", "Zoom out (keypad)", {"zoom": -0.3}, repeating=True)
 
 # ── Media ──────────────────────────────────────────────────────────────────
-b("media-play", "$MOD + SHIFT + P", "Media", "Play or pause", {"exec": "playerctl play-pause"}, locked=True)
-b("media-next", "$MOD + SHIFT + N", "Media", "Next track", {"exec": "playerctl next"}, locked=True)
-b("media-prev", "$MOD + SHIFT + B", "Media", "Previous track", {"exec": "playerctl previous"}, locked=True)
+# (play, next and previous go to the player the island shows: playerctl took
+# whichever player came first, often a paused browser tab. 24 Dec)
+b("media-play", "$MOD + SHIFT + P", "Media", "Play or pause", shell("mediaPlay"), locked=True)
+b("media-next", "$MOD + SHIFT + N", "Media", "Next track", shell("mediaNext"), locked=True)
+b("media-prev", "$MOD + SHIFT + B", "Media", "Previous track", shell("mediaPrev"), locked=True)
 b("mute", "$MOD + SHIFT + M", "Media", "Mute sound", shell("volumeMute"), locked=True)
 b("mic-mute", "$MOD + ALT + M", "Media", "Mute microphone", shell("micMute"), locked=True)
 b("vol-up", "XF86AudioRaiseVolume", "Media", "Volume up", shell("volumeUp"), locked=True, repeating=True)
@@ -135,16 +137,18 @@ b("vol-up-f12", "$MOD + F12", "Media", "Volume up (without media keys)", shell("
 b("vol-down-f11", "$MOD + F11", "Media", "Volume down (without media keys)", shell("volumeDown"), locked=True, repeating=True)
 b("bright-up-f2", "$MOD + F2", "Media", "Brightness up (without media keys)", shell("brightnessUp"), locked=True, repeating=True)
 b("bright-down-f1", "$MOD + F1", "Media", "Brightness down (without media keys)", shell("brightnessDown"), locked=True, repeating=True)
-b("play-key", "XF86AudioPlay", "Media", "Play or pause (key)", {"exec": "playerctl play-pause"}, locked=True)
-b("pause-key", "XF86AudioPause", "Media", "Pause (key)", {"exec": "playerctl play-pause"}, locked=True)
-b("next-key", "XF86AudioNext", "Media", "Next track (key)", {"exec": "playerctl next"}, locked=True)
-b("prev-key", "XF86AudioPrev", "Media", "Previous track (key)", {"exec": "playerctl previous"}, locked=True)
+b("play-key", "XF86AudioPlay", "Media", "Play or pause (key)", shell("mediaPlay"), locked=True)
+b("pause-key", "XF86AudioPause", "Media", "Pause (key)", shell("mediaPlay"), locked=True)
+b("next-key", "XF86AudioNext", "Media", "Next track (key)", shell("mediaNext"), locked=True)
+b("prev-key", "XF86AudioPrev", "Media", "Previous track (key)", shell("mediaPrev"), locked=True)
 
 # ── Windows ────────────────────────────────────────────────────────────────
 b("close", "$MOD + Q", "Window", "Close", dsp("hl.dsp.window.close()"))
 b("close-altf4", "ALT + F4", "Window", "Close (alternative)", dsp("hl.dsp.window.close()"))
 b("kill", "$MOD + SHIFT + ALT + Q", "Window", "Force quit", {"exec": "hyprctl kill"})
 b("reopen-closed", "CTRL + $MOD + SHIFT + T", "Window", "Reopen the window closed last", shell("reopenClosed"))
+# (it comes back from the dock, the switcher or Search. 24 Dec)
+b("minimize", "$MOD + M", "Window", "Minimise", shell("minimize"))
 b("fullscreen", "$MOD + F", "Window", "Full screen", dsp('hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })'))
 b("maximize", "$MOD + D", "Window", "Maximise (zoom)", dsp('hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })'))
 b("fullscreen-spoof", "$MOD + ALT + F", "Window", "Full screen inside its tile", dsp('hl.dsp.window.fullscreen_state({ internal = 0, client = 3, action = "toggle" })'))
@@ -261,6 +265,7 @@ DOC_KEYS = [
     (["overlay", "keyboard"], "Overlay widgets / on-screen keyboard"),
     (["lock", "lock-mac"], "Lock"),
     (["close", "fullscreen", "maximize"], "Close, full screen, zoom window"),
+    (["minimize"], "Minimise (it waits in the dock)"),
     (["snap-left", "snap-right"], "Tile to the left / right half"),
     (["snap-fill", "snap-center", "snap-restore"], "Fill, centre, back to the previous size"),
     (["pip"], "Picture in Picture"),

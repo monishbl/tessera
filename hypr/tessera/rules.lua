@@ -92,13 +92,42 @@ hl.window_rule({
 })
 hl.window_rule({ match = { class = "^(org.pulseaudio.pavucontrol|nm-connection-editor|blueman-manager)$" }, float = true })
 
+-- The title of a browser's picture-in-picture window, in the browser's own
+-- language (24 Dec: only the English one was known, so elsewhere the video
+-- opened as a tiled window). There's nothing else to know it by: its class is
+-- the browser's. Chromium's words for each language, then Firefox's where
+-- they differ; upper or lower case, and a space, hyphen or nothing between
+-- the words, are all the same here.
+local PIP_TITLES = {
+    "picture in picture", "mode pip (picture in picture)", "pip 모드",
+    "prent in prent", "በሥዕል ውስጥ ሥዕል", "نافذة ضمن النافذة", "картина в картината", "ছবির মধ্যে ছবি",
+    "imatge sobre imatge", "obraz v obraze", "integreret billede", "bild im bild", "pantalla en pantalla",
+    "imagen en imagen", "pilt pildis", "تصویردرتصویر", "kuva kuvassa", "ચિત્રમાં ચિત્ર", "תמונה בתוך תמונה",
+    "पिक्चर में पिक्चर", "slika u slici", "kép a képben", "ピクチャー イン ピクチャー", "ಚಿತ್ರದಲ್ಲಿ ಚಿತ್ರ",
+    "vaizdas vaizde", "attēls attēlā", "ചിത്രത്തിനുള്ളിലെ ചിത്രം", "चित्रात चित्र", "gambar dalam gambar",
+    "bilde i bilde", "scherm in scherm", "obraz w obrazie", "ecrã no ecrã", "картинка в картинке",
+    "slika v sliki", "слика у слици", "bild i bild", "picha ndani ya picha", "பிக்ச்சர் இன் பிக்ச்சர்",
+    "చిత్రంలో చిత్రం", "การแสดงภาพซ้อนภาพ", "pencere içinde pencere", "картинка в картинці",
+    "تصویر میں تصویر", "hình trong hình", "画中画", "子母畫面",
+    "incrustation vidéo", "imagen superpuesta", "画面中画面",
+}
+local PIP
+do
+    local alt = {}
+    for i, t in ipairs(PIP_TITLES) do
+        -- (\u{a0}: a space that doesn't break, in the French, Czech and Polish)
+        alt[i] = t:gsub("[()]", "\\%0"):gsub(" ", "[- \u{a0}]?")
+    end
+    PIP = "(?i)^(" .. table.concat(alt, "|") .. ")$"
+end
+
 -- Fully opaque whatever the window transparency setting (Settings →
 -- Appearance): video, games and YouTube keep their colours exact
 for _, m in ipairs({
     { class = "(?i)^(mpv|vlc|org\\.videolan\\.VLC|io\\.github\\.celluloid_player\\.Celluloid|smplayer|com\\.github\\.rafostar\\.Clapper|org\\.gnome\\.Totem|com\\.obsproject\\.Studio)$" },
     { class = "(?i)^(steam_app.*|gamescope|heroic|lutris|net\\.lutris\\.Lutris|com\\.heroicgameslauncher\\.hgl|.*\\.exe)$" },
     { title = "(?i).*YouTube.*" },
-    { title = "^(Picture[- ]in[- ][Pp]icture)$" },
+    { title = PIP },
 }) do
     hl.window_rule({ match = m, opacity = "1.0 override 1.0 override" })
 end
@@ -106,7 +135,7 @@ end
 -- Picture in Picture (Firefox, Chromium): a small video in the bottom-right
 -- corner, on every space, keeping its shape. (Move takes plain numbers here.)
 hl.window_rule({
-    match = { title = "^(Picture[- ]in[- ][Pp]icture)$" },
+    match = { title = PIP },
     float = true, pin = true, keep_aspect_ratio = true,
     size = "480 270", move = "monitor_w-480-24 monitor_h-270-24"
 })

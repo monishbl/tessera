@@ -78,10 +78,11 @@ enum M {
     Prepare,
 }
 
-/// Every window on a regular space, plus minimized (or set aside) ones; not
+/// Every window on a regular space, plus minimized (or set aside) ones and
+/// those in a stage that waits (24 Dec: missing with Stages on); not
 /// other special workspaces (scratchpads), most recently focused first
 pub fn candidates(w: &Windows) -> Vec<Client> {
-    let mut list: Vec<(usize, Client)> = w.clients.iter().filter(|c| c.workspace.id > 0 || c.aside()).cloned().enumerate().collect();
+    let mut list: Vec<(usize, Client)> = w.clients.iter().filter(|c| c.workspace.id > 0 || c.aside() || c.parked()).cloned().enumerate().collect();
     list.sort_by_key(|(i, c)| (c.focus_history_id, *i));
     list.into_iter().map(|(_, c)| c).collect()
 }
@@ -415,7 +416,7 @@ impl Switcher {
     fn focus(&mut self, st: &State, address: &str) {
         let wins = st.shell.get::<Windows>().cloned().unwrap_or_default();
         match wins.clients.iter().find(|c| c.address == address) {
-            Some(c) if c.aside() => wm::ask("apps.show", serde_json::json!([address])),
+            Some(c) if c.aside() || c.parked() => wm::ask("apps.show", serde_json::json!([address])),
             _ => crate::services::clients::focus(address),
         }
     }
@@ -768,6 +769,12 @@ mod tests {
         assert_eq!(first_selected(&l, "b", -1), 2);
         assert_eq!(first_selected(&l[..1], "b", 1), 0);
         assert_eq!(first_selected(&[], "b", 1), 0);
+    }
+
+    #[test]
+    fn the_windows_of_waiting_stages_are_there() {
+        let w = Windows { clients: vec![c("a", (1, "1"), 0), c("p", (0, "special:stage"), 1), c("q", (-97, "special:stage"), 2), c("s", (0, "special:scratch"), 3)], ..Default::default() };
+        assert_eq!(candidates(&w).iter().map(|c| c.address.as_str()).collect::<Vec<_>>(), vec!["a", "p", "q"]);
     }
 
     #[test]

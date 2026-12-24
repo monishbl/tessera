@@ -73,7 +73,7 @@ EQUIVALENTS = [
     (re.compile(r"set-volume @DEFAULT_(AUDIO_)?SINK@ [\d.]+%-"), {"shell": "volumeDown"}),
     (re.compile(r"set-mute @DEFAULT_(AUDIO_)?SINK@ toggle"), {"shell": "volumeMute"}),
     (re.compile(r"set-mute @DEFAULT_(AUDIO_)?SOURCE@ toggle"), {"shell": "micMute"}),
-    (re.compile(r"^playerctl next\b"), {"exec": "playerctl next"}),
+    (re.compile(r"^playerctl next\b"), {"shell": "mediaNext"}),
     (re.compile(r"^grim\b(?!.*slurp)"), {"shell": "screenshotScreen"}),
 ]
 

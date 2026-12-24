@@ -160,6 +160,13 @@ pub fn parse_for(id: &str, text: &str, desktops: &[String], locales: &[String], 
 /// Exec= as a command line: quoted arguments unquoted (the spec's escapes),
 /// field codes (%f %U %i %c %k…) dropped, "%%" kept as "%"
 pub fn exec_argv(exec: &str) -> Vec<String> {
+    argv_of(exec, &[]).0
+}
+
+/// The same with files for its field codes (%f %F the paths, %u %U their
+/// addresses), and whether it took them: 0 no code, 1 one file, 2 all
+fn argv_of(exec: &str, files: &[String]) -> (Vec<String>, u8) {
+    let mut took = 0;
     let mut args: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut has = false; // (an empty quoted argument still counts)
@@ -184,7 +191,20 @@ pub fn exec_argv(exec: &str) -> Vec<String> {
             }
             '%' => match it.next() {
                 Some('%') => cur.push('%'),
-                // a field code: nothing to pass (the dock opens apps, not files)
+                Some(c @ ('f' | 'u')) => {
+                    took = took.max(1);
+                    if let Some(p) = files.first() {
+                        cur.push_str(&if c == 'u' { file_uri(p) } else { p.clone() });
+                    }
+                    has |= !cur.is_empty();
+                }
+                // (an argument of its own, one for each file)
+                Some(c @ ('F' | 'U')) => {
+                    took = 2;
+                    args.extend(files.iter().map(|p| if c == 'U' { file_uri(p) } else { p.clone() }));
+                    has |= !cur.is_empty();
+                }
+                // another field code: nothing to pass
                 Some(_) | None => has |= !cur.is_empty(),
             },
             c => cur.push(c),
@@ -194,7 +214,36 @@ pub fn exec_argv(exec: &str) -> Vec<String> {
         args.push(cur);
     }
     args.retain(|a| !a.is_empty());
-    args
+    (args, took)
+}
+
+/// What an app dragged out of the App Drawer carries beside its .desktop file: its id
+pub const DRAG_MIME: &str = "application/x-tessera-app";
+
+/// "/home/me/a b.txt" → "file:///home/me/a%20b.txt"
+pub fn file_uri(path: &str) -> String {
+    format!("file://{}", path.split('/').map(crate::util::encode).collect::<Vec<_>>().join("/"))
+}
+
+/// A file address's path ("file:///a%20b" or "file://host/a"; None: not a file's)
+pub fn uri_path(uri: &str) -> Option<String> {
+    let rest = uri.trim().strip_prefix("file://")?;
+    let p = &rest[rest.find('/')?..];
+    Some(crate::services::mpris::percent_decode(p))
+}
+
+/// The commands that open files with an app: one with all of them, or one
+/// for each when it takes one at a time; an app that names none gets the
+/// paths at the end
+pub fn commands_with(exec: &str, files: &[String]) -> Vec<Vec<String>> {
+    match argv_of(exec, files) {
+        (v, 2) => vec![v],
+        (_, 1) => files.iter().map(|f| argv_of(exec, std::slice::from_ref(f)).0).collect(),
+        (mut v, _) => {
+            v.extend(files.iter().cloned());
+            vec![v]
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -428,7 +477,17 @@ fn quirk_env(e: &Entry) -> Vec<String> {
 
 /// The command line that starts an entry (Launch.qml's app())
 pub fn command_for(e: &Entry) -> Vec<String> {
-    let mut cmd = exec_argv(&e.exec);
+    command_of(e, exec_argv(&e.exec))
+}
+
+/// Open files with an app (dropped on it in the dock)
+pub fn open_with(e: &Entry, files: &[String]) {
+    for argv in commands_with(&e.exec, files) {
+        run(command_of(e, argv), &e.id, (!e.dir.is_empty()).then(|| e.dir.clone()));
+    }
+}
+
+fn command_of(e: &Entry, mut cmd: Vec<String>) -> Vec<String> {
     if e.terminal {
         if let Some(open_app) = shell_file("shell/assets/scripts/open-app.sh") {
             let user_dir = crate::theme::config_path().parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -481,6 +540,19 @@ mod tests {
         // a code glued to text leaves the text
         assert_eq!(exec_argv("app --file=%f"), vec!["app", "--file="]);
         assert!(exec_argv("").is_empty());
+    }
+
+    #[test]
+    fn files_go_where_the_app_wants_them() {
+        let f = ["/home/u/a b.txt".to_string(), "/tmp/ü%.png".to_string()];
+        assert_eq!(commands_with("code --new %F", &f), vec![vec!["code", "--new", "/home/u/a b.txt", "/tmp/ü%.png"]]);
+        assert_eq!(commands_with("firefox %U", &f), vec![vec!["firefox", "file:///home/u/a%20b.txt", "file:///tmp/%C3%BC%25.png"]]);
+        // one at a time: started once for each
+        assert_eq!(commands_with("viewer --file=%f", &f), vec![vec!["viewer", "--file=/home/u/a b.txt"], vec!["viewer", "--file=/tmp/ü%.png"]]);
+        // it says nothing about files: at the end
+        assert_eq!(commands_with("app -x", &f[..1]), vec![vec!["app", "-x", "/home/u/a b.txt"]]);
+        assert_eq!(uri_path(&file_uri(&f[1])).as_deref(), Some(f[1].as_str()));
+        assert_eq!(uri_path("https://example.com/a"), None);
     }
 
     #[test]

@@ -163,6 +163,14 @@ pub struct Stage {
     saved_sent: String,
 }
 
+/// Of a stage's windows, those it may move: a minimized one (or one put aside
+/// by Show Desktop, or on a scratchpad) stays where it is and comes back when
+/// you ask for it, not when its stage shows (24 Dec)
+fn movable(w: Option<&Windows>, wins: &[String]) -> Vec<String> {
+    let stays = |k: &str| w.is_some_and(|w| w.clients.iter().any(|c| hx::key(&c.address) == k && c.workspace.name.starts_with("special:") && !c.parked()));
+    wins.iter().filter(|k| !stays(k)).cloned().collect()
+}
+
 fn class_of<'a>(w: &'a Windows, addr: &str) -> &'a str {
     let k = hx::key(addr);
     w.clients.iter().find(|c| hx::key(&c.address) == k).map(|c| c.class.as_str()).unwrap_or("")
@@ -244,24 +252,48 @@ impl Stage {
         let list = self.stages.get(&ws).cloned().unwrap_or_default();
         let Some(target) = list.iter().find(|s| s.id == id).cloned() else { return };
         let act = self.active.get(&ws).copied().flatten();
+        let win = h.st.shell.get::<Windows>();
         if let Some(cur) = list.iter().find(|s| Some(s.id) == act) {
             if cur.id != id {
-                for a in cur.wins.clone() {
+                for a in movable(win, &cur.wins) {
                     self.move_win(&a, To::Park);
                 }
             }
         }
-        for a in &target.wins {
+        let mut coming = movable(win, &target.wins);
+        if coming.is_empty() {
+            // (nothing but minimized windows: the last one, or picking the
+            // stage would show an empty space)
+            coming.extend(target.wins.last().cloned());
+        }
+        for a in &coming {
             self.move_win(a, To::Space(ws));
         }
         self.active.insert(ws, Some(id));
         let mut reordered = vec![target.clone()];
         reordered.extend(list.into_iter().filter(|s| s.id != id));
         self.stages.insert(ws, reordered);
-        if let Some(f) = focus.map(String::from).or_else(|| target.wins.last().cloned()) {
+        if let Some(f) = focus.map(String::from).or_else(|| coming.last().cloned()) {
             hx::focus_window(&f);
         }
         self.publish(h);
+    }
+
+    /// The stage a window waits in comes forward, with that window in front;
+    /// false when it isn't waiting in one (focused as any other then)
+    pub fn bring(&mut self, h: &mut Host, address: &str) -> bool {
+        let k = hx::key(address);
+        if !self.started || !h.st.shell.get::<Windows>().is_some_and(|w| w.clients.iter().any(|c| hx::key(&c.address) == k && c.parked())) {
+            return false;
+        }
+        let Some((ws, id)) = self.stage_of(&k) else { return false };
+        self.show(h, ws, id, Some(&k));
+        true
+    }
+
+    /// (space, stage) a window belongs to
+    fn stage_of(&self, addr: &str) -> Option<(i32, i32)> {
+        self.stages.iter().find_map(|(ws, l)| l.iter().find(|s| s.wins.iter().any(|a| a == addr)).map(|s| (*ws, s.id)))
     }
 
     /// Bring another stage's windows into the one shown (Shift+click in the strip)
@@ -271,8 +303,8 @@ impl Stage {
         let (Some(from), Some(into)) = (list.iter().find(|s| s.id == id).cloned(), list.iter().find(|s| Some(s.id) == act).cloned()) else {
             return self.show(h, ws, id, None);
         };
-        for a in &from.wins {
-            self.move_win(a, To::Space(ws));
+        for a in movable(h.st.shell.get::<Windows>(), &from.wins) {
+            self.move_win(&a, To::Space(ws));
         }
         let mut next = list;
         if let Some(i) = next.iter_mut().find(|s| s.id == into.id) {
@@ -281,10 +313,6 @@ impl Stage {
         next.retain(|s| s.id != from.id);
         self.stages.insert(ws, next);
         self.publish(h);
-    }
-
-    fn ws_of_stage(&self, addr: &str) -> Option<i32> {
-        self.stages.iter().find(|(_, l)| l.iter().any(|s| s.wins.iter().any(|a| a == addr))).map(|(w, _)| *w)
     }
 
     /// Bring stages in line with the windows that exist now
@@ -366,7 +394,7 @@ impl Stage {
         let to_park: Vec<String> = switch_to.and_then(|(ws, id)| next.get(&ws).and_then(|l| l.iter().find(|s| s.id == id)).map(|s| s.wins.clone())).unwrap_or_default();
         self.stages = next;
         self.active = act;
-        for a in to_park {
+        for a in movable(Some(&win), &to_park) {
             self.move_win(&a, To::Park);
         }
         // The shown stage's last window closed: the next one's windows come
@@ -437,16 +465,17 @@ impl Stage {
         self.started = true;
         let stages = std::mem::take(&mut self.stages);
         let active = std::mem::take(&mut self.active);
+        let win = h.st.shell.get::<Windows>().cloned();
         for (ws, list) in &stages {
             for s in list {
                 if Some(s.id) != active.get(ws).copied().flatten() {
-                    for a in &s.wins {
-                        self.move_win(a, To::Space(*ws));
+                    for a in movable(win.as_ref(), &s.wins) {
+                        self.move_win(&a, To::Space(*ws));
                     }
                 }
             }
         }
-        if let Some(win) = h.st.shell.get::<Windows>().cloned() {
+        if let Some(win) = win {
             let ws = win.focused_monitor().map(|m| m.active.id).filter(|i| *i != 0).unwrap_or(1);
             for t in &win.clients {
                 let k = hx::key(&t.address);
@@ -457,6 +486,16 @@ impl Stage {
         }
         self.publish(h);
         self.started = false;
+    }
+
+    /// movewindowv2's window, when it came onto the space where its stage
+    /// waits: (space, stage, window)
+    fn waits_on(&self, data: &str) -> Option<(i32, i32, String)> {
+        let mut f = data.split(',');
+        let addr = hx::key(f.next()?);
+        let to: i32 = f.next()?.trim().parse().ok()?;
+        let (ws, id) = self.stage_of(&addr)?;
+        (self.started && ws == to && self.active.get(&ws).copied().flatten() != Some(id)).then_some((ws, id, addr))
     }
 
     // ── wiring ───────────────────────────────────────────────────────────────
@@ -512,16 +551,21 @@ impl Stage {
                 io.arm("stage.refresh", 150);
             }
             "closewindow" => io.arm("stage.refresh", 150),
+            // A minimized window of a waiting stage was brought back onto its
+            // space: its stage comes forward with it ("address,space,name")
+            "movewindowv2" if !self.quiet() && self.waits_on(data).is_some() => {
+                if let Some((ws, id, addr)) = self.waits_on(data) {
+                    self.show(h, ws, id, Some(&addr));
+                }
+            }
             "movewindow" | "movewindowv2" if !self.quiet() => io.arm("stage.refresh", 150),
             "activewindowv2" if !self.quiet() => {
                 // Focused a parked window: bring its stage forward
                 let addr = hx::key(data);
                 let parked = h.st.shell.get::<Windows>().is_some_and(|w| w.clients.iter().any(|c| hx::key(&c.address) == addr && c.workspace.name == PARK));
                 if parked {
-                    if let Some(ws) = self.ws_of_stage(&addr) {
-                        if let Some(id) = self.stages.get(&ws).and_then(|l| l.iter().find(|s| s.wins.contains(&addr))).map(|s| s.id) {
-                            self.show(h, ws, id, Some(&addr));
-                        }
+                    if let Some((ws, id)) = self.stage_of(&addr) {
+                        self.show(h, ws, id, Some(&addr));
                     }
                 }
             }
@@ -556,6 +600,28 @@ mod tests {
         let (g, act) = group(None, &wins, "a", 1, &mut 1);
         assert_eq!(g[&1], vec![st(1, &["a"]), st(2, &["p"])]);
         assert_eq!(act[&1], 1);
+    }
+
+    #[test]
+    fn a_minimized_window_stays_minimized_when_its_stage_shows_or_parks() {
+        use tessera_core::services::clients::WsRef;
+        let c = |a: &str, id: i32, ws: &str| Client { address: format!("0x{a}"), workspace: WsRef { id, name: ws.into() }, ..Default::default() };
+        let w = Windows { clients: vec![c("a", 1, "1"), c("m", 0, "special:minimized"), c("p", 0, "special:stage"), c("d", -96, "special:tessera-desktop")], ..Default::default() };
+        let wins: Vec<String> = ["a", "m", "p", "d"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(movable(Some(&w), &wins), ["a", "p"]);
+        // the list not read yet: as they were
+        assert_eq!(movable(None, &wins).len(), 4);
+    }
+
+    #[test]
+    fn a_window_brought_back_calls_its_waiting_stage() {
+        let s = Stage { started: true, stages: [(1, vec![st(2, &["a"]), st(3, &["b", "m"])])].into(), active: [(1, Some(2))].into(), ..Default::default() };
+        assert_eq!(s.waits_on("m,1,1"), Some((1, 3, "m".to_string())));
+        // the shown stage's own, one minimized, or one sent to another space
+        assert_eq!(s.waits_on("a,1,1"), None);
+        assert_eq!(s.waits_on("m,-98,special:minimized"), None);
+        assert_eq!(s.waits_on("m,2,2"), None);
+        assert_eq!(s.waits_on("x,1,1"), None);
     }
 
     #[test]

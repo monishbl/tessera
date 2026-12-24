@@ -252,6 +252,7 @@ pub fn shortcuts(cx: &mut Ctx, p: &mut Page) {
     }
 
     if view == "list" {
+        layouts(cx, p, &all);
         list(cx, p, &all, ready, &user_error);
     } else {
         form(cx, p, &all, &editing, custom, &user_error);
@@ -327,6 +328,115 @@ pub fn shortcuts(cx: &mut Ctx, p: &mut Page) {
     p.part(cx, "Dictation", super::dictation::dictation);
     p.part(cx, "Voice commands", super::voice::voice);
     place_all(p);
+}
+
+/// A list of layouts after one of a row's buttons: 0 up, 1 down, 2 remove
+fn moved(list: &[String], i: usize, button: i32) -> Vec<String> {
+    let mut l = list.to_vec();
+    match button {
+        0 if i > 0 && i < l.len() => l.swap(i, i - 1),
+        1 if i + 1 < l.len() => l.swap(i, i + 1),
+        2 if i < l.len() => {
+            l.remove(i);
+        }
+        _ => {}
+    }
+    l
+}
+
+/// The keyboard layouts: add, remove and order them, and the keys that
+/// switch (24 Dec). A change is tried first (host keyboard_layout.rs)
+fn layouts(cx: &mut Ctx, p: &mut Page, all: &[Value]) {
+    use tessera_core::xkblist;
+    let k = feed(cx)["layouts"].clone();
+    let list = super::strings(&k["list"]);
+    if list.is_empty() {
+        // (the title still there, for Settings' search)
+        p.group("Keyboard layouts").row(Row::new("Reading your layouts…"));
+        return;
+    }
+    let login = super::strings(&k["login"]);
+    let custom = k["custom"] == true;
+    let left = k["left"].as_i64().unwrap_or(0);
+    let error = k["error"].as_str().unwrap_or("").to_string();
+    let known = xkblist::all();
+    let n = list.len();
+
+    let mut rows = Vec::new();
+    if left > 0 {
+        let answer = cx.on(|cx, a| cx.ask(G, if a.i == 0 { "layoutsUndo" } else { "layoutsKeep" }, json!([])));
+        rows.push(Row::new("Can you type with these layouts?").detail(format!("The old ones come back in {left} s unless you keep these.")).buttons(vec![btn("Put back"), btn("Keep").primary()], answer));
+        let tried = ls(cx, "tryText");
+        let t = cx.on(|cx, a| set(cx, "tryText", a.s.clone()));
+        rows.push(Row::new("Try it").detail("The first layout is in use now. Don't type your password here").field(tried, "Type here", t).width(240.0));
+    }
+    for (i, code) in list.iter().enumerate() {
+        let at_login = login.contains(code);
+        let now = list.clone();
+        let act = cx.on(move |cx, a| cx.ask(G, "layouts", json!([moved(&now, i, a.i)])));
+        let detail = match (i == 0, at_login) {
+            (true, true) => "Used first, and on the login screen",
+            (true, false) => "Used first",
+            (false, true) => "The login screen's",
+            _ => "",
+        };
+        rows.push(Row::new(xkblist::name(known, code)).detail(detail).enabled(!custom).buttons(
+            vec![
+                btn("").icon("arrow-up").detail("Move up").off(i == 0),
+                btn("").icon("arrow-down").detail("Move down").off(i + 1 >= n),
+                btn("").icon("minus").detail("Remove").off(n < 2 || at_login),
+            ],
+            act,
+        ));
+    }
+    if !custom && n < 4 {
+        let q = ls(cx, "layoutQuery");
+        let f = cx.on(|cx, a| set(cx, "layoutQuery", a.s.clone()));
+        rows.push(Row::new("Add a layout").field(q.clone(), "Language or country", f).width(240.0));
+        if q.trim().chars().count() >= 2 {
+            for (code, name) in xkblist::search(known, &q, 6) {
+                if list.contains(code) {
+                    continue;
+                }
+                let mut next = list.clone();
+                next.push(code.clone());
+                let add = cx.on(move |cx, _| {
+                    cx.ask(G, "layouts", json!([next]));
+                    set_field(cx, "kb.layoutQuery", "");
+                });
+                rows.push(Row::new(name.clone()).button("Add", add).compact());
+            }
+        }
+    }
+    if n > 1 {
+        // (a shortcut of your own: no key is taken from those with one layout)
+        let b = all.iter().find(|b| b["action"]["shell"].as_str() == Some("keyboardLayoutNext") && b["disabled"] != true);
+        let keys = b.map(|b| keytext(cx, b["keys"].as_str().unwrap_or("")));
+        let id = b.and_then(|b| b["id"].as_str()).unwrap_or("").to_string();
+        let choose = cx.on(move |cx, _| {
+            open_form(cx, &id);
+            if id.is_empty() {
+                set_field(cx, "kb.name", "Next keyboard layout");
+                set(cx, "kind", "shell");
+                set(cx, "shell", "keyboardLayoutNext");
+                // (on the lock screen too: the password may need it)
+                set(cx, "locked", true);
+                rec_load(cx, "CTRL + ALT + Space");
+            }
+        });
+        rows.push(Row::new("Switch layout with").detail(keys.unwrap_or_else(|| "No keys chosen yet; the menu bar's layout button switches too".into())).button("Choose keys…", choose));
+    }
+    let g = p.group("Keyboard layouts");
+    g.footer(if !error.is_empty() {
+        error
+    } else if custom {
+        "Your custom.lua sets kb_layout, so the layouts are chosen there.".to_string()
+    } else {
+        "A change is tried first, and goes back by itself if you don't keep it. The login screen isn't changed: it keeps the system's layout, which stays in this list and is used on the lock screen, so your password can always be typed.".to_string()
+    });
+    for r in rows {
+        g.row(r);
+    }
 }
 
 /// The list: search, undo, every group of shortcuts, import and export
@@ -706,6 +816,16 @@ fn app_icon(cx: &mut Ctx, id: &str) -> Option<slint::Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_layouts_buttons() {
+        let l: Vec<String> = ["us", "de", "fr"].map(String::from).to_vec();
+        assert_eq!(moved(&l, 1, 0), ["de", "us", "fr"]);
+        assert_eq!(moved(&l, 1, 1), ["us", "fr", "de"]);
+        assert_eq!(moved(&l, 1, 2), ["us", "fr"]);
+        assert_eq!(moved(&l, 2, 1), l);
+        assert_eq!(moved(&l, 9, 2), l);
+    }
 
     #[test]
     fn your_shortcuts_come_first() {

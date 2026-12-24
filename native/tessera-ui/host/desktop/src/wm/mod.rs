@@ -291,6 +291,8 @@ impl Wm {
             "setups.look" => self.setups.tick_look(h, io),
             "setups.late" => self.setups.tick_late(io),
             "setups.side" => self.setups.tick_side(io),
+            "tiling.settle" => self.tiling.tick_settle(io),
+            "tiling.refit" => self.tiling.tick_refit(io),
             "layouts.auto" => layouts::Layouts::tick_auto(io),
             "stage.refresh" => self.stage.tick_refresh(h),
             "apps.recent" => self.apps.note_active(h),
@@ -418,16 +420,21 @@ impl Wm {
                 self.spaces.key(&mut io, &s(0), &arg);
                 self.io.restore(io);
             }
-            "apps.show" => self.apps.show(h, &mut self.desk, &s(0)),
+            // (a window in a stage that waits: its stage comes forward)
+            "apps.show" => {
+                if !self.stage.bring(h, &s(0)) {
+                    self.apps.show(h, &mut self.desk, &s(0));
+                }
+            }
             "apps.pin" => self.apps.pin(h, &s(0)),
             "apps.unpin" => self.apps.unpin(h, &s(0)),
             "apps.quit" => self.apps.quit(h, &s(0)),
             "apps.minimize" => self.apps.minimize(h, Some(s(0)).filter(|x| !x.is_empty()).as_deref()),
             "apps.restore" => self.apps.restore(h, &s(0)),
-            "apps.activateOrLaunch" => self.apps.activate_or_launch(h, &mut self.desk, &s(0)),
+            "apps.activateOrLaunch" => self.apps.activate_or_launch(h, &mut self.desk, &mut self.stage, &s(0)),
             "apps.mergeIntoTabs" | "apps.mergeTabs" => self.apps.merge_into_tabs(h),
             // (by an entry id: focus its window, else start it; the shell's menus and Calls ask `apps.launch`)
-            "apps.launch" => self.apps.activate_or_launch(h, &mut self.desk, &s(0)),
+            "apps.launch" => self.apps.activate_or_launch(h, &mut self.desk, &mut self.stage, &s(0)),
             "apps.windowAction" => self.apps.window_action(h, &s(0), a.get(1).unwrap_or(&Value::Null)),
             "desktop.showDesktop" => self.desk.show_desktop(h),
             "desktop.restoreDesktop" => self.desk.restore_desktop(),
@@ -548,6 +555,7 @@ impl Service for Wm {
 
         let mut io = self.io.take();
         self.stage.begin(h, &mut io);
+        self.tiling.begin(h, &mut io);
         self.rules.begin(h, &mut io);
         self.deco.begin(h, &mut io);
         self.desk.recover();
@@ -655,6 +663,7 @@ impl Service for Wm {
     fn config_changed(&mut self, h: &mut Host) {
         let mut io = self.io.take();
         self.stage.config_changed(h, &mut io);
+        self.tiling.config_changed(h, &mut io);
         self.rules.config_changed(h, &mut io);
         self.apptheme.config_changed(h, &mut io);
         self.deco.config_changed(h, &mut io);
@@ -680,6 +689,7 @@ impl Service for Wm {
 
     fn outputs_changed(&mut self, _h: &mut Host) {
         self.spaces.reconcile(&mut self.io, 250);
+        self.tiling.refit_soon(&mut self.io);
     }
 
     fn message(&mut self, h: &mut Host, msg: Box<dyn Any + Send>) {
@@ -694,6 +704,7 @@ impl Service for Wm {
                 || {
                     let mut io = self.io.take();
                     f(self, h, &mut io);
+                    self.tiling.placed(&mut io);
                     self.io.restore(io);
                 },
             ),

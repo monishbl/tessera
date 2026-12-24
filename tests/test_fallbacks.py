@@ -62,6 +62,26 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(self.run_in("", "--", "btop", config={}, env={"TERMINAL": "st"}), ["st", "-e", "btop"])
         self.assertEqual(self.run_in("", "--", "btop", config={}), ["kitty", "btop"])
 
+    def test_an_uninstalled_choice_opens_the_next_one(self):
+        # (24 Dec: the key did nothing, sh said "not found" to nobody)
+        self.assertEqual(self.run_in("gone-term --x", "--", "btop"), ["kitty", "btop"])
+        self.assertEqual(self.run_in("gone-term"), ["kitty"])
+        self.assertEqual(self.run_in("env A=1 B=x/y gone-term"), ["kitty"])
+        # there, behind env or a variable: used as written
+        self.assertEqual(self.run_in("env A=1 foot -o a=b"), ["foot", "-o", "a=b"])
+        self.assertEqual(self.run_in("A=1 foot"), ["foot"])
+        # written for the shell: left to it
+        self.assertEqual(self.run_in('"foot" --x'), ["foot", "--x"])
+
+    def test_an_uninstalled_flatpak_choice_opens_the_next_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "app/org.here.App").mkdir(parents=True)
+            stub(d, "flatpak", 'echo "flatpak $*"')
+            env = {"TESSERA_FLATPAK_DIR": d}
+            here = f"{d}/flatpak run --branch=stable org.here.App"
+            self.assertEqual(self.run_in(here, env=env), ["flatpak run --branch=stable org.here.App"])
+            self.assertEqual(self.run_in(f"{d}/flatpak run --branch=stable org.gone.App", env=env), ["kitty"])
+
     def test_choice_with_options_keeps_them(self):
         self.assertEqual(self.run_in("foot -o pad=8x8", "--", "nvim"), ["foot", "-o", "pad=8x8", "nvim"])
 

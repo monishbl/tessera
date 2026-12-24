@@ -178,6 +178,28 @@ pub fn build(s: &Settings, apps: &Apps, w: &Windows, recent: &[String]) -> Vec<I
     out
 }
 
+/// The row while an app is dragged: each place's item (None: the gap for an
+/// app that isn't in the dock yet) and whether a divider comes before it
+pub fn arrange(items: &[Item], id: &str, to: super::layout::To) -> Vec<(Option<usize>, bool)> {
+    use super::layout::To;
+    let own = items.iter().position(|i| i.kind.is_app() && i.id == id);
+    let all = || items.iter().enumerate();
+    if to == To::Back {
+        return all().map(|(i, it)| (Some(i), it.divider)).collect();
+    }
+    let rest = |f: &dyn Fn(Kind) -> bool| all().filter(|(i, it)| f(it.kind) && Some(*i) != own).map(|(i, _)| Some(i)).collect::<Vec<_>>();
+    let mut main = rest(&|k| matches!(k, Kind::Launcher | Kind::App));
+    if let To::Row(at) = to {
+        let launcher = items.iter().filter(|i| i.kind == Kind::Launcher).count();
+        main.insert((launcher + at).min(main.len()), own);
+    }
+    let mut out: Vec<_> = main.into_iter().map(|i| (i, false)).collect();
+    for section in [rest(&|k| k == Kind::Recent), rest(&|k| !matches!(k, Kind::Launcher | Kind::App | Kind::Recent))] {
+        out.extend(section.into_iter().enumerate().map(|(n, i)| (i, n == 0)));
+    }
+    out
+}
+
 /// The window in front changed to this app: it goes first in the recent
 /// list (Apps.qml: the shell's own windows don't count; at most 12 kept)
 pub fn note_recent(recent: &mut Vec<String>, id: &str) -> bool {
@@ -346,6 +368,22 @@ mod tests {
     }
     fn kinds(v: &[Item]) -> Vec<String> {
         v.iter().map(|i| i.key()).collect()
+    }
+
+    #[test]
+    fn the_row_makes_room_for_a_dragged_app() {
+        use super::super::layout::To;
+        let it = |k: Kind, id: &str, divider: bool| Item { divider, ..Item::new(k, id, id) };
+        let items = [it(Kind::Launcher, "Apps", false), it(Kind::App, "a", false), it(Kind::App, "b", false), it(Kind::Recent, "r", true), it(Kind::Trash, "Trash", true)];
+        let row = |id: &str, to| arrange(&items, id, to);
+        let s = |i: usize, d: bool| (Some(i), d);
+        assert_eq!(row("a", To::Back), vec![s(0, false), s(1, false), s(2, false), s(3, true), s(4, true)]);
+        assert_eq!(row("a", To::Row(1)), vec![s(0, false), s(2, false), s(1, false), s(3, true), s(4, true)]);
+        assert_eq!(row("a", To::Away), vec![s(0, false), s(2, false), s(3, true), s(4, true)]);
+        // the only recent app pinned: its section goes
+        assert_eq!(row("r", To::Row(0)), vec![s(0, false), s(3, false), s(1, false), s(2, false), s(4, true)]);
+        // one from the App Drawer: a gap
+        assert_eq!(row("new", To::Row(1)), vec![s(0, false), s(1, false), (None, false), s(2, false), s(3, true), s(4, true)]);
     }
 
     #[test]

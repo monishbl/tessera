@@ -38,6 +38,7 @@ do
     if not pcall(dofile, cfg .. "/hypr/tessera/keyboard.lua") then pcall(dofile, root .. "/.sandbox/keyboard.lua") end
     pcall(dofile, cfg .. "/hypr/tessera/gpu.lua") -- NVIDIA's settings, when the installer wrote them
 end
+pcall(dofile, TESSERA_USER_DIR .. "/keyboard-layouts.lua") -- your layouts from Settings → Keyboard
 
 dofile(root .. "/hypr/tessera/look.lua")
 pcall(dofile, root .. "/hypr/tessera/cursor.lua") -- macOS cursor when installed

@@ -71,6 +71,10 @@ impl Client {
     pub fn aside(&self) -> bool {
         matches!(self.workspace.name.as_str(), "special:minimized" | "special:tessera-desktop")
     }
+    /// Waiting in a stage of Stage Manager's that isn't shown
+    pub fn parked(&self) -> bool {
+        self.workspace.name == "special:stage"
+    }
     pub fn minimized(&self) -> bool {
         self.workspace.name == "special:minimized"
     }
@@ -207,7 +211,12 @@ pub fn spawn(tx: Sender<Msg>) {
     std::thread::spawn(move || {
         let mut urgent = BTreeSet::new();
         loop {
-            let Some(path) = crate::services::hypr::dir().map(|d| d.join(".socket2.sock")) else { return };
+            // (not known yet: look again, as for a failed connect; returning
+            // here left the dock and the switcher without windows for good, 24 Dec)
+            let Some(path) = crate::services::hypr::dir().map(|d| d.join(".socket2.sock")) else {
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            };
             let Ok(stream) = UnixStream::connect(path) else {
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
@@ -261,6 +270,16 @@ fn dispatch(cmds: Vec<String>) {
     }
 }
 
+/// The one used last of these: Hyprland's focus order (0 is the window in
+/// front), not the list's, which is by age (24 Dec: the dock's click brought
+/// the newest window, not the last used). Windows it doesn't rank come last.
+pub fn latest<'a>(wins: impl IntoIterator<Item = &'a Client>) -> Option<&'a Client> {
+    // (min_by_key keeps the first of equals: the newest of the unranked, so from the end)
+    let mut v: Vec<&Client> = wins.into_iter().collect();
+    v.reverse();
+    v.into_iter().min_by_key(|c| if c.focus_history_id < 0 { far() } else { c.focus_history_id })
+}
+
 /// Bring a window to the front
 pub fn focus(address: &str) {
     dispatch(vec![format!("hl.dsp.focus({{ window = \"{}\" }})", sel(address))]);
@@ -297,6 +316,20 @@ mod tests {
         assert!(w.covered("DP-1", (700.0, 1000.0, 500.0, 80.0)));
         assert!(!w.covered("DP-1", (1000.0, 1000.0, 500.0, 80.0)));
         assert!(!w.covered("HDMI-A-1", (0.0, 0.0, 9999.0, 9999.0)));
+    }
+
+    #[test]
+    fn the_window_used_last_wins_over_the_newest() {
+        let c = |a: &str, recent: i32| Client { address: a.into(), focus_history_id: recent, ..Default::default() };
+        // oldest first, as Hyprland lists them; the newest was used longest ago
+        let l = [c("a", 3), c("b", 1), c("n", 7)];
+        assert_eq!(latest(&l).map(|c| c.address.as_str()), Some("b"));
+        // not ranked (-1, or not said): after the ranked ones, the newest of them first
+        let l = [c("x", -1), c("r", 40), c("y", 999)];
+        assert_eq!(latest(&l).map(|c| c.address.as_str()), Some("r"));
+        let l = [c("x", -1), c("y", 999)];
+        assert_eq!(latest(&l).map(|c| c.address.as_str()), Some("y"));
+        assert!(latest(&[]).is_none());
     }
 
     #[test]

@@ -46,7 +46,7 @@ pub enum Drag {
 }
 
 /// The kinds of data taken, best first: files, then text
-const URIS: &str = "text/uri-list";
+pub const URIS: &str = "text/uri-list";
 const TEXTS: &[&str] = &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT", "STRING"];
 
 /// The mime type to accept from what a drag offers (None: nothing taken here)
@@ -144,6 +144,11 @@ impl State {
         w.dispatch_event(slint::platform::WindowEvent::PointerReleased { position: p, button: slint::platform::PointerEventButton::Left });
         w.dispatch_event(slint::platform::WindowEvent::PointerExited);
         true
+    }
+
+    /// A drag this process started is still going
+    pub fn dragging_out(&self) -> bool {
+        self.dnd.source.is_some()
     }
 
     /// Tell the parts; then say to the source whether it can drop here
