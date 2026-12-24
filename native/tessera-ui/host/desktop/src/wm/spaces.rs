@@ -63,6 +63,9 @@ pub struct Spaces {
     homes: BTreeMap<i32, Home>,
     /// taking in is due (ADOPT_MS after the display went)
     adopt_due: bool,
+    /// a display just left: the next look sees whether the keyboard stayed
+    /// with a window nobody can see (stray_focus)
+    display_left: bool,
     /// displays that arrived: (the space it showed when it left, the one
     /// Hyprland gave it), for its connect effect's hand-over
     came: BTreeMap<String, (i32, i32)>,
@@ -141,6 +144,21 @@ pub fn mons_of(f: &Fresh) -> Vec<Mon> {
 
 /// Settings → Windows: Spaces return to their display (off: they stay in
 /// the list they joined when it was unplugged)
+/// The window to give the keyboard to when the focused one is on a space no
+/// display shows: Hyprland leaves it there when the display it was on is
+/// unplugged, and what's typed goes to a window you can't see (24 Dec).
+/// Some(""): the space you're looking at has no window to take it.
+fn stray_focus(f: &Fresh) -> Option<String> {
+    let front = f.client(&f.active)?;
+    let shown = |id: i32| f.monitors.iter().any(|m| m["activeWorkspace"]["id"] == id || (id != 0 && m["specialWorkspace"]["id"] == id));
+    if front.pinned || shown(front.workspace.id) {
+        return None;
+    }
+    let ws = f.focused_ws();
+    let next = f.clients.iter().filter(|c| c.workspace.id == ws && c.mapped && !c.hidden).min_by_key(|c| if c.focus_history_id < 0 { i32::MAX } else { c.focus_history_id });
+    Some(next.map(|c| c.address.clone()).unwrap_or_default())
+}
+
 pub fn spaces_return(cfg: &Value) -> bool {
     cfg["workspaces"]["spacesReturn"].as_bool().unwrap_or(true)
 }
@@ -645,6 +663,17 @@ impl Spaces {
         if mons.is_empty() {
             return;
         }
+        if std::mem::take(&mut self.display_left) {
+            match stray_focus(&f).as_deref() {
+                Some("") => {
+                    if let Some(name) = f.focused_monitor().and_then(|m| m["name"].as_str()) {
+                        hx::dispatch(format!("hl.dsp.focus({{ monitor = {} }})", q(name)));
+                    }
+                }
+                Some(a) => hx::focus_window(a),
+                None => {}
+            }
+        }
         // (the displays connected at the last look, for what arrived since)
         let mut set_before: Vec<String> = self.keys.values().cloned().collect();
         set_before.sort();
@@ -867,7 +896,11 @@ impl Spaces {
             }
             "configreloaded" => self.rules_again(), // (a reload starts Hyprland's Lua afresh)
             "workspacev2" | "focusedmonv2" => io.arm("spaces.shown", 150),
-            "monitoraddedv2" | "monitorremovedv2" | "createworkspacev2" | "moveworkspacev2" => self.reconcile(io, 250),
+            "monitorremovedv2" => {
+                self.display_left = true;
+                self.reconcile(io, 250);
+            }
+            "monitoraddedv2" | "createworkspacev2" | "moveworkspacev2" => self.reconcile(io, 250),
             _ => {}
         }
         // dynamic spaces: a space may have emptied (or you left an empty one)
@@ -913,6 +946,30 @@ mod tests {
         assert!(mons_of(&f).is_empty());
         let f = Fresh { monitors: vec![mon("FALLBACK"), mon("eDP-1")], ..Default::default() };
         assert_eq!(mons_of(&f).iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), vec!["eDP-1"]);
+    }
+
+    #[test]
+    fn the_keyboard_never_stays_with_a_window_on_a_space_not_shown() {
+        let win = |a: &str, ws: i32, hist: i32| tessera_core::services::clients::Client { address: a.into(), workspace: tessera_core::services::clients::WsRef { id: ws, ..Default::default() }, mapped: true, focus_history_id: hist, ..Default::default() };
+        let mon = json!({"name": "eDP-1", "focused": true, "activeWorkspace": {"id": 3}, "specialWorkspace": {"id": 0}});
+        let mut f = Fresh { clients: vec![win("0xa", 3, 4), win("0xb", 3, 2), win("0xc", 102, 0)], monitors: vec![mon], active: "0xc".into(), ..Default::default() };
+        // (the last used one on the space in front)
+        assert_eq!(stray_focus(&f).as_deref(), Some("0xb"));
+        f.active = "0xa".into();
+        assert_eq!(stray_focus(&f), None);
+        f.active = String::new();
+        assert_eq!(stray_focus(&f), None);
+        // a scratchpad that's open, a pinned window: seen
+        f.active = "0xc".into();
+        f.clients[2].workspace.id = -98;
+        f.monitors[0]["specialWorkspace"]["id"] = json!(-98);
+        assert_eq!(stray_focus(&f), None);
+        f.clients[2].workspace.id = 102;
+        f.clients[2].pinned = true;
+        assert_eq!(stray_focus(&f), None);
+        // nothing on the space in front
+        f.clients = vec![win("0xc", 102, 0)];
+        assert_eq!(stray_focus(&f).as_deref(), Some(""));
     }
 
     #[test]
