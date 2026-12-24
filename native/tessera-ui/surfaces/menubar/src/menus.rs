@@ -209,6 +209,14 @@ pub fn window(win: &Client, style: &str, base: i32) -> Vec<Row> {
     ]
 }
 
+/// The Window menu with "Don't place this app" (24 Dec): ticked, the app
+/// opens where you are rather than on its usual space (host wm/setups.rs)
+pub fn with_never_place(mut v: Vec<Row>, class: &str, not: bool) -> Vec<Row> {
+    let at = v.iter().position(|r| r.separator).unwrap_or(v.len());
+    v.insert(at, Row { checked: Some(not), enabled: !class.is_empty(), ..item("Don't place this app", Action::Ipc(vec!["tiling".into(), "neverPlace".into(), class.into()])) });
+    v
+}
+
 /// A tray submenu's rows: a "‹ <where you came from>" row first (Left or
 /// Backspace too), then its entries; there was no way back up (audit #30)
 pub fn tray_in(node: &MenuNode, back_to: Option<&str>) -> Vec<Row> {
@@ -396,6 +404,19 @@ mod tests {
         assert_eq!(v[3].text, "Install 3 updates…");
         assert_eq!(v[3].action, Action::Act("installUpdates", String::new()));
         assert_eq!(system("DP-1", 1, "m", "linux")[3].text, "Install 1 update…");
+    }
+
+    #[test]
+    fn the_window_menu_can_leave_an_app_where_it_opens() {
+        let w = Client { address: "55aa".into(), class: "kitty".into(), ..Default::default() };
+        let plain = window(&w, "linux", 0);
+        let v = with_never_place(plain.clone(), "kitty", true);
+        assert_eq!(v.len(), plain.len() + 1);
+        let i = v.iter().position(|r| r.text == "Don't place this app").unwrap();
+        assert!(v[i + 1].separator);
+        assert_eq!((v[i].checked, v[i].enabled), (Some(true), true));
+        assert_eq!(v[i].action, Action::Ipc(vec!["tiling".into(), "neverPlace".into(), "kitty".into()]));
+        assert!(!with_never_place(window(&Client::default(), "linux", 0), "", false)[i].enabled);
     }
 
     #[test]

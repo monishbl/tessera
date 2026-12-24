@@ -12,6 +12,7 @@ import { Theme, Ease } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { WGlyph, WIcon, WPreview, WMenu, WMenuRow } from "@tessera/wm.slint";
 import { SearchView } from "@spotlight/search.slint";
+import { OvSetup, SetupsRow } from "setups.slint";
 
 export struct OvWin {
     address: string,
@@ -240,6 +241,10 @@ export component OverviewPanel inherits Window {
     callback menu-activate(int);
     callback menu-dismissed();
     callback closed();
+    // The usual setups under the field (setups.slint, src/setups.rs)
+    in property <[OvSetup]> setups;
+    callback setup-open(int);
+    callback setup-save(int);
 
     // (out and in again: the caret starts blinking now the window is active)
     public function refocus() {
@@ -767,6 +772,18 @@ export component OverviewPanel inherits Window {
         rest-y: sy + 18px;
         rest-w: 560px;
         reveal: root.reveal;
+    }
+
+    if setups.length > 0: SetupsRow {
+        y: sy + 78px + content-dy;
+        width: 100%;
+        visible: content-o > 0.001;
+        opacity: content-o;
+        setups: root.setups;
+        // (while a drag or a menu is on, the pointer is theirs)
+        enabled: root.shown && !root.searching && !root.menu-shown && !root.any-drag && !root.dragging-win;
+        open(id) => { root.setup-open(id); }
+        save(id) => { root.setup-save(id); }
     }
 
     // A right-click menu: a window or a space to another display

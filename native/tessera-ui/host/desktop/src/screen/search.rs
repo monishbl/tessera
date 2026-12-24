@@ -103,6 +103,19 @@ pub fn layout_actions(raw: &str, names: impl FnOnce() -> Vec<String>) -> Vec<Val
     out
 }
 
+/// The usual setups for a query (`offer`: wm/setups.rs' list, its names):
+/// while its words ask for one ("setup", "usual", "workspace", "layout",
+/// "arrange"), or begin the name of an app of one (4 letters or more)
+pub fn setup_actions(raw: &str, offer: &Value) -> Vec<Value> {
+    let q = raw.trim().to_lowercase();
+    let asks = q.split_whitespace().any(|w| w.len() >= 4 && ["setups", "usual", "workspaces", "layouts", "arrange"].iter().any(|k| k.starts_with(w)));
+    let names = |n: &str| q.len() >= 4 && n.to_lowercase().replace(" and ", ", ").split(", ").any(|a| a.starts_with(&q));
+    offer
+        .as_array()
+        .map(|l| l.iter().filter_map(|s| s["name"].as_str()).filter(|n| asks || names(n)).map(|n| json!({"title": format!("Open Usual Setup: {n}"), "glyph": "layout", "keywords": format!("open usual setup workspace layout arrange {}", n.to_lowercase())})).collect())
+        .unwrap_or_default()
+}
+
 /// A manual automation's line in Search: "Shortcut · turn Do Not Disturb on…"
 pub fn automation_line(r: &tessera_core::automations::Rule, h24: bool) -> String {
     let d = tessera_core::automations::describe(r, h24);
@@ -206,7 +219,8 @@ impl SearchSvc {
         let mut n = 0usize;
         let mut out = json!({"q": raw, "ai": Self::ai_meta(h), "cast": [], "intents": [], "reminder": [], "store": [], "calendar": [], "contacts": [], "notes": [], "shots": [], "clipboard": [], "closed": []});
         // Saved window layouts (wm/layouts.rs), as actions while the words ask for them
-        let acts = layout_actions(raw, tessera_core::wm::layouts::names);
+        let mut acts = setup_actions(raw, h.state("setups.offer"));
+        acts.extend(layout_actions(raw, tessera_core::wm::layouts::names));
         if let Some(c) = out["cast"].as_array_mut() {
             c.extend(acts);
         }
@@ -401,6 +415,14 @@ impl SearchSvc {
             "Software" => h.ask("panels.openAppStore", json!([])),
             "App Drawer" => h.ask("panels.show", json!(["launchpad"])),
             "All Windows" => h.ask("panels.show", json!(["missionControl"])),
+            // the usual setups (setup_actions)
+            t if t.starts_with("Open Usual Setup: ") => {
+                let name = &t["Open Usual Setup: ".len()..];
+                let id = h.state("setups.offer").as_array().and_then(|l| l.iter().find(|s| s["name"] == name)).map(|s| s["id"].clone());
+                if let Some(id) = id {
+                    h.ask("tiling.openSetup", json!([id]));
+                }
+            }
             // saved window layouts (layout_actions)
             "Save Layout" => h.ask("tiling.saveLayout", json!(["", 0])),
             "Arrange Windows by App" => h.ask("tiling.arrange", json!(["smart"])),
@@ -510,6 +532,18 @@ mod tests {
         assert_eq!(titles("lay"), vec!["Save Layout", "Arrange Windows by App", "Restore Layout: Work"]);
         assert_eq!(titles("save layout Deep Work")[0], "Save Layout As: Deep Work");
         assert_eq!(titles("arra")[1], "Arrange Windows by App");
+    }
+
+    #[test]
+    fn usual_setups_when_asked_or_by_an_app() {
+        let offer = json!([{"id": 1, "name": "Code, Firefox and Terminal"}, {"id": 2, "name": "Mail and Calendar"}]);
+        let titles = |q: &str| setup_actions(q, &offer).iter().map(|a| a["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(titles("usual setup").len(), 2);
+        assert_eq!(titles("setu").len(), 2);
+        assert_eq!(titles("fire"), vec!["Open Usual Setup: Code, Firefox and Terminal"]);
+        assert_eq!(titles("Term"), vec!["Open Usual Setup: Code, Firefox and Terminal"]);
+        assert!(titles("").is_empty() && titles("fir").is_empty() && titles("weather").is_empty());
+        assert!(setup_actions("usual", &Value::Null).is_empty());
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! keeps them: written here, the shell's service writes window-rules.lua
 //! and applies them to Hyprland when the setting changes.
 
-use super::super::super::model::{Ctx, Opt, Page, Row};
+use super::super::super::model::{btn, Ctx, Opt, Page, Row};
 use super::{app_icon, feed, idx, place, sw};
 use serde_json::{json, Value};
 
@@ -228,6 +228,59 @@ fn app_row(cx: &mut Ctx, cls: &str, name: &str, detail: String, first: bool, las
         r.image = Some(i);
     }
     r
+}
+
+/// Learned apps shown before "Show all"
+const LEARNED_SHOWN: usize = 6;
+
+/// Learned setups (24 Dec, Rust only: host wm/setups.rs): the switch, and
+/// what was learned, each to forget
+fn learned(cx: &mut Ctx, p: &mut Page) {
+    let f = feed(cx)["setups"].clone();
+    let list = |k: &str| f[k].as_array().cloned().unwrap_or_default();
+    let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+    let (apps, setups, never) = (list("apps"), list("setups"), list("never"));
+    let mut rows = vec![sw(cx, "workspaces.learnSetups", "Learn where my apps go", "An app you open goes to the space and place where you usually keep it, and your usual setups are offered in the Overview and Search.")];
+    for s in &setups {
+        let id = s["id"].clone();
+        let act = cx.on(move |cx, a| cx.ask("notify", "setups", json!([if a.i == 0 { "saveSetup" } else { "forgetSetup" }, id])));
+        let days = s["days"].as_i64().unwrap_or(0);
+        rows.push(Row::new(text(s, "name")).detail(format!("Usual setup · {} · {days} days", text(s, "display"))).buttons(vec![btn("Save as layout"), btn("Forget")], act));
+    }
+    let all = cx.local_b("setups.all");
+    for a in apps.iter().take(if all { apps.len() } else { LEARNED_SHOWN }) {
+        let app = text(a, "app");
+        let not = never.iter().any(|n| text(n, "app").eq_ignore_ascii_case(&app));
+        let act = cx.on(move |cx, a| cx.ask("notify", "setups", if a.i == 0 { json!(["neverPlace", app, !not]) } else { json!(["forgetApp", app]) }));
+        rows.push(Row::new(text(a, "name")).detail(if not { "Not placed: opens where you are".to_string() } else { text(a, "where") }).buttons(vec![btn(if not { "Place" } else { "Don't place" }), btn("Forget")], act));
+    }
+    if apps.len() > LEARNED_SHOWN {
+        let more = cx.on(move |cx, _| cx.local_set("setups.all", !all));
+        rows.push(Row::new(format!("{} apps learned", apps.len())).button(if all { "Show fewer" } else { "Show all" }, more));
+    }
+    // (not placed, and nothing learned of it now)
+    for n in never.iter().filter(|n| !apps.iter().any(|a| text(a, "app").eq_ignore_ascii_case(&text(n, "app")))) {
+        let app = text(n, "app");
+        let act = cx.on(move |cx, _| cx.ask("notify", "setups", json!(["neverPlace", app, false])));
+        rows.push(Row::new(text(n, "name")).detail("Not placed: opens where you are").button("Place", act));
+    }
+    let unclear = f["unclear"].as_u64().unwrap_or(0);
+    let waiting = match unclear {
+        0 if apps.is_empty() && setups.is_empty() => "Nothing yet: it takes at least three days".to_string(),
+        0 => "Forget all of it and start again".to_string(),
+        1 => "One app isn't clear yet".to_string(),
+        n => format!("{n} apps aren't clear yet"),
+    };
+    if !apps.is_empty() || !setups.is_empty() || unclear > 0 {
+        let clear = cx.on(|cx, _| cx.ask("notify", "setups", json!(["clearLearning"])));
+        rows.push(Row::new("What was learned").detail(waiting).button("Clear all", clear));
+    } else {
+        rows.push(Row::new("What was learned").detail(waiting));
+    }
+    let g = p.group("Learned setups").footer("Learned from where you keep your windows over several days, on this computer only, and forgotten after two months unused. Move an app and it learns the new place. Your window rules always win. To leave one app where it opens, choose Don't place this app in the Window menu.");
+    for r in rows {
+        g.row(r);
+    }
 }
 
 /// Does an app match the picker's search?
@@ -567,17 +620,15 @@ pub fn windows(cx: &mut Ctx, p: &mut Page) {
             .segmented(&["Off", "On", "On with recents"], idx(&stages, now), sp)
             .width(300.0));
 
-    // Saved layouts and suggestions (Rust only: host wm/layouts.rs)
-    let suggest = sw(cx, "workspaces.layoutSuggestions", "Suggest layouts", "When apps you often use together open on one space, offer to arrange them side by side. At most once an hour per space.");
-    let clear = cx.on(|cx, _| cx.ask("notify", "clearLayoutLearning", Value::Null));
+    learned(cx, p);
+
+    // Saved layouts (Rust only: host wm/layouts.rs)
     let auto = sw(cx, "workspaces.autoRestoreLayouts", "Restore layouts when displays change", "When you dock or undock, arrange your open windows as the layout saved with those same displays. No apps are opened.");
     let back = sw(cx, "workspaces.spacesReturn", "Spaces return to their display", "When a display is plugged back in, its spaces move back to it, windows and all.");
     p.group("Layouts")
-        .footer("Save a space's windows as a layout from the Overview's space menu, the Window menu or Search (type \"save layout\" and a name). A layout remembers the displays connected when you save it. Restore it from the Overview or Search. Which apps you use together is learned on this computer only.")
-        .row(suggest)
+        .footer("Save a space's windows as a layout from the Overview's space menu, the Window menu or Search (type \"save layout\" and a name). A layout remembers the displays connected when you save it. Restore it from the Overview or Search.")
         .row(auto)
-        .row(back)
-        .row(Row::new("Learned apps").detail("What suggestions are based on").button("Clear", clear));
+        .row(back);
 
     let styles = ["grid", "macos"];
     let style = cx.s("overview.style");

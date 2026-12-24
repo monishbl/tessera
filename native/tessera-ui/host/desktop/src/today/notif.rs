@@ -332,7 +332,13 @@ impl Notif {
                     detached(&["sh", &s.to_string_lossy()]);
                 }
             }
-            "clearLayoutLearning" => h.ask("tiling.clearLearning", json!([])),
+            // Settings → Windows → Learned setups: [what, …] (wm/setups.rs)
+            "setups" => {
+                let what = arg_str(&rest, 0);
+                if ["saveSetup", "forgetSetup", "forgetApp", "neverPlace", "clearLearning"].contains(&what.as_str()) {
+                    h.ask(&format!("tiling.{what}"), json!(rest.as_array().map(|a| a.iter().skip(1).cloned().collect::<Vec<_>>()).unwrap_or_default()));
+                }
+            }
             // Focus ended (wm/focusmodes.rs): how many it held, said once
             "focusHeld" => {
                 let since = rest[1].as_f64().unwrap_or(0.0) as i64;

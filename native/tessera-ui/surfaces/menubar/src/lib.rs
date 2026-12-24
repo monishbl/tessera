@@ -1889,7 +1889,15 @@ impl Menubar {
                 // (the display's block of spaces: spaces.bases, else the window's own)
                 let ws = snapshot.window.workspace.id;
                 let base = Self::shell_state(st).get("spaces.bases")[output].as_i64().map(|b| b as i32).unwrap_or(if ws > 0 { spaces::base_of(ws) } else { 0 });
-                menus::window(&snapshot.window, style, base)
+                let rows = menus::window(&snapshot.window, style, base);
+                let setups = Self::shell_state(st).get("setups").clone();
+                if setups["on"].as_bool() != Some(true) {
+                    return rows;
+                }
+                let class = &snapshot.window.class;
+                let entry = desktop_entry(class).and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
+                let not = setups["never"].as_array().is_some_and(|l| l.iter().filter_map(|a| a.as_str()).any(|a| a.eq_ignore_ascii_case(class) || a.eq_ignore_ascii_case(&entry)));
+                menus::with_never_place(rows, class, not)
             }
             MenuKind::Space(id) => {
                 let shell = Self::shell_state(st);

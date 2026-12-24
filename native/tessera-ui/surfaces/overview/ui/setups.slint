@@ -1,0 +1,82 @@
+// "Your usual setups" under the Overview's search field (24 Dec): the apps
+// that keep sharing a space (the host's wm/setups.rs). A click brings one
+// back; Save keeps it as a layout. Its own touch areas, over the tracker.
+
+import { Theme } from "@tessera/theme.slint";
+
+export struct OvSetup {
+    id: int,
+    name: string,
+}
+
+component Part inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    in property <bool> strong;
+    in property <length> most: 280px;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 28px;
+    width: min(most, t.preferred-width + 24px);
+    border-radius: 14px;
+    background: ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill-hover : strong ? Theme.fill : transparent;
+    animate background { duration: Theme.motion(100ms); }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+    t := Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: 100%;
+        text: root.text;
+        color: strong ? Theme.label : Theme.secondary;
+        font-size: Theme.small;
+        font-weight: strong ? 500 : 400;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SetupsRow inherits Rectangle {
+    in property <[OvSetup]> setups;
+    in property <bool> enabled: true;
+    callback open(int);
+    callback save(int);
+    height: 28px;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        Text {
+            text: setups.length == 1 ? "Your usual setup" : "Your usual setups";
+            color: Theme.secondary;
+            font-size: Theme.small;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        for s in setups: HorizontalLayout {
+            padding-left: 6px;
+            Part {
+                text: s.name;
+                label: "Open your usual setup: " + s.name;
+                strong: true;
+                // (three fit beside the label on a small screen)
+                most: max(90px, min(280px, (root.width - 160px) / max(1, setups.length) - 70px));
+                enabled: root.enabled;
+                clicked => { root.open(s.id); }
+            }
+            Part {
+                text: "Save";
+                label: "Save as a layout: " + s.name;
+                enabled: root.enabled;
+                clicked => { root.save(s.id); }
+            }
+        }
+    }
+}
