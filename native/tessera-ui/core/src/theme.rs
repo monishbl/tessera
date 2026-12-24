@@ -1132,6 +1132,14 @@ pub fn shadow_margin(mut s: GlassShape, margin: f32) -> GlassShape {
     s
 }
 
+/// A rectangle scaled by `s` about (`ox`, `oy`), a point inside it from its
+/// top left: where the plugin's glass goes under a surface growing out of
+/// what opened it (Slint's transform-scale and transform-origin). The radius
+/// scales too: give `r * s`.
+pub fn grown(x: f32, y: f32, w: f32, h: f32, s: f32, ox: f32, oy: f32) -> (f32, f32, f32, f32) {
+    (x + ox * (1.0 - s), y + oy * (1.0 - s), w * s, h * s)
+}
+
 /// Glass on the wallpaper, as the QML's desktop widgets draw it: not the
 /// plugin's material but glass.frag's mode 0 (Glass.qml outside a glass
 /// window), which refracts the wallpaper baked fully blurred: so frost 1, the

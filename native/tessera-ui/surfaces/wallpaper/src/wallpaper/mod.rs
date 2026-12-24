@@ -516,8 +516,10 @@ impl Part for WallpaperPicker {
             return;
         }
         let ui = &w.ui;
-        let p = ui.get_progress();
-        let shape = theme::glass_shape(&st.shell.look, ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_width(), ui.get_panel_height(), 26.0, p, 1.0);
+        let (p, s) = (ui.get_panel_opacity(), ui.get_panel_scale());
+        let (pw, ph) = (ui.get_panel_width(), ui.get_panel_height());
+        let (x, y, gw, gh) = theme::grown(ui.get_panel_x(), ui.get_panel_y(), pw, ph, s, pw / 2.0, ph);
+        let shape = theme::glass_shape(&st.shell.look, x, y, gw, gh, 26.0 * s, p, 1.0);
         let key = format!("{shape:?}");
         if key != w.glass_sent {
             st.shell.glass.set(&w.output, NS, if p > 0.002 { std::slice::from_ref(&shape) } else { &[] });

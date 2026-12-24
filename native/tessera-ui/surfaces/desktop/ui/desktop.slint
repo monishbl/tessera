@@ -9,7 +9,7 @@
 // (one DeskWidget per widget, its fields named per kind below) and decides
 // where things snap; this draws them and animates them.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { SymIcon, Symbols } from "@tessera/symbols.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { MenuRow } from "@tessera/widgets.slint";
@@ -483,6 +483,40 @@ component WeatherW inherits Rectangle {
     }
 }
 
+// A widget's events and to-dos (Glass, 24 Dec): each comes in after the one
+// above it, off the widget's own clock (0 → 1, Comes below; never the row's:
+// the lists are filled again by themselves)
+component Line inherits Rectangle {
+    in property <float> clock: 1;
+    in property <int> nth;
+    property <float> k: Theme.material ? 1 : Theme.cascade(clock, nth);
+    opacity: Theme.pop-fade(k, true);
+    Rectangle {
+        y: (1 - k) * Theme.cascade-rise * 0.6;
+        width: 100%;
+        height: 100%;
+        transform-scale: k == 1 ? 1 : Theme.grow(Theme.cascade-from, k);
+        @children
+    }
+}
+
+// That clock: run as the widget comes (or a stack turns to it), and again
+// by replay (another day picked)
+component Comes inherits Rectangle {
+    width: 0px;
+    height: 0px;
+    out property <float> clock: 0;
+    property <bool> snap;
+    animate clock { duration: snap ? 0ms : Theme.time-cascade; easing: linear; }
+    public function replay() {
+        snap = true;
+        clock = 0;
+        snap = false;
+        clock = 1;
+    }
+    init => { clock = 1; }
+}
+
 // Calendar: t1 the day's heading, t2 today's date, on the date shows,
 // lines its events (text, sub = when, tint), t3 the empty line; medium:
 // days, t4 the month, n1 its weeks
@@ -493,6 +527,10 @@ component CalendarW inherits Rectangle {
     callback drag-by(length, length, bool);
     callback menu-at(length, length);
     property <bool> wide: w.size != "s";
+    comes := Comes { }
+    // (the heading: another day was picked, or began)
+    property <string> day: w.t1 + w.t2;
+    changed day => { comes.replay(); }
     if !wide: DragTap {
         tapped => { root.act("calendar", ""); }
         drag-by(x, y, on) => { root.drag-by(x, y, on); }
@@ -538,13 +576,17 @@ component CalendarW inherits Rectangle {
         height: self.preferred-height;
         spacing: 6px;
         if w.lines.length == 0: T { text: w.t3; wrap: word-wrap; color: Theme.secondary; }
-        for e in w.lines: HorizontalLayout {
-            spacing: 6px;
+        for e[i] in w.lines: Line {
+            clock: comes.clock;
+            nth: i;
             height: 30px;
-            Rectangle { width: 3px; height: 30px; border-radius: 1.5px; background: e.tint; }
-            VerticalLayout {
-                T { text: e.text; overflow: elide; font-weight: 600; }
-                T { text: e.sub; overflow: elide; color: Theme.secondary; font-size: Theme.caption; }
+            HorizontalLayout {
+                spacing: 6px;
+                Rectangle { width: 3px; height: 30px; border-radius: 1.5px; background: e.tint; }
+                VerticalLayout {
+                    T { text: e.text; overflow: elide; font-weight: 600; }
+                    T { text: e.sub; overflow: elide; color: Theme.secondary; font-size: Theme.caption; }
+                }
             }
         }
     }
@@ -607,6 +649,7 @@ component CalendarW inherits Rectangle {
 component RemindersW inherits Rectangle {
     in property <DeskWidget> w;
     callback act(string, string);
+    comes := Comes { }
     Header { x: 0; y: 0; width: root.width; glyph: "\u{eadc}"; title: "Reminders"; }
     T { x: root.width - self.width; y: 0; text: w.t1; font-size: 24px; font-weight: 600; }
     VerticalLayout {
@@ -616,11 +659,16 @@ component RemindersW inherits Rectangle {
         height: self.preferred-height;
         spacing: 8px;
         if w.lines.length == 0: T { text: w.t3; color: Theme.secondary; }
-        for t in w.lines: HorizontalLayout {
-            spacing: 8px;
-            Tick { size: 16px; y: 0; label: t.text; ticked => { root.act("tick", t.key); } }
-            T { text: t.text; overflow: elide; horizontal-stretch: 1; }
-            if t.sub != "" && w.size != "s": T { text: t.sub; color: t.flag ? Theme.danger : Theme.tertiary; font-size: Theme.caption; horizontal-stretch: 0; }
+        for t[i] in w.lines: Line {
+            clock: comes.clock;
+            nth: i;
+            height: reminder.preferred-height;
+            reminder := HorizontalLayout {
+                spacing: 8px;
+                Tick { size: 16px; y: 0; label: t.text; ticked => { root.act("tick", t.key); } }
+                T { text: t.text; overflow: elide; horizontal-stretch: 1; }
+                if t.sub != "" && w.size != "s": T { text: t.sub; color: t.flag ? Theme.danger : Theme.tertiary; font-size: Theme.caption; horizontal-stretch: 0; }
+            }
         }
         if w.t4 != "": T { text: w.t4; color: Theme.secondary; font-size: Theme.caption; }
     }
@@ -665,6 +713,7 @@ component TodayW inherits Rectangle {
     callback drag-by(length, length, bool);
     callback menu-at(length, length);
     property <bool> large: w.size == "l";
+    comes := Comes { }
     VerticalLayout {
         x: 0;
         y: 0;
@@ -703,22 +752,30 @@ component TodayW inherits Rectangle {
         spacing: 6px;
         if large && w.on: T { text: w.t4; color: Theme.secondary; overflow: elide; }
         if w.lines.length == 0: T { text: w.t5; color: Theme.tertiary; }
-        for e in w.lines: HorizontalLayout {
+        for e[i] in w.lines: Line {
+            clock: comes.clock;
+            nth: i;
             height: 18px;
-            spacing: 8px;
-            Rectangle { width: 3px; height: 14px; y: 2px; border-radius: 1.5px; background: e.tint; }
-            T { text: e.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-            T { text: e.sub; color: Theme.secondary; vertical-alignment: center; horizontal-stretch: 0; }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { width: 3px; height: 14px; y: 2px; border-radius: 1.5px; background: e.tint; }
+                T { text: e.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                T { text: e.sub; color: Theme.secondary; vertical-alignment: center; horizontal-stretch: 0; }
+            }
         }
         if large: Rectangle { height: 4px; }
         if large && w.lines2.length == 0: T { text: w.t6; color: Theme.tertiary; }
         if large: VerticalLayout {
             spacing: 6px;
-            for t in w.lines2: HorizontalLayout {
+            for t[i] in w.lines2: Line {
+                clock: comes.clock;
+                nth: w.lines.length + i;
                 height: 18px;
-                spacing: 8px;
-                Tick { size: Theme.material ? 16px : 14px; label: t.text; ticked => { root.act("tick", t.key); } }
-                T { text: t.text; overflow: elide; vertical-alignment: center; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Tick { size: Theme.material ? 16px : 14px; label: t.text; ticked => { root.act("tick", t.key); } }
+                    T { text: t.text; overflow: elide; vertical-alignment: center; }
+                }
             }
         }
     }
@@ -1082,9 +1139,9 @@ component ShortcutsW inherits Rectangle {
         animate background { duration: Theme.hover; }
         // (Material: ElasticControl's press: swells by pressGrow, at most
         // 6% or 10 px, and springs back past its size, springPress ζ 0.3;
-        // Glass: 0.95, a 100 ms ScaleAnimator)
-        transform-scale: ta.pressed ? (Theme.material ? (Theme.press-bounce ? 1 + min(0.06, 10px / max(bw, bh)) : 1) : 0.95) : 1; // (pressBounce: off with Reduce motion)
-        animate transform-scale { duration: Theme.motion(Theme.material ? 420ms : 100ms); easing: Theme.material ? spring(0.3) : linear; }
+        // Glass: the shell's press)
+        transform-scale: ta.pressed ? (Theme.material ? (Theme.press-bounce ? 1 + min(0.06, 10px / max(bw, bh)) : 1) : Theme.press-to) : 1; // (pressBounce: off with Reduce motion)
+        animate transform-scale { duration: Theme.material ? Theme.motion(420ms) : ta.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material ? spring(0.3) : ta.pressed ? linear : Ease.press; }
         accessible-role: button;
         accessible-label: b.title;
         accessible-action-default => { root.act("shortcut", b.title); }
@@ -1329,8 +1386,8 @@ component Frame inherits Rectangle {
         shown = 1;
         grow = 1;
     }
-    animate shown { duration: Theme.motion(260ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
-    animate grow { duration: Theme.motion(420ms); easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    animate shown { duration: Theme.material ? Theme.motion(260ms) : Theme.hover; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+    animate grow { duration: Theme.material ? Theme.motion(420ms) : Theme.time-pop; easing: Theme.material ? cubic-bezier(0.34, 1.56, 0.64, 1) : Ease.pop; }
     // (LockFx.progress: items further from the centre start later; ease-out cubic)
     property <length> fx-cx: w.x + w.w / 2;
     property <length> fx-cy: w.y + w.h / 2;
@@ -1341,15 +1398,15 @@ component Frame inherits Rectangle {
     x: w.x + dx + (fx-s - 1) * (fx-cx - screen-w / 2);
     y: w.y + dy + (fx-s - 1) * (fx-cy - screen-h / 2);
     animate x, y {
-        duration: Theme.motion(dragging || fx < 1 ? 0ms : 450ms);
-        easing: Theme.material ? spring(0.5) : spring(0.38);
+        duration: dragging || fx < 1 ? 0ms : Theme.material ? Theme.motion(450ms) : Theme.time-settle;
+        easing: Theme.material ? spring(0.5) : Ease.settle;
     }
     width: w.w;
     height: w.h;
     z: dragging ? 10 : 0; // (above the others while dragged)
     opacity: shown * fx-p;
     property <float> lift: dragging ? 1.04 : 1;
-    animate lift { duration: Theme.move-fast; }
+    animate lift { duration: Theme.material || dragging ? Theme.move-fast : Theme.time-press; easing: Theme.material || dragging ? linear : Ease.press; }
     transform-scale: lift * grow * fx-s;
     transform-origin: { x: self.width / 2, y: self.height / 2 };
     border-radius: w.pill ? self.height / 2 : Desk.tile;
@@ -1488,7 +1545,7 @@ component Frame inherits Rectangle {
     }
     // Remove badge: springs in (5 / 0.35); gone at once when editing ends
     property <float> badge: editing ? 1 : 0;
-    animate badge { duration: Theme.motion(380ms); easing: spring(0.35); }
+    animate badge { duration: Theme.material ? Theme.motion(380ms) : Theme.time-pop; easing: Theme.material ? spring(0.35) : Ease.pop; }
     if editing: Rectangle {
         x: -8px;
         y: -8px;
@@ -1535,11 +1592,14 @@ component IconCell inherits Rectangle {
     x: ic.x + dx + (fx-s - 1) * (fx-cx - screen-w / 2);
     y: ic.y + dy + (fx-s - 1) * (fx-cy - screen-h / 2);
     animate x, y {
-        duration: Theme.motion(dragging || fx < 1 ? 0ms : 450ms);
-        easing: Theme.material ? spring(0.5) : spring(0.4);
+        duration: dragging || fx < 1 ? 0ms : Theme.material ? Theme.motion(450ms) : Theme.time-settle;
+        easing: Theme.material ? spring(0.5) : Ease.settle;
     }
     opacity: fx-p;
-    transform-scale: fx-s;
+    // (Glass: picked up it grows a little, and drops back with a bounce, 24 Dec)
+    property <float> lift: dragging && !Theme.material ? 1.08 : 1;
+    animate lift { duration: dragging ? Theme.move-fast : Theme.time-press; easing: dragging ? ease-out : Ease.press; }
+    transform-scale: fx-s * lift;
     width: spot - 6px;
     height: spot - 2px;
     z: dragging ? 5 : 0;
@@ -1670,6 +1730,21 @@ export component Desktop inherits Window {
     in property <int> stack-more;
     in property <length> stack-x;
     in property <length> stack-y;
+    // (Glass: the panel pops out, its files one after another; it goes at
+    // once, as it did. Its glass in Rust takes the same scale and opacity)
+    property <float> stack-pop: 0;
+    animate stack-pop { duration: stack-open ? Theme.time-pop : 0ms; easing: Ease.pop; }
+    property <float> stack-clock: 0;
+    animate stack-clock { duration: stack-open ? Theme.time-cascade : 0ms; easing: linear; }
+    changed stack-open => {
+        stack-pop = stack-open ? 1 : 0;
+        stack-clock = stack-open ? 1 : 0;
+    }
+    out property <float> stack-scale: Theme.material ? 1 : Theme.grow(Theme.pop-from, stack-pop);
+    out property <float> stack-fade: Theme.material ? 1 : Theme.pop-fade(stack-pop, true);
+    pure function stack-turn(i: int) -> float {
+        return Theme.material ? 1 : Theme.cascade(stack-clock, i);
+    }
     // Lock and unlock (LockFx.desktop): set back to 0 at once, then run to 1
     // linearly over fx-ms; each widget and icon eases its own share
     in property <float> fx-to: 1;
@@ -1726,7 +1801,7 @@ export component Desktop inherits Window {
         if ghost-on: Rectangle {
             x: ghost-x;
             y: ghost-y;
-            animate x, y { duration: Theme.motion(400ms); easing: Theme.material ? spring(0.5) : spring(0.4); }
+            animate x, y { duration: Theme.material ? Theme.motion(400ms) : Theme.time-settle; easing: Theme.material ? spring(0.5) : Ease.settle; }
             width: ghost-w;
             height: ghost-h;
             border-radius: Desk.tile;
@@ -1788,6 +1863,9 @@ export component Desktop inherits Window {
         y: stack-y;
         width: 4 * 96px + 24px;
         height: min(4, ceil((stack-files.length + (stack-more > 0 ? 1 : 0)) / 4)) * 96px + 48px;
+        opacity: root.stack-fade;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        transform-scale: root.stack-scale;
         border-radius: Theme.radius-popover;
         // (Material: its glass is a see-through surface container)
         background: Theme.material ? Theme.m3-surface-container.with-alpha(0.72) : glass-plugin ? transparent : Theme.panel;
@@ -1797,9 +1875,10 @@ export component Desktop inherits Window {
         T { x: 14px; y: 10px; text: stack-name; font-size: Theme.body; font-weight: 600; }
         for f[i] in stack-files: Rectangle {
             x: 12px + Math.mod(i, 4) * 96px;
-            y: 36px + floor(i / 4) * 96px;
+            y: 36px + floor(i / 4) * 96px + (1 - root.stack-turn(i)) * Theme.cascade-rise;
             width: 96px;
             height: 96px;
+            transform-scale: root.stack-turn(i) == 1 ? 1 : Theme.grow(Theme.cascade-from, root.stack-turn(i));
             accessible-role: list-item;
             accessible-label: f.name;
             accessible-action-default => { root.stack-file(i, false); }
@@ -1865,17 +1944,21 @@ export component DeskMenu inherits Window {
     in property <bool> shown;
     in property <bool> glass-plugin;
     in-out property <int> current: -1;
-    // (ContextMenu.qml: spring 5 / damping 0.36 in; no exit animation, it goes at once)
+    // (ContextMenu.qml: spring 5 / damping 0.36 in; no exit animation, it goes
+    // at once. Glass: out of the pointer, from its corner there, 24 Dec)
     out property <float> progress: shown ? 1 : 0;
     animate progress {
-        duration: Theme.motion(shown ? 350ms : 0ms);
-        easing: spring(0.36);
+        duration: !shown ? 0ms : Theme.material ? Theme.motion(350ms) : Theme.time-pop;
+        easing: Theme.material ? spring(0.36) : Ease.pop;
     }
     out property <length> panel-x: panel.x;
     out property <length> panel-y: panel.y;
     out property <length> panel-width: panel.width;
     out property <length> panel-height: panel.height;
     out property <float> panel-scale: panel.transform-scale;
+    out property <length> panel-ox: Theme.material ? 0px : max(0px, min(panel.width, point-x - panel.x));
+    out property <length> panel-oy: Theme.material ? 0px : max(0px, min(panel.height, point-y - panel.y));
+    out property <float> panel-fade: Theme.material ? min(1, progress) : Theme.pop-fade(progress, shown);
     out property <length> radius: Theme.radius-menu;
     callback chosen(int);
     callback dismissed();
@@ -1933,9 +2016,9 @@ export component DeskMenu inherits Window {
             height: min(rows-layout.preferred-height, root.height - 16px);
             x: max(8px, min(root.width - self.width - 8px, root.point-x));
             y: root.point-y + self.height + 8px > root.height ? max(8px, root.point-y - self.height) : root.point-y;
-            opacity: min(1, root.progress);
-            transform-origin: { x: 0, y: 0 };
-            transform-scale: 0.94 + 0.06 * root.progress;
+            opacity: root.panel-fade;
+            transform-origin: { x: root.panel-ox, y: root.panel-oy };
+            transform-scale: Theme.material ? 0.94 + 0.06 * root.progress : Theme.grow(Theme.pop-from, root.progress);
             border-radius: root.radius;
             background: Theme.material ? Theme.menu-bg : (root.glass-plugin ? transparent : Theme.panel);
             // (the plugin's glass has its own rim, on its own curve)
@@ -1998,17 +2081,18 @@ export component Gallery inherits Window {
     callback closed(); // the fade out is over
     // the sheet, for the glass (window px)
     out property <float> body-x: m / 1px;
-    out property <float> body-y: m / 1px;
+    out property <float> body-y: body.y / 1px;
     out property <float> body-w: (root.width - 2 * m) / 1px;
     out property <float> body-h: 316;
-    out property <float> fade: min(1, progress);
+    out property <float> fade: Theme.material ? min(1, progress) : Theme.pop-fade(progress, shown);
     public function focus-keys() {
         keys.focus();
     }
     property <length> m: 24px;
     property <float> preview-scale: 0.56;
     property <float> progress: shown ? 1 : 0;
-    animate progress { duration: Theme.motion(shown ? 520ms : 192ms); easing: shown ? spring(0.4) : cubic-bezier(0.4, 0.0, 1.0, 1.0); }
+    // (Glass: the sheet springs up from the bottom, past its place and back)
+    animate progress { duration: Theme.material ? Theme.motion(shown ? 520ms : 192ms) : shown ? Theme.time-pop : Theme.time-out; easing: !shown ? cubic-bezier(0.4, 0.0, 1.0, 1.0) : Theme.material ? spring(0.4) : Ease.pop; }
     changed progress => {
         if !shown && progress <= 0.001 {
             closed();
@@ -2048,10 +2132,10 @@ export component Gallery inherits Window {
         }
         body := Rectangle {
             x: m;
-            y: m + (1 - min(1, progress)) * 40px;
+            y: m + (1 - (Theme.material ? min(1, progress) : progress)) * 40px;
             width: root.width - 2 * m;
             height: 316px;
-            opacity: min(1, progress);
+            opacity: fade;
             border-radius: 28px;
             background: on-glass ? transparent : Theme.material ? Theme.m3-surface-container.with-alpha(Theme.blur ? Theme.panel-alpha : 1) : Theme.panel;
             border-width: Theme.material || on-glass ? 0px : 0.5px;
@@ -2174,8 +2258,8 @@ export component Gallery inherits Window {
                         item := Rectangle {
                             width: s.w * preview-scale;
                             height: s.h * preview-scale;
-                            transform-scale: at.pressed ? 0.95 : at.has-hover ? 1.04 : 1;
-                            animate transform-scale { duration: Theme.move-standard; easing: spring(0.35); }
+                            transform-scale: at.pressed ? (Theme.material ? 0.95 : Theme.press-to) : at.has-hover ? 1.04 : 1;
+                            animate transform-scale { duration: Theme.material ? Theme.move-standard : at.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material ? spring(0.35) : at.pressed ? linear : Ease.press; }
                             accessible-role: button;
                             accessible-label: "Add " + root.kind-label + ", " + s.name;
                             accessible-action-default => { root.add(si); }

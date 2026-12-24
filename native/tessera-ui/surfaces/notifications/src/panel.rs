@@ -85,9 +85,14 @@ pub enum C {
     Folded(u64),
     /// a digest line tapped (its place)
     DigestLine(i32),
+    /// Clear all's cards have gone from view (its number): their rows go
+    Swept(u64),
     /// scroll to a group just opened (its key), once its rows are laid out
     ShowGroup(String),
 }
+
+/// How long Clear all's cards take to go (Center's `sweep`, 340 ms, and a frame)
+const SWEEP_MS: u64 = 356;
 
 struct Win {
     output: String,
@@ -145,6 +150,10 @@ pub struct Panel {
     /// a group to open as it opens (the island's digest line)
     digest_open: Option<String>,
     digest_lines: Rows<ui::DigestLine>,
+    /// Clear all's cards going (its number): the list is empty already, the
+    /// rows stay as drawn until C::Swept
+    sweep: Option<u64>,
+    sweeps: u64,
 }
 
 impl Default for Panel {
@@ -175,6 +184,8 @@ impl Default for Panel {
             digest: Value::Null,
             digest_open: None,
             digest_lines: Rows::new(),
+            sweep: None,
+            sweeps: 0,
         }
     }
 }
@@ -405,6 +416,7 @@ impl Notifications {
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
         // (a new window's rows say their places as they're made)
         self.nc.cards.clear();
+        self.nc.sweep = None;
         self.nc.win = Some(Win { output: output.into(), surface, ui, rows, days, day_items, todos, laps, targets, a11y, glass_sent: String::new(), region: (0, 0), letters_for: std::cell::Cell::new(u32::MAX) });
         true
     }
@@ -423,6 +435,7 @@ impl Notifications {
             self.nc.selected = t;
             self.nc.shown = (t.0, t.1);
             self.nc.stacks.reset();
+            self.nc_sweep_off();
             // (not the cards' places: the rows stay made while it's closed,
             // so they don't say them again; cleared, the glass under each
             // card was gone after the first opening: 18 Nov)
@@ -451,6 +464,32 @@ impl Notifications {
         });
         // (the banners hide under it)
         self.refresh(st);
+    }
+
+    /// Clear all: the cards go one after another (Glass, seen, with motion).
+    /// Only the drawing waits: the notifications are dismissed at once by
+    /// the caller, so one that comes meanwhile isn't cleared with them
+    fn nc_sweep(&mut self, st: &State) {
+        if self.nc.sweep.is_some() || !self.nc_open || st.shell.look.material {
+            return;
+        }
+        let Some(w) = &self.nc.win else { return };
+        if w.ui.get_rows().row_count() == 0 || w.ui.global::<ui::Theme>().get_still() {
+            return;
+        }
+        w.ui.set_sweeping(true);
+        self.nc.sweeps += 1;
+        let n = self.nc.sweeps;
+        self.nc.sweep = Some(n);
+        let to = st.shell.sender(NAME);
+        slint::Timer::single_shot(Duration::from_millis(SWEEP_MS), move || to(Box::new(C::Swept(n))));
+    }
+
+    fn nc_sweep_off(&mut self) {
+        self.nc.sweep = None;
+        if let Some(w) = &self.nc.win {
+            w.ui.set_sweeping(false);
+        }
     }
 
     fn nc_close(&mut self, st: &mut State, tell_shell: bool) {
@@ -530,13 +569,14 @@ impl Notifications {
             };
         }
         let n = self.store.get(e.item as u32).cloned().unwrap_or_default();
-        let r = self.nc.replies.get(&n.id).map(|s| Shown { id: s.id, entered: true, leaving: false, deadline: None, replying: s.replying, sent: s.sent, error: s.error.clone(), place: None });
+        let r = self.nc.replies.get(&n.id).map(|s| Shown { id: s.id, entered: true, leaving: false, wait: 0, deadline: None, replying: s.replying, sent: s.sent, error: s.error.clone(), place: None });
         self.card(st, &n, r.as_ref())
     }
 
     /// Everything the panel shows, from the state
     pub(super) fn nc_refresh(&mut self, st: &mut State) {
-        if self.nc.win.is_none() {
+        // (Clear all's cards still going: C::Swept comes back here)
+        if self.nc.win.is_none() || self.nc.sweep.is_some() {
             return;
         }
         let material = st.shell.look.material;
@@ -784,6 +824,9 @@ impl Notifications {
                 // it closes; Reduce motion or battery saver: at once)
                 let n = self.nc.groups.iter().find(|x| x.key() == key).map_or(0, |g| g.items.len());
                 let still = self.nc.win.as_ref().is_some_and(|w| w.ui.global::<ui::Theme>().get_still());
+                if let Some(w) = &self.nc.win {
+                    w.ui.invoke_fan();
+                }
                 if let stack::Toggled::Folding(generation, ms) = self.nc.stacks.toggle(&key, n, still) {
                     let to = st.shell.sender(NAME);
                     slint::Timer::single_shot(Duration::from_millis(ms), move || to(Box::new(C::Folded(generation))));
@@ -793,6 +836,13 @@ impl Notifications {
             C::Folded(generation) => {
                 if self.nc.stacks.folded(generation) {
                     self.nc_refresh(st);
+                }
+            }
+            C::Swept(n) => {
+                if self.nc.sweep == Some(n) {
+                    self.nc.sweep = None;
+                    self.nc_refresh(st);
+                    self.nc_sweep_off();
                 }
             }
             C::ClearGroup(g) => {
@@ -813,7 +863,7 @@ impl Notifications {
             },
             C::ReplyOpen(i) if i >= 0 => {
                 let id = i as u32;
-                self.nc.replies.insert(id, Shown { id, entered: true, leaving: false, deadline: None, replying: true, sent: false, error: String::new(), place: None });
+                self.nc.replies.insert(id, Shown { id, entered: true, leaving: false, wait: 0, deadline: None, replying: true, sent: false, error: String::new(), place: None });
                 self.nc_refresh(st);
             }
             C::ReplyCancel(i) => {
@@ -852,6 +902,7 @@ impl Notifications {
             C::Link(u) => super::open_link(&u),
             C::ClearAll => {
                 self.nc.stacks.reset();
+                self.nc_sweep(st);
                 self.clear_all(st);
                 nc("island.clear", json!({}));
             }
@@ -969,6 +1020,9 @@ impl Notifications {
         let key = g.key();
         if g.items.len() > 1 && !self.nc.stacks.is_open(&key) {
             let still = self.nc.win.as_ref().is_some_and(|w| w.ui.global::<ui::Theme>().get_still());
+            if let Some(w) = &self.nc.win {
+                w.ui.invoke_fan();
+            }
             self.nc.stacks.toggle(&key, g.items.len(), still);
         }
         let to = st.shell.sender(NAME);
@@ -1081,7 +1135,10 @@ impl Notifications {
         let mut shapes = Vec::new();
         if o > 0.002 {
             if !ui.get_bare() {
-                shapes.push(theme::glass_shape(look, bx, by, bw, bh, ui.get_radius(), o, 1.0));
+                // (growing out of the clock, as the panel)
+                let s = ui.get_body_scale();
+                let (x, y, w, h) = theme::grown(bx, by, bw, bh, s, ui.get_body_ox(), 0.0);
+                shapes.push(theme::glass_shape(look, x, y, w, h, ui.get_radius() * s, o, 1.0));
             } else {
                 let pad = 16.0;
                 let x = bx + pad;
@@ -1106,31 +1163,43 @@ impl Notifications {
                         if op <= 0.002 || top + v > hi || top + v + h + peek < lo {
                             continue;
                         }
-                        let front = stack::RBox::new(x, top + v, cw, h, 18.0);
+                        // (its turn as the panel opens, or going with Clear
+                        // all: the card and its stack about their middle)
+                        let (dy, cs, cf) = (ui.invoke_row_y(i as i32), ui.invoke_row_scale(i as i32), ui.invoke_row_fade(i as i32));
+                        if cf <= 0.002 {
+                            continue;
+                        }
+                        let front = stack::RBox::new(x, top + v + dy, cw, h, 18.0);
+                        let (mx, my) = (x + cw / 2.0, front.y + (h + peek) / 2.0);
                         // the cards peeking out (no shadow: it fell over the
                         // front card's glass), then the card; each cut to
                         // what the list shows of it
                         for d in (1..=r.edges.max(0) as usize).rev() {
-                            let Some((b, fade)) = stack::behind(front, d).clipped(lo, hi) else { continue };
-                            let g = theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * stack::fade(d), 1.0);
+                            let Some((b, fade)) = stack::behind(front, d).scaled(cs, mx, my).clipped(lo, hi) else { continue };
+                            let g = theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * cf * stack::fade(d), 1.0);
                             shapes.push(theme::shadow_margin(g, 0.0));
                         }
                         // (fanning out: scaled about its foot, fading in)
                         let (sw, sh) = (cw * sc, h * sc);
-                        let Some((b, fade)) = stack::RBox::new(x + (cw - sw) / 2.0, top + v + h - sh, sw, sh, 18.0 * sc).clipped(lo, hi) else { continue };
-                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * op, 1.0));
+                        let Some((b, fade)) = stack::RBox::new(x + (cw - sw) / 2.0, front.y + h - sh, sw, sh, 18.0 * sc).scaled(cs, mx, my).clipped(lo, hi) else { continue };
+                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * op * cf, 1.0));
                     }
                 } else {
-                    shapes.push(theme::glass_shape(look, x, by + pad + 28.0 + 10.0, bw - 2.0 * pad, 84.0, 18.0, o, 1.0));
+                    let (w, y) = (bw - 2.0 * pad, ui.get_list_top() + ui.invoke_piece_y(0));
+                    let b = stack::RBox::new(x, y, w, 84.0, 18.0).scaled(ui.invoke_piece_scale(0), x + w / 2.0, y + 42.0);
+                    if let Some((b, fade)) = b.clipped(by + pad, by + bh - pad) {
+                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * ui.invoke_piece_fade(0), 1.0));
+                    }
                 }
                 // the digest's card, and Summarise's chip beside Clear all
                 // (cut to the panel's own clip, as the rows: on a short screen
                 // the column scrolls, and empty glass stuck out of it; 24 Dec)
                 let (lo, hi) = (by + pad, by + bh - pad);
                 if ui.get_digest_shown() && ui.get_digest_h() > 0.0 {
-                    let card = stack::RBox::new(x, ui.get_col_top() + ui.get_digest_y(), bw - 2.0 * pad, ui.get_digest_h(), 18.0);
+                    let (w, h, y) = (bw - 2.0 * pad, ui.get_digest_h(), ui.get_col_top() + ui.get_digest_y() + ui.invoke_piece_y(0));
+                    let card = stack::RBox::new(x, y, w, h, 18.0).scaled(ui.invoke_piece_scale(0), x + w / 2.0, y + h / 2.0);
                     if let Some((b, fade)) = card.clipped(lo, hi) {
-                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade, 1.0));
+                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * ui.invoke_piece_fade(0), 1.0));
                     }
                 }
                 if ui.get_anything() && ui.get_digest_offer() {
@@ -1150,8 +1219,10 @@ impl Notifications {
                 }
                 let (wy, ww, wh) = (ui.get_widgets_y(), bw - 2.0 * pad, ui.get_widgets_h());
                 if wh > 0.0 {
-                    if let Some((b, fade)) = stack::RBox::new(x, by + wy, ww, wh, 36f32.min(ww.min(wh) / 2.0)).clipped(lo, hi) {
-                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade, 1.0));
+                    let n = ui.get_widgets_piece();
+                    let card = stack::RBox::new(x, by + wy, ww, wh, 36f32.min(ww.min(wh) / 2.0)).scaled(ui.invoke_piece_scale(n), x + ww / 2.0, by + wy + wh / 2.0);
+                    if let Some((b, fade)) = card.clipped(lo, hi) {
+                        shapes.push(theme::glass_shape(look, b.x, b.y, b.w, b.h, b.r, o * fade * ui.invoke_piece_fade(n), 1.0));
                     }
                 }
             }
@@ -1188,6 +1259,7 @@ impl Notifications {
             st.shell.glass.set(&w.output, NS, &[]);
             w.glass_sent.clear();
         }
+        self.nc_sweep_off();
         // (the cards' places stay: a row that moves says its new one)
         self.nc_refresh(st);
     }

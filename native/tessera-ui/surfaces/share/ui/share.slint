@@ -13,7 +13,7 @@
 // (Slint draws no shaders: Material's shapes switch outline without the
 // QML's morph, and the wavy bar is a row of dots on a moving wave.)
 
-import { Theme, Icon } from "@tessera/theme.slint";
+import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { Busy, PillButton } from "@tessera/widgets.slint";
 import { SymIcon } from "@tessera/symbols.slint";
 
@@ -170,11 +170,11 @@ component DeviceItem inherits Rectangle {
         y: 4px;
         width: 68px;
         height: 68px;
-        // (Glass shrinks on press, 100 ms linear; Material swells: ElasticControl,
+        // (Glass shrinks on press, and springs back; Material swells: ElasticControl,
         // 1 + min(6 %, 10 px) on springPress 7.5/0.3 → ω 21.7, ζ 0.43: 290 ms spring(0.57))
-        transform-scale: Theme.material ? (down ? 1.06 : 1) : (down ? 0.94 : 1);
+        transform-scale: down ? (Theme.material ? 1.06 : Theme.press-to) : 1;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
-        animate transform-scale { duration: Theme.motion(Theme.material ? 290ms : 100ms); easing: Theme.material ? spring(0.57) : cubic-bezier(0, 0, 1, 1); }
+        animate transform-scale { duration: Theme.material ? Theme.motion(290ms) : down ? Theme.time-press-in : Theme.time-press; easing: Theme.material ? spring(0.57) : down ? ease-out : Ease.press; }
         if focused: Ring2 { pw: parent.width; ph: parent.height; radius: 38px; }
         // Material: the device on a shape, its kind telling which; a hover morphs it
         if Theme.material: Path {
@@ -391,11 +391,24 @@ export component ShareSheet inherits Window {
     default-font-family: Theme.font;
 
     animate progress {
-        duration: Theme.motion(shown ? 220ms : 150ms);
-        easing: shown ? cubic-bezier(0.3333, 1, 0.6667, 1) : cubic-bezier(0.3333, 0, 0.6667, 0);
+        duration: Theme.material ? Theme.motion(shown ? 220ms : 150ms) : shown ? Theme.time-pop : Theme.time-out;
+        easing: shown ? (Theme.material ? cubic-bezier(0.3333, 1, 0.6667, 1) : Ease.pop) : Theme.material ? cubic-bezier(0.3333, 0, 0.6667, 0) : Ease.leave;
     }
+    // Glass: the devices come in one after another as it opens, off this one
+    // clock (one found later is just there); `came` holds it at 1 while the
+    // sheet leaves (24 Dec)
+    property <bool> came;
+    property <float> clock: shown || came ? 1 : 0;
+    animate clock { duration: shown || came ? Theme.time-cascade : 0ms; }
+    // (watched, so it does go back to 0 while nothing draws it: left unread,
+    // it would open the next time from 1, with no cascade)
+    changed clock => { }
     changed progress => {
-        if !shown && progress <= 0.001 { closed(); }
+        if shown { came = true; }
+        if !shown && progress <= 0.001 {
+            came = false;
+            closed();
+        }
     }
 
     public function open() {
@@ -427,8 +440,9 @@ export component ShareSheet inherits Window {
         height: col.preferred-height + 2 * pad;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        opacity: max(0, min(1, progress));
-        transform-scale: 0.94 + 0.06 * max(0, min(1, progress));
+        opacity: Theme.material ? max(0, min(1, progress)) : Theme.pop-fade(progress, shown);
+        // (24 Dec: Glass pops from 88 % about its middle, past its size and back)
+        transform-scale: Theme.material ? 0.94 + 0.06 * max(0, min(1, progress)) : Theme.grow(Theme.dialog-from, progress);
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         border-radius: Theme.radius-panel;
         // (on the plugin's glass, only its glass: the panel's colour over it
@@ -553,8 +567,11 @@ export component ShareSheet inherits Window {
                     content-x <=> root.people-x;
                     interactive: devices.length * 96px - 4px > self.width;
                     for dev[i] in root.devices: DeviceItem {
+                        property <float> k: Theme.material ? 1 : Theme.cascade(clock, i);
                         x: i * 96px;
-                        y: 0;
+                        y: (1 - k) * Theme.cascade-rise;
+                        transform-scale: Theme.grow(Theme.cascade-from, k);
+                        transform-origin: { x: self.width / 2, y: self.height / 2 };
                         height: parent.height;
                         d: dev;
                         focused: root.focus-at == i + 1;
@@ -689,6 +706,9 @@ export component ShareCard inherits Window {
     property <length> pad-y: Theme.material ? 24px : 22px;
     out property <length> card-width: card.width;
     out property <length> want-height: card.height + 48px;
+    // (as drawn: Rust puts the glass there)
+    out property <float> card-scale: card.transform-scale;
+    out property <float> card-opacity: card.opacity;
 
     callback key(string) -> bool;
     callback pressed-button(int);
@@ -699,9 +719,9 @@ export component ShareCard inherits Window {
     default-font-family: Theme.font;
 
     animate shown {
-        duration: Theme.motion(up ? 320ms * motion : 0ms);
-        // (Easing.OutBack, overshoot 1.2: peaks ≈ 5.3 % over)
-        easing: cubic-bezier(0.34, 1.4, 0.64, 1);
+        duration: !up ? 0ms : (Theme.material ? Theme.motion(320ms) : Theme.time-pop) * motion;
+        // (Material: Easing.OutBack, overshoot 1.2: peaks ≈ 5.3 % over)
+        easing: Theme.material ? cubic-bezier(0.34, 1.4, 0.64, 1) : Ease.pop;
     }
 
     public function enter() {
@@ -728,8 +748,8 @@ export component ShareCard inherits Window {
         y: 24px;
         width: Theme.material ? 312px : 300px;
         height: body.preferred-height + 2 * pad-y;
-        opacity: max(0, min(1, shown));
-        transform-scale: 0.9 + 0.1 * shown;
+        opacity: Theme.material ? max(0, min(1, shown)) : Theme.pop-fade(shown, up);
+        transform-scale: Theme.material ? 0.9 + 0.1 * shown : Theme.grow(Theme.dialog-from, shown);
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         border-radius: Theme.radius-panel;
         // (on the plugin's glass, only its glass: the panel's colour over it
@@ -927,6 +947,9 @@ export component LinkCard inherits Window {
     out property <float> shown: up ? 1 : 0;
     out property <length> card-width: card.width;
     out property <length> want-height: card.height + 48px;
+    // (as drawn: Rust puts the glass there)
+    out property <float> card-scale: card.transform-scale;
+    out property <float> card-opacity: card.opacity;
 
     callback key(string) -> bool;
     callback done();
@@ -938,8 +961,8 @@ export component LinkCard inherits Window {
     default-font-family: Theme.font;
 
     animate shown {
-        duration: Theme.motion(up ? 300ms * motion : 0ms);
-        easing: cubic-bezier(0.3333, 1, 0.6667, 1);
+        duration: !up ? 0ms : (Theme.material ? Theme.motion(300ms) : Theme.time-pop) * motion;
+        easing: Theme.material ? cubic-bezier(0.3333, 1, 0.6667, 1) : Ease.pop;
     }
 
     public function enter() {
@@ -966,8 +989,8 @@ export component LinkCard inherits Window {
         y: 24px;
         width: 320px;
         height: body.preferred-height + 48px;
-        opacity: max(0, min(1, shown));
-        transform-scale: 0.96 + 0.04 * shown;
+        opacity: Theme.material ? max(0, min(1, shown)) : Theme.pop-fade(shown, up);
+        transform-scale: Theme.material ? 0.96 + 0.04 * shown : Theme.grow(Theme.dialog-from, shown);
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         border-radius: Theme.radius-panel;
         // (on the plugin's glass, only its glass: the panel's colour over it
@@ -1090,9 +1113,9 @@ export component LinkCard inherits Window {
                 // darkened on hover and press)
                 background: Theme.material ? Theme.m3-primary.mix(Theme.m3-on-primary, done-ta.pressed ? 0.9 : done-ta.has-hover ? 0.92 : 1)
                     : done-ta.pressed ? Theme.accent.darker(0.13) : done-ta.has-hover ? Theme.accent.darker(0.06) : Theme.accent;
-                transform-scale: done-ta.pressed ? 0.97 : 1;
+                transform-scale: done-ta.pressed ? (Theme.material ? 0.97 : Theme.press-to) : 1;
                 transform-origin: { x: self.width / 2, y: self.height / 2 };
-                animate transform-scale { duration: Theme.motion(100ms); }
+                animate transform-scale { duration: Theme.material ? Theme.motion(100ms) : done-ta.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material ? linear : done-ta.pressed ? ease-out : Ease.press; }
                 accessible-role: button;
                 accessible-label: busy ? "Stop sharing" : "Done";
                 accessible-action-default => { done(); }

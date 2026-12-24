@@ -8,7 +8,7 @@
 // (surfaces/overview) both draw it; Rust owns the state (the results, the
 // selection, the keys, the inline AI answer) and sets it in SearchState.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Busy, ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
 import { AsstCard } from "@tessera/assistant.slint";
 
@@ -1459,6 +1459,10 @@ export global SearchState {
 export component SearchView inherits Rectangle {
     // how open its window is (the field fades and slides in as Search's does)
     in property <float> openness;
+    // …and whether it's opening or up, not on its way out; how small the
+    // field starts (Glass)
+    in property <bool> shown: true;
+    in property <float> from: Theme.dialog-from;
     // 1: at Search's place (20 % down; Glass 680 px wide, Material
     // min(720, width − 64)); 0: at rest-x/y/w; in between on the way
     in property <float> dock: 1;
@@ -1566,12 +1570,15 @@ export component SearchView inherits Rectangle {
     property <length> col-w: rest-w + (home-w - rest-w) * dock;
     property <length> col-x: round((rest-x + (home-x - rest-x) * dock) / 1px) * 1px;
     property <length> col-rest-y: rest-y + (m-top - rest-y) * dock;
-    property <length> col-y: Theme.material ? col-rest-y + (1 - openness) * -32px : round(col-rest-y / 1px) * 1px + (1 - openness) * -10px;
+    property <length> col-y: Theme.material ? col-rest-y + (1 - openness) * -32px : round(col-rest-y / 1px) * 1px;
     // (the panels under the field fade in a little ahead of growing)
     property <float> body-o: max(0, min(1, reveal * 1.5));
 
     // Glass: where the glass shapes are (Rust reads these for the plugin)
-    out property <float> g-alpha: max(0, min(1, openness));
+    out property <float> g-alpha: Theme.pop-fade(openness, shown);
+    // (they're drawn scaled by this about the middle of the field; the
+    // places below are at rest: 24 Dec)
+    out property <float> g-scale: Theme.material ? 1 : Theme.grow(from, openness);
     out property <float> g-body-alpha: body-o;
     out property <length> g-x: col-x;
     out property <length> g-top: col-y;
@@ -1650,6 +1657,24 @@ export component SearchView inherits Rectangle {
     // (springDefault 6.08 / 0.5: ω 19.5, ζ 0.80; while the results grow in
     // with the Overview's search mode, they follow it)
     animate m-view-h { duration: reveal >= 1 ? Theme.motion(322ms) : 0ms; easing: spring(0.2); }
+    // Glass: the first results after it opens come in one after another, off
+    // this one clock; the ones each letter brings after them are just there,
+    // until it has closed (24 Dec)
+    property <bool> has-rows: rows.length > 0;
+    property <bool> rows-came;
+    property <float> row-clock: rows-came ? 1 : 0;
+    animate row-clock { duration: rows-came ? Theme.time-cascade : 0ms; }
+    // (watched, so it goes back to 0 while nothing draws it)
+    changed row-clock => { }
+    changed has-rows => {
+        if has-rows && shown { rows-came = true; }
+    }
+    changed shown => {
+        if shown && has-rows { rows-came = true; }
+    }
+    changed openness => {
+        if !shown && openness <= 0.001 { rows-came = false; }
+    }
     property <duration> intro-t0;
     property <bool> has-text: field.text != "";
     // Super+Space held (SearchState.holding): the glow's progress, 0..1 over
@@ -1708,9 +1733,9 @@ export component SearchView inherits Rectangle {
         y: col-y;
         width: col-w;
         height: Theme.material ? m-view-h : 56px;
-        opacity: Theme.material ? max(0, min(1, openness * 1.6)) : max(0, min(1, openness));
-        transform-scale: Theme.material ? 0.92 + 0.08 * openness : 1;
-        transform-origin: { x: self.width / 2, y: 0 };
+        opacity: Theme.material ? max(0, min(1, openness * 1.6)) : g-alpha;
+        transform-scale: Theme.material ? 0.92 + 0.08 * openness : g-scale;
+        transform-origin: { x: self.width / 2, y: Theme.material ? 0px : 28px };
 
         // ── Glass: the results, and the inline answer, in a panel below ──
         g-results := Rectangle {
@@ -1734,8 +1759,12 @@ export component SearchView inherits Rectangle {
                 accessible-role: list;
                 accessible-label: "Results";
                 for r in rows: Rectangle {
-                    y: r.y;
+                    // (its turn when they're the first; the rest are out of sight)
+                    property <float> k: Theme.material || r.index >= 12 ? 1 : Theme.cascade(row-clock, r.index);
+                    y: r.y + (1 - k) * Theme.cascade-rise;
                     height: r.h;
+                    transform-scale: Theme.grow(Theme.cascade-from, k);
+                    transform-origin: { x: self.width / 2, y: self.height / 2 };
                     if r.head != "": Text {
                         x: 10px;
                         y: r.head-y;

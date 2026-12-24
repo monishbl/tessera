@@ -243,7 +243,7 @@ impl Desktop {
         }
         let ui = &g.ui;
         let fade = ui.get_fade();
-        let shape = theme::glass_shape(&st.shell.look, ui.get_body_x(), ui.get_body_y() + (1.0 - fade) * 40.0, ui.get_body_w(), ui.get_body_h(), 28.0, fade, 1.0);
+        let shape = theme::glass_shape(&st.shell.look, ui.get_body_x(), ui.get_body_y(), ui.get_body_w(), ui.get_body_h(), 28.0, fade, 1.0);
         let key = format!("{shape:?}");
         if key != g.glass_sent {
             st.shell.glass.set(&g.output, NS, if fade > 0.002 { std::slice::from_ref(&shape) } else { &[] });

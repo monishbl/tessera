@@ -27,9 +27,8 @@
 //! don't widen while pressed; numbers aren't tabular (Slint can't ask for
 //! the font's tnum); with Material's transparency the panel is its surface
 //! container at the panel alpha, not the plugin's neutral "veil" glass (a
-//! little warmer than the QML's); the stagger keeps the QML's numbers, so
-//! rows ordered past 7 rest below full opacity there too (Glass's buttons
-//! at 73%: a QML quirk worth fixing in both).
+//! little warmer than the QML's). Glass's entrances and stagger are its own
+//! (24 Dec: quicker, on springs), Material's the QML's.
 
 pub mod ui {
     slint::include_modules!();
@@ -298,8 +297,9 @@ impl Today {
         };
         self.target = motion::target(sw, sh, if st.shell.look.material { 28.0 } else { 26.0 });
         let still = s.reduce_motion;
+        let glass = !st.shell.look.material;
         // (from where it is when it's opened again while going)
-        let tl = if self.closing && self.timeline.is_some() { motion::resume(self.frame, self.motion, &self.target) } else { motion::enter(&self.fx, still, self.motion, &self.target) };
+        let tl = if self.closing && self.timeline.is_some() { motion::resume(self.frame, self.motion, &self.target, glass) } else { motion::enter(&self.fx, still, self.motion, &self.target, glass) };
         self.frame = tl.at(0.0);
         self.timeline = Some(tl);
         self.started = Instant::now();
@@ -350,7 +350,7 @@ impl Today {
         self.options = false;
         let s = model::settings(&st.shell.cfg);
         let ms = if s.reduce_motion { 1.0 } else { self.motion };
-        self.timeline = Some(motion::exit(self.frame, ms, &self.target));
+        self.timeline = Some(motion::exit(self.frame, ms, &self.target, !st.shell.look.material));
         self.started = Instant::now();
         self.minute.stop();
         if let Some(w) = &self.win {

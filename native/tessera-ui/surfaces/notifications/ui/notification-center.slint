@@ -7,7 +7,7 @@
 // calendar's days and keeps what's open; the shell sends the widgets' data
 // (its Calendar, Todos and Timers) and does what they're asked.
 
-import { Theme, Icon } from "@tessera/theme.slint";
+import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { IconButton, StateShape, Segmented, ScrollIndicator } from "@tessera/widgets.slint";
 import { FocusRing, RowRing } from "@tessera/focus.slint";
@@ -350,14 +350,14 @@ export component Center inherits Window {
     out property <float> body-opacity: body.opacity;
     out property <length> radius: Theme.material ? 24px + pad : 36px + pad;
     // (the list as scrolled, for the chips' glass)
-    out property <length> list-top: body.y + pad + outer.content-y + list-at.y;
+    out property <length> list-top: body.y + pad + outer.content-y + list-at.y + list-lag;
     out property <length> list-scroll: -flick.content-y;
     out property <length> list-height: flick.height;
     out property <length> clear-left: body.x + pad + content-w - clear-w;
     out property <length> clear-top: body.y + pad + outer.content-y + 1px;
     out property <float> openness: shown ? 1 : 0;
     // the widgets' card, in the panel (Glass without the panel: its glass)
-    out property <length> widgets-y: pad + outer.content-y + widgets.y;
+    out property <length> widgets-y: pad + outer.content-y + widgets-at.y + widgets.y;
     out property <length> widgets-h: widgets.height;
 
     callback dismissed(); // a click outside, Esc
@@ -410,15 +410,99 @@ export component Center inherits Window {
     title: "Notification Center";
     default-font-family: Theme.font;
 
-    // (Popover.qml: closes in Theme.motion.popover × 0.7 on the look's exit
-    // curve, as Control Center and the status menus)
+    // (Material: Popover.qml, closes in Theme.motion.popover × 0.7 on its
+    // exit curve, as Control Center and the status menus)
     animate openness {
-        duration: Theme.motion(shown ? 420ms : Theme.popover * 0.7);
-        easing: shown ? spring(0.3) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.4, 0, 1, 1);
+        duration: Theme.material ? Theme.motion(shown ? 420ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
+        easing: Theme.material ? (shown ? spring(0.3) : cubic-bezier(0.3, 0, 0.8, 0.15)) : shown ? Ease.pop : Ease.leave;
     }
     changed openness => {
-        if !shown && openness <= 0.001 { closed(); }
+        if !shown && openness <= 0.001 {
+            opening = 0;
+            closed();
+        }
     }
+
+    // ── Glass's motion (24 Dec) ──
+    // The panel (when it has one) grows out of the clock over it; bare, the
+    // cards themselves come in, so only they move
+    out property <float> body-scale: Theme.material || bare ? 1 : Theme.grow(Theme.pop-from, openness);
+    out property <length> body-ox: body.width - 48px;
+    // Opening: the digest, the cards, then the widgets, one after another,
+    // off this one clock (0 again once it has closed)
+    property <float> opening: 0;
+    animate opening { duration: shown ? Theme.time-cascade : 0ms; easing: linear; }
+    changed shown => {
+        if shown && opening < 1 {
+            opening = 1;
+            cal.replay(widgets-piece * 26ms + 40ms);
+            todo.replay(widgets-piece * 26ms + 40ms);
+        }
+    }
+    changed tab => {
+        if opening >= 1 {
+            if tab == 0 { cal.replay(0ms); } else if tab == 1 { todo.replay(0ms); }
+        }
+    }
+    property <int> rows-from: digest-shown ? 1 : 0;
+    out property <int> widgets-piece: rows-from + (anything ? min(rows.length, 4) : 1);
+    pure function piece(n: int) -> float {
+        return Theme.material ? 1 : Theme.cascade(opening, n);
+    }
+    // (a piece as it comes: px below its place, its scale about its middle,
+    // its opacity; Rust gives its glass the same)
+    public pure function piece-y(n: int) -> float {
+        return (1 - piece(n)) * (Theme.cascade-rise / 1px);
+    }
+    public pure function piece-scale(n: int) -> float {
+        return piece(n) == 1 ? 1 : Theme.grow(Theme.cascade-from, piece(n));
+    }
+    public pure function piece-fade(n: int) -> float {
+        return n > 12 ? 1 : Theme.pop-fade(piece(n), true);
+    }
+    // Clear all: the list is cleared at once, and its cards, only drawn now,
+    // shrink away from the top down before their rows go (panel.rs, SWEEP_MS)
+    in property <bool> sweeping;
+    property <float> sweep: sweeping ? 1 : 0;
+    animate sweep { duration: Theme.motion(sweeping ? 340ms : 0ms); easing: linear; }
+    pure function gone(i: int) -> float {
+        return sweep <= 0 ? 0 : pow(clamp((sweep * 340 - min(i, 6) * 28) / 172, 0, 1), 2);
+    }
+    // a row of the list: both
+    public pure function row-y(i: int) -> float {
+        return piece-y(i + rows-from) - 12 * gone(i);
+    }
+    public pure function row-scale(i: int) -> float {
+        return piece-scale(i + rows-from) * (1 - 0.18 * gone(i));
+    }
+    public pure function row-fade(i: int) -> float {
+        return piece-fade(i + rows-from) * (1 - gone(i));
+    }
+    // Open: what a card coming or going moves slides to its new place on the
+    // settle spring (the layout itself moves at once, so nothing is laid out
+    // per frame). Not while a group fans out: its rows' own heights move the rest
+    property <float> fan-clock: 1;
+    property <bool> fan-snap;
+    animate fan-clock { duration: fan-snap ? 0ms : Theme.motion(700ms); easing: linear; }
+    public function fan() {
+        fan-snap = true;
+        fan-clock = 0;
+        fan-snap = false;
+        fan-clock = 1;
+    }
+    property <bool> glide: !Theme.material && opening >= 1 && fan-clock >= 1;
+    property <length> list-placed: list-at.y;
+    animate list-placed { duration: glide ? Theme.time-settle : 0ms; easing: Ease.settle; }
+    property <length> list-lag: Theme.material ? 0px : list-placed - list-at.y;
+    property <length> widgets-placed: widgets-at.y;
+    animate widgets-placed { duration: glide ? Theme.time-settle : 0ms; easing: Ease.settle; }
+    property <length> widgets-lag: Theme.material ? 0px : widgets-placed - widgets-at.y;
+    // (shrinking, the list and the panel keep their room till what slides up
+    // has arrived: their edge cut it off)
+    property <length> list-held: list-at.height;
+    animate list-held { duration: glide ? Theme.time-settle : 0ms; easing: Ease.standard; }
+    property <length> col-held: col.preferred-height;
+    animate col-held { duration: glide ? Theme.time-settle : 0ms; easing: Ease.standard; }
 
     // A click outside closes it (Popover.qml's catcher)
     TouchArea {
@@ -438,6 +522,7 @@ export component Center inherits Window {
     in-out property <int> kb-row: -1;
     property <bool> kb-shown: keys.has-focus && keys.keyed && kb-row >= 0 && kb-row < rows.length;
     function row-key(t: string) -> bool {
+        if sweeping { return false; }
         let n = rows.length;
         if t == Key.DownArrow || t == Key.UpArrow {
             if n == 0 { return true; }
@@ -483,10 +568,12 @@ export component Center inherits Window {
 
         body := Rectangle {
             width: content-w + 2 * pad;
-            height: min(col.preferred-height + 2 * pad, root.height - 34px - m);
+            height: min((Theme.material ? col.preferred-height : max(col.preferred-height, col-held)) + 2 * pad, root.height - 34px - m);
             x: parent.width - self.width - m;
-            y: 34px + (1 - openness) * -8px;
-            opacity: min(1, openness);
+            y: 34px + (Theme.material ? (1 - openness) * -8px : 0px);
+            opacity: Theme.material ? min(1, openness) : Theme.pop-fade(openness, shown);
+            transform-origin: { x: root.body-ox, y: 0px };
+            transform-scale: root.body-scale;
             border-radius: radius;
             // Material: its tonal surface; Glass: the plugin's glass and a tint
             // (bare: nothing; the pieces are glass of their own)
@@ -638,10 +725,7 @@ export component Center inherits Window {
                     }
 
                     // The digest
-                    if digest-shown: Platter {
-                        chip: bare;
-                        plugin: glass-plugin;
-                        border-radius: Theme.material ? 24px : 18px;
+                    if digest-shown: Rectangle {
                         height: dcard.height;
                         init => {
                             root.digest-y = self.y;
@@ -649,14 +733,23 @@ export component Center inherits Window {
                         }
                         changed y => { root.digest-y = self.y; }
                         changed height => { root.digest-h = self.height; }
-                        dcard := DigestCard {
-                            width: parent.width;
-                            state: digest-state;
-                            headline: digest-headline;
-                            detail: digest-detail;
-                            lines: digest-lines;
-                            act(a) => { root.act(a); }
-                            open-line(i) => { root.digest-line(i); }
+                        Platter {
+                            chip: bare;
+                            plugin: glass-plugin;
+                            border-radius: Theme.material ? 24px : 18px;
+                            y: root.piece-y(0) * 1px;
+                            height: parent.height;
+                            transform-scale: root.piece-scale(0);
+                            opacity: root.piece-fade(0);
+                            dcard := DigestCard {
+                                width: parent.width;
+                                state: digest-state;
+                                headline: digest-headline;
+                                detail: digest-detail;
+                                lines: digest-lines;
+                                act(a) => { root.act(a); }
+                                open-line(i) => { root.digest-line(i); }
+                            }
                         }
                     }
 
@@ -667,7 +760,10 @@ export component Center inherits Window {
                         if !anything && !Theme.material: Platter {
                             chip: bare;
                             plugin: glass-plugin;
+                            y: root.list-lag + root.piece-y(0) * 1px;
                             height: 84px;
+                            transform-scale: root.piece-scale(0);
+                            opacity: root.piece-fade(0);
                             VerticalLayout {
                                 alignment: center;
                                 spacing: 6px;
@@ -720,8 +816,9 @@ export component Center inherits Window {
                             visible: anything;
                             // (Glass: 8 px more on the left and top, for the close badges)
                             x: Theme.material ? 0 : -8px;
+                            y: root.list-lag;
                             width: parent.width + (Theme.material ? 0 : 8px);
-                            height: parent.height;
+                            height: Theme.material ? parent.height : max(parent.height, root.list-held);
                             content-height: list.preferred-height + (Theme.material ? 0 : 8px);
                             list := VerticalLayout {
                                 x: Theme.material ? 0 : 8px;
@@ -734,18 +831,30 @@ export component Center inherits Window {
                                     // Fanning out of the stack (its group just opened):
                                     // from where it sat in the stack, one after another,
                                     // on the shell's spring; folding back (Show less) on
-                                    // the exit curve. Reduce motion: it snaps (stack.rs)
+                                    // the exit curve. Reduce motion: it snaps (stack.rs).
+                                    // Glass: the row's height stops at its own, and the
+                                    // card goes past its place and back (24 Dec)
                                     property <bool> born: r.fan <= 0;
                                     property <float> grow: born && !r.fold ? 1 : 0;
                                     animate grow {
-                                        duration: Theme.motion(Theme.still ? 0ms : r.fold ? 220ms : 460ms);
+                                        duration: Theme.motion(Theme.still ? 0ms : r.fold ? 220ms : Theme.material ? 460ms : Theme.time-pop);
                                         delay: Theme.still ? 0ms : r.delay * 1ms;
-                                        easing: r.fold ? cubic-bezier(0.4, 0, 1, 1) : Theme.material ? spring(0.5) : spring(0.32);
+                                        easing: r.fold ? cubic-bezier(0.4, 0, 1, 1) : Theme.material ? spring(0.5) : Ease.pop;
                                     }
                                     property <float> g: r.fan > 0 ? grow : 1;
-                                    property <float> sc: 1 - (1 - r.shrink) * (1 - min(1, g));
-                                    property <float> op: 1 - (1 - r.dim) * (1 - min(1, g));
-                                    height: max(0px, r.gap * g + r.from + (card-h - r.from) * g) + r.peek;
+                                    property <float> hg: Theme.material ? g : min(1, g);
+                                    property <length> over: Theme.material ? 0px : max(0, g - 1) * (card-h - r.from);
+                                    // Come while it's open (Glass): it drops in, and the
+                                    // others slide to make room
+                                    property <bool> late;
+                                    property <float> pop: 0;
+                                    animate pop { duration: late ? Theme.time-pop : 0ms; easing: Ease.pop; }
+                                    property <length> placed: self.y;
+                                    animate placed { duration: root.glide ? Theme.time-settle : 0ms; easing: Ease.settle; }
+                                    property <length> slide: Theme.material ? 0px : placed - self.y + over + (late ? (pop - 1) * 18px : 0px);
+                                    property <float> sc: (1 - (1 - r.shrink) * (1 - min(1, g))) * (late ? Theme.grow(Theme.cascade-from, pop) : 1);
+                                    property <float> op: (1 - (1 - r.dim) * (1 - min(1, g))) * (late ? Theme.pop-fade(pop, true) : 1);
+                                    height: max(0px, r.gap * hg + r.from + (card-h - r.from) * hg) + r.peek;
                                     // (while it grows, nothing of it shows above its row:
                                     // it comes out from under the card above)
                                     clip: g < 0.999;
@@ -753,11 +862,13 @@ export component Center inherits Window {
                                     property <length> top: self.height - r.peek - card-h;
                                     // (its index too: a row moved by one put in above it,
                                     // at the same place, says its new index)
-                                    property <string> geo: i + " " + (self.y + top) / 1px + " " + card-h / 1px + " " + self.width / 1px + " " + r.peek / 1px + " " + sc + " " + op;
-                                    changed geo => { root.card(i, self.y + top, card-h, self.width, r.peek, sc, op); }
+                                    property <string> geo: i + " " + (self.y + top + slide) / 1px + " " + card-h / 1px + " " + self.width / 1px + " " + r.peek / 1px + " " + sc + " " + op;
+                                    changed geo => { root.card(i, self.y + top + slide, card-h, self.width, r.peek, sc, op); }
                                     init => {
                                         born = true;
-                                        root.card(i, self.y + top, card-h, self.width, r.peek, sc, op);
+                                        late = !Theme.material && root.opening >= 1 && r.fan <= 0;
+                                        pop = 1;
+                                        root.card(i, self.y + top + slide, card-h, self.width, r.peek, sc, op);
                                     }
                                     // (the keys' row: scrolled into view, ringed)
                                     property <bool> kb: root.kb-shown && root.kb-row == i;
@@ -774,9 +885,9 @@ export component Center inherits Window {
 
                                     // ── Glass ──
                                     if !Theme.material && r.kind == 2: Rectangle {
-                                        y: top;
+                                        y: top + slide + root.row-y(i) * 1px;
                                         height: 24px;
-                                        opacity: op;
+                                        opacity: op * root.row-fade(i);
                                         RowRing {
                                             shown: kb;
                                             radius: 8px;
@@ -844,8 +955,13 @@ export component Center inherits Window {
                                     // a card, and (a folded stack) the cards peeking out under it
                                     Rectangle {
                                         visible: !Theme.material && r.kind != 2;
-                                        y: top;
+                                        y: top + slide + root.row-y(i) * 1px;
                                         height: card-h + r.peek;
+                                        // (its turn as the panel opens, or its going as
+                                        // the list is cleared: the whole stack)
+                                        transform-origin: { x: self.width / 2, y: self.height / 2 };
+                                        transform-scale: root.row-scale(i);
+                                        opacity: root.row-fade(i);
                                         for d in r.edges: Sliver {
                                             width: parent.width;
                                             height: parent.height;
@@ -1085,6 +1201,8 @@ export component Center inherits Window {
                                 view-height: flick.height;
                             }
                         }
+                        // (being cleared: its cards are only drawn)
+                        if sweeping: TouchArea { }
                     }
 
                     // Material: Manage and Clear all
@@ -1179,85 +1297,94 @@ export component Center inherits Window {
                     }
 
                     // Calendar, To-do and Focus: one card, the tabs its first row
-                    widgets := Platter {
-                        chip: bare;
-                        plugin: glass-plugin;
-                        border-radius: Theme.material ? 24px : 36px;
-                        height: tabs.height + 12px + (Theme.material ? 4px : 0) + (tab == 0 ? cal.height : tab == 1 ? todo.height : focus.height);
-                        tabs := Segmented {
-                            x: 12px;
-                            y: 12px;
-                            width: parent.width - 24px;
-                            height: Theme.material ? 36px : 28px;
-                            options: ["Calendar", "To-do", "Focus"];
-                            current: tab;
-                            label: "Widgets";
-                            selected(i) => { set-tab(i); }
-                        }
-                        cal := CalendarTab {
-                            outline: outline;
-                            y: tabs.y + tabs.height + (Theme.material ? 4px : 0);
-                            width: parent.width;
-                            visible: tab == 0;
-                            title: cal-title;
-                            week: cal-week;
-                            letters: cal-letters;
-                            days: days;
-                            day-title: day-title;
-                            items: day-items;
-                            every-day: every-day;
-                            day-key: day-key;
-                            day-short: day-short;
-                            targets: cal-targets;
-                            target: cal-target;
-                            target-label: cal-target-label;
-                            default-alert: cal-default-alert;
-                            h24: cal-h24;
-                            undo: cal-undo;
-                            ink: accent-ink;
-                            radius: Theme.material ? 24px : 36px;
-                            error <=> cal-error;
-                            save(d, every) => { cal-save(d, every); }
-                            remove(k, every) => { cal-remove(k, every); }
-                            move(k, day, every) => { cal-move(k, day, every); }
-                            restore => { cal-restore(); }
-                            step(n) => { cal-step(n); }
-                            set-week(w) => { cal-week-set(w); }
-                            pick(k) => { cal-pick(k); }
-                            todo-toggle(k) => { root.todo-toggle(k); }
-                            // (a meeting's Join: the quick-look browser, as a notification's links)
-                            join(u) => { root.link(u); }
-                        }
-                        todo := TodoTab {
-                            y: cal.y;
-                            width: parent.width;
-                            visible: tab == 1;
-                            todos: todos;
-                            undo: todo-undo;
-                            ink: accent-ink;
-                            add(t) => { todo-add(t); }
-                            toggle(k) => { todo-toggle(k); }
-                            remove(k) => { todo-remove(k); }
-                            restore => { todo-restore(); }
-                            rename(k, t) => { todo-rename(k, t); }
-                        }
-                        focus := FocusTab {
-                            ink: accent-ink;
-                            y: cal.y;
-                            width: parent.width;
-                            visible: tab == 2;
-                            mode: focus-mode;
-                            remaining: remaining;
-                            focus-phase: focus-phase;
-                            running: running;
-                            sessions: sessions;
-                            track: ring-track;
-                            progress: ring-progress;
-                            sw: sw;
-                            sw-running: sw-running;
-                            laps: laps;
-                            set-mode(i) => { focus-mode-set(i); }
-                            act(a) => { root.act(a); }
+                    // (it slides and comes in inside its place in the column)
+                    widgets-at := Rectangle {
+                        height: widgets.height;
+                        widgets := Platter {
+                            chip: bare;
+                            plugin: glass-plugin;
+                            border-radius: Theme.material ? 24px : 36px;
+                            y: root.widgets-lag + root.piece-y(root.widgets-piece) * 1px;
+                            transform-origin: { x: self.width / 2, y: self.height / 2 };
+                            transform-scale: root.piece-scale(root.widgets-piece);
+                            opacity: root.piece-fade(root.widgets-piece);
+                            height: tabs.height + 12px + (Theme.material ? 4px : 0) + (tab == 0 ? cal.height : tab == 1 ? todo.height : focus.height);
+                            tabs := Segmented {
+                                x: 12px;
+                                y: 12px;
+                                width: parent.width - 24px;
+                                height: Theme.material ? 36px : 28px;
+                                options: ["Calendar", "To-do", "Focus"];
+                                current: tab;
+                                label: "Widgets";
+                                selected(i) => { set-tab(i); }
+                            }
+                            cal := CalendarTab {
+                                outline: outline;
+                                y: tabs.y + tabs.height + (Theme.material ? 4px : 0);
+                                width: parent.width;
+                                visible: tab == 0;
+                                title: cal-title;
+                                live: root.opening >= 1;
+                                week: cal-week;
+                                letters: cal-letters;
+                                days: days;
+                                day-title: day-title;
+                                items: day-items;
+                                every-day: every-day;
+                                day-key: day-key;
+                                day-short: day-short;
+                                targets: cal-targets;
+                                target: cal-target;
+                                target-label: cal-target-label;
+                                default-alert: cal-default-alert;
+                                h24: cal-h24;
+                                undo: cal-undo;
+                                ink: accent-ink;
+                                radius: Theme.material ? 24px : 36px;
+                                error <=> cal-error;
+                                save(d, every) => { cal-save(d, every); }
+                                remove(k, every) => { cal-remove(k, every); }
+                                move(k, day, every) => { cal-move(k, day, every); }
+                                restore => { cal-restore(); }
+                                step(n) => { cal-step(n); }
+                                set-week(w) => { cal-week-set(w); }
+                                pick(k) => { cal-pick(k); }
+                                todo-toggle(k) => { root.todo-toggle(k); }
+                                // (a meeting's Join: the quick-look browser, as a notification's links)
+                                join(u) => { root.link(u); }
+                            }
+                            todo := TodoTab {
+                                y: cal.y;
+                                width: parent.width;
+                                visible: tab == 1;
+                                todos: todos;
+                                undo: todo-undo;
+                                ink: accent-ink;
+                                add(t) => { todo-add(t); }
+                                toggle(k) => { todo-toggle(k); }
+                                remove(k) => { todo-remove(k); }
+                                restore => { todo-restore(); }
+                                rename(k, t) => { todo-rename(k, t); }
+                            }
+                            focus := FocusTab {
+                                ink: accent-ink;
+                                y: cal.y;
+                                width: parent.width;
+                                visible: tab == 2;
+                                mode: focus-mode;
+                                remaining: remaining;
+                                focus-phase: focus-phase;
+                                running: running;
+                                sessions: sessions;
+                                track: ring-track;
+                                progress: ring-progress;
+                                sw: sw;
+                                sw-running: sw-running;
+                                laps: laps;
+                                set-mode(i) => { focus-mode-set(i); }
+                                act(a) => { root.act(a); }
+                            }
                         }
                     }
                 }

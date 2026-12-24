@@ -6,7 +6,7 @@
 // a gradient, its album art isn't faded at the edges, and the alerts' glyphs
 // pop in without their ripples, shakes and flips.)
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { Symbols, SymIcon } from "@tessera/symbols.slint";
 import { ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
@@ -660,7 +660,7 @@ component CallButton inherits VerticalLayout {
             animate background { duration: Theme.hover; }
             // (Glass: 94 % pressed; Material: ElasticControl, a little larger)
             transform-scale: grow * (t.pressed ? (Theme.material ? 1.06 : 0.94) : 1);
-            animate transform-scale { duration: Theme.motion(100ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+            animate transform-scale { duration: Theme.material ? Theme.motion(100ms) : t.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material || t.pressed ? Ease.out-cubic : Ease.press; }
             accessible-role: button;
             accessible-label: label + " call";
             accessible-action-default => { root.clicked(); }
@@ -1012,7 +1012,7 @@ component AlertView inherits Rectangle {
     init => { in-view = true; }
     height: a.hud ? 34px + (levels-open && levels.length > 0 ? levels.length * 34px + 8px : 0) : a.kind == "ringing" ? 68px : a.card ? card.preferred-height : row-h + (a.acts.length > 0 && !a.act-inline ? 40px : 0);
     opacity: in-view && !a.leaving ? 1 : 0;
-    animate opacity { duration: a.leaving ? 140ms : 320ms; delay: a.leaving ? 0 : a.delay; easing: a.leaving ? ease-in : ease-out; }
+    animate opacity { duration: a.leaving ? (Theme.material ? 140ms : 120ms) : Theme.material ? 320ms : 180ms; delay: a.leaving ? 0 : a.delay; easing: a.leaving ? ease-in : ease-out; }
 
     // (a hairline between stacked alerts; Material: space alone)
     if !first && !Theme.material: Rectangle {
@@ -1847,7 +1847,7 @@ component PlayMorph inherits Rectangle {
     animate border-radius { duration: Theme.motion(350ms); easing: spring(0.35); }
     background: t.pressed ? Theme.m3-primary.mix(Theme.m3-on-primary, 0.9) : t.has-hover ? Theme.m3-primary.mix(Theme.m3-on-primary, 0.92) : Theme.m3-primary;
     transform-scale: t.pressed ? 0.94 : 1;
-    animate transform-scale { duration: Theme.motion(100ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+    animate transform-scale { duration: Theme.material ? Theme.motion(100ms) : t.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material || t.pressed ? Ease.out-cubic : Ease.press; }
     accessible-role: button;
     accessible-label: playing ? "Pause" : "Play";
     accessible-action-default => { root.clicked(); }

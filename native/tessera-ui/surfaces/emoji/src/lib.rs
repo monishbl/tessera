@@ -144,6 +144,21 @@ pub fn place(screen: (f64, f64, f64, f64), p: &Placement, panel: (f64, f64)) -> 
     (x.min(sw - pw - gap).max(gap).round(), y.min(sh - ph - gap).max(gap).round())
 }
 
+/// Where in the panel (at `at`, from `place`) it grows out of: the point
+/// nearest the pointer it opened by, else its middle
+pub fn grows_from(screen: (f64, f64, f64, f64), p: &Placement, at: (f64, f64), panel: (f64, f64)) -> (f64, f64) {
+    if let Some((px, py)) = p.pointer {
+        let (lx, ly) = (px - screen.0 - at.0, py - screen.1 - at.1);
+        let (nx, ny) = (lx.clamp(0.0, panel.0), ly.clamp(0.0, panel.1));
+        // (`place` puts it at most 20 px from the pointer: further off, it
+        // was centred in the window or on the screen instead)
+        if (lx - nx).abs() <= 24.0 && (ly - ny).abs() <= 24.0 {
+            return (nx, ny);
+        }
+    }
+    (panel.0 / 2.0, panel.1 / 2.0)
+}
+
 /// Keys as Slint writes them
 fn k(key: Key) -> String {
     SharedString::from(key).to_string()
@@ -540,6 +555,9 @@ impl Emoji {
         let (x, y) = place(w.screen, &self.placement, (PANEL_W as f64, PANEL_H as f64));
         w.ui.set_panel_x(x as f32);
         w.ui.set_panel_y(y as f32);
+        let (fx, fy) = grows_from(w.screen, &self.placement, (x, y), (PANEL_W as f64, PANEL_H as f64));
+        w.ui.set_from_x(fx as f32);
+        w.ui.set_from_y(fy as f32);
         if !w.warmed {
             w.warmed = true;
             w.ui.set_warm(true);
@@ -1461,10 +1479,9 @@ impl Part for Emoji {
         let ui = &w.ui;
         let s = ui.get_body_scale();
         let (pw, ph) = (ui.get_panel_width(), ui.get_panel_height());
-        let x = ui.get_panel_x() + pw * (1.0 - s) / 2.0;
-        let y = ui.get_body_y() + ph * (1.0 - s) / 2.0;
+        let (x, y, gw, gh) = theme::grown(ui.get_panel_x(), ui.get_body_y(), pw, ph, s, ui.get_from_x(), ui.get_from_y());
         let o = ui.get_body_opacity();
-        let mut shapes = vec![theme::glass_shape(&st.shell.look, x, y, pw * s, ph * s, 22.0 * s, o, 1.0)];
+        let mut shapes = vec![theme::glass_shape(&st.shell.look, x, y, gw, gh, 22.0 * s, o, 1.0)];
         // the skin-tone popup: glass of its own, over the panel's
         if ui.get_tone_open() {
             let r = ui.global::<ui::Theme>().get_menu_radius();

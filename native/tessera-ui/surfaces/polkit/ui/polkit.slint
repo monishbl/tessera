@@ -7,7 +7,7 @@
 // Cancel, and the field only for a PIN or passkey typed here.
 
 import { CapsHint, OskButton } from "@tessera/password.slint";
-import { Theme, Icon } from "@tessera/theme.slint";
+import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { SymIcon, Symbols } from "@tessera/symbols.slint";
 
 // One row of a request's Details: "Program", "/usr/bin/pkexec"
@@ -62,7 +62,12 @@ export component PolkitDialog inherits Window {
     default-font-family: Theme.font;
 
     property <float> progress: shown ? 1 : 0;
-    animate progress { duration: Theme.move-emphasized; easing: shown ? (Theme.material ? cubic-bezier(0.05, 0.7, 0.1, 1.0) : cubic-bezier(0.2, 0.9, 0.1, 1.0)) : (Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.4, 0, 1, 1)); }
+    // (24 Dec: Glass pops, as the other dialogs. Motion only: the field has the
+    // keys and the buttons take clicks from the first frame)
+    animate progress {
+        duration: Theme.material ? Theme.move-emphasized : shown ? Theme.time-pop : Theme.time-out;
+        easing: shown ? (Theme.material ? cubic-bezier(0.05, 0.7, 0.1, 1.0) : Ease.pop) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : Ease.leave;
+    }
     property <length> pad: Theme.material ? 24px : 20px;
     out property <length> body-w: 340px;
     out property <length> body-h: col.preferred-height + 2 * pad;
@@ -70,8 +75,8 @@ export component PolkitDialog inherits Window {
     // (never above the screen's top, however long the message; above the
     // on-screen keyboard while it's up)
     out property <length> body-y: max(16px, min((root.height - body-h) / 2 - 40px, osk-up ? root.height - osk-covers - 16px - body-h : root.height));
-    out property <float> body-scale: 0.96 + 0.04 * progress;
-    out property <float> body-opacity: progress;
+    out property <float> body-scale: Theme.material ? 0.96 + 0.04 * progress : Theme.grow(Theme.dialog-from, progress);
+    out property <float> body-opacity: Theme.material ? progress : Theme.pop-fade(progress, shown);
 
     public function focus-field() {
         if finger-wait || !field-shown { fs.focus(); } else { field.focus(); }
@@ -98,7 +103,7 @@ export component PolkitDialog inherits Window {
 
     // Modal scrim: blocks the desktop, does not dismiss
     Rectangle {
-        background: Theme.material ? Theme.m3-scrim.with-alpha(0.32 * progress) : rgba(0, 0, 0, 0.3 * progress);
+        background: Theme.material ? Theme.m3-scrim.with-alpha(0.32 * progress) : rgba(0, 0, 0, 0.3 * max(0, min(1, progress)));
         TouchArea { }
     }
 
@@ -345,8 +350,8 @@ export component PolkitDialog inherits Window {
                     height: Theme.material ? 40px : 34px;
                     horizontal-stretch: 1;
                     // (ElasticControl: ~6 %, ≤ 10 px, on springPress)
-                    transform-scale: Theme.material && ta.pressed && !off ? 1 + min(0.06, 10px / max(1px, max(self.width, self.height))) : 1;
-                    animate transform-scale { duration: Theme.motion(290ms); easing: spring(0.57); }
+                    transform-scale: ta.pressed && !off ? (Theme.material ? 1 + min(0.06, 10px / max(1px, max(self.width, self.height))) : Theme.press-to) : 1;
+                    animate transform-scale { duration: Theme.material ? Theme.motion(290ms) : ta.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material ? spring(0.57) : ta.pressed ? ease-out : Ease.press; }
                     border-radius: Theme.material ? (ta.pressed && !off ? 8px : self.height / 2) : 17px;
                     animate border-radius { duration: Theme.move-spatial; easing: spring(0.4); } // (springFast)
                     background: Theme.material ? (off ? base : base.mix(ink, ta.pressed ? 0.9 : ta.has-hover ? 0.92 : 1))

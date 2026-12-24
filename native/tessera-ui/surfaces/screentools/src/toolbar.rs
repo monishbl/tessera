@@ -457,12 +457,17 @@ impl Toolbar {
         if !st.shell.plugin || st.shell.look.material {
             return;
         }
-        let p = ui.get_progress();
+        // (both as drawn: scaled about the bar's middle)
+        let (p, s) = (ui.get_body_opacity(), ui.get_body_scale());
+        let (cx, cy) = (bx + bw / 2.0, by + bh / 2.0);
+        let drawn = |x: f32, y: f32, w: f32, h: f32| theme::grown(x, y, w, h, s, cx - x, cy - y);
         let mut shapes = Vec::new();
         if p > 0.002 {
-            shapes.push(theme::glass_shape(&st.shell.look, bx, by, bw, bh, 22.0, p, 1.0));
+            let (x, y, w, h) = drawn(bx, by, bw, bh);
+            shapes.push(theme::glass_shape(&st.shell.look, x, y, w, h, 22.0 * s, p, 1.0));
             if oh > 0.0 {
-                shapes.push(theme::glass_shape(&st.shell.look, ox, oy, ow, oh, 18.0, p, 0.35));
+                let (x, y, w, h) = drawn(ox, oy, ow, oh);
+                shapes.push(theme::glass_shape(&st.shell.look, x, y, w, h, 18.0 * s, p, 0.35));
             }
         }
         let output = w.output.clone();

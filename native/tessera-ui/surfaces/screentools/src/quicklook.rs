@@ -1270,7 +1270,7 @@ impl Part for QuickLook {
             return;
         }
         let ui = &w.ui;
-        let (p, s) = (ui.get_progress(), ui.get_card_scale());
+        let (p, s) = (ui.get_card_opacity(), ui.get_card_scale());
         let (cw, ch) = (ui.get_card_w(), ui.get_card_h());
         let (x, y) = (ui.get_card_x() + cw * (1.0 - s) / 2.0, ui.get_card_y() + ch * (1.0 - s) / 2.0);
         let shapes = if p > 0.002 { vec![theme::glass_shape(&st.shell.look, x, y, cw * s, ch * s, 20.0 * s, p, 1.0)] } else { Vec::new() };

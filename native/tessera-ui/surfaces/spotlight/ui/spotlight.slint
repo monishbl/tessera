@@ -11,7 +11,7 @@
 // width and corners as the field; `ai`); in the island, Search shrinks and
 // flies up into the island (`fly`), which opens as the assistant.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { AsstCentre, AsstView, AsstStep, AsstRow, AsstMsg } from "@tessera/assistant.slint";
 import { SearchView, SearchState } from "search.slint";
 
@@ -28,6 +28,7 @@ export component SpotlightPanel inherits Window {
     out property <length> search-g-x: sv.g-x;
     out property <length> search-g-top: sv.g-top;
     out property <length> search-g-w: sv.g-w;
+    out property <float> search-g-scale: sv.g-scale;
     out property <length> search-g-body-h: sv.g-body-h;
     out property <length> search-g-web-y: sv.g-web-y;
     out property <length> search-g-web-h: sv.g-web-h;
@@ -138,8 +139,9 @@ export component SpotlightPanel inherits Window {
 
     animate openness {
         // (Material opens on springDefault: ω 19.5, ζ 0.80; closes in popover × 0.7)
-        duration: Theme.motion(Theme.material ? (shown ? 322ms : Theme.popover * 0.7) : Theme.popover);
-        easing: Theme.material ? (shown ? spring(0.2) : cubic-bezier(0.3, 0, 0.8, 0.15)) : shown ? cubic-bezier(0.2, 0.9, 0.1, 1.0) : cubic-bezier(0.4, 0, 1, 1);
+        // (24 Dec: Glass pops, as the dialogs, about the field's middle)
+        duration: Theme.material ? Theme.motion(shown ? 322ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
+        easing: Theme.material ? (shown ? spring(0.2) : cubic-bezier(0.3, 0, 0.8, 0.15)) : shown ? Ease.pop : Ease.leave;
     }
     changed openness => {
         if !shown && openness <= 0.001 { closed(); }
@@ -160,6 +162,7 @@ export component SpotlightPanel inherits Window {
         width: 100%;
         height: 100%;
         openness: root.openness;
+        shown: root.shown;
         // (flying to the island: from Search's place to the island's)
         dock: 1 - flyv;
         rest-x: fly-x;
@@ -172,7 +175,9 @@ export component SpotlightPanel inherits Window {
 
     centre := AsstCentre {
         x: sv.g-x;
-        y: sv.g-top;
+        // (opened straight into it, it drops the last 10 px on Search's
+        // spring: its container scales with nothing else's)
+        y: sv.g-top + (Theme.material ? 0px : (openness - 1) * 10px);
         width: sv.g-w;
         visible: root.ai || root.morph > 0.001;
         // (flying into the island when it acts: it fades as it lands)

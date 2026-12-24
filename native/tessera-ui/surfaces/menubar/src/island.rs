@@ -3,7 +3,7 @@
 //!
 //! Alerts: short-lived cards (`post`) that pop the island open. Several stack
 //! (four at most, the oldest go first, a ringing call stays); alerts posted
-//! within 400 ms of each other are one burst that staggers in (110 ms apart)
+//! within 400 ms of each other are one burst that staggers in (70 ms apart)
 //! and stays a little longer (600 ms each); the same thing again changes its
 //! card in place (`key`, a HUD or music row, the same kind and title). Each
 //! leaves when its time is up (sliding out for 0.7 s); while the pointer
@@ -264,7 +264,7 @@ impl Island {
         self.next_uid += 1;
         let uid = self.next_uid;
         let b = self.burst_index as f64;
-        self.alerts.push(Alert { uid, qml_uid, event: e, delay: b * 110.0, at: now, expires: now + ms + b * 600.0, leaving: false });
+        self.alerts.push(Alert { uid, qml_uid, event: e, delay: b * 70.0, at: now, expires: now + ms + b * 600.0, leaving: false });
         // the oldest go first (a ringing call stays)
         while self.alerts.len() > MAX_ALERTS {
             let mut i = 0;
@@ -583,7 +583,7 @@ mod tests {
             i.post(ev(k, k), 5000.0, n as i64 + 1, 100.0 * n as f64);
         }
         let d: Vec<f64> = i.alerts.iter().map(|a| a.delay).collect();
-        assert_eq!(d, vec![0.0, 110.0, 220.0]);
+        assert_eq!(d, vec![0.0, 70.0, 140.0]);
         let ex: Vec<f64> = i.alerts.iter().map(|a| a.expires).collect();
         assert_eq!(ex, vec![5000.0, 5700.0, 6400.0]);
         // a moment later it's a new burst

@@ -535,11 +535,11 @@ impl Switcher {
         if !w.surface.mapped.get() || !st.shell.plugin || st.shell.look.material {
             return;
         }
-        let p = w.ui.get_progress().clamp(0.0, 1.0);
+        // (the strip as drawn)
+        let (p, k) = (w.ui.get_body_opacity().clamp(0.0, 1.0), w.ui.get_body_scale());
         let (bw, bh) = (w.ui.get_body_w(), w.ui.get_body_h());
-        let k = 0.97 + 0.03 * p;
-        let (cx, cy) = (MARGIN + bw / 2.0, MARGIN + bh / 2.0);
-        let shapes = if p > 0.0 { vec![theme::glass_shape(&st.shell.look, cx - bw * k / 2.0, cy - bh * k / 2.0, bw * k, bh * k, 26.0 * k, p, 1.0)] } else { Vec::new() };
+        let (x, y, gw, gh) = theme::grown(MARGIN, MARGIN, bw, bh, k, bw / 2.0, bh / 2.0);
+        let shapes = if p > 0.0 { vec![theme::glass_shape(&st.shell.look, x, y, gw, gh, 26.0 * k, p, 1.0)] } else { Vec::new() };
         let key = tessera_core::theme::glass_key(&shapes);
         if key != w.glass_sent {
             st.shell.glass.set(&w.output, NS, &shapes);

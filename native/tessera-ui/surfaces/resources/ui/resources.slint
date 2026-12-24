@@ -5,7 +5,7 @@
 // and drops 6 px. Glass: on the plugin's glass (Rust sends the shape);
 // Material: its solid surface, the graphs and badges in the scheme's roles.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { Gl, GIcon } from "@tessera/small-icons.slint";
 
@@ -142,7 +142,18 @@ export component ResourcePopover inherits Window {
     in property <bool> shown;
     in property <bool> on-glass;
     out property <float> progress: shown ? 1 : 0;
-    animate progress { duration: Theme.move-standard; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+    animate progress { duration: Theme.material ? Theme.move-standard : Theme.time-pop; easing: Theme.material ? cubic-bezier(0.3333, 1, 0.6667, 1) : Ease.pop; }
+    // Glass: it grows out of the figure over it (Rust: where on its top
+    // edge), and its rows come in one after another (24 Dec)
+    in property <length> origin-x: (root.width - 2 * m) / 2;
+    out property <float> scale: Theme.material ? 1 : Theme.grow(Theme.pop-from, progress);
+    out property <float> fade: Theme.material ? progress : Theme.pop-fade(progress, shown);
+    property <float> come: 0;
+    animate come { duration: shown ? Theme.time-cascade : 0ms; easing: linear; }
+    changed shown => { come = shown ? 1 : 0; }
+    pure function turn(i: int) -> float {
+        return Theme.material ? 1 : Theme.cascade(come, i);
+    }
     property <length> m: 24px;
     property <length> pad: 14px;
 
@@ -153,10 +164,12 @@ export component ResourcePopover inherits Window {
 
     Rectangle {
         x: m;
-        y: m + (progress - 1) * 6px;
+        y: m + (Theme.material ? (progress - 1) * 6px : 0px);
         width: root.width - 2 * m;
         height: root.height - 2 * m;
-        opacity: progress;
+        opacity: fade;
+        transform-origin: { x: origin-x, y: 0px };
+        transform-scale: scale;
         border-radius: on-glass ? 18px : Theme.radius-popover; // (the glass shape's radius)
         // (on the plugin's glass: GlassPopupBackground's tint over it, its
         // rim the plugin's; deeper than the QML's 55 %: it opens over the
@@ -180,8 +193,14 @@ export component ResourcePopover inherits Window {
             width: parent.width - 2 * pad;
             height: self.preferred-height;
             spacing: 2px;
-            for r in rows: Row {
-                rr: r;
+            for r[i] in rows: Rectangle {
+                height: 48px;
+                Row {
+                    y: (1 - root.turn(i)) * Theme.cascade-rise;
+                    transform-scale: root.turn(i) == 1 ? 1 : Theme.grow(Theme.cascade-from, root.turn(i));
+                    opacity: Theme.pop-fade(root.turn(i), true);
+                    rr: r;
+                }
             }
         }
     }

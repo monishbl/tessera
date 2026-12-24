@@ -185,6 +185,8 @@ pub struct GlassGeo {
     /// the field's and the panels' opacity
     pub alpha: f32,
     pub body_alpha: f32,
+    /// how the field and the panels are drawn: scaled about the field's middle
+    pub scale: f32,
     pub x: f32,
     pub top: f32,
     pub w: f32,
@@ -234,13 +236,19 @@ pub fn glass_shapes(v: &dyn View, look: &Look) -> Vec<GlassShape> {
     let g = v.glass();
     let o = g.alpha.clamp(0.0, 1.0);
     let ob = o * g.body_alpha.clamp(0.0, 1.0);
-    let mut shapes = vec![theme::glass_shape(look, g.x, g.top, g.w, 56.0, 28.0, o, 1.0)];
+    // (a panel `y` under the field's top, as it's drawn)
+    let s = g.scale;
+    let panel = |y: f32, h: f32, r: f32, o: f32| {
+        let (gx, gy, gw, gh) = theme::grown(g.x, g.top + y, g.w, h, s, g.w / 2.0, 28.0 - y);
+        theme::glass_shape(look, gx, gy, gw, gh, r * s, o, 1.0)
+    };
+    let mut shapes = vec![panel(0.0, 56.0, 28.0, o)];
     if g.body_h > 0.0 {
-        shapes.push(theme::glass_shape(look, g.x, g.top + 64.0, g.w, g.body_h, 24.0, ob, 1.0));
+        shapes.push(panel(64.0, g.body_h, 24.0, ob));
     }
     // (the live web results' panel, under them)
     if g.web_h > 0.0 {
-        shapes.push(theme::glass_shape(look, g.x, g.top + g.web_y, g.w, g.web_h, 24.0, ob, 1.0));
+        shapes.push(panel(g.web_y, g.web_h, 24.0, ob));
     }
     shapes
 }
@@ -591,6 +599,7 @@ macro_rules! search_view {
                     GlassGeo {
                         alpha: c.get_search_g_alpha(),
                         body_alpha: c.get_search_g_body_alpha(),
+                        scale: c.get_search_g_scale(),
                         x: c.get_search_g_x(),
                         top: c.get_search_g_top(),
                         w: c.get_search_g_w(),
@@ -2816,7 +2825,7 @@ mod tests {
     fn glass_follows_the_field_and_its_panels() {
         let look = theme::look_from(&json!({}), None, |_| None);
         // Search's own place: the field, the results 64 px under it, the web panel
-        let v = Fake { geo: GlassGeo { alpha: 1.0, body_alpha: 1.0, x: 620.0, top: 216.0, w: 680.0, body_h: 300.0, web_y: 380.0, web_h: 200.0 }, ..Default::default() };
+        let v = Fake { geo: GlassGeo { alpha: 1.0, body_alpha: 1.0, scale: 1.0, x: 620.0, top: 216.0, w: 680.0, body_h: 300.0, web_y: 380.0, web_h: 200.0 }, ..Default::default() };
         let s = glass_shapes(&v, &look);
         assert_eq!(s.len(), 3);
         assert_eq!((s[0][0], s[0][1], s[0][2], s[0][3], s[0][4]), (620.0, 216.0, 680.0, 56.0, 28.0));
@@ -2829,10 +2838,15 @@ mod tests {
         ]);
         // (the Overview's field on its way up, the results still shrunk: the
         // field alone, as wide as it is now)
-        let v = Fake { geo: GlassGeo { alpha: 1.0, body_alpha: 0.0, x: 700.0, top: 120.0, w: 600.0, body_h: 0.0, web_y: 64.0, web_h: 0.0 }, ..Default::default() };
+        let v = Fake { geo: GlassGeo { alpha: 1.0, body_alpha: 0.0, scale: 1.0, x: 700.0, top: 120.0, w: 600.0, body_h: 0.0, web_y: 64.0, web_h: 0.0 }, ..Default::default() };
         let s = glass_shapes(&v, &look);
         assert_eq!(s.len(), 1);
         assert_eq!((s[0][0], s[0][1], s[0][2]), (700.0, 120.0, 600.0));
+        // (popping in: all of it about the field's middle, (1000, 148))
+        let v = Fake { geo: GlassGeo { alpha: 1.0, body_alpha: 1.0, scale: 0.5, x: 700.0, top: 120.0, w: 600.0, body_h: 200.0, web_y: 0.0, web_h: 0.0 }, ..Default::default() };
+        let s = glass_shapes(&v, &look);
+        assert_eq!((s[0][0], s[0][1], s[0][2], s[0][3], s[0][4]), (850.0, 134.0, 300.0, 28.0, 14.0));
+        assert_eq!((s[1][0], s[1][1], s[1][2], s[1][3]), (850.0, 166.0, 300.0, 100.0));
     }
 
     #[test]

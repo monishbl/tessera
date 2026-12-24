@@ -1185,9 +1185,14 @@ impl Part for StatusMenus {
         let o = ui.get_panel_opacity();
         let mut shapes = Vec::new();
         if o > 0.002 {
-            shapes.push(theme::glass_shape(&st.shell.look, ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_w(), ui.get_panel_h(), ui.get_panel_radius(), o, 0.35));
+            // (it grows out of its bar item, a row's menu out of the pointer: as the ui)
+            let s = ui.get_panel_scale();
+            let (x, y, w, h) = theme::grown(ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_w(), ui.get_panel_h(), s, ui.get_panel_ox(), 0.0);
+            shapes.push(theme::glass_shape(&st.shell.look, x, y, w, h, ui.get_panel_radius() * s, o, 0.35));
             if menu {
-                shapes.push(theme::glass_shape(&st.shell.look, ui.get_menu_x(), ui.get_menu_y(), ui.get_menu_w(), ui.get_menu_h(), 14.0, o * ui.get_menu_go(), 0.35));
+                let s = ui.get_menu_scale();
+                let (x, y, w, h) = theme::grown(ui.get_menu_x(), ui.get_menu_y(), ui.get_menu_w(), ui.get_menu_h(), s, 0.0, 0.0);
+                shapes.push(theme::glass_shape(&st.shell.look, x, y, w, h, 14.0 * s, o * ui.get_menu_go(), 0.35));
             }
         }
         let key = theme::glass_key(&shapes);

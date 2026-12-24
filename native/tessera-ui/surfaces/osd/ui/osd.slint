@@ -3,7 +3,7 @@
 // app), MaterialVolumePanel.qml (Material: Android's volume panel at the
 // right edge) and menubar/IslandLevels.qml (the rows under the button).
 
-import { Theme, Icon } from "@tessera/theme.slint";
+import { Theme, Ease, Icon } from "@tessera/theme.slint";
 
 // A row under the button: a choice (an output, input, page or settings) or,
 // with a value, a level (a display, an app)
@@ -257,8 +257,8 @@ component Levels inherits VerticalLayout {
 // ── Glass: the capsule under the menu bar (Osd.qml) ─────────────────────────
 // A 280×52 capsule on the plugin's glass, 6 px under the bar at the right:
 // the symbol (it mutes), the label over a thin level, and a button that opens
-// the outputs, inputs or displays under it. Fades and grows in (220 ms on the
-// emphasized curve), out on the exit curve.
+// the outputs, inputs or displays under it. Pops down out of the menu bar
+// (24 Dec: its content with its glass), and leaves quickly.
 export component OsdCapsule inherits Window {
     in property <bool> shown;
     in property <bool> on-glass; // the glass plugin draws the glass under it
@@ -271,6 +271,9 @@ export component OsdCapsule inherits Window {
     in property <bool> levels-open;
     in property <[OsdRow]> rows;
     out property <float> progress: shown ? 1 : 0;
+    // (as drawn: Rust puts the glass there)
+    out property <float> body-scale: body.transform-scale;
+    out property <float> body-opacity: body.opacity;
     out property <length> levels-height: levels-open ? levels.preferred-height + 8px : 0;
     out property <bool> pointer-on: hover.has-hover;
     callback closed(); // the exit animation ended
@@ -289,152 +292,157 @@ export component OsdCapsule inherits Window {
     preferred-height: 52px + levels-height + 2 * m;
 
     animate progress {
-        duration: Theme.motion(220ms * pace);
-        easing: shown ? cubic-bezier(0.2, 0.9, 0.1, 1.0) : cubic-bezier(0.4, 0.0, 1.0, 1.0);
+        duration: (shown ? Theme.time-pop : Theme.time-out) * pace;
+        easing: shown ? Ease.pop : Ease.leave;
     }
     changed progress => {
         if !shown && progress <= 0.001 { closed(); }
     }
 
-    // Without the plugin, its own tint (Hyprland's blur behind it); with
-    // it, the plugin draws the glass (Rust sends the shape, scaled as this)
-    Rectangle {
-        x: m;
-        y: m;
-        width: 280px;
-        height: root.height - 2 * m;
-        border-radius: 26px;
-        background: on-glass ? transparent : Theme.panel;
-        border-width: on-glass ? 0 : 0.5px; // (without the plugin, the edge the other panels have)
-        border-color: Theme.separator;
-        opacity: progress;
-        transform-origin: { x: self.width / 2, y: self.height / 2 };
-        transform-scale: 0.94 + 0.06 * progress;
-    }
+    // (all of it, out of the middle of its top edge)
+    body := Rectangle {
+        width: root.width;
+        height: root.height;
+        opacity: Theme.pop-fade(progress, shown);
+        transform-scale: Theme.grow(Theme.pop-from, progress);
+        transform-origin: { x: m + 140px, y: m };
 
-    // (resting on it keeps it up: hover covers everything in it)
-    hover := TouchArea {
-        x: m;
-        y: m;
-        width: 280px;
-        height: root.height - 2 * m;
-        opacity: progress;
-
-        // The symbol: mutes (not for brightness)
-        Icon {
-            x: 16px;
-            y: (52px - self.height) / 2;
-            width: 20px;
-            height: 20px;
-            text: glyph;
-            fill: true;
-            font-size: 20px;
-            color: Theme.label;
-        }
-        if can-mute: TouchArea {
-            x: 16px - 6px;
-            y: (52px - 20px) / 2 - 6px;
-            width: 32px;
-            height: 32px;
-            mouse-cursor: pointer;
-            accessible-role: button;
-            accessible-label: "Mute";
-            accessible-action-default => { toggle-mute(); }
-            clicked => { toggle-mute(); }
-        }
-        Text {
-            x: 48px;
-            y: 13px;
-            width: min(self.preferred-width, 180px);
-            text: label;
-            overflow: elide;
-            color: Theme.label;
-            font-size: Theme.small;
-            font-weight: 600;
-            accessible-role: none;
-        }
-        bar := Rectangle {
-            x: 48px;
-            y: 33px;
-            width: 180px;
-            height: 6px;
-            border-radius: 3px;
-            background: Theme.toggle-off;
-            accessible-role: slider;
-            accessible-label: label;
-            accessible-value: Math.round(clamp(value, 0, 1) * 100) + "%";
-            accessible-value-minimum: 0;
-            accessible-value-maximum: 1;
-            accessible-value-step: 0.05;
-            accessible-action-increment => { set-level(value + 0.05); }
-            accessible-action-decrement => { set-level(value - 0.05); }
-            Rectangle {
-                x: 0;
-                width: parent.width * clamp(value, 0, 1);
-                height: parent.height;
-                border-radius: 3px;
-                background: Theme.label;
-                animate width { duration: Theme.motion(drag.pressed ? 0ms : 150ms * pace); }
-            }
-        }
-        // (the level's pointer area reaches 10 px past it)
-        drag := TouchArea {
-            x: bar.x - 10px;
-            y: bar.y - 10px;
-            width: bar.width + 20px;
-            height: bar.height + 20px;
-            mouse-cursor: pointer;
-            pointer-event(e) => {
-                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                    set-level((self.mouse-x - 10px) / bar.width);
-                }
-            }
-            moved => {
-                if self.pressed { set-level((self.mouse-x - 10px) / bar.width); }
-            }
-            scroll-event(e) => {
-                if e.delta-y == 0 { return reject; }
-                set-level(value + max(-0.05, min(0.05, e.delta-y / 15px * 0.05)));
-                accept
-            }
-        }
-        // Outputs, inputs or displays
+        // Without the plugin, its own tint (Hyprland's blur behind it); with
+        // it, the plugin draws the glass (Rust sends the shape, scaled as this)
         Rectangle {
-            x: 240px;
-            y: 12px;
-            width: 28px;
-            height: 28px;
-            border-radius: 14px;
-            background: more.pressed ? Theme.fill-pressed : more.has-hover || levels-open ? Theme.fill : transparent;
-            accessible-role: button;
-            accessible-label: more-label;
-            accessible-expandable: true;
-            accessible-expanded: levels-open;
-            accessible-action-default => { toggle-levels(); }
+            x: m;
+            y: m;
+            width: 280px;
+            height: root.height - 2 * m;
+            border-radius: 26px;
+            background: on-glass ? transparent : Theme.panel;
+            border-width: on-glass ? 0 : 0.5px; // (without the plugin, the edge the other panels have)
+            border-color: Theme.separator;
+        }
+
+        // (resting on it keeps it up: hover covers everything in it)
+        hover := TouchArea {
+            x: m;
+            y: m;
+            width: 280px;
+            height: root.height - 2 * m;
+
+            // The symbol: mutes (not for brightness)
             Icon {
-                width: 100%;
-                height: 100%;
-                text: levels-open ? "\u{e13c}" : "\u{e136}"; // caret-up, caret-down
-                bold: true;
-                font-size: 13px;
+                x: 16px;
+                y: (52px - self.height) / 2;
+                width: 20px;
+                height: 20px;
+                text: glyph;
+                fill: true;
+                font-size: 20px;
                 color: Theme.label;
             }
-            more := TouchArea {
+            if can-mute: TouchArea {
+                x: 16px - 6px;
+                y: (52px - 20px) / 2 - 6px;
+                width: 32px;
+                height: 32px;
                 mouse-cursor: pointer;
-                clicked => { toggle-levels(); }
+                accessible-role: button;
+                accessible-label: "Mute";
+                accessible-action-default => { toggle-mute(); }
+                clicked => { toggle-mute(); }
             }
-        }
-        // (hidden, not made in an `if`: its height is known before it opens)
-        levels := Levels {
-            x: 8px;
-            y: 52px;
-            width: 280px - 16px;
-            height: self.preferred-height;
-            visible: levels-open;
-            rows: root.rows;
-            ink: Theme.label;
-            picked(i) => { root.picked(i); }
-            level(i, v) => { root.row-level(i, v); }
+            Text {
+                x: 48px;
+                y: 13px;
+                width: min(self.preferred-width, 180px);
+                text: label;
+                overflow: elide;
+                color: Theme.label;
+                font-size: Theme.small;
+                font-weight: 600;
+                accessible-role: none;
+            }
+            bar := Rectangle {
+                x: 48px;
+                y: 33px;
+                width: 180px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.toggle-off;
+                accessible-role: slider;
+                accessible-label: label;
+                accessible-value: Math.round(clamp(value, 0, 1) * 100) + "%";
+                accessible-value-minimum: 0;
+                accessible-value-maximum: 1;
+                accessible-value-step: 0.05;
+                accessible-action-increment => { set-level(value + 0.05); }
+                accessible-action-decrement => { set-level(value - 0.05); }
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(value, 0, 1);
+                    height: parent.height;
+                    border-radius: 3px;
+                    background: Theme.label;
+                    animate width { duration: Theme.motion(drag.pressed ? 0ms : 150ms * pace); }
+                }
+            }
+            // (the level's pointer area reaches 10 px past it)
+            drag := TouchArea {
+                x: bar.x - 10px;
+                y: bar.y - 10px;
+                width: bar.width + 20px;
+                height: bar.height + 20px;
+                mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                        set-level((self.mouse-x - 10px) / bar.width);
+                    }
+                }
+                moved => {
+                    if self.pressed { set-level((self.mouse-x - 10px) / bar.width); }
+                }
+                scroll-event(e) => {
+                    if e.delta-y == 0 { return reject; }
+                    set-level(value + max(-0.05, min(0.05, e.delta-y / 15px * 0.05)));
+                    accept
+                }
+            }
+            // Outputs, inputs or displays
+            Rectangle {
+                x: 240px;
+                y: 12px;
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: more.pressed ? Theme.fill-pressed : more.has-hover || levels-open ? Theme.fill : transparent;
+                accessible-role: button;
+                accessible-label: more-label;
+                accessible-expandable: true;
+                accessible-expanded: levels-open;
+                accessible-action-default => { toggle-levels(); }
+                Icon {
+                    width: 100%;
+                    height: 100%;
+                    text: levels-open ? "\u{e13c}" : "\u{e136}"; // caret-up, caret-down
+                    bold: true;
+                    font-size: 13px;
+                    color: Theme.label;
+                }
+                more := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { toggle-levels(); }
+                }
+            }
+            // (hidden, not made in an `if`: its height is known before it opens)
+            levels := Levels {
+                x: 8px;
+                y: 52px;
+                width: 280px - 16px;
+                height: self.preferred-height;
+                visible: levels-open;
+                rows: root.rows;
+                ink: Theme.label;
+                picked(i) => { root.picked(i); }
+                level(i, v) => { root.row-level(i, v); }
+            }
         }
     }
 }

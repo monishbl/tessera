@@ -100,7 +100,7 @@ enum M {
     Gone(u32),
     Publish,
     Measured(u32, f32),
-    Moved(u32, [f32; 5]),
+    Moved(u32, [f32; 6]),
     Activated(u32),
     Close(u32),
     Action(u32, String),
@@ -173,6 +173,8 @@ struct Shown {
     id: u32,
     entered: bool,
     leaving: bool,
+    /// ms its entrance waits (several at once: enter_wait)
+    wait: i32,
     /// running down: when it leaves
     deadline: Option<Instant>,
     replying: bool,
@@ -211,7 +213,7 @@ pub struct Notifications {
     /// the ids the user closed since the list was last told (`dismissed`)
     gone_dismissed: Vec<u32>,
     heights: HashMap<u32, f32>,
-    moved: HashMap<u32, [f32; 5]>,
+    moved: HashMap<u32, [f32; 6]>,
     drafts: HashMap<u32, String>,
     icons: HashMap<String, Option<String>>,
     /// decoded icons and pictures (None: the file wouldn't decode), by
@@ -491,6 +493,13 @@ pub fn stack_with_leaving(heights: &[f32], leaving: &[bool], last: &[Option<Plac
     (out, height, staying.len())
 }
 
+/// How long the entrance of banner `i` (0 the newest) of `n` come together
+/// waits, ms: the ones behind first, the newest last on top of them; only
+/// the three that show take a turn
+pub fn enter_wait(i: usize, n: usize) -> i32 {
+    60 * n.min(3).saturating_sub(1 + i) as i32
+}
+
 /// Fanned out, the cards that fit in `room` from the stack's top (the front
 /// one always): the rest wait unseen behind the last that fits (no clicks,
 /// faded out) and are counted for a "+N more" pill, so the cards shown and
@@ -731,7 +740,7 @@ impl Notifications {
             return;
         }
         self.banners.retain(|s| s.id != id);
-        self.banners.insert(0, Shown { id, entered: false, leaving: false, deadline: None, replying: false, sent: false, error: String::new(), place: None });
+        self.banners.insert(0, Shown { id, entered: false, leaving: false, wait: 0, deadline: None, replying: false, sent: false, error: String::new(), place: None });
         // the entrance starts once the card is there to animate
         self.arm(st, &self.enter, 40, || M::Enter);
     }
@@ -827,6 +836,7 @@ impl Notifications {
             front: index == 0 || place.plate == 0.0,
             entered: s.entered,
             leaving: s.leaving,
+            wait: s.wait,
             ..self.card(st, &n, Some(s))
         }
     }
@@ -1047,7 +1057,7 @@ impl Notifications {
         let t = to.clone();
         ui.on_measured(move |i, h| t(Box::new(M::Measured(id(i), h))));
         let t = to.clone();
-        ui.on_moved(move |i, x, y, w, h, o| t(Box::new(M::Moved(id(i), [x, y, w, h, o]))));
+        ui.on_moved(move |i, x, y, w, h, o, s| t(Box::new(M::Moved(id(i), [x, y, w, h, o, s]))));
         let t = to.clone();
         ui.on_activated(move |i| t(Box::new(M::Activated(id(i)))));
         let t = to.clone();
@@ -1315,7 +1325,9 @@ impl Part for Notifications {
                     self.arm(st, &self.enter, 16, || M::Enter);
                     return;
                 }
-                for s in &mut self.banners {
+                let n = self.banners.iter().filter(|s| !s.entered).count();
+                for (i, s) in self.banners.iter_mut().filter(|s| !s.entered).enumerate() {
+                    s.wait = enter_wait(i, n);
                     s.entered = true;
                 }
                 self.refresh(st);
@@ -1460,19 +1472,18 @@ impl Part for Notifications {
             let ids: Vec<i32> = (0..w.model.row_count()).filter_map(|i| w.model.row_data(i)).map(|r| r.id).collect();
             let mut shapes = Vec::new();
             for id in ids {
-                let Some(&[x, y, cw, ch, op]) = self.moved.get(&(id as u32)) else { continue };
+                let Some(&[x, y, cw, ch, op, s]) = self.moved.get(&(id as u32)) else { continue };
                 if op <= 0.002 {
                     continue;
                 }
                 let row = w.model.iter().find(|r| r.id == id);
-                let s = row.as_ref().map_or(1.0, |r| r.tscale);
                 // (a card peeking out of the folded stack casts no shadow:
                 // it fell over the front card's glass, a grey band across
                 // its foot; its glass under the front card is drawn over by
                 // the front's, so only what peeks out shows)
                 let back = row.is_some_and(|r| !r.front && !self.expanded);
-                // (scaled about its bottom centre, as the card; `s` the target:
-                // the scale only springs between 1, 0.95 and 0.9)
+                // (scaled about its bottom centre, as the card: `s` as drawn,
+                // its entrance and its spring in the stack; 24 Dec)
                 let (sw, sh) = (cw * s, ch * s);
                 let g = theme::glass_shape(look, x + (cw - sw) / 2.0, y + (ch - sh), sw, sh, 22.0 * s, op, 1.0);
                 shapes.push(if back { theme::shadow_margin(g, 0.0) } else { g });
@@ -1570,6 +1581,13 @@ mod tests {
         assert_ne!(image_key("/a", true), image_key("/a", false));
         assert!(decode_image("/nonexistent/x.png", false).is_none());
         assert!(decode_image("/nonexistent/x.jpg", true).is_none());
+    }
+
+    #[test]
+    fn a_burst_drops_in_one_after_another() {
+        assert_eq!(enter_wait(0, 1), 0); // (alone: at once)
+        assert_eq!((0..2).map(|i| enter_wait(i, 2)).collect::<Vec<_>>(), vec![60, 0]);
+        assert_eq!((0..5).map(|i| enter_wait(i, 5)).collect::<Vec<_>>(), vec![120, 60, 0, 0, 0]);
     }
 
     #[test]

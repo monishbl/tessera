@@ -6,7 +6,7 @@
 // owns the state; this draws it. Shared controls (the editor's buttons, the
 // icon, the spinner) are here and used by shoteditor.slint and quicklook.slint.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { KeyStop, FocusRing } from "@tessera/focus.slint";
 import { Switch, Segmented, IconButton } from "@tessera/widgets.slint";
 
@@ -125,8 +125,8 @@ export component EditorButton inherits Rectangle {
     background: Theme.material ? mbg : gbg;
     animate background { duration: Theme.hover; }
     // (Glass shrinks on press; Material swells and springs back)
-    transform-scale: touch.pressed && live ? (Theme.material ? 1 + min(0.06, 10px / max(1px, max(self.width, self.height))) : 0.97) : 1;
-    animate transform-scale { duration: Theme.motion(Theme.material ? 290ms : 100ms); easing: Theme.material ? spring(0.57) : cubic-bezier(0.3333, 1, 0.6667, 1); }
+    transform-scale: touch.pressed && live ? (Theme.material ? 1 + min(0.06, 10px / max(1px, max(self.width, self.height))) : Theme.press-to) : 1;
+    animate transform-scale { duration: Theme.material ? Theme.motion(290ms) : touch.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material ? spring(0.57) : touch.pressed ? ease-out : Ease.press; }
     accessible-role: button;
     accessible-label: label != "" ? label : tooltip;
     accessible-enabled: live;
@@ -696,6 +696,10 @@ export component ScreenToolbar inherits Window {
     out property <length> bar-y: bar.y + body.y;
     out property <length> bar-w: bar.width;
     out property <length> bar-h: bar.height;
+    // (Glass: how it's drawn, scaled about the bar's middle; the places
+    // above are at rest, for the pointer)
+    out property <float> body-scale: body.transform-scale;
+    out property <float> body-opacity: body.opacity;
     out property <length> opt-x: opts.x;
     out property <length> opt-y: opts.y + body.y;
     out property <length> opt-w: opts.width;
@@ -713,8 +717,9 @@ export component ScreenToolbar inherits Window {
     }
 
     animate progress {
-        duration: Theme.move-standard;
-        easing: shown ? (Theme.material ? cubic-bezier(0.05, 0.7, 0.1, 1.0) : cubic-bezier(0.2, 0.9, 0.1, 1.0)) : (Theme.material ? cubic-bezier(0.3, 0.0, 0.8, 0.15) : cubic-bezier(0.4, 0.0, 1.0, 1.0));
+        // (24 Dec: Glass pops, the bar about its own middle)
+        duration: Theme.material ? Theme.move-standard : shown ? Theme.time-pop : Theme.time-out;
+        easing: shown ? (Theme.material ? cubic-bezier(0.05, 0.7, 0.1, 1.0) : Ease.pop) : Theme.material ? cubic-bezier(0.3, 0.0, 0.8, 0.15) : Ease.leave;
     }
     changed progress => {
         if !shown && progress <= 0.001 { closed(); }
@@ -785,8 +790,10 @@ export component ScreenToolbar inherits Window {
         }
 
         body := Rectangle {
-            y: (1 - progress) * 12px;
-            opacity: progress;
+            y: Theme.material ? (1 - progress) * 12px : 0px;
+            opacity: Theme.material ? progress : Theme.pop-fade(progress, shown);
+            transform-scale: Theme.material ? 1 : Theme.grow(Theme.dialog-from, progress);
+            transform-origin: { x: bar.x + bar.width / 2, y: bar.y + bar.height / 2 };
 
             // ── Options, above the bar ──
             opts := Rectangle {
@@ -985,8 +992,8 @@ export component ScreenToolbar inherits Window {
                                 height: 36px;
                                 border-radius: 18px;
                                 background: !available ? Theme.fill : rt.pressed ? Theme.danger.darker(0.2) : rt.has-hover ? Theme.danger.darker(0.08) : Theme.danger;
-                                transform-scale: rt.pressed ? 0.97 : 1;
-                                animate transform-scale { duration: Theme.motion(100ms); }
+                                transform-scale: rt.pressed ? Theme.press-to : 1;
+                                animate transform-scale { duration: rt.pressed ? Theme.time-press-in : Theme.time-press; easing: rt.pressed ? ease-out : Ease.press; }
                                 accessible-role: button;
                                 accessible-label: "Record";
                                 accessible-action-default => { if available { root.record(); } }
@@ -1231,6 +1238,12 @@ export component TranslationCard inherits Window {
     in property <string> error;
     in property <StIc> ic-copy;
     in property <StIc> ic-close;
+    // Glass: it pops as it comes (24 Dec); it goes at once, unmapped
+    in property <bool> shown;
+    out property <float> progress: shown ? 1 : 0;
+    animate progress { duration: shown && !Theme.material ? Theme.time-pop : 0ms; easing: Ease.pop; }
+    out property <float> card-scale: card.transform-scale;
+    out property <float> card-opacity: card.opacity;
     callback copy();
     callback dismiss();
     callback key(string) -> bool;
@@ -1260,6 +1273,9 @@ export component TranslationCard inherits Window {
         height: content.preferred-height + 28px;
         x: max(24px, min(area-x, root.width - self.width - 24px));
         y: max(30px + 24px, min(area-y + area-h + 8px, root.height - self.height - 24px));
+        opacity: Theme.material ? 1 : Theme.pop-fade(progress, shown);
+        transform-scale: Theme.material ? 1 : Theme.grow(Theme.dialog-from, progress);
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
         border-radius: Theme.radius-card;
         // (Glass on the plugin: only its glass; Theme.panel over it made it darker than the other Glass panels)
         background: Theme.material ? Theme.m3-surface-container-high : Theme.plugin ? transparent : Theme.panel;

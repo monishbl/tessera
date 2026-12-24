@@ -159,3 +159,18 @@ hl.animation({ leaf = "windowsMove", enabled = true, speed = 3.5, bezier = "tess
 hl.animation({ leaf = "fade", enabled = true, speed = 2.5, bezier = "tessera" })
 hl.animation({ leaf = "layers", enabled = true, speed = 2.5, bezier = "tessera", style = "fade" })
 hl.animation({ leaf = "workspaces", enabled = true, speed = 4.0, bezier = "tessera", style = "slide" })
+-- Apple's springs (24 Dec): an app window pops in with a small bounce, one
+-- that moves or resizes settles, a space slides in and stops dead. They are
+-- SwiftUI's (duration, bounce): stiffness = (2 pi / duration)^2,
+-- damping = 2 (1 - bounce) sqrt(stiffness). Hyprland 0.57 has springs; an
+-- older one keeps the curves above (asked by version: a curve it doesn't know
+-- puts its error on the screen even inside pcall).
+local major, minor = tostring(hl.version and hl.version() or ""):match("(%d+)%.(%d+)")
+if major and (tonumber(major) > 0 or tonumber(minor) >= 57) then
+    hl.curve("tesseraPop", { type = "spring", mass = 1, stiffness = 305, damping = 24.4 })     -- 0.36 s, 0.3
+    hl.curve("tesseraSettle", { type = "spring", mass = 1, stiffness = 305, damping = 28.6 })  -- 0.36 s, 0.18
+    hl.curve("tesseraSlide", { type = "spring", mass = 1, stiffness = 247, damping = 28.3 })   -- 0.40 s, 0.1
+    hl.animation({ leaf = "windowsIn", enabled = true, speed = 3.5, spring = "tesseraPop", style = "popin 80%" })
+    hl.animation({ leaf = "windowsMove", enabled = true, speed = 3.5, spring = "tesseraSettle" })
+    hl.animation({ leaf = "workspaces", enabled = true, speed = 4.0, spring = "tesseraSlide", style = "slide" })
+end

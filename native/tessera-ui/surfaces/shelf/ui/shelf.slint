@@ -6,7 +6,7 @@
 // the drag and drop and the layout's numbers; this draws them.
 // Exports for ui/main.slint: ShelfCard, ShelfZone, ShelfItem
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { SymIcon } from "@tessera/symbols.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { IconButton } from "@tessera/widgets.slint";
@@ -152,7 +152,12 @@ export component ShelfCard inherits Window {
     in property <string> g-tray;
 
     out property <float> fade: shown ? 1 : 0;
-    out property <length> slide: shown ? 0 : (left ? -6px : 6px);
+    out property <length> slide: !Theme.material || shown ? 0 : (left ? -6px : 6px);
+    // Glass (24 Dec): it pops out of its screen edge, at the height of its
+    // middle (Rust puts the glass where this is drawn)
+    out property <float> card-scale: card.transform-scale;
+    out property <float> card-opacity: card.opacity;
+    out property <length> card-from-x: left ? 0px : 240px;
     property <length> row-h: Theme.material ? 52px : 44px;
     property <length> empty-h: Theme.material ? 160px : 132px;
     property <length> top: 12px + 28px + 8px;
@@ -172,8 +177,9 @@ export component ShelfCard inherits Window {
     default-font-family: Theme.font;
 
     animate fade {
-        duration: instant ? 0ms : shown ? 200ms : 130ms;
-        easing: shown ? cubic-bezier(0.3333, 1, 0.6667, 1) : cubic-bezier(0.3333, 0, 0.6667, 0);
+        // (Glass has its entrance even from nothing: `instant` is Material's)
+        duration: !Theme.material ? (shown ? Theme.time-pop : Theme.time-out) : instant ? 0ms : shown ? 200ms : 130ms;
+        easing: shown ? (Theme.material ? cubic-bezier(0.3333, 1, 0.6667, 1) : Ease.pop) : Theme.material ? cubic-bezier(0.3333, 0, 0.6667, 0) : Ease.leave;
     }
     animate slide { duration: Theme.motion(instant ? 0ms : 200ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
 
@@ -182,7 +188,9 @@ export component ShelfCard inherits Window {
         y: card-y;
         width: 240px;
         height: card-h;
-        opacity: fade;
+        opacity: Theme.material ? fade : Theme.pop-fade(fade, shown);
+        transform-scale: Theme.material ? 1 : Theme.grow(Theme.pop-from, fade);
+        transform-origin: { x: card-from-x, y: self.height / 2 };
         border-radius: Theme.radius-card;
         background: transparent;
         drop-shadow-blur: Theme.material ? 24px : 0;
@@ -398,7 +406,7 @@ component Target inherits Rectangle {
     border-color: Theme.material ? Theme.m3-primary : over ? Theme.accent : #ffffff1f;
     transform-scale: over ? 1.03 : 1;
     transform-origin: { x: self.width / 2, y: self.height / 2 };
-    animate transform-scale { duration: Theme.move-fast; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+    animate transform-scale { duration: Theme.material ? Theme.move-fast : Theme.time-settle; easing: Theme.material ? cubic-bezier(0.3333, 1, 0.6667, 1) : Ease.settle; }
     accessible-role: groupbox;
     accessible-label: title + ": " + detail;
     VerticalLayout {
@@ -454,9 +462,9 @@ export component ShelfZone inherits Window {
 
     // In with a spring from the island's size, out a little faster
     animate shown {
-        duration: Theme.motion(open ? 320ms : 180ms);
-        // (Easing.OutBack, overshoot 1.2: peaks ≈ 5.3 % over)
-        easing: open ? cubic-bezier(0.34, 1.4, 0.64, 1) : cubic-bezier(0.3333, 1, 0.6667, 1);
+        duration: Theme.material ? Theme.motion(open ? 320ms : 180ms) : open ? Theme.time-pop : Theme.time-out;
+        // (Material: Easing.OutBack, overshoot 1.2: peaks ≈ 5.3 % over)
+        easing: open ? (Theme.material ? cubic-bezier(0.34, 1.4, 0.64, 1) : Ease.pop) : Theme.material ? cubic-bezier(0.3333, 1, 0.6667, 1) : Ease.leave;
     }
 
     zone := Rectangle {
@@ -468,7 +476,7 @@ export component ShelfZone inherits Window {
         background: Theme.material ? Theme.m3-surface-container : #000000;
         border-width: Theme.material ? 0 : 1px;
         border-color: #ffffff1f;
-        opacity: max(0, min(1, shown));
+        opacity: Theme.material ? max(0, min(1, shown)) : Theme.pop-fade(shown, open);
         transform-scale: 0.72 + 0.28 * shown;
         transform-origin: { x: self.width / 2, y: 0 };
         accessible-role: groupbox;

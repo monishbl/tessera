@@ -5,7 +5,7 @@
 // (src/surfaces/session/mod.rs).
 // (No elastic pull while dragging the dialog: Slint draws it still.)
 
-import { Theme, Icon } from "@tessera/theme.slint";
+import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { SymIcon, Symbols } from "@tessera/symbols.slint";
 
 export struct SOpt {
@@ -71,9 +71,25 @@ export component SessionDialog inherits Window {
 
     // Opens on a spring, closes quickly (Dialog.qml)
     property <float> progress: shown ? 1 : 0;
-    animate progress { duration: Theme.motion(shown ? (Theme.material ? 312ms : 388ms) : Theme.motion-panel * 0.6); easing: shown ? (Theme.material ? spring(0.1) : spring(0.23)) : (Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.4, 0, 1, 1)); }
+    // (24 Dec: Glass on Theme's pop. Motion only: keys and clicks work from the first frame)
+    animate progress {
+        duration: Theme.material ? Theme.motion(shown ? 312ms : Theme.motion-panel * 0.6) : shown ? Theme.time-pop : Theme.time-out;
+        easing: shown ? (Theme.material ? spring(0.1) : Ease.pop) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : Ease.leave;
+    }
+    // Glass: the five buttons come in one after another as it opens, off this
+    // one clock; `came` holds it at 1 while the dialog leaves
+    property <bool> came;
+    property <float> clock: shown || came ? 1 : 0;
+    animate clock { duration: shown || came ? Theme.time-cascade : 0ms; }
+    // (watched, so it does go back to 0 while nothing draws it: left unread,
+    // it would open the next time from 1, with no cascade)
+    changed clock => { }
     changed progress => {
-        if !shown && progress <= 0.001 { closed(); }
+        if shown { came = true; }
+        if !shown && progress <= 0.001 {
+            came = false;
+            closed();
+        }
     }
     property <length> m: 24px;
     property <length> pad: Theme.material ? 24px : 20px;
@@ -82,14 +98,14 @@ export component SessionDialog inherits Window {
     out property <length> body-h: col.preferred-height + 2 * pad;
     out property <length> body-x: (root.width - body-w) / 2;
     out property <length> body-y: (root.height - body-h) / 2 - 40px;
-    out property <float> body-scale: 0.96 + 0.04 * progress;
-    out property <float> body-opacity: min(1, progress);
+    out property <float> body-scale: Theme.material ? 0.96 + 0.04 * progress : Theme.grow(Theme.dialog-from, progress);
+    out property <float> body-opacity: Theme.material ? min(1, progress) : Theme.pop-fade(progress, shown);
 
     public function focus-keys() { fs.focus(); }
 
     // The scrim: a click outside closes it
     Rectangle {
-        background: rgba(0, 0, 0, 0.25 * max(0, progress));
+        background: rgba(0, 0, 0, 0.25 * max(0, min(1, progress)));
         TouchArea {
             clicked => { root.dismissed(); }
         }
@@ -137,47 +153,58 @@ export component SessionDialog inherits Window {
                 spacing: Theme.material ? 8px : 12px;
                 for o[i] in options: VerticalLayout {
                     property <bool> hot: current == i;
+                    // (its turn as the dialog opens)
+                    property <float> k: Theme.material ? 1 : Theme.cascade(clock, i);
                     width: Theme.material ? 96px : 80px;
                     spacing: Theme.material ? 12px : 8px;
                     HorizontalLayout {
                         alignment: center;
+                        // (the place it takes clicks at never moves: only what's drawn does)
                         Rectangle {
                             width: Theme.material ? 88px : 64px;
                             height: self.width;
-                            border-radius: self.width / 2;
-                            // (Glass: red only for Shut Down, the destructive one; Restart as the rest)
-                            background: Theme.material ? transparent : hot ? (o.kind == 2 ? Theme.danger : Theme.accent) : Theme.toggle-off;
-                            animate background { duration: Theme.hover; }
-                            // (Material: ElasticControl on springPress; Glass: 94 % over `press`, linear)
-                            transform-scale: Theme.material ? (ta.pressed ? 1 + min(0.06, 10px / max(1px, self.width)) : 1) : ta.pressed ? 0.94 : 1;
-                            animate transform-scale { duration: Theme.motion(Theme.material ? 290ms : 100ms); easing: Theme.material ? spring(0.57) : linear; }
                             accessible-role: button;
                             // (which one is chosen, for a screen reader: the arrows move it)
                             accessible-label: hot ? o.text + ", selected" : o.text;
                             accessible-action-default => { root.choose(i); }
-                            if Theme.material: Path {
-                                width: 100%;
-                                height: 100%;
-                                viewbox-width: 100;
-                                viewbox-height: 100;
-                                commands: o.path;
-                                fill: (hot ? o.fill-hot : o.fill).mix(hot ? o.ink-hot : o.ink, ta.pressed ? 0.9 : ta.has-hover ? 0.92 : 1);
-                                animate fill { duration: Theme.hover; }
-                            }
-                            if Theme.material: SymIcon {
-                                text: o.icon;
-                                fill: hot;
-                                font-size: 32px;
-                                color: hot ? o.ink-hot : o.ink;
-                                animate color { duration: Theme.hover; }
-                            }
-                            if !Theme.material: Icon {
-                                text: o.icon;
-                                bold: true;
-                                font-size: 26px;
-                                // (Shut Down, not chosen: a faint red, duller than the chosen fill)
-                                color: hot ? Theme.on-accent : o.kind == 2 ? Theme.danger.mix(Theme.label, 0.5) : Theme.label;
-                                animate color { duration: Theme.hover; }
+                            // (Material: ElasticControl on springPress; Glass: in at once, let go on a spring)
+                            property <float> press: ta.pressed ? (Theme.material ? 1 + min(0.06, 10px / max(1px, self.width)) : Theme.press-to) : 1;
+                            animate press { duration: Theme.material ? Theme.motion(290ms) : ta.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material ? spring(0.57) : ta.pressed ? ease-out : Ease.press; }
+                            Rectangle {
+                                y: (1 - k) * Theme.cascade-rise;
+                                width: parent.width;
+                                height: parent.height;
+                                border-radius: self.width / 2;
+                                opacity: min(1, k);
+                                // (Glass: red only for Shut Down, the destructive one; Restart as the rest)
+                                background: Theme.material ? transparent : hot ? (o.kind == 2 ? Theme.danger : Theme.accent) : Theme.toggle-off;
+                                animate background { duration: Theme.hover; }
+                                transform-scale: press * Theme.grow(Theme.cascade-from, k);
+                                transform-origin: { x: self.width / 2, y: self.height / 2 };
+                                if Theme.material: Path {
+                                    width: 100%;
+                                    height: 100%;
+                                    viewbox-width: 100;
+                                    viewbox-height: 100;
+                                    commands: o.path;
+                                    fill: (hot ? o.fill-hot : o.fill).mix(hot ? o.ink-hot : o.ink, ta.pressed ? 0.9 : ta.has-hover ? 0.92 : 1);
+                                    animate fill { duration: Theme.hover; }
+                                }
+                                if Theme.material: SymIcon {
+                                    text: o.icon;
+                                    fill: hot;
+                                    font-size: 32px;
+                                    color: hot ? o.ink-hot : o.ink;
+                                    animate color { duration: Theme.hover; }
+                                }
+                                if !Theme.material: Icon {
+                                    text: o.icon;
+                                    bold: true;
+                                    font-size: 26px;
+                                    // (Shut Down, not chosen: a faint red, duller than the chosen fill)
+                                    color: hot ? Theme.on-accent : o.kind == 2 ? Theme.danger.mix(Theme.label, 0.5) : Theme.label;
+                                    animate color { duration: Theme.hover; }
+                                }
                             }
                             ta := TouchArea {
                                 changed has-hover => { if self.has-hover && !root.keyboard-confirm { root.hover(i); } }
@@ -189,6 +216,7 @@ export component SessionDialog inherits Window {
                     Text {
                         horizontal-alignment: center;
                         text: o.text;
+                        opacity: min(1, k);
                         color: hot ? Theme.label : Theme.secondary;
                         font-size: Theme.material ? 14px : Theme.small;
                         font-weight: Theme.material && hot ? 600 : 500;

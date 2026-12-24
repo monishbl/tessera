@@ -225,6 +225,11 @@ impl Overlay {
             let sliders = tessera_core::rows::Rows::new();
             ui.set_tools(tools.model());
             ui.set_sliders(sliders.model());
+            // (read while still closed, so what comes with the first opening animates)
+            let _ = ui.get_openness();
+            for i in 0..model::WIDGETS.len() {
+                let _ = ui.invoke_widget_fade(i as i32);
+            }
             ui.show().expect("show overlay");
             let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
             self.win = Some(Win { output: output.clone(), surface, ui, a11y, region: Some(vec![(-1, -1, -1, -1)]), glass_sent: String::new(), settled: false, tools, sliders });
@@ -732,13 +737,21 @@ impl Part for Overlay {
         let mut shapes = Vec::new();
         if open {
             let (x, y, ww, hh) = (w.ui.get_bar_x(), w.ui.get_bar_y(), w.ui.get_bar_w(), w.ui.get_bar_h());
-            shapes.push(theme::shadow_margin(theme::glass_shape(look, x, y, ww, hh, 26.0, 1.0, 1.0), 20.0));
+            // (growing out of its top edge, as drawn)
+            let s = w.ui.get_bar_scale();
+            let (x, y, ww, hh) = theme::grown(x, y, ww, hh, s, ww / 2.0, 0.0);
+            shapes.push(theme::shadow_margin(theme::glass_shape(look, x, y, ww, hh, 26.0 * s, w.ui.get_bar_fade(), 1.0), 20.0));
         }
         for id in model::ids(g) {
             let x = model::widget_on(&widgets, id, screen);
             if x.shown(id, open, g) {
                 let o = if !open && x.clickthrough { 0.55 } else { 1.0 };
-                shapes.push(theme::shadow_margin(theme::glass_shape(look, x.x as f32, x.y as f32, x.w as f32, x.h as f32, 20.0, o, 1.0), 18.0));
+                // (popping in about its middle, as drawn)
+                let i = model::WIDGETS.iter().position(|n| n.0 == id).unwrap_or(0) as i32;
+                let (s, f) = (w.ui.invoke_widget_scale(i), w.ui.invoke_widget_fade(i));
+                let (ww, hh) = (x.w as f32, x.h as f32);
+                let (gx, gy, gw, gh) = theme::grown(x.x as f32, x.y as f32, ww, hh, s, ww / 2.0, hh / 2.0);
+                shapes.push(theme::shadow_margin(theme::glass_shape(look, gx, gy, gw, gh, 20.0 * s, o * f, 1.0), 18.0));
             }
         }
         let _ = M;

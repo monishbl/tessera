@@ -60,12 +60,19 @@ pub fn place(x: f32, y: f32, w: f32, screen_w: f32) -> (i32, i32) {
 }
 
 /// Its glass, in the layer's own coordinates as the plugin takes them (the
-/// card inside the shadow margin, dropping 6 px as it fades in): the
+/// card inside the shadow margin, scaled by `s` about `ox` on its top edge
+/// as it grows out of its figure, 24 Dec): the
 /// surface's place on the screen is never added, or the glass lands outside
 /// the popover and nothing under it is blurred (the island's Recent list
 /// read through the figures)
-pub fn glass_rect(surface: (f32, f32), progress: f32) -> (f32, f32, f32, f32) {
-    (M, M + (progress - 1.0) * 6.0, surface.0 - 2.0 * M, surface.1 - 2.0 * M)
+pub fn glass_rect(surface: (f32, f32), s: f32, ox: f32) -> (f32, f32, f32, f32) {
+    theme::grown(M, M, surface.0 - 2.0 * M, surface.1 - 2.0 * M, s, ox, 0.0)
+}
+
+/// Where the figure is on the card's top edge (px from its left; the card
+/// `w` wide, its margins aside), kept off its corners
+pub fn origin(x: f32, left: i32, w: f32) -> f32 {
+    (x - left as f32 - M).clamp(18.0, (w - 18.0).max(18.0))
 }
 
 /// The menu bar shows the figures (Settings → Menu bar → Resources), so
@@ -168,6 +175,7 @@ impl Resources {
         let (w, h) = size(n);
         let (sw, _) = crate::surfaces::kit::screen_size(st, &wl_output);
         let pos = place(x, y, w as f32, sw);
+        let card_w = w as f32 - 2.0 * M;
         if self.win.is_none() {
             let surface = st.prepare_surface(Spec {
                 layer: Layer::Overlay,
@@ -198,7 +206,8 @@ impl Resources {
         }
         self.refresh(st);
         if let Some(w) = &self.win {
-            // (read once while still hidden, so the change to shown animates: fade and 6 px drop)
+            w.ui.set_origin_x(origin(x, pos.0, card_w));
+            // (read once while still hidden, so the change to shown animates)
             let _ = w.ui.get_progress();
             w.ui.set_shown(true);
         }
@@ -318,10 +327,10 @@ impl Part for Resources {
         if !st.shell.plugin || st.shell.look.material || !w.surface.mapped.get() {
             return;
         }
-        let p = w.ui.get_progress();
+        let (p, s) = (w.ui.get_fade(), w.ui.get_scale());
         let (sw, sh) = w.surface.logical_size();
-        let (x, y, gw, gh) = glass_rect((sw as f32, sh as f32), p);
-        let shape = theme::glass_shape(&st.shell.look, x, y, gw, gh, 18.0, p, 0.35);
+        let (x, y, gw, gh) = glass_rect((sw as f32, sh as f32), s, w.ui.get_origin_x());
+        let shape = theme::glass_shape(&st.shell.look, x, y, gw, gh, 18.0 * s, p, 0.35);
         let key = format!("{shape:?}");
         if key != w.glass_sent {
             st.shell.glass.set(&w.output, NS, if p > 0.002 { std::slice::from_ref(&shape) } else { &[] });
@@ -357,11 +366,14 @@ mod tests {
         // (the plugin adds the layer's place itself: a shape at the screen
         // position fell outside the 376 px layer, so the popover had no glass)
         let (w, h) = size(4);
-        let shown = glass_rect((w as f32, h as f32), 1.0);
+        let shown = glass_rect((w as f32, h as f32), 1.0, 100.0);
         assert_eq!(shown, (M, M, w as f32 - 2.0 * M, h as f32 - 2.0 * M));
         assert!(shown.0 + shown.2 <= w as f32 && shown.1 + shown.3 <= h as f32);
-        // (fading in: 6 px higher, the same size)
-        let fading = glass_rect((w as f32, h as f32), 0.0);
-        assert_eq!(fading, (M, M - 6.0, shown.2, shown.3));
+        // (growing: from the figure on its top edge, which stays put)
+        let growing = glass_rect((w as f32, h as f32), 0.5, 100.0);
+        assert_eq!(growing, (M + 50.0, M, shown.2 * 0.5, shown.3 * 0.5));
+        assert_eq!(origin(960.0, 772, 328.0), 164.0);
+        // (at the screen's edge: kept off the corner)
+        assert_eq!(origin(10.0, 0, 328.0), 18.0);
     }
 }

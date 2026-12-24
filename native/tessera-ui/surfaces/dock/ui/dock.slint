@@ -9,7 +9,7 @@
 // (which icon is hot, magnified sizes, auto-hide) from fixed rectangles, as
 // DockLogic.qml does; this draws it and animates it.
 
-import { Theme, Icon } from "@tessera/theme.slint";
+import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { MenuRow } from "@tessera/widgets.slint";
 
 export struct DockSlot {
@@ -22,8 +22,9 @@ export struct DockSlot {
     running: bool,
     focused: bool, // the app in front
     divider: bool,
-    x: length, // the icon's left edge in the pill
-    size: length, // its size now (Glass: magnified)
+    x: length, // the icon's left edge in the pill, magnified
+    size: length, // its size, magnified (Glass)
+    rest-x: length, // its left edge at rest: Dock's mag goes from this to those
     lead: length, // the divider's room before it
     hot: bool,
     pressed: bool,
@@ -43,10 +44,10 @@ component Badge inherits Rectangle {
     property <bool> on: count > 0 || dot;
     property <length> h: Theme.material ? (dot ? 8px : 16px) : round(max(14px, size * 0.34) / 1px) * 1px;
     property <float> pop: on ? 1 : 0;
-    // (Glass 200 ms out-back; Material the fast spatial spring)
+    // (Glass: Theme's pop, and gone without a bounce; Material the fast spatial spring)
     animate pop {
-        duration: Theme.motion(Theme.material ? 222ms : 200ms);
-        easing: Theme.material ? spring(0.4) : cubic-bezier(0.34, 1.56, 0.64, 1);
+        duration: Theme.material ? Theme.motion(222ms) : on ? Theme.time-pop : Theme.time-out;
+        easing: Theme.material ? spring(0.4) : on ? Ease.pop : Ease.leave;
     }
     visible: on || pop > 0.001;
     height: h;
@@ -132,16 +133,23 @@ export component Dock inherits Window {
     in property <bool> glass-plugin; // Glass: the plugin draws the slab's glass
     in property <bool> tips-warm; // Material: tooltips show (after the first wait)
     in property <bool> popup-open; // a menu or the Downloads stack is up
-    // 0 shown .. 1 hidden: slides out of the window (QML: 350 ms out-back
-    // coming up, 250 ms in-cubic going down; Material: its default spring)
+    in property <length> rest-pill-width: 100px;
+    in property <bool> magnified; // the pointer's on it, magnifying (Glass)
+    // How much of the magnification shows: it swells as the pointer comes and
+    // settles as it goes, on a spring (24 Dec: it jumped both ways). Only
+    // this moves on a spring: under the pointer the sizes follow at once
+    property <float> mag: magnified ? 1 : 0;
+    animate mag { duration: Theme.time-settle; easing: Ease.settle; }
+    // 0 shown .. 1 hidden: slides out of the window (Glass: Theme's pop
+    // coming up, quickly down; Material: its default spring)
     out property <float> slide: hidden ? 1 : 0;
     animate slide {
-        duration: Theme.motion(Theme.material ? 320ms : (hidden ? 250ms : 350ms));
-        // (Easing.OutBack, overshoot 1.2, as a bezier: within 0.5% of it)
-        easing: Theme.material ? spring(0.2) : (hidden ? cubic-bezier(0.3333, 0, 0.6667, 0) : cubic-bezier(0.35, 1.45, 0.7, 0.975));
+        duration: Theme.material ? Theme.motion(320ms) : hidden ? Theme.motion(180ms) : Theme.time-pop;
+        easing: Theme.material ? spring(0.2) : hidden ? Ease.leave : Ease.pop;
     }
     out property <length> pill-x: pill.x;
     out property <length> pill-y: pill.y;
+    out property <length> pill-w: pill.width; // (as drawn, for its glass)
     property <length> extra: base * (max-scale - 1);
     callback pointer(length, length, bool); // window x, y; on the window
     callback press(length, length, int); // button: 0 left, 1 right, 2 other
@@ -154,9 +162,9 @@ export component Dock inherits Window {
     default-font-family: Theme.font;
 
     pill := Rectangle {
-        x: (root.width - root.pill-width) / 2;
+        x: (root.width - self.width) / 2;
         y: root.height - root.bar-height - (root.bottom-gap - (Theme.material ? root.bar-height + root.bottom-gap + 8px : root.bar-height + root.extra + root.bottom-gap + 24px) * root.slide);
-        width: root.pill-width;
+        width: root.rest-pill-width + (root.pill-width - root.rest-pill-width) * root.mag;
         height: root.bar-height;
         // Glass: the plugin's glass (a tint over it without the plugin);
         // Material: surfaceContainer, fully round, elevation by tone
@@ -167,9 +175,10 @@ export component Dock inherits Window {
         accessible-role: list;
         accessible-label: "Dock";
 
-        for s[i] in slots: Rectangle {
-            property <length> slot: Theme.material ? root.base : s.size;
-            x: s.x - s.lead;
+        for s[i] in slots: cell := Rectangle {
+            property <length> sz: root.base + (s.size - root.base) * root.mag;
+            property <length> slot: Theme.material ? root.base : sz;
+            x: s.rest-x + (s.x - s.rest-x) * root.mag - s.lead;
             y: Theme.material ? root.pad : root.bar-height - root.pad - slot;
             width: s.lead + slot;
             height: slot;
@@ -177,8 +186,9 @@ export component Dock inherits Window {
             accessible-label: s.name + (s.running ? ", running" : "");
             accessible-action-default => { root.activate(i); }
 
-            // Hops: up and down twice (Glass 260 ms out-quad / in-quad,
-            // Material 220 ms up, 260 ms bouncing back)
+            // Hops (Glass, 24 Dec: thrown up once and bouncing lower twice, as
+            // a ball would, 760 ms in all; Material: twice, 220 ms up, 260 ms
+            // bouncing back)
             property <int> bounce-count: s.bounce;
             property <duration> bounce-start;
             property <bool> bouncing;
@@ -187,14 +197,18 @@ export component Dock inherits Window {
                 bouncing = true;
             }
             Timer {
-                interval: Theme.material ? 960ms : 1040ms;
+                interval: Theme.material ? 960ms : 780ms;
                 running: bouncing;
                 triggered => { bouncing = false; }
             }
             property <float> bt: bouncing ? (animation-tick() - bounce-start) / 1ms : 0;
-            property <float> cycle: Math.mod(bt, Theme.material ? 480 : 520);
+            property <float> cycle: Math.mod(bt, 480); // (Material)
             // (no hop with Reduce motion)
-            property <length> hop: !bouncing || Theme.reduce-motion ? 0 : Theme.material ? (cycle < 220 ? Curves.emphasized(cycle / 220) * root.base * 0.3 : (1 - out-bounce((cycle - 220) / 260)) * root.base * 0.3) : (cycle < 260 ? (1 - (1 - cycle / 260) * (1 - cycle / 260)) * root.base * 0.35 : (1 - (cycle - 260) / 260 * (cycle - 260) / 260) * root.base * 0.35);
+            property <length> hop: !bouncing || Theme.reduce-motion ? 0 : Theme.material ? (cycle < 220 ? Curves.emphasized(cycle / 220) * root.base * 0.3 : (1 - out-bounce((cycle - 220) / 260)) * root.base * 0.3) : (bt < 380 ? arc(bt / 380) * 0.35 : bt < 620 ? arc((bt - 380) / 240) * 0.14 : bt < 760 ? arc((bt - 620) / 140) * 0.05 : 0) * root.base;
+            // (one hop: 0 up to 1 and back, under gravity)
+            pure function arc(p: float) -> float {
+                return 4 * p * (1 - p);
+            }
             pure function out-bounce(p: float) -> float {
                 if p < 1 / 2.75 { return 7.5625 * p * p; }
                 if p < 2 / 2.75 { return 7.5625 * (p - 1.5 / 2.75) * (p - 1.5 / 2.75) + 0.75; }
@@ -212,26 +226,25 @@ export component Dock inherits Window {
             }
 
             // ── Glass ──
-            // Hover lift and press squish, on springs (QML: spring 4.5 /
-            // damping 0.28, and 6 / 0.35)
+            // Hover lift and press squish, on Theme's press spring
             property <length> lift: s.hot && root.max-scale <= 1 ? root.base * 0.14 : 0;
-            animate lift { duration: Theme.motion(380ms); easing: spring(0.48); }
+            animate lift { duration: Theme.time-press; easing: Ease.press; }
             if !Theme.material: Rectangle {
                 x: s.lead;
                 y: -parent.lift - parent.hop;
-                width: s.size;
-                height: s.size;
+                width: cell.sz;
+                height: cell.sz;
                 transform-origin: { x: self.width / 2, y: self.height / 2 };
-                transform-scale: s.pressed ? 0.9 : 1;
-                animate transform-scale { duration: Theme.move-emphasized; easing: spring(0.44); }
-                if s.kind == "launcher" && !s.themed: DotGrid { size: s.size; }
+                transform-scale: s.pressed ? Theme.press-to : 1;
+                animate transform-scale { duration: s.pressed ? Theme.time-press-in : Theme.time-press; easing: s.pressed ? ease-out : Ease.press; }
+                if s.kind == "launcher" && !s.themed: DotGrid { size: cell.sz; }
                 // Minimized: a tile for its last frame (no thumbnail here), its app's badge
                 // Minimized: its last frame on a tile, its app's badge
                 if s.kind == "minimized": Rectangle {
-                    x: s.size * 0.06;
-                    y: s.size * 0.06;
-                    width: s.size * 0.88;
-                    height: s.size * 0.88;
+                    x: cell.sz * 0.06;
+                    y: cell.sz * 0.06;
+                    width: cell.sz * 0.88;
+                    height: cell.sz * 0.88;
                     border-radius: self.width * 0.12;
                     background: Theme.fill;
                     clip: true;
@@ -245,9 +258,9 @@ export component Dock inherits Window {
                     }
                 }
                 if s.has-icon && (s.kind != "launcher" || s.themed): Image {
-                    x: s.kind == "minimized" ? s.size * 0.5 : 0;
-                    y: s.kind == "minimized" ? s.size * 0.5 : 0;
-                    width: s.kind == "minimized" ? s.size * 0.5 : s.size;
+                    x: s.kind == "minimized" ? cell.sz * 0.5 : 0;
+                    y: s.kind == "minimized" ? cell.sz * 0.5 : 0;
+                    width: s.kind == "minimized" ? cell.sz * 0.5 : cell.sz;
                     height: self.width;
                     source: s.icon;
                     image-rendering: smooth;
@@ -256,13 +269,13 @@ export component Dock inherits Window {
                 if s.kind == "app" || s.kind == "recent": Badge {
                     count: s.badge;
                     dot: s.dot;
-                    size: s.size;
+                    size: cell.sz;
                 }
             }
             // Running: a small dot under the icon
             if !Theme.material && s.running: Rectangle {
-                x: s.lead + (s.size - 4px) / 2;
-                y: s.size + root.pad * 0.35;
+                x: s.lead + (cell.sz - 4px) / 2;
+                y: cell.sz + root.pad * 0.35;
                 width: 4px;
                 height: 4px;
                 border-radius: 2px;
@@ -272,7 +285,7 @@ export component Dock inherits Window {
             // The name above the hovered icon, on frosted glass
             if !Theme.material && s.hot: Rectangle {
                 // (at most 320 px: a minimized window's long title is cut short)
-                x: s.lead + (s.size - self.width) / 2;
+                x: s.lead + (cell.sz - self.width) / 2;
                 y: -parent.lift - parent.hop - self.height - 10px;
                 width: min(320px, name.preferred-width + 20px);
                 height: 26px;
@@ -461,14 +474,17 @@ export component DockMenu inherits Window {
     // (spring 5 / damping 0.36 in QML; no exit animation there: it goes at once)
     out property <float> progress: shown ? 1 : 0;
     animate progress {
-        duration: Theme.motion(shown ? 350ms : 0ms);
-        easing: spring(0.36);
+        duration: !shown ? 0ms : Theme.material ? Theme.motion(350ms) : Theme.time-pop;
+        easing: Theme.material ? spring(0.36) : Ease.pop;
     }
     out property <length> panel-x: panel.x;
     out property <length> panel-y: panel.y;
     out property <length> panel-width: panel.width;
     out property <length> panel-height: panel.height;
     out property <float> panel-scale: panel.transform-scale;
+    out property <float> panel-opacity: panel.opacity;
+    // Glass grows out of the icon it's for: that x, in the panel (24 Dec)
+    out property <length> panel-from-x: Theme.material ? panel.width / 2 : max(0, min(panel.width, root.point-x - panel.x));
     out property <length> radius: Theme.radius-menu;
     callback chosen(int);
     callback dismissed();
@@ -534,9 +550,9 @@ export component DockMenu inherits Window {
             height: rows-layout.preferred-height;
             x: max(0, min(root.width - self.width, root.point-x - self.width / 2));
             y: max(8px, root.height - root.point-bottom - self.height);
-            opacity: min(1, root.progress);
-            transform-origin: { x: self.width / 2, y: self.height };
-            transform-scale: 0.94 + 0.06 * root.progress;
+            opacity: Theme.material ? min(1, root.progress) : Theme.pop-fade(root.progress, root.shown);
+            transform-origin: { x: root.panel-from-x, y: self.height };
+            transform-scale: Theme.material ? 0.94 + 0.06 * root.progress : Theme.grow(Theme.pop-from, root.progress);
             border-radius: root.radius;
             background: Theme.material ? Theme.menu-bg : (root.glass-plugin ? transparent : Theme.panel);
             // (the plugin's glass has its own rim, on its own curve)

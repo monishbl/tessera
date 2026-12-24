@@ -6,7 +6,7 @@
 // a floating toolbar for the chosen item. Rust (src/surfaces/clipboard)
 // lays the list out and owns the state; this draws it.
 
-import { Theme, Icon } from "@tessera/theme.slint";
+import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { SearchField, IconButton, KeyHint, StateShape } from "@tessera/widgets.slint";
 
 // kind: 0 a section's title, 1 a list row, 2 a grid tile
@@ -88,12 +88,26 @@ export component ClipboardPanel inherits Window {
     // Material 6.48 / 0.58: ω 20.1, ζ 0.90 → 312 ms spring(0.1); Glass
     // (subtle) 4.2 / 0.40: ω 16.2, ζ 0.77 → 388 ms spring(0.23). Closes in
     // Theme.motion.panel × 0.6 (192 ms) on the look's exit curve.
+    // (24 Dec: that is Material's now; Glass has Theme's pop, and leaves in 130 ms)
     animate openness {
-        duration: Theme.motion(shown ? (Theme.material ? 312ms : 388ms) : Theme.motion-panel * 0.6);
-        easing: shown ? (Theme.material ? spring(0.1) : spring(0.23)) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.4, 0, 1, 1);
+        duration: Theme.material ? Theme.motion(shown ? 312ms : Theme.motion-panel * 0.6) : shown ? Theme.time-pop : Theme.time-out;
+        easing: shown ? (Theme.material ? spring(0.1) : Ease.pop) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : Ease.leave;
     }
+    // Glass: the rows come in one after another as it opens, off this one
+    // clock (24 Dec). `came` holds it at 1 while the panel leaves; it goes
+    // back to 0 only once it has gone
+    property <bool> came;
+    property <float> clock: shown || came ? 1 : 0;
+    animate clock { duration: shown || came ? Theme.time-cascade : 0ms; }
+    // (watched, so it does go back to 0 while nothing draws it: left unread,
+    // it would open the next time from 1, with no cascade)
+    changed clock => { }
     changed openness => {
-        if !shown && openness <= 0.001 { closed(); }
+        if shown { came = true; }
+        if !shown && openness <= 0.001 {
+            came = false;
+            closed();
+        }
     }
 
     public function open() {
@@ -115,8 +129,10 @@ export component ClipboardPanel inherits Window {
         height: body-height;
         x: (parent.width - self.width) / 2;
         y: max(16px, (parent.height - self.height) / 2 - 40px);
-        opacity: min(1, openness);
-        transform-scale: 0.96 + 0.04 * min(1, openness);
+        // (24 Dec: Glass pops from 88 % about its middle, past its size and
+        // back, whole well before that; lib.rs's glass reads both)
+        opacity: Theme.material ? min(1, openness) : Theme.pop-fade(openness, shown);
+        transform-scale: Theme.material ? 0.96 + 0.04 * min(1, openness) : Theme.grow(Theme.dialog-from, openness);
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         border-radius: 28px;
         // (with the plugin, only its glass, its tint and rim: the glass/Dialog.qml
@@ -187,7 +203,7 @@ export component ClipboardPanel inherits Window {
                     height: parent.height - 4px;
                     border-radius: self.height / 2;
                     background: Theme.dark ? #ffffff33 : #ffffff;
-                    animate x, width { duration: Theme.move-standard; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); } // (Theme.motion.emphasized)
+                    animate x, width { duration: Theme.time-settle; easing: Ease.settle; } // (24 Dec: it settles, as iOS's)
                 }
                 for i in 3: Rectangle {
                     x: i == 0 ? x0 : i == 1 ? x1 : x2;
@@ -246,9 +262,14 @@ export component ClipboardPanel inherits Window {
                 accessible-role: AccessibleRole.list;
                 accessible-label: grid ? "Copied pictures" : "Copied items";
 
-                for it in items: Rectangle {
+                for it[i] in items: Rectangle {
+                    // (its turn as the panel opens; the list opens at its top,
+                    // and what's past the first dozen is out of sight)
+                    property <float> k: Theme.material || i >= 12 ? 1 : Theme.cascade(clock, i);
                     x: it.x;
-                    y: it.y;
+                    y: it.y + (1 - k) * Theme.cascade-rise;
+                    transform-scale: Theme.grow(Theme.cascade-from, k);
+                    transform-origin: { x: self.width / 2, y: self.height / 2 };
                     width: it.w;
                     height: it.h;
                     property <bool> near: it.y + it.h > -list.content-y - 200px && it.y < -list.content-y + list.height + 200px;

@@ -6,7 +6,7 @@
 // selection and the phases (a quick tap switches without showing anything);
 // this draws it, and hears Alt come up (the layer holds the keyboard).
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 
 export struct SwTile {
     address: string,
@@ -36,9 +36,19 @@ export component SwitcherStrip inherits Window {
     out property <length> cell-h: Theme.material ? 8px + chip-h + 8px + 120px + 12px : 8px + 120px + 8px + 20px + 10px;
     out property <float> progress: shown ? 1 : 0;
     animate progress {
-        duration: Theme.motion(shown ? Theme.popover : Theme.popover * 0.65);
-        easing: shown ? cubic-bezier(0.3333, 1, 0.6667, 1) : cubic-bezier(0.3333, 0, 0.6667, 0);
+        // (24 Dec: Glass is there at once, as macOS's, and leaves quickly)
+        duration: Theme.material ? Theme.motion(shown ? Theme.popover : Theme.popover * 0.65) : shown ? 0ms : Theme.time-out;
+        easing: shown ? cubic-bezier(0.3333, 1, 0.6667, 1) : Theme.material ? cubic-bezier(0.3333, 0, 0.6667, 0) : Ease.leave;
     }
+    // (as drawn: Rust puts the glass there)
+    out property <float> body-scale: body.transform-scale;
+    out property <float> body-opacity: body.opacity;
+    // Glass's selection glides only once the strip has been up a moment: it
+    // starts on the window chosen, not where it was the last time
+    property <float> up-for: shown ? 1 : 0;
+    animate up-for { duration: shown ? 60ms : 0ms; }
+    property <bool> glides;
+    changed up-for => { glides = up-for >= 1; }
     changed progress => {
         if !shown && progress <= 0.001 { faded(); }
     }
@@ -77,7 +87,7 @@ export component SwitcherStrip inherits Window {
         width: body-w;
         height: body-h;
         opacity: progress;
-        transform-scale: 0.97 + 0.03 * progress;
+        transform-scale: Theme.material ? 0.97 + 0.03 * progress : 1;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         border-radius: Theme.radius-panel;
         background: Theme.material ? Theme.panel : glass-fill;
@@ -102,28 +112,39 @@ export component SwitcherStrip inherits Window {
             content-height: ceil(tiles.length / max(1, per-row)) * (cell-h + 8px) - 8px;
             content-y <=> scroll-y;
             interactive: self.content-height > self.height;
+            // Glass: the selection (accent ring and tint), one for the strip,
+            // springing from window to window under them (24 Dec)
+            if !Theme.material && tiles.length > 0: Rectangle {
+                x: mod(max(0, selected), max(1, per-row)) * (cell-w + 8px);
+                y: floor(max(0, selected) / max(1, per-row)) * (cell-h + 8px);
+                width: cell-w;
+                height: cell-h;
+                animate x, y { duration: glides ? Theme.time-settle : 0ms; easing: Ease.settle; }
+                border-radius: 14px;
+                background: Theme.accent.with-alpha(Theme.dark ? 0.22 : 0.14);
+                border-width: 2px;
+                border-color: Theme.accent;
+            }
             for t[i] in tiles: tile := Rectangle {
                 property <bool> current: i == selected;
                 x: mod(i, per-row) * (cell-w + 8px);
                 y: floor(i / per-row) * (cell-h + 8px);
                 width: cell-w;
                 height: cell-h;
-                transform-scale: ta.pressed ? 0.97 : 1;
-                animate transform-scale { duration: Theme.motion(100ms); easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+                transform-scale: ta.pressed ? (Theme.material ? 0.97 : Theme.press-to) : 1;
+                animate transform-scale { duration: Theme.material ? Theme.motion(100ms) : ta.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material ? cubic-bezier(0.3333, 1, 0.6667, 1) : ta.pressed ? ease-out : Ease.press; }
                 transform-origin: { x: self.width / 2, y: self.height / 2 };
                 accessible-role: list-item;
                 accessible-label: t.title + (t.place != "" ? ", " + t.place : "");
                 accessible-item-selectable: true;
                 accessible-item-selected: tile.current;
                 accessible-action-default => { picked(i); }
-                // Selection (accent ring and tint) and hover; Material: a state layer
+                // Hover (Glass's selection is under it, above); Material: a state layer
                 Rectangle {
                     border-radius: Theme.material ? 16px : 14px;
                     background: Theme.material ? (ta.pressed ? Theme.m3-on-surface.with-alpha(0.1) : ta.has-hover ? Theme.m3-on-surface.with-alpha(0.08) : transparent)
-                        : tile.current ? Theme.accent.with-alpha(Theme.dark ? 0.22 : 0.14) : ta.has-hover ? Theme.fill-hover : transparent;
+                        : ta.has-hover && !tile.current ? Theme.fill-hover : transparent;
                     animate background { duration: 100ms; }
-                    border-width: tile.current && !Theme.material ? 2px : 0;
-                    border-color: Theme.accent;
                 }
                 // The window, fitted; its app icon until (or if) the picture comes
                 Rectangle {

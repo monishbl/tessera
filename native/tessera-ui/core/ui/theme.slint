@@ -214,12 +214,67 @@ export global Theme {
     public pure function motion(d: duration) -> duration {
         return reduce-motion ? 0ms : d;
     }
+
+    // ── Glass's motion, iOS's way (24 Dec: panels slid 8 px and faded, with
+    // their spring's overshoot cut off by min(1, …), so nothing bounced and
+    // everything read as slow). A surface that opens grows out of what opened
+    // it (its transform-origin there) on Ease.pop, is readable at once
+    // (pop-fade) and leaves quickly, with no spring (time-out, Ease.leave).
+    // Only positions, scales and radii overshoot; never an opacity, a clip or
+    // a size that could pass zero.
+    // opening: the time to give Ease.pop / Ease.settle / Ease.press
+    out property <duration> time-pop: reduce-motion ? 0ms : snappy ? 300ms : expressive ? 380ms : 340ms;
+    out property <duration> time-settle: reduce-motion ? 0ms : snappy ? 290ms : expressive ? 360ms : 330ms;
+    out property <duration> time-press: reduce-motion ? 0ms : 280ms;
+    // pressed down: at once, the spring is for letting go
+    out property <duration> time-press-in: reduce-motion ? 0ms : 70ms;
+    out property <duration> time-out: reduce-motion ? 0ms : 130ms;
+    // how small a popover, a dialog and a control under a finger get
+    out property <float> pop-from: reduce-motion ? 1 : 0.82;
+    out property <float> dialog-from: reduce-motion ? 1 : 0.88;
+    out property <float> press-to: reduce-motion ? 1 : 0.94;
+    // The scale at `o` (0 closed, 1 open, past 1 while Ease.pop overshoots)
+    public pure function grow(from: float, o: float) -> float {
+        return from + (1 - from) * max(0, o);
+    }
+    // Its opacity: whole by 45 % of the way in, so the bounce is seen on
+    // something solid; leaving, it fades with the move
+    public pure function pop-fade(o: float, shown: bool) -> float {
+        return max(0, min(1, shown ? o * 2.2 : o));
+    }
+
+    // Stagger: the pieces of an opening surface come in one after another,
+    // off ONE clock the surface starts as it opens (never a row's own init: a
+    // list's model made again would play it again). The clock `c` runs
+    // linearly 0 → 1 over time-cascade; piece n (0-based) gets its own 0..1,
+    // overshooting to 1.05 on the way as a spring does. Pieces past the
+    // eighth come with it. Rest is exactly 1.
+    out property <duration> time-cascade: reduce-motion ? 0ms : 520ms;
+    public pure function cascade(c: float, n: int) -> float {
+        return c >= 1 || reduce-motion ? 1 : _spring((c * 520 - max(0, min(n, 8)) * 26) / 310);
+    }
+    // (a spring of damping 0.69 from 0 to 1, settled within 0.2 % at t = 1)
+    pure function _spring(t: float) -> float {
+        return t <= 0 ? 0 : t >= 1 ? 1 : 1 - exp(-7.2 * t) * (cos(t * 7.5 * 57.29578deg) + 0.96 * sin(t * 7.5 * 57.29578deg));
+    }
+    // how far a piece rises (px) as it comes, and how small it starts
+    out property <length> cascade-rise: 22px;
+    out property <float> cascade-from: 0.9;
 }
 
 // Easing curves by role. (Not in Theme: Slint can't hand an easing to Rust,
-// and Theme is every surface's public global. A spring can't be a token:
-// spring() takes a literal; Theme.motion() turns springs off.)
+// and Theme is every surface's public global. spring() itself takes only a
+// literal, so each choice is spelled out; Theme's 0 ms turns springs off.)
 export global Ease {
+    // Glass's springs, SwiftUI's (duration, bounce) form: Settings' Motion
+    // picks how lively (Snappy, Subtle, Expressive). pop: a surface opening;
+    // settle: things moving to a new place (rows, cards, tiles, a swipe let
+    // go); press: a control let go of
+    out property <easing> pop: Theme.snappy ? spring(0.18) : Theme.expressive ? spring(0.4) : spring(0.28);
+    out property <easing> settle: Theme.snappy ? spring(0.12) : Theme.expressive ? spring(0.32) : spring(0.22);
+    out property <easing> press: Theme.snappy ? spring(0.35) : spring(0.55);
+    // leaving: quick, no spring
+    out property <easing> leave: cubic-bezier(0.4, 0, 1, 1);
     // Material 3's standard and emphasized enter / exit
     out property <easing> standard: cubic-bezier(0.2, 0, 0, 1);
     out property <easing> decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);

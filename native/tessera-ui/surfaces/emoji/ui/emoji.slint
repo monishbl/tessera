@@ -6,7 +6,7 @@
 // (src/surfaces/emoji) owns the state: what's listed, the selection, the
 // keys; this draws it.
 
-import { Theme, Icon } from "@tessera/theme.slint";
+import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { MenuPlate } from "@tessera/squircle.slint";
 import { SearchField, IconButton, KeyHint, Busy, StateShape, ScrollIndicator, TextButton } from "@tessera/widgets.slint";
 
@@ -95,6 +95,9 @@ export component EmojiPicker inherits Window {
     out property <length> panel-width: 420px;
     out property <length> panel-height: 428px;
     out property <length> body-y: panel.y;
+    // Glass: where in the panel it grows out of (Rust: by the pointer)
+    in property <length> from-x: panel-width / 2;
+    in property <length> from-y: panel-height / 2;
     out property <float> body-scale: panel.transform-scale;
     out property <float> body-opacity: panel.opacity;
     property <length> pad: 12px;
@@ -128,8 +131,8 @@ export component EmojiPicker inherits Window {
     // (subtle) 4.6 / 0.38: ω 17.0, ζ 0.70 → 370 ms spring(0.3). Closes in
     // Theme.motion.popover × 0.7 on the look's exit curve.
     animate openness {
-        duration: Theme.motion(shown ? (Theme.material ? 303ms : 370ms) : Theme.popover * 0.7);
-        easing: shown ? (Theme.material ? spring(0.16) : spring(0.3)) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.4, 0, 1, 1);
+        duration: Theme.material ? Theme.motion(shown ? 303ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
+        easing: shown ? (Theme.material ? spring(0.16) : Ease.pop) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : Ease.leave;
     }
     changed openness => {
         if !shown && openness <= 0.001 { closed(); }
@@ -151,12 +154,14 @@ export component EmojiPicker inherits Window {
 
     panel := Rectangle {
         x: panel-x;
-        y: panel-y + (1 - openness) * -6px;
+        y: Theme.material ? panel-y + (1 - openness) * -6px : panel-y;
         width: panel-width;
         height: panel-height;
-        opacity: warm && openness < 0.004 ? 0.004 : min(1, openness);
-        transform-scale: 0.97 + 0.03 * min(1, openness);
-        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        opacity: warm && openness < 0.004 ? 0.004 : Theme.material ? min(1, openness) : Theme.pop-fade(openness, shown);
+        // (24 Dec: Glass grows out of the pointer it opened by, else its
+        // middle; the unseen warming frame at full size, for its glyphs)
+        transform-scale: Theme.material ? 0.97 + 0.03 * min(1, openness) : warm ? 1 : Theme.grow(Theme.pop-from, openness);
+        transform-origin: { x: Theme.material ? self.width / 2 : from-x, y: Theme.material ? self.height / 2 : from-y };
         // Glass: the tint over the plugin's glass; Material: its tonal surface
         border-radius: Theme.radius-popover + 4px;
         // (with the plugin, only its glass, its tint and rim: the glass/Dialog.qml
@@ -601,7 +606,7 @@ export component EmojiPicker inherits Window {
                     height: 2px;
                     border-radius: 1px;
                     background: Theme.accent;
-                    animate width { duration: Theme.move-fast; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+                    animate width { duration: Theme.time-settle; easing: Ease.settle; }
                 }
                 tt := TouchArea {
                     mouse-cursor: pointer;

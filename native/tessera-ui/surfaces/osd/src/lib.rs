@@ -909,13 +909,11 @@ impl Part for Osd {
                 }
             }
             if st.shell.plugin && !st.shell.look.material && w.surface.mapped.get() {
-                let (ww, wh) = w.surface.logical_size();
-                let p = w.ui.get_progress().max(0.0);
-                let s = 0.94 + 0.06 * p;
-                // (scaled about the window's centre, as the QML Glass item)
-                let (cx, cy) = (ww as f32 / 2.0, wh as f32 / 2.0);
-                let (x, y) = (cx + (M as f32 - cx) * s, cy + (M as f32 - cy) * s);
-                let shape = theme::glass_shape(&st.shell.look, x, y, 280.0 * s, (wh as f32 - 2.0 * M as f32) * s, 26.0 * s, p.min(1.0), 1.0);
+                let (_, wh) = w.surface.logical_size();
+                let (p, s) = (w.ui.get_body_opacity(), w.ui.get_body_scale());
+                // (scaled about the middle of its top edge, as osd.slint)
+                let (x, y, gw, gh) = theme::grown(M as f32, M as f32, 280.0, wh as f32 - 2.0 * M as f32, s, 140.0, 0.0);
+                let shape = theme::glass_shape(&st.shell.look, x, y, gw, gh, 26.0 * s, p, 1.0);
                 let key = if p > 0.002 { tessera_core::theme::glass_key(&shape) } else { String::new() };
                 if key != w.glass_sent {
                     st.shell.glass.set(&w.output, HUD_NS, if p > 0.002 { std::slice::from_ref(&shape) } else { &[] });

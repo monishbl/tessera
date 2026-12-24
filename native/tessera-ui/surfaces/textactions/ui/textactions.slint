@@ -6,7 +6,7 @@
 // this draws it. Glass: the plugin's glass behind a clear panel (lib.rs
 // sends its shape); Material: its own tonal surface.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { PillButton, Spinner, Switch } from "@tessera/widgets.slint";
 
 export struct TaRow {
@@ -66,6 +66,8 @@ export component TextActions inherits Window {
     in property <length> panel-x;
     in property <length> anchor-y;
     in property <bool> above;
+    // Glass grows out of the pointer: how far along the panel it is
+    in property <length> origin-x: 160px;
     in property <bool> shown; // drives the open/close animation
     // 0 the actions, 1 "Send to…?", 2 a result
     in property <int> screen;
@@ -96,7 +98,8 @@ export component TextActions inherits Window {
     out property <length> panel-height: panel.height;
     out property <length> body-x: panel.x;
     out property <length> body-y: panel.y;
-    out property <float> body-scale: panel.transform-scale;
+    out property <float> body-scale: Theme.material ? 0.97 + 0.03 * min(1, openness) : Theme.grow(Theme.pop-from, openness);
+    out property <length> body-ox: Theme.material ? panel-width / 2 : origin-x;
     out property <float> body-opacity: panel.opacity;
     property <length> pad: Theme.material ? 12px : 8px;
     property <length> inner: panel-width - 2 * pad;
@@ -106,10 +109,10 @@ export component TextActions inherits Window {
     title: "Text actions";
     default-font-family: Theme.font;
 
-    // (as the emoji picker's: Material's spring, Glass's softer one; closing on the exit curve)
+    // (Material: as the emoji picker's; Glass: it pops out of the pointer, 24 Dec)
     animate openness {
-        duration: Theme.motion(shown ? (Theme.material ? 303ms : 370ms) : Theme.popover * 0.7);
-        easing: shown ? (Theme.material ? spring(0.16) : spring(0.3)) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.4, 0, 1, 1);
+        duration: Theme.material ? Theme.motion(shown ? 303ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
+        easing: Theme.material ? (shown ? spring(0.16) : cubic-bezier(0.3, 0, 0.8, 0.15)) : shown ? Ease.pop : Ease.leave;
     }
     changed openness => {
         if !shown && openness <= 0.001 { closed(); }
@@ -135,12 +138,12 @@ export component TextActions inherits Window {
 
         panel := Rectangle {
             x: panel-x;
-            y: (above ? anchor-y - self.height : anchor-y) + (1 - openness) * (above ? 6px : -6px);
+            y: (above ? anchor-y - self.height : anchor-y) + (Theme.material ? (1 - openness) * (above ? 6px : -6px) : 0px);
             width: panel-width;
             height: col.preferred-height + 2 * pad;
-            opacity: min(1, openness);
-            transform-scale: 0.97 + 0.03 * min(1, openness);
-            transform-origin: { x: self.width / 2, y: above ? self.height : 0px };
+            opacity: Theme.material ? min(1, openness) : Theme.pop-fade(openness, shown);
+            transform-scale: body-scale;
+            transform-origin: { x: body-ox, y: above ? self.height : 0px };
             border-radius: Theme.material ? 24px : Theme.radius-popover;
             background: Theme.material ? Theme.m3-surface-container.with-alpha(Theme.panel-alpha) : Theme.plugin ? transparent : Theme.panel;
             border-width: Theme.material || Theme.plugin ? 0 : 0.5px;

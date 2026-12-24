@@ -7,7 +7,7 @@
 // faded with the dialog); Material: its solid surface, the tabs a connected
 // button group.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Keycap } from "@tessera/widgets.slint";
 
 export struct CsBind {
@@ -154,8 +154,9 @@ export component Cheatsheet inherits Window {
     in property <bool> on-glass;
     in-out property <int> tab: 0;
     // the dialog, for the glass (window px)
-    out property <float> fade: min(1, progress);
-    out property <float> scale: 0.96 + 0.04 * progress;
+    // (24 Dec: Glass pops from 88 % about its middle, whole well before it settles)
+    out property <float> fade: Theme.material ? min(1, progress) : Theme.pop-fade(progress, shown);
+    out property <float> scale: Theme.material ? 0.96 + 0.04 * progress : Theme.grow(Theme.dialog-from, progress);
     out property <float> body-x: body.x / 1px + m / 1px;
     out property <float> body-y: body.y / 1px + m / 1px;
     out property <float> body-w: body.width / 1px - 2 * m / 1px;
@@ -188,8 +189,8 @@ export component Cheatsheet inherits Window {
     animate progress {
         // (Dialog.qml: Material ω 20.1 ζ 0.90, Glass ω 16.2 ζ 0.77; closes in
         // panel × 0.6 on the look's exit curve)
-        duration: Theme.motion(shown ? (Theme.material ? 312ms : 388ms) : Theme.motion-panel * 0.6);
-        easing: shown ? (Theme.material ? spring(0.1) : spring(0.23)) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.4, 0.0, 1.0, 1.0);
+        duration: Theme.material ? Theme.motion(shown ? 312ms : Theme.motion-panel * 0.6) : shown ? Theme.time-pop : Theme.time-out;
+        easing: shown ? (Theme.material ? spring(0.1) : Ease.pop) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : Ease.leave;
     }
     changed progress => {
         if !shown && progress <= 0.001 { closed(); }

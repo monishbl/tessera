@@ -109,6 +109,9 @@ struct Win {
     hide_timer: slint::Timer,
     tip_timer: slint::Timer,
     tips_warm: bool,
+    /// Glass: where the pointer last was as it magnified, from the dock's
+    /// middle (the row settles from there once it goes)
+    mag_x: Option<f32>,
     /// it auto-hides now (as last worked out)
     auto: bool,
     /// a finger on it: where it went down, where it is, whether it swiped up
@@ -117,6 +120,15 @@ struct Win {
     touch_hold: slint::Timer,
     /// the on-screen keyboard is up here: hidden, out of its way (#151)
     under_keyboard: bool,
+}
+
+impl Win {
+    /// An icon's centre on the screen, where the row comes to: magnified
+    /// under the pointer, else at rest (not half way, as it's drawn now)
+    fn centre(&self, slot: &ui::DockSlot, m: &Metrics) -> f32 {
+        let (x, size, pill) = if self.ui.get_magnified() { (slot.x, slot.size, self.ui.get_pill_width()) } else { (slot.rest_x, m.base, self.ui.get_rest_pill_width()) };
+        (self.surface.logical_size().0 as f32 - pill) / 2.0 + x + size / 2.0
+    }
 }
 
 struct MenuWin {
@@ -495,10 +507,19 @@ impl Dock {
             }
             w.hot = hit.hot;
             slots.clear();
-            for (i, (slot, p)) in base_slots.iter().zip(&hit.placed).enumerate() {
+            // (the magnified row stays as the pointer left it: dock.slint's `mag`
+            // settles from it to the row at rest, and back)
+            let magnified = hit.hovered && !m.material && m.max_scale > 1.0;
+            if magnified {
+                w.mag_x = rel.map(|(x, _)| x);
+            }
+            let (rest, rest_w) = layout::place(&m, &dividers, None);
+            let (big, big_w) = if magnified { (hit.placed, hit.pill_w) } else { layout::place(&m, &dividers, w.mag_x.filter(|_| !m.material)) };
+            for (i, ((slot, p), r)) in base_slots.iter().zip(&big).zip(&rest).enumerate() {
                 let mut slot = slot.clone();
                 slot.x = p.x;
                 slot.size = p.size;
+                slot.rest_x = r.x;
                 slot.lead = p.lead;
                 slot.hot = hit.hot == Some(i);
                 slot.pressed = w.pressed.is_some_and(|(j, _)| j == i);
@@ -507,7 +528,9 @@ impl Dock {
             // (by item: an app opening or closing adds or removes only its
             // icon; the others keep theirs, mid-hop included)
             w.slots.set_keyed(std::mem::take(&mut slots), |s| s.key.clone());
-            ui.set_pill_width(hit.pill_w);
+            ui.set_pill_width(big_w);
+            ui.set_rest_pill_width(rest_w);
+            ui.set_magnified(magnified);
             ui.set_base(m.base);
             ui.set_pad(m.pad);
             ui.set_gap(m.gap);
@@ -703,7 +726,7 @@ impl Dock {
         let m = self.metrics(st);
         let Some(w) = self.wins.iter().find(|w| w.output == output) else { return };
         let slot = w.slots.get(i).unwrap_or_default();
-        let at = w.ui.get_pill_x() + slot.x + if m.material { m.base } else { slot.size } / 2.0;
+        let at = w.centre(&slot, &m);
         st.shell.sender("downloadsstack")(Box::new(serde_json::json!({"open": true, "screen": output, "x": at, "barH": m.bar_h, "gap": m.bottom_gap})));
         self.stack_open = true;
         self.update(st);
@@ -717,7 +740,7 @@ impl Dock {
         let Some(w) = self.wins.iter().find(|w| w.output == output) else { return };
         // the screen x the menu points at: the icon's centre
         let slot = w.slots.get(i).unwrap_or_default();
-        let at = w.ui.get_pill_x() + slot.x + if m.material { m.base } else { slot.size } / 2.0;
+        let at = w.centre(&slot, &m);
         // (the Trash's count is the watcher's, counted on its thread: a
         // read_dir of a big Trash here held up the menu)
         let mut rows = model::menu(&it, self.trash);
@@ -945,6 +968,7 @@ impl Part for Dock {
             hide_timer: slint::Timer::default(),
             tip_timer: slint::Timer::default(),
             tips_warm: false,
+            mag_x: None,
             auto: false,
             finger: None,
             touch_hold: slint::Timer::default(),
@@ -1201,7 +1225,7 @@ impl Part for Dock {
             }
             let ui = &w.ui;
             let shown = ui.get_slide() < 0.999 && !self.items.is_empty();
-            let shapes: Vec<tessera_core::theme::GlassShape> = if shown { vec![theme::glass_shape(&look, ui.get_pill_x(), ui.get_pill_y(), ui.get_pill_width(), m.bar_h, m.corner, 1.0, 1.0)] } else { Vec::new() };
+            let shapes: Vec<tessera_core::theme::GlassShape> = if shown { vec![theme::glass_shape(&look, ui.get_pill_x(), ui.get_pill_y(), ui.get_pill_w(), m.bar_h, m.corner, 1.0, 1.0)] } else { Vec::new() };
             let key = format!("{shapes:?}");
             if key != w.glass_sent {
                 st.shell.glass.set(&w.output, NS, &shapes);
@@ -1213,13 +1237,12 @@ impl Part for Dock {
                 return;
             }
             let ui = &mw.ui;
-            let p = ui.get_progress();
             let s = ui.get_panel_scale();
             let (px, py, pw, ph) = (ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_width(), ui.get_panel_height());
-            // scaled about its bottom centre, as dock.slint
-            let (x, y) = (px + pw * (1.0 - s) / 2.0, py + ph * (1.0 - s));
-            let opacity = p.min(1.0);
-            let shape = theme::glass_shape(&look, x, y, pw * s, ph * s, ui.get_radius() * s, opacity, 1.0);
+            // scaled about its bottom edge, over the icon it's for, as dock.slint
+            let (x, y, gw, gh) = theme::grown(px, py, pw, ph, s, ui.get_panel_from_x(), ph);
+            let opacity = ui.get_panel_opacity();
+            let shape = theme::glass_shape(&look, x, y, gw, gh, ui.get_radius() * s, opacity, 1.0);
             let key = format!("{shape:?}");
             if key != mw.glass_sent {
                 st.shell.glass.set(&mw.output, MENU_NS, if opacity > 0.002 { std::slice::from_ref(&shape) } else { &[] });

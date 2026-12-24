@@ -2530,7 +2530,10 @@ impl Part for Desktop {
         }
         if w.ui.get_stack_open() {
             let rows = (w.ui.get_stack_files().row_count().min(16).div_ceil(4)) as f32;
-            shapes.push(theme::wallpaper_glass_shape(&look, w.ui.get_stack_x(), w.ui.get_stack_y(), 4.0 * 96.0 + 24.0, rows * 96.0 + 48.0, 18.0, 1.0, 18.0, 20.0));
+            // (popping out about its middle, as drawn)
+            let (pw, ph, s) = (4.0 * 96.0 + 24.0, rows * 96.0 + 48.0, w.ui.get_stack_scale());
+            let (x, y, pw, ph) = theme::grown(w.ui.get_stack_x(), w.ui.get_stack_y(), pw, ph, s, pw / 2.0, ph / 2.0);
+            shapes.push(theme::wallpaper_glass_shape(&look, x, y, pw, ph, 18.0 * s, w.ui.get_stack_fade(), 18.0 * s, 20.0));
         }
         let key = format!("{shapes:?}");
         if key != w.glass_sent {
@@ -2543,9 +2546,11 @@ impl Part for Desktop {
                 return;
             }
             let ui = &mw.ui;
-            let p = ui.get_progress();
+            let p = ui.get_panel_fade();
             let s = ui.get_panel_scale();
-            let shape = theme::glass_shape(&look, ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_width() * s, ui.get_panel_height() * s, ui.get_radius() * s, p.min(1.0), 1.0);
+            // (out of the pointer, as drawn)
+            let (x, y, pw, ph) = theme::grown(ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_width(), ui.get_panel_height(), s, ui.get_panel_ox(), ui.get_panel_oy());
+            let shape = theme::glass_shape(&look, x, y, pw, ph, ui.get_radius() * s, p, 1.0);
             let key = format!("{shape:?}");
             if key != mw.glass_sent {
                 st.shell.glass.set(&output, MENU_NS, if p > 0.002 { std::slice::from_ref(&shape) } else { &[] });

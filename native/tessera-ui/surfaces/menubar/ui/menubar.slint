@@ -5,7 +5,7 @@
 // (Slint draws no cut-outs: the battery's bolt and its number inside are
 // outlined instead of cut out of the fill.)
 
-import { Theme, Icons } from "@tessera/theme.slint";
+import { Theme, Ease, Icons } from "@tessera/theme.slint";
 import { Spaces, Chip, Island, Live, Ctl, AlertRow, AlertAct, Ring, IslandStats, BatteryGlyph, ActRow, RecentRow, LevelRow, DictView, DictWord } from "island.slint";
 import { AsstView, AsstStep, AsstRow, AsstMsg } from "assistant.slint";
 import { TourView } from "tour.slint";
@@ -1045,8 +1045,8 @@ export component Menu inherits Window {
     default-font-family: Theme.font;
 
     animate openness {
-        duration: Theme.motion(shown ? 420ms : 140ms);
-        easing: shown ? spring(0.3) : ease-in;
+        duration: Theme.material ? Theme.motion(shown ? 420ms : 140ms) : shown ? Theme.time-pop : Theme.time-out;
+        easing: Theme.material ? (shown ? spring(0.3) : ease-in) : shown ? Ease.pop : Ease.leave;
     }
     changed openness => {
         if !shown && openness <= 0.001 { closed(); }
@@ -1083,11 +1083,13 @@ export component Menu inherits Window {
 
         panel := Rectangle {
             x: panel-left;
-            y: 34px + (1 - openness) * -8px;
+            y: Theme.material ? 34px + (1 - openness) * -8px : 34px;
             width: menu-w + 2 * pad;
             height: min(content.preferred-height + 2 * pad, root.height - 34px - 24px);
             transform-origin: { x: context ? self.width / 2 : 18px, y: 0px };
-            transform-scale: context ? 0.94 + 0.06 * openness : 0.92 + 0.08 * openness;
+            // (Glass: out of its bar item, 24 Dec; its glass follows panel-scale,
+            // this origin and this opacity, src/lib.rs)
+            transform-scale: !Theme.material ? Theme.grow(Theme.pop-from, openness) : context ? 0.94 + 0.06 * openness : 0.92 + 0.08 * openness;
             opacity: min(1, openness * 1.6);
             border-radius: Theme.radius-menu;
             // (Glass on the plugin: MenuPopover draws only the glass, with its

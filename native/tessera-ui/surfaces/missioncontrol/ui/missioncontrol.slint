@@ -8,7 +8,7 @@
 // Overview), its surface only until the picture is there. Rust lays it out and
 // decides hover, clicks and drags from the pointer (one tracker).
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 
 export struct McMini {
     x: length,
@@ -73,9 +73,12 @@ export component MissionControlPanel inherits Window {
 
     out property <float> progress: shown ? 1 : 0;
     animate progress {
-        duration: Theme.move-emphasized;
-        easing: shown ? (Theme.material ? cubic-bezier(0.05, 0.7, 0.1, 1.0) : cubic-bezier(0.2, 0.9, 0.1, 1.0)) : (Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.4, 0, 1, 1));
+        // (24 Dec: Glass on the pop spring, its windows growing in gently)
+        duration: Theme.material ? Theme.move-emphasized : shown ? Theme.time-pop : Theme.time-out;
+        easing: shown ? (Theme.material ? cubic-bezier(0.05, 0.7, 0.1, 1.0) : Ease.pop) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : Ease.leave;
     }
+    // (never past 1: the spring overshoots, an opacity must not)
+    property <float> veil: max(0, min(1, progress));
     changed progress => {
         if !shown && progress <= 0.001 { closed(); }
     }
@@ -108,21 +111,21 @@ export component MissionControlPanel inherits Window {
     // until the picture is decoded)
     Rectangle {
         background: Theme.material ? (on-wall ? transparent : Theme.panel) : glass-fill;
-        opacity: progress;
+        opacity: veil;
     }
     if on-wall: Image {
         width: 100%;
         height: 100%;
         source: wallpaper;
         image-fit: cover;
-        opacity: progress;
+        opacity: veil;
         accessible-role: none;
     }
     if on-wall: Rectangle {
-        background: Theme.m3-scrim.with-alpha(0.5 * progress);
+        background: Theme.m3-scrim.with-alpha(0.5 * veil);
     }
     if !Theme.material: Rectangle {
-        background: #000000.with-alpha(0.18 * progress);
+        background: #000000.with-alpha(0.18 * veil);
     }
 
     keys := FocusScope {
@@ -140,7 +143,7 @@ export component MissionControlPanel inherits Window {
         height: 40px;
         alignment: center;
         spacing: 12px;
-        opacity: progress;
+        opacity: veil;
         Image {
             width: 40px;
             height: 40px;
@@ -167,7 +170,7 @@ export component MissionControlPanel inherits Window {
     // The spaces bar
     if !expose: Rectangle {
         y: card-y + (1 - progress) * -30px - card-y;
-        opacity: progress;
+        opacity: veil;
         for c in cards: card := Rectangle {
             property <bool> dragged: drag-space == c.id;
             property <bool> marked: c.current || (drop-on == c.id && drag-space > 0 && !dragged);
@@ -254,8 +257,8 @@ export component MissionControlPanel inherits Window {
         y: stage-y;
         width: stage-w;
         height: stage-h;
-        opacity: progress;
-        transform-scale: 0.96 + 0.04 * progress;
+        opacity: veil;
+        transform-scale: Theme.material ? 0.96 + 0.04 * progress : Theme.grow(0.92, progress);
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         if tiles.length == 0: Text {
             text: "No windows";
@@ -278,7 +281,7 @@ export component MissionControlPanel inherits Window {
                 // before their pictures came)
                 background: Theme.material ? Theme.m3-surface-container-highest : Theme.dark ? #1a1a1f : #e4e4e7;
                 transform-scale: tile.hot ? 1.02 : 1;
-                animate transform-scale { duration: Theme.move-fast; }
+                animate transform-scale { duration: Theme.material ? Theme.move-fast : Theme.time-settle; easing: Theme.material ? linear : Ease.settle; }
                 transform-origin: { x: self.width / 2, y: self.height / 2 };
                 clip: true;
                 Image {

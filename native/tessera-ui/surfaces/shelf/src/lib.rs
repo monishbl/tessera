@@ -709,7 +709,7 @@ impl Part for Shelf {
         }
     }
 
-    /// The card's glass (Glass), following its fade and slide; accessibility
+    /// The card's glass (Glass), following it as it pops and fades; accessibility
     fn after_frame(&mut self, st: &mut State) {
         if let Some(w) = &mut self.zone {
             crate::picture::second_frame(&w.surface, &mut w.settled);
@@ -726,8 +726,9 @@ impl Part for Shelf {
             return;
         }
         let ui = &w.ui;
-        let o = ui.get_fade();
-        let shape = theme::glass_shape(&st.shell.look, logic::M + ui.get_slide(), ui.get_card_y(), logic::CARD_W, ui.get_card_h(), 20.0, o, 1.0);
+        let (s, o, h) = (ui.get_card_scale(), ui.get_card_opacity(), ui.get_card_h());
+        let (x, y, gw, gh) = theme::grown(logic::M + ui.get_slide(), ui.get_card_y(), logic::CARD_W, h, s, ui.get_card_from_x(), h / 2.0);
+        let shape = theme::glass_shape(&st.shell.look, x, y, gw, gh, 20.0 * s, o, 1.0);
         let key = if o > 0.002 { tessera_core::theme::glass_key(&shape) } else { String::new() };
         if key != w.glass_sent {
             st.shell.glass.set(&w.output, NS, if o > 0.002 { std::slice::from_ref(&shape) } else { &[] });

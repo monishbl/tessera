@@ -28,18 +28,22 @@ pub fn critical(spring: f64) -> f64 {
 
 /// The longest frame the island's size moves by: after a stall (its content
 /// just made) it goes on from where it was, not from where it would be
-pub const FRAME_MAX_MS: f64 = 34.0;
+/// (three frames at 60 Hz: at 34 ms, two dropped frames in a row already
+/// put it behind the clock, and it opened in slow motion; 24 Dec)
+pub const FRAME_MAX_MS: f64 = 50.0;
 
 /// The island's spring and its damping while it grows, by the motion setting
-/// (QML's Subtle 5.0/0.36, Expressive 4.2/0.26 and Snappy 7.28/0.54 passed
-/// their size by 5 %, 13 % and nothing; now 2 % at most)
+/// (QML's Subtle 5.0/0.36, Expressive 4.2/0.26 and Snappy 7.28/0.54). It is
+/// there in about 130-200 ms and passes its size once: Expressive by 6 %,
+/// Subtle by 3 %, Snappy and Material not at all (24 Dec: Expressive was the
+/// slowest of the three, 290 ms with no bounce). Shrinking never does (`aim`).
 pub fn island(snappy: bool, expressive: bool) -> (f64, f64) {
     if snappy {
         (7.28, 0.54)
     } else if expressive {
-        (4.2, 0.40)
+        (7.0, 0.40)
     } else {
-        (5.0, 0.47)
+        (6.5, 0.42)
     }
 }
 
@@ -76,7 +80,7 @@ impl Spring {
         }
     }
 
-    /// The island's size: growing, on `damping` (a slight overshoot at most);
+    /// The island's size: growing, on `damping` (one small overshoot);
     /// shrinking, with none at all. The spring that gave a lively opening
     /// (4.2/0.26, 16 % past its size) took a closing island from 300 px to
     /// -11 and back up to 31 of its 26: it vanished, came back and went again
@@ -269,20 +273,31 @@ mod tests {
     }
 
     #[test]
-    fn the_island_never_bounces() {
+    fn the_island_bounces_once_opening_never_closing() {
         for (snappy, expressive) in [(false, false), (false, true), (true, true)] {
             let (k, d) = island(snappy, expressive);
             for frame_ms in [1000.0 / 60.0, 1000.0 / 120.0, FRAME_MAX_MS] {
-                // opening: past its size by 2 % of the way at most
+                // opening: quickly there, past its size once and by a little
+                // (Expressive shows it, Snappy doesn't), no second dip
                 let mut s = Spring::at(26.0, k, d, 0.5);
                 s.aim(300.0, d);
-                let (mut top, mut ms) = (0.0_f64, 0.0);
+                let (mut top, mut ms, mut there, mut dip) = (0.0_f64, 0.0, None, f64::MAX);
                 while s.moving() {
                     s.advance(frame_ms);
                     ms += frame_ms;
                     top = top.max(s.value());
+                    if there.is_none() && s.value() >= 0.95 * 300.0 {
+                        there = Some(ms);
+                    }
+                    if there.is_some() && s.value() < top {
+                        dip = dip.min(s.value());
+                    }
                 }
-                assert!(top <= 300.0 + 0.02 * 274.0, "{k}/{d}: up to {top}");
+                let past = (top - 300.0) / 274.0;
+                assert!(past <= 0.08, "{k}/{d}: up to {top}");
+                assert!(!expressive || snappy || past >= 0.04, "{k}/{d}: no bounce to see, {top}");
+                assert!(there.is_some_and(|t| t <= 201.0), "{k}/{d}: there after {there:?} ms");
+                assert!(dip >= 298.0, "{k}/{d}: dips to {dip}");
                 assert!(ms < 700.0, "{k}/{d}: opened in {ms} ms");
                 // closing, at rest or caught still opening: down, never under
                 // its size, and never up again (it blinked out and back)

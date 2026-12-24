@@ -8,7 +8,7 @@
 // Glass: the panel sits on the plugin's glass (Rust sends its shape);
 // Material: a solid surface container. Numbers are the QML's.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 
 export struct Thumb {
     name: string, // the file's name, for screen readers
@@ -35,6 +35,9 @@ export component WallpaperPicker inherits Window {
     out property <length> panel-y: body.y;
     out property <length> panel-width: body.width;
     out property <length> panel-height: body.height;
+    // (Glass: as drawn, scaled about the middle of its bottom edge)
+    out property <float> panel-scale: body.transform-scale;
+    out property <float> panel-opacity: body.opacity;
     callback apply(int);
     callback open-folder();
     callback dismissed();
@@ -67,12 +70,26 @@ export component WallpaperPicker inherits Window {
 
     // Theme.motion.panel, emphasized in and the exit curve out (each look's)
     animate progress {
-        duration: Theme.move-emphasized;
-        easing: shown ? (Theme.material ? cubic-bezier(0.05, 0.7, 0.1, 1.0) : cubic-bezier(0.2, 0.9, 0.1, 1.0)) : (Theme.material ? cubic-bezier(0.3, 0.0, 0.8, 0.15) : cubic-bezier(0.4, 0.0, 1.0, 1.0));
+        // (24 Dec: Glass pops up from the screen's bottom edge)
+        duration: Theme.material ? Theme.move-emphasized : shown ? Theme.time-pop : Theme.time-out;
+        easing: shown ? (Theme.material ? cubic-bezier(0.05, 0.7, 0.1, 1.0) : Ease.pop) : Theme.material ? cubic-bezier(0.3, 0.0, 0.8, 0.15) : Ease.leave;
     }
     changed progress => {
-        if !shown && progress <= 0.001 { closed(); }
+        if shown { came = true; }
+        if !shown && progress <= 0.001 {
+            came = false;
+            closed();
+        }
     }
+    // Glass: the thumbnails in view come in one after another as it opens, off
+    // this one clock; `came` holds it at 1 while the panel leaves
+    property <bool> came;
+    property <float> clock: shown || came ? 1 : 0;
+    animate clock { duration: shown || came ? Theme.time-cascade : 0ms; }
+    // (watched, so it does go back to 0 while nothing draws it: left unread,
+    // it would open the next time from 1, with no cascade)
+    changed clock => { }
+    property <int> first-seen: max(0, floor(list-offset / step));
     // (out-quad for a flick, else ease-out)
     animate list-offset { duration: Theme.motion(glide); easing: flinging ? cubic-bezier(0.5, 1, 0.89, 1) : cubic-bezier(0, 0, 0.58, 1); }
 
@@ -185,10 +202,12 @@ export component WallpaperPicker inherits Window {
 
         body := Rectangle {
             x: m;
-            y: m + (1 - progress) * 16px;
+            y: Theme.material ? m + (1 - progress) * 16px : m;
             width: root.width - 2 * m;
             height: root.height - 2 * m;
-            opacity: progress;
+            opacity: Theme.material ? progress : Theme.pop-fade(progress, shown);
+            transform-scale: Theme.material ? 1 : Theme.grow(Theme.dialog-from, progress);
+            transform-origin: { x: self.width / 2, y: self.height };
             border-radius: Theme.radius-panel;
             // (Material, see-through: its surface at the panel alpha, Theme.veil)
             background: on-glass ? transparent : Theme.material ? Theme.panel.with-alpha(Theme.panel-alpha) : Theme.panel;
@@ -273,7 +292,12 @@ export component WallpaperPicker inherits Window {
                 }
 
                 for t[i] in thumbs: Rectangle {
+                    // (counted from the first in view: it opens at the current one)
+                    property <float> k: Theme.material || i < first-seen || i > first-seen + 8 ? 1 : Theme.cascade(clock, i - first-seen);
                     x: 4px + i * step - list-offset;
+                    y: (1 - k) * Theme.cascade-rise;
+                    transform-scale: Theme.grow(Theme.cascade-from, k);
+                    transform-origin: { x: self.width / 2, y: self.height / 2 };
                     width: thumb-w;
                     height: thumb-h + 8px + 20px;
                     accessible-role: list-item;
@@ -299,7 +323,7 @@ export component WallpaperPicker inherits Window {
                         border-width: chosen ? 3px : i == current ? 2px : 0;
                         border-color: chosen ? Theme.accent : Theme.material ? Theme.m3-secondary : Theme.label;
                         transform-scale: touch.has-hover ? 1.03 : 1;
-                        animate transform-scale { duration: Theme.move-fast; }
+                        animate transform-scale { duration: Theme.material ? Theme.move-fast : Theme.time-settle; easing: Theme.material ? linear : Ease.settle; }
 
                         // (Material: a gap inside the chosen one's outline)
                         inner := Rectangle {

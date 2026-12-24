@@ -329,10 +329,10 @@ impl Part for DownloadsStack {
         }
         let (cx, cy, cw, ch) = (u.get_card_x(), u.get_card_y(), u.get_card_w(), u.get_card_h());
         let (p, s) = (u.get_fade(), u.get_scale());
-        // (the card scales about the bottom middle of the window it sits in: 24 px under the card)
-        let (ox, oy) = (cx + cw / 2.0, cy + ch + 24.0);
-        let (x, y) = (ox + (cx - ox) * s, oy + (cy - oy) * s);
-        let shape = theme::glass_shape(&st.shell.look, x, y, cw * s, ch * s, 18.0 * s, p, 1.0);
+        // (the card scales about the bottom of the body it sits in, over the
+        // dock's icon: the body is 24 px wider than the card all round)
+        let (x, y, gw, gh) = theme::grown(cx, cy, cw, ch, s, u.get_from_x() - 24.0, ch + 24.0);
+        let shape = theme::glass_shape(&st.shell.look, x, y, gw, gh, 18.0 * s, p, 1.0);
         let key = format!("{shape:?}");
         if key != w.glass_sent {
             st.shell.glass.set(&w.output, STACK_NS, if p > 0.002 { std::slice::from_ref(&shape) } else { &[] });

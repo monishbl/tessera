@@ -207,6 +207,9 @@ impl Translation {
         let Some(t) = t else {
             self.shown = false;
             if let Some(w) = &mut self.win {
+                w.ui.set_shown(false);
+                // (looked at, so it goes back to nothing now: nothing draws it while hidden)
+                let _ = w.ui.get_progress();
                 w.surface.hide();
                 st.shell.glass.set(&w.output, NS_TRANSLATION, &[]);
                 w.glass_sent.clear();
@@ -232,6 +235,7 @@ impl Translation {
         w.ui.set_busy(t["busy"].as_bool().unwrap_or(false));
         w.ui.set_error(s("error").into());
         if !self.shown {
+            w.ui.set_shown(true);
             w.surface.show(0, 0);
             self.shown = true;
         }
@@ -283,7 +287,9 @@ impl Translation {
         if !st.shell.plugin || st.shell.look.material {
             return;
         }
-        let shapes = if shown { vec![theme::glass_shape(&st.shell.look, x, y, cw, ch, 20.0, 1.0, 1.0)] } else { Vec::new() };
+        let (s, o) = (ui.get_card_scale(), ui.get_card_opacity());
+        let (gx, gy, gw, gh) = theme::grown(x, y, cw, ch, s, cw / 2.0, ch / 2.0);
+        let shapes = if shown && o > 0.002 { vec![theme::glass_shape(&st.shell.look, gx, gy, gw, gh, 20.0 * s, o, 1.0)] } else { Vec::new() };
         let output = w.output.clone();
         super::send_glass(st, &output, NS_TRANSLATION, &shapes, &mut w.glass_sent);
     }

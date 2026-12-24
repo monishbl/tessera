@@ -158,6 +158,13 @@ pub fn place(screen: (f64, f64, f64, f64), pointer: Option<(f64, f64)>, w: f64, 
     }
 }
 
+/// Where along the panel (its left at `x`) the pointer is, for it to grow out
+/// of: the near corner; its middle when it opened in the screen's
+pub fn origin_x(screen: (f64, f64, f64, f64), pointer: Option<(f64, f64)>, x: f64, w: f64) -> f64 {
+    let (ox, oy, sw, sh) = screen;
+    pointer.filter(|(px, py)| *px >= ox && *px < ox + sw && *py >= oy && *py < oy + sh).map_or(w / 2.0, |(px, _)| (px - ox - x).clamp(0.0, w))
+}
+
 /// An HTTP failure in words: what happened and how to fix it
 pub fn error_text(m: &Model, status: u16, body: &str) -> String {
     let j: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -401,6 +408,7 @@ impl TextActions {
         w.ui.set_panel_x(x as f32);
         w.ui.set_anchor_y(y as f32);
         w.ui.set_above(above);
+        w.ui.set_origin_x(origin_x(w.screen, self.src.pointer, x, PANEL_W) as f32);
         w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         st.set_input_region(&w.surface, None);
         w.surface.show(0, 0);
@@ -978,15 +986,14 @@ impl Part for TextActions {
         let ui = &w.ui;
         let s = ui.get_body_scale();
         let (pw, ph) = (ui.get_panel_width(), ui.get_panel_height());
-        let x = ui.get_body_x() + pw * (1.0 - s) / 2.0;
-        // (it scales from its top, or from its bottom when it opened above the pointer)
-        let y = ui.get_body_y() + if ui.get_above() { ph * (1.0 - s) } else { 0.0 };
+        // (out of the pointer: from its top, or its bottom when it opened above it)
+        let (x, y, gw, gh) = theme::grown(ui.get_body_x(), ui.get_body_y(), pw, ph, s, ui.get_body_ox(), if ui.get_above() { ph } else { 0.0 });
         let o = ui.get_body_opacity();
         let r = ui.global::<ui::Theme>().get_radius_popover();
-        let shapes = vec![theme::glass_shape(&st.shell.look, x, y, pw * s, ph * s, r * s, o, 1.0)];
+        let shapes = vec![theme::glass_shape(&st.shell.look, x, y, gw, gh, r * s, o, 1.0)];
         let key = theme::glass_key(&shapes);
         if key != w.glass_sent {
-            st.shell.glass.set(&w.output, NS, if o > 0.002 && w.ui.get_shown() { &shapes } else { &[] });
+            st.shell.glass.set(&w.output, NS, if o > 0.002 { &shapes } else { &[] });
             w.glass_sent = key;
         }
     }
@@ -1017,6 +1024,16 @@ mod tests {
         assert_eq!(place(SCREEN, None, 320.0, 440.0), (800.0, 320.0, false));
         // a second screen's own coordinates
         assert_eq!(place((1920.0, 0.0, 1920.0, 1080.0), Some((2000.0, 100.0)), 320.0, 440.0), (92.0, 112.0, false));
+    }
+
+    #[test]
+    fn grows_out_of_the_pointer() {
+        // right of the pointer: its left corner; left of it: its right one
+        assert_eq!(origin_x(SCREEN, Some((400.0, 300.0)), 412.0, 320.0), 0.0);
+        assert_eq!(origin_x(SCREEN, Some((1800.0, 900.0)), 1468.0, 320.0), 320.0);
+        // centred (no pointer, or on another screen): its middle
+        assert_eq!(origin_x(SCREEN, None, 800.0, 320.0), 160.0);
+        assert_eq!(origin_x(SCREEN, Some((2500.0, 300.0)), 800.0, 320.0), 160.0);
     }
 
     #[test]

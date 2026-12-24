@@ -10,7 +10,7 @@
 //   webClip     its page, the part shown (the top, a part chosen on a first
 //               render, or a CSS selector) and how often it's refreshed
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { IconButton, TextField, Switch, Segmented, PillButton } from "@tessera/widgets.slint";
 
 component Lbl inherits Text {
@@ -38,8 +38,8 @@ export component WidgetOptions inherits Window {
     in property <bool> shown;
     in property <bool> on-glass;
     // the dialog, for the glass (window px)
-    out property <float> fade: min(1, progress);
-    out property <float> scale: 0.96 + 0.04 * progress;
+    out property <float> fade: Theme.material ? min(1, progress) : Theme.pop-fade(progress, shown);
+    out property <float> scale: Theme.material ? 0.96 + 0.04 * progress : Theme.grow(Theme.dialog-from, progress);
     out property <float> body-x: card.x / 1px + m / 1px;
     out property <float> body-y: card.y / 1px + m / 1px;
     out property <float> body-w: card.width / 1px - 2 * m / 1px;
@@ -85,8 +85,8 @@ export component WidgetOptions inherits Window {
     property <length> pad: Theme.material ? 24px : 20px;
     property <float> progress: shown ? 1 : 0;
     animate progress {
-        duration: Theme.motion(shown ? 520ms : 192ms);
-        easing: shown ? spring(0.4) : cubic-bezier(0.4, 0.0, 1.0, 1.0);
+        duration: Theme.material ? Theme.motion(shown ? 520ms : 192ms) : shown ? Theme.time-pop : Theme.time-out;
+        easing: !shown ? cubic-bezier(0.4, 0.0, 1.0, 1.0) : Theme.material ? spring(0.4) : Ease.pop;
     }
     changed progress => {
         if !shown && progress <= 0.001 {

@@ -1052,6 +1052,9 @@ impl Share {
                 if w.up {
                     w.up = false;
                     w.ui.invoke_leave();
+                    // (looked at, so it goes back to nothing now: nothing
+                    // draws it while hidden, and it opened without its entrance)
+                    let _ = w.ui.get_shown();
                     w.surface.hide();
                     st.shell.glass.set(&w.output, NS_CARD, &[]);
                     w.glass_sent.clear();
@@ -1168,6 +1171,9 @@ impl Share {
                 if w.up {
                     w.up = false;
                     w.ui.invoke_leave();
+                    // (looked at, so it goes back to nothing now: nothing
+                    // draws it while hidden, and it opened without its entrance)
+                    let _ = w.ui.get_shown();
                     w.surface.hide();
                     st.shell.glass.set(&w.output, NS_LINK, &[]);
                     w.glass_sent.clear();
@@ -1299,6 +1305,8 @@ trait CardSize {
     fn card_w(&self) -> f32;
     fn want_h(&self) -> f32;
     fn radius(&self) -> f32;
+    /// Its scale (about its middle) and opacity as drawn now
+    fn drawn(&self) -> (f32, f32);
 }
 impl CardSize for ui::ShareCard {
     fn card_w(&self) -> f32 {
@@ -1309,6 +1317,9 @@ impl CardSize for ui::ShareCard {
     }
     fn radius(&self) -> f32 {
         self.global::<ui::Theme>().get_radius_panel()
+    }
+    fn drawn(&self) -> (f32, f32) {
+        (self.get_card_scale(), self.get_card_opacity())
     }
 }
 impl CardSize for ui::LinkCard {
@@ -1321,22 +1332,23 @@ impl CardSize for ui::LinkCard {
     fn radius(&self) -> f32 {
         self.global::<ui::Theme>().get_radius_panel()
     }
+    fn drawn(&self) -> (f32, f32) {
+        (self.get_card_scale(), self.get_card_opacity())
+    }
 }
 
 /// A card's glass (Glass, the plugin there): the card's rectangle, scaled
-/// about the window's centre with its entrance (scale `s0 + (1 - s0)·shown`)
-fn card_glass<T: ComponentHandle + CardSize>(st: &mut State, w: &mut Win<T>, ns: &str, shown: f32, s0: f32) {
+/// about its middle, the window's too, and faded as the card itself is
+fn card_glass<T: ComponentHandle + CardSize>(st: &mut State, w: &mut Win<T>, ns: &str) {
     if !w.up || !w.surface.mapped.get() {
         return;
     }
     let (ww, wh) = w.surface.logical_size();
-    let s = s0 + (1.0 - s0) * shown;
-    let (cx, cy) = (ww as f32 / 2.0, wh as f32 / 2.0);
-    let (x, y) = (cx + (MARGIN - cx) * s, cy + (MARGIN - cy) * s);
+    let (s, o) = w.ui.drawn();
     let (cw, ch) = (ww as f32 - 2.0 * MARGIN, wh as f32 - 2.0 * MARGIN);
+    let (x, y, gw, gh) = theme::grown(MARGIN, MARGIN, cw, ch, s, cw / 2.0, ch / 2.0);
     let radius = w.ui.radius();
-    let o = shown.clamp(0.0, 1.0);
-    let shape = theme::glass_shape(&st.shell.look, x, y, cw * s, ch * s, radius * s, o, 1.0);
+    let shape = theme::glass_shape(&st.shell.look, x, y, gw, gh, radius * s, o, 1.0);
     let key = if o > 0.002 { tessera_core::theme::glass_key(&shape) } else { String::new() };
     if key != w.glass_sent {
         st.shell.glass.set(&w.output, ns, if o > 0.002 { std::slice::from_ref(&shape) } else { &[] });
@@ -1507,8 +1519,7 @@ impl Part for Share {
             if w.up {
                 Self::fit(w);
                 if glass {
-                    let shown = w.ui.get_shown();
-                    card_glass(st, w, NS_CARD, shown, 0.9);
+                    card_glass(st, w, NS_CARD);
                 }
             }
         }
@@ -1519,8 +1530,7 @@ impl Part for Share {
             if w.up {
                 Self::fit(w);
                 if glass {
-                    let shown = w.ui.get_shown();
-                    card_glass(st, w, NS_LINK, shown, 0.96);
+                    card_glass(st, w, NS_LINK);
                 }
             }
         }

@@ -6,7 +6,7 @@
 // sizes nothing; the card takes the preview's own shape within 80% of the
 // screen, as the QML's.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { ScrollIndicator } from "@tessera/widgets.slint";
 import { StIc, StIcon } from "screentools.slint";
 import { LtBox, LtBar, LiveTextLayer, LiveTextBar } from "shoteditor.slint";
@@ -45,8 +45,8 @@ component QlButton inherits Rectangle {
         : danger && hot ? Theme.danger.with-alpha(touch.pressed ? 0.24 : 0.14)
         : !enabled ? transparent : touch.pressed ? Theme.fill-pressed : touch.has-hover ? Theme.fill-hover : transparent;
     animate background { duration: Theme.hover; }
-    transform-scale: touch.pressed && enabled ? (Theme.material ? 1.06 : 0.97) : 1;
-    animate transform-scale { duration: Theme.motion(Theme.material ? 290ms : 100ms); easing: Theme.material ? spring(0.57) : cubic-bezier(0.3333, 1, 0.6667, 1); }
+    transform-scale: touch.pressed && enabled ? (Theme.material ? 1.06 : Theme.press-to) : 1;
+    animate transform-scale { duration: Theme.material ? Theme.motion(290ms) : touch.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material ? spring(0.57) : touch.pressed ? ease-out : Ease.press; }
     accessible-role: button;
     accessible-label: done ? done-tooltip : tooltip;
     accessible-enabled: enabled;
@@ -192,6 +192,7 @@ export component QuickLook inherits Window {
     out property <length> card-w: card.width;
     out property <length> card-h: card.height;
     out property <float> card-scale: card.transform-scale;
+    out property <float> card-opacity: card.opacity;
     // the picture as drawn (Live Text's layer goes exactly over it)
     out property <length> shown-w: pic-w;
     out property <length> shown-h: pic-h;
@@ -207,8 +208,9 @@ export component QuickLook inherits Window {
     }
 
     animate progress {
-        duration: Theme.motion(shown ? 200ms : 140ms);
-        easing: shown ? cubic-bezier(0.3333, 1, 0.6667, 1) : cubic-bezier(0.3333, 0, 0.6667, 0);
+        // (24 Dec: Glass pops from 88 % about its middle)
+        duration: Theme.material ? Theme.motion(shown ? 200ms : 140ms) : shown ? Theme.time-pop : Theme.time-out;
+        easing: shown ? (Theme.material ? cubic-bezier(0.3333, 1, 0.6667, 1) : Ease.pop) : Theme.material ? cubic-bezier(0.3333, 0, 0.6667, 0) : Ease.leave;
     }
     changed progress => {
         if !shown && progress <= 0.001 { closed(); }
@@ -225,7 +227,7 @@ export component QuickLook inherits Window {
 
     // The scrim: a click on it closes
     Rectangle {
-        background: Theme.material ? Theme.m3-scrim.with-alpha(0.32 * progress) : #000000.with-alpha(0.3 * progress);
+        background: Theme.material ? Theme.m3-scrim.with-alpha(0.32 * progress) : #000000.with-alpha(0.3 * max(0, min(1, progress)));
         TouchArea {
             enabled: shown;
             clicked => { root.close-it(); }
@@ -257,8 +259,8 @@ export component QuickLook inherits Window {
         height: nat-h * k * 1px + header + footer;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        opacity: progress;
-        transform-scale: 0.94 + 0.06 * progress;
+        opacity: Theme.material ? progress : Theme.pop-fade(progress, shown);
+        transform-scale: Theme.material ? 0.94 + 0.06 * progress : Theme.grow(Theme.dialog-from, progress);
         border-radius: Theme.material ? Theme.radius-panel : 20px;
         // (Glass on the plugin: only its glass; Theme.panel over it made it darker than the other Glass panels)
         background: Theme.material ? Theme.m3-surface-container : Theme.plugin ? transparent : Theme.panel;
@@ -609,8 +611,8 @@ export component QuickLook inherits Window {
                 width: open-text.preferred-width + (Theme.material ? 32px : 28px);
                 border-radius: Theme.material ? (ot.pressed ? 12px : self.height / 2) : Theme.radius-control;
                 animate border-radius { duration: Theme.move-spatial; easing: spring(0.4); } // (springFast)
-                transform-scale: ot.pressed ? (Theme.material ? 1.04 : 0.97) : 1;
-                animate transform-scale { duration: Theme.motion(Theme.material ? 290ms : 100ms); easing: Theme.material ? spring(0.57) : cubic-bezier(0.3333, 1, 0.6667, 1); }
+                transform-scale: ot.pressed ? (Theme.material ? 1.04 : Theme.press-to) : 1;
+                animate transform-scale { duration: Theme.material ? Theme.motion(290ms) : ot.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material ? spring(0.57) : ot.pressed ? ease-out : Ease.press; }
                 background: Theme.material ? Theme.m3-primary.mix(Theme.m3-on-primary, ot.pressed ? 0.88 : ot.has-hover ? 0.92 : 1)
                     : ot.pressed ? Theme.accent.darker(0.2) : ot.has-hover ? Theme.accent.darker(0.1) : Theme.accent;
                 animate background { duration: Theme.hover; }

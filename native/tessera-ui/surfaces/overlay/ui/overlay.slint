@@ -7,7 +7,7 @@
 // solid surfaces, the toolbar a vibrant primary-container pill whose open
 // widgets are filled primary and square off.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Gl, GIcon } from "@tessera/small-icons.slint";
 import { KeyStop } from "@tessera/focus.slint";
 import { Switch, ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
@@ -75,16 +75,21 @@ component Frame inherits Rectangle {
     // (the screen's size: a component can't read its parent's)
     in property <length> area-w: 100000px;
     in property <length> area-h: 100000px;
+    // (its pop as it comes, OverlayUi's: Rust's glass takes the same)
+    in property <float> pop-scale: 1;
+    in property <float> pop-fade: 1;
     property <length> m: 18px;
     visible: st.shown;
+    transform-scale: pop-scale;
     // (kept on the screen: after a monitor or scale change at least its
     // title bar stays reachable to drag it back)
     x: max(0px, min(st.x * 1px, area-w - 80px)) - m;
     y: max(0px, min(st.y * 1px, area-h - 40px)) - m;
     width: st.w * 1px + 2 * m;
     height: st.h * 1px + 2 * m;
-    opacity: !OvG.open && st.clickthrough ? 0.55 : 1;
-    animate opacity { duration: Theme.hover; }
+    property <float> dim: !OvG.open && st.clickthrough ? 0.55 : 1;
+    animate dim { duration: Theme.hover; }
+    opacity: dim * pop-fade;
     accessible-role: groupbox;
     accessible-label: title;
 
@@ -450,6 +455,37 @@ export component OverlayUi inherits Window {
     out property <float> bar-y: toolbar.y / 1px + 20;
     out property <float> bar-w: toolbar.width / 1px - 40;
     out property <float> bar-h: toolbar.height / 1px - 40;
+    // Glass (24 Dec): the toolbar grows out of the screen's top edge, then
+    // the widgets that come with it pop in one after another; one turned on
+    // from the toolbar pops at once. Closing is at once, as it was
+    out property <float> openness: open ? 1 : 0;
+    animate openness { duration: open ? Theme.time-pop : 0ms; easing: Ease.pop; }
+    out property <float> bar-scale: Theme.material ? 1 : Theme.grow(Theme.pop-from, openness);
+    out property <float> bar-fade: Theme.material ? 1 : Theme.pop-fade(openness, true);
+    property <float> pop0: notes.shown ? 1 : 0;
+    animate pop0 { duration: notes.shown ? Theme.time-pop : 0ms; delay: openness < 0.9 && !Theme.reduce-motion ? 30ms : 0ms; easing: Ease.pop; }
+    property <float> pop1: resources.shown ? 1 : 0;
+    animate pop1 { duration: resources.shown ? Theme.time-pop : 0ms; delay: openness < 0.9 && !Theme.reduce-motion ? 60ms : 0ms; easing: Ease.pop; }
+    property <float> pop2: recorder.shown ? 1 : 0;
+    animate pop2 { duration: recorder.shown ? Theme.time-pop : 0ms; delay: openness < 0.9 && !Theme.reduce-motion ? 90ms : 0ms; easing: Ease.pop; }
+    property <float> pop3: mixer-w.shown ? 1 : 0;
+    animate pop3 { duration: mixer-w.shown ? Theme.time-pop : 0ms; delay: openness < 0.9 && !Theme.reduce-motion ? 120ms : 0ms; easing: Ease.pop; }
+    property <float> pop4: image-w.shown ? 1 : 0;
+    animate pop4 { duration: image-w.shown ? Theme.time-pop : 0ms; delay: openness < 0.9 && !Theme.reduce-motion ? 150ms : 0ms; easing: Ease.pop; }
+    property <float> pop5: crosshair-w.shown ? 1 : 0;
+    animate pop5 { duration: crosshair-w.shown ? Theme.time-pop : 0ms; delay: openness < 0.9 && !Theme.reduce-motion ? 180ms : 0ms; easing: Ease.pop; }
+    property <float> pop6: fps-w.shown ? 1 : 0;
+    animate pop6 { duration: fps-w.shown ? Theme.time-pop : 0ms; delay: openness < 0.9 && !Theme.reduce-motion ? 210ms : 0ms; easing: Ease.pop; }
+    // (by their order in model::WIDGETS)
+    pure function pop(i: int) -> float {
+        return i == 0 ? pop0 : i == 1 ? pop1 : i == 2 ? pop2 : i == 3 ? pop3 : i == 4 ? pop4 : i == 5 ? pop5 : pop6;
+    }
+    public pure function widget-scale(i: int) -> float {
+        return Theme.material || pop(i) == 1 ? 1 : Theme.grow(Theme.pop-from, pop(i));
+    }
+    public pure function widget-fade(i: int) -> float {
+        return Theme.material ? 1 : Theme.pop-fade(pop(i), true);
+    }
     callback dismissed();
     callback toggle(string);
     callback flag(string, string);
@@ -524,6 +560,9 @@ export component OverlayUi inherits Window {
             height: (Theme.material ? 64px : 52px) + 40px;
             x: (root.width - self.width) / 2;
             y: 44px;
+            opacity: bar-fade;
+            transform-origin: { x: self.width / 2, y: 20px };
+            transform-scale: bar-scale;
             Rectangle {
                 x: 20px;
                 y: 20px;
@@ -551,8 +590,8 @@ export component OverlayUi inherits Window {
                     background: Theme.material ? (tool.on ? Theme.m3-primary.mix(Theme.m3-on-primary, tt.pressed ? 0.9 : tt.has-hover ? 0.92 : 1)
                             : Theme.m3-on-primary-container.with-alpha(tt.pressed ? 0.1 : tt.has-hover ? 0.08 : 0))
                         : tool.on ? Theme.accent : tt.has-hover ? Theme.fill-hover : Theme.fill;
-                    transform-scale: Theme.material && tt.pressed ? 1 + min(0.06, 10px / max(1px, self.width)) : 1;
-                    animate transform-scale { duration: Theme.motion(290ms); easing: spring(0.57); } // (springPress)
+                    transform-scale: !tt.pressed ? 1 : Theme.material ? 1 + min(0.06, 10px / max(1px, self.width)) : Theme.press-to;
+                    animate transform-scale { duration: Theme.material ? Theme.motion(290ms) : tt.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material ? spring(0.57) : tt.pressed ? linear : Ease.press; } // (springPress)
                     accessible-role: button;
                     accessible-label: tool.name;
                     accessible-checkable: true;
@@ -596,6 +635,8 @@ export component OverlayUi inherits Window {
             st: notes;
             title: "Notes";
             icon: icons[0];
+            pop-scale: root.widget-scale(0);
+            pop-fade: root.widget-fade(0);
             moved(x, y, w, h) => { root.moved("notes", x, y, w, h); }
             saved => { root.saved("notes"); }
             flag(f) => { root.flag("notes", f); }
@@ -647,6 +688,8 @@ export component OverlayUi inherits Window {
             st: resources;
             title: "Resources";
             icon: icons[1];
+            pop-scale: root.widget-scale(1);
+            pop-fade: root.widget-fade(1);
             moved(x, y, w, h) => { root.moved("resources", x, y, w, h); }
             saved => { root.saved("resources"); }
             flag(f) => { root.flag("resources", f); }
@@ -706,6 +749,8 @@ export component OverlayUi inherits Window {
             st: recorder;
             title: "Recorder";
             icon: icons[2];
+            pop-scale: root.widget-scale(2);
+            pop-fade: root.widget-fade(2);
             min-h: 120px;
             moved(x, y, w, h) => { root.moved("recorder", x, y, w, h); }
             saved => { root.saved("recorder"); }
@@ -761,6 +806,8 @@ export component OverlayUi inherits Window {
             st: mixer-w;
             title: "Volume mixer";
             icon: icons[3];
+            pop-scale: root.widget-scale(3);
+            pop-fade: root.widget-fade(3);
             moved(x, y, w, h) => { root.moved("mixer", x, y, w, h); }
             saved => { root.saved("mixer"); }
             flag(f) => { root.flag("mixer", f); }
@@ -794,6 +841,8 @@ export component OverlayUi inherits Window {
             st: image-w;
             title: "Floating image";
             icon: icons[4];
+            pop-scale: root.widget-scale(4);
+            pop-fade: root.widget-fade(4);
             moved(x, y, w, h) => { root.moved("image", x, y, w, h); }
             saved => { root.saved("image"); }
             flag(f) => { root.flag("image", f); }
@@ -830,6 +879,8 @@ export component OverlayUi inherits Window {
             st: crosshair-w;
             title: "Crosshair";
             icon: icons[5];
+            pop-scale: root.widget-scale(5);
+            pop-fade: root.widget-fade(5);
             moved(x, y, w, h) => { root.moved("crosshair", x, y, w, h); }
             saved => { root.saved("crosshair"); }
             flag(f) => { root.flag("crosshair", f); }
@@ -903,6 +954,8 @@ export component OverlayUi inherits Window {
             st: fps-w;
             title: "FPS limit";
             icon: icons[6];
+            pop-scale: root.widget-scale(6);
+            pop-fade: root.widget-fade(6);
             min-h: 120px;
             moved(x, y, w, h) => { root.moved("fps", x, y, w, h); }
             saved => { root.saved("fps"); }
@@ -923,8 +976,8 @@ export component OverlayUi inherits Window {
                         background: on ? (Theme.material ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, ft.pressed ? 0.9 : ft.has-hover ? 0.92 : 1) : ft.pressed ? Theme.accent.darker(0.2) : ft.has-hover ? Theme.accent.darker(0.1) : Theme.accent)
                             : Theme.material ? Theme.m3-on-surface-variant.with-alpha(ft.pressed ? 0.1 : ft.has-hover ? 0.08 : 0) : ft.pressed ? Theme.fill-pressed : ft.has-hover ? Theme.fill-hover : Theme.fill;
                         animate background { duration: Theme.hover; }
-                        transform-scale: ft.pressed && !Theme.material ? 0.97 : 1;
-                        animate transform-scale { duration: Theme.motion(100ms); easing: ease-out; }
+                        transform-scale: ft.pressed && !Theme.material ? Theme.press-to : 1;
+                        animate transform-scale { duration: ft.pressed ? Theme.time-press-in : Theme.time-press; easing: ft.pressed ? linear : Ease.press; }
                         border-width: Theme.material && !on ? 1px : 0;
                         border-color: Theme.m3-outline-variant;
                         accessible-role: button;

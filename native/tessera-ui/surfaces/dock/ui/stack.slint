@@ -8,7 +8,7 @@
 // and decides what each click does; this draws them and springs the card up
 // out of the dock.
 
-import { Theme, Icon } from "@tessera/theme.slint";
+import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { SymIcon, Symbols } from "@tessera/symbols.slint";
 export { Symbols }
 
@@ -31,8 +31,14 @@ export component StackGlass inherits Window {
     out property <float> card-y: (body.y + m) / 1px;
     out property <float> card-w: (body.width - 2 * m) / 1px;
     out property <float> card-h: (body.height - 2 * m) / 1px;
-    out property <float> fade: min(1, progress);
-    out property <float> scale: 0.92 + 0.08 * progress;
+    // (24 Dec: it grows out of the dock's icon, and the files fan out of it,
+    // the ones nearest the dock first, off one clock; it closes at once, its
+    // window gone, so nothing puts the clock back)
+    out property <float> fade: Theme.pop-fade(progress, shown);
+    out property <float> scale: Theme.grow(Theme.pop-from, progress);
+    out property <float> from-x: max(0, min(body.width / 1px, (stack-x - body.x) / 1px)); // (in body)
+    property <float> clock: shown ? 1 : 0;
+    animate clock { duration: Theme.time-cascade; }
     public function focus-keys() {
         keys.focus();
     }
@@ -41,8 +47,7 @@ export component StackGlass inherits Window {
     property <int> n: files.length;
     property <int> rows: ceil(max(1, n) / 4);
     property <float> progress: shown ? 1 : 0;
-    // (QML: SpringAnimation spring 4.5, damping 0.34: ω 16.8/s, ζ 0.63)
-    animate progress { duration: Theme.motion(375ms); easing: spring(0.37); }
+    animate progress { duration: Theme.time-pop; easing: Ease.pop; }
     background: transparent;
     no-frame: true;
     title: "Downloads";
@@ -72,7 +77,7 @@ export component StackGlass inherits Window {
             y: root.height - bar-height - bottom-gap - 8px - self.height + m;
             opacity: fade;
             transform-scale: scale;
-            transform-origin: { x: self.width / 2, y: self.height };
+            transform-origin: { x: from-x * 1px, y: self.height };
 
             Rectangle {
                 x: m;
@@ -91,8 +96,15 @@ export component StackGlass inherits Window {
                 TouchArea { }
             }
             for f[i] in files: Rectangle {
-                x: m + 12px + mod(i, 4) * cell;
-                y: m + 12px + floor(i / 4) * (cell + 8px);
+                // (its turn: from half way back to the icon out to its place)
+                property <float> k: Theme.cascade(clock, n - 1 - i);
+                property <length> home-x: m + 12px + mod(i, 4) * cell;
+                property <length> home-y: m + 12px + floor(i / 4) * (cell + 8px);
+                x: home-x + (1 - k) * 0.5 * (from-x * 1px - cell / 2 - home-x);
+                y: home-y + (1 - k) * 0.5 * (body.height - m - cell - home-y);
+                opacity: min(1, k * 2);
+                transform-scale: Theme.grow(0.5, k);
+                transform-origin: { x: self.width / 2, y: self.height / 2 };
                 width: cell;
                 height: cell;
                 border-radius: Theme.radius-control;

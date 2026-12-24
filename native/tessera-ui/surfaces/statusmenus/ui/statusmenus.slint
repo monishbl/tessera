@@ -6,7 +6,7 @@
 // open (`panel`). Bluetooth's and Sound's pages are the Control Center's own
 // (PageView and Block, as the QML menus are its BluetoothPage and SoundPage).
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { SymIcon } from "@tessera/symbols.slint";
 import { MenuPlate } from "@tessera/squircle.slint";
 import { PillButton } from "@tessera/widgets.slint";
@@ -131,8 +131,9 @@ component Transport inherits Rectangle {
     opacity: enabled ? 1 : (m3 ? 0.38 : Theme.disabled-alpha);
     // (Glass: the usual states, a round fill under the glyph on hover, darker
     // pressed, and a press that squishes it, #438)
+    // (let go on the press spring, 24 Dec)
     transform-scale: t.pressed && !m3 ? 0.9 : 1;
-    animate transform-scale { duration: Theme.motion(t.pressed ? 80ms : 200ms); easing: ease-out; }
+    animate transform-scale { duration: t.pressed ? Theme.time-press-in : Theme.time-press; easing: t.pressed ? ease-out : Ease.press; }
     accessible-role: button;
     accessible-label: label;
     accessible-enabled: enabled;
@@ -302,12 +303,16 @@ export component StatusMenus inherits Window {
     out property <length> panel-h: pnl.height;
     out property <float> panel-opacity: pnl.opacity;
     out property <length> panel-radius: pnl.border-radius;
+    // Glass: it grows out of its bar item (its glass with it, lib.rs)
+    out property <float> panel-scale: m3 ? 1 : Theme.grow(Theme.pop-from, openness);
+    out property <length> panel-ox: max(0px, min(pnl.width, anchor-x + 14px - pnl.x));
     out property <length> menu-w: 220px;
     out property <length> menu-h: mlist.preferred-height + 2 * mpad;
     // (it fades and grows in as Control Center's menus, its glass with it; away at once)
     property <float> menu-k: menu-open ? 1 : 0;
-    animate menu-k { duration: menu-open ? Theme.motion(300ms) : 0ms; easing: spring(0.36); }
-    out property <float> menu-go: max(0, min(1, menu-k));
+    animate menu-k { duration: !menu-open ? 0ms : m3 ? Theme.motion(300ms) : Theme.time-pop; easing: m3 ? spring(0.36) : Ease.pop; }
+    out property <float> menu-go: m3 ? max(0, min(1, menu-k)) : Theme.pop-fade(menu-k, menu-open);
+    out property <float> menu-scale: m3 ? 0.94 + 0.06 * menu-k : Theme.grow(Theme.pop-from, menu-k);
 
     callback key(string, bool) -> bool;
     callback hovered(bool);
@@ -343,12 +348,32 @@ export component StatusMenus inherits Window {
     property <length> mpad: m3 ? 4px : 5px;
 
     animate openness {
-        duration: Theme.motion(shown ? 420ms : Theme.popover * 0.7);
-        easing: shown ? spring(0.3) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.4, 0, 1, 1);
+        duration: m3 ? Theme.motion(shown ? 420ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
+        easing: m3 ? (shown ? spring(0.3) : cubic-bezier(0.3, 0, 0.8, 0.15)) : shown ? Ease.pop : Ease.leave;
     }
     changed openness => {
-        if !shown && openness <= 0.001 { closed(); }
+        if !shown && openness <= 0.001 {
+            rising = false;
+            closed();
+        }
     }
+    // Glass's stagger: the rows come in one after another off one clock,
+    // started as it opens (Theme.cascade; Material: at rest)
+    property <bool> rising;
+    property <float> clock: rising || m3 ? 1 : 0;
+    animate clock { duration: rising && !m3 ? Theme.time-cascade : 0ms; }
+    // (read here, so that it is back at 0 after a close even while hidden:
+    // else it stays at 1 and the next opening does not cascade)
+    changed clock => { }
+    changed shown => {
+        if shown { rising = true; }
+    }
+    pure function coming(n: int) -> float {
+        return m3 ? 1 : Theme.cascade-from + (1 - Theme.cascade-from) * Theme.cascade(clock, n);
+    }
+    // (scaled about a point this far under its middle, a row rises as it
+    // grows: rows in a layout can't be moved. Half of Theme's rise)
+    property <length> under: 0.5 * Theme.cascade-rise / (1 - Theme.cascade-from);
 
     public function focus-keys() {
         keys.focus();
@@ -372,10 +397,12 @@ export component StatusMenus inherits Window {
         pnl := Rectangle {
             // (Popover.qml: under its item, kept on screen, room for the shadow)
             x: max(24px, min(anchor-x - off, root.width - cw - 2 * pad - 24px));
-            y: 34px + (1 - openness) * -8px;
+            y: m3 ? 34px + (1 - openness) * -8px : 34px;
             width: cw + 2 * pad;
             height: content.preferred-height + 2 * pad;
-            opacity: min(1, openness);
+            opacity: m3 ? min(1, openness) : Theme.pop-fade(openness, shown);
+            transform-scale: panel-scale;
+            transform-origin: { x: panel-ox, y: 0px };
             border-radius: Theme.radius-popover-panel;
             // (Glass: Popover.qml draws only the plugin's glass, its tint the
             // glass's own; the panel tint over it made these darker than the
@@ -411,6 +438,7 @@ export component StatusMenus inherits Window {
                         switch-label: page-switch-label;
                         refresh: page-refresh;
                         blocks: page-blocks;
+                        clock: clock;
                         g: g;
                         accent-glyph: accent-glyph;
                         cap: 360px;
@@ -434,6 +462,8 @@ export component StatusMenus inherits Window {
                                 font-weight: Theme.menu-title-weight;
                             }
                             Block {
+                                transform-scale: coming(0);
+                                transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                                 b: volume-block;
                                 g: g;
                                 accent-glyph: accent-glyph;
@@ -444,6 +474,8 @@ export component StatusMenus inherits Window {
                             show-header: false;
                             back: false;
                             blocks: sound-blocks;
+                            clock: clock;
+                            first: 1;
                             g: g;
                             accent-glyph: accent-glyph;
                             // (scrolls once it would pass the screen's foot: the
@@ -470,7 +502,9 @@ export component StatusMenus inherits Window {
                             color: Theme.secondary;
                             font-size: Theme.small;
                         }
-                        for u in in-use: HorizontalLayout {
+                        for u[i] in in-use: HorizontalLayout {
+                            transform-scale: coming(i);
+                            transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                             spacing: 10px;
                             Rectangle {
                                 width: 28px;
@@ -591,7 +625,9 @@ export component StatusMenus inherits Window {
                             padding-top: 4px;
                             Section { text: "Battery health"; }
                         }
-                        for r in health: Rectangle {
+                        for r[i] in health: Rectangle {
+                            transform-scale: coming(i);
+                            transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                             height: 20px;
                             Text {
                                 x: 0;
@@ -624,6 +660,8 @@ export component StatusMenus inherits Window {
                             font-size: Theme.small;
                         }
                         if ppd: Block {
+                            transform-scale: coming(health.length + 1);
+                            transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                             b: modes;
                             g: g;
                             accent-glyph: accent-glyph;
@@ -634,6 +672,8 @@ export component StatusMenus inherits Window {
                         // (the page with the rest, and where a missing piece is
                         // put right: as the Bluetooth and Sound menus end)
                         Rectangle {
+                            transform-scale: coming(health.length + 2);
+                            transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                             height: m3 ? 40px : 26px;
                             border-radius: m3 ? 20px : Theme.radius-control;
                             background: pst.pressed ? Theme.label.with-alpha(0.12) : pst.has-hover ? Theme.label.with-alpha(0.08) : transparent;
@@ -667,7 +707,9 @@ export component StatusMenus inherits Window {
                             font-size: Theme.menu-title;
                             font-weight: Theme.menu-title-weight;
                         }
-                        for r in bars: VerticalLayout {
+                        for r[i] in bars: VerticalLayout {
+                            transform-scale: coming(i);
+                            transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                             spacing: 5px;
                             Rectangle {
                                 height: 16px;
@@ -724,6 +766,8 @@ export component StatusMenus inherits Window {
                             font-size: Theme.small;
                         }
                         if wx-note == "": HorizontalLayout {
+                            transform-scale: coming(0);
+                            transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                             spacing: 10px;
                             SymIcon {
                                 text: wx-icon;
@@ -757,7 +801,9 @@ export component StatusMenus inherits Window {
                         }
                         if wx-note == "" && hours.length > 0: HorizontalLayout {
                             padding-top: 6px;
-                            for h in hours: VerticalLayout {
+                            for h[i] in hours: VerticalLayout {
+                                transform-scale: coming(i + 1);
+                                transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                                 spacing: 3px;
                                 horizontal-stretch: 1;
                                 Text {
@@ -784,6 +830,8 @@ export component StatusMenus inherits Window {
                         // (the whole forecast, on wttr.in: where Settings says
                         // links open, tessera-web or your browser)
                         Rectangle {
+                            transform-scale: coming(hours.length + 1);
+                            transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                             height: m3 ? 40px : 26px;
                             border-radius: m3 ? 20px : Theme.radius-control;
                             background: wxd.pressed ? Theme.label.with-alpha(0.12) : wxd.has-hover ? Theme.label.with-alpha(0.08) : transparent;
@@ -811,6 +859,8 @@ export component StatusMenus inherits Window {
                     if panel == "nowPlaying": VerticalLayout {
                         spacing: 12px;
                         HorizontalLayout {
+                            transform-scale: coming(0);
+                            transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                             spacing: 12px;
                             // (Material: rounder while it plays, as the QML's cookie and square)
                             Rectangle {
@@ -878,6 +928,8 @@ export component StatusMenus inherits Window {
                         }
                         // Seek bar
                         if np.timed: VerticalLayout {
+                            transform-scale: coming(1);
+                            transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                             spacing: 4px;
                             if !m3: GlassSeek {
                                 value: np.progress;
@@ -910,6 +962,8 @@ export component StatusMenus inherits Window {
                             }
                         }
                         HorizontalLayout {
+                            transform-scale: coming(2);
+                            transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                             alignment: center;
                             spacing: m3 ? 12px : 18px;
                             Transport {
@@ -947,6 +1001,8 @@ export component StatusMenus inherits Window {
                         if others.length > 0: VerticalLayout {
                             spacing: 2px;
                             for o[i] in others: Rectangle {
+                                transform-scale: coming(i + 3);
+                                transform-origin: { x: self.width / 2, y: self.height / 2 + under };
                                 height: 30px;
                                 border-radius: 8px;
                                 background: ot.has-hover ? (m3 ? Theme.m3-on-surface.with-alpha(0.08) : Theme.fill) : transparent;
@@ -988,7 +1044,7 @@ export component StatusMenus inherits Window {
         width: menu-w;
         height: menu-h;
         opacity: menu-go;
-        transform-scale: 0.94 + 0.06 * menu-k;
+        transform-scale: menu-scale;
         transform-origin: { x: 0, y: 0 };
         border-radius: Theme.radius-menu;
         // (close to solid: the panel's rows are in this surface, under it)

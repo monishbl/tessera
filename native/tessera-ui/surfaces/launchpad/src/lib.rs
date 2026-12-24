@@ -772,7 +772,7 @@ impl Launchpad {
             return;
         }
         let ui = &w.ui;
-        let p = ui.get_progress().clamp(0.0, 1.0);
+        let p = ui.get_gopacity();
         let k = ui.get_gscale();
         let (x, y, gw, gh) = (ui.get_gx(), ui.get_gy(), ui.get_gw(), ui.get_gh());
         let (cx, cy) = (x + gw / 2.0, y + gh / 2.0);

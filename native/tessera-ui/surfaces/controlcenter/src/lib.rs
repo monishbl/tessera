@@ -70,6 +70,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use smithay_client_toolkit::shell::WaylandSurface;
 use std::any::{Any, TypeId};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -227,6 +228,9 @@ struct Win {
     a11y: Option<crate::a11y::A11y>,
     glass_sent: String,
     region: (u32, u32),
+    /// Glass: where each tile is drawn, in the grid, and its own scale
+    /// (x, y, w, h, scale; ui's CcAt): its chip of glass follows
+    tiles: Rc<RefCell<Vec<Option<[f32; 5]>>>>,
     /// the menu's items, changed in place (rows.rs)
     menu: Rows<ui::CcMenuItem>,
 }
@@ -486,6 +490,16 @@ impl ControlCenter {
         on!(on_menu_close, | | M::MenuClose);
         on!(on_dismissed, | | M::Dismissed);
         on!(on_closed, | | M::Closed);
+        let tiles: Rc<RefCell<Vec<Option<[f32; 5]>>>> = Rc::default();
+        let at = tiles.clone();
+        ui.on_tile_at(move |i, x, y, w, h, s| {
+            let Ok(i) = usize::try_from(i) else { return };
+            let mut at = at.borrow_mut();
+            if at.len() <= i {
+                at.resize(i + 1, None);
+            }
+            at[i] = Some([x, y, w, h, s]);
+        });
         ui.set_modules(ModelRc::from(self.model.clone()));
         ui.set_blocks(self.blocks.model());
         ui.set_gallery(self.gallery.model());
@@ -493,7 +507,7 @@ impl ControlCenter {
         ui.set_menu(menu.model());
         ui.show().expect("show controlcenter");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
-        self.win = Some(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), region: (0, 0), menu });
+        self.win = Some(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), region: (0, 0), tiles, menu });
         self.model.set_vec(Vec::new());
         self.apply_look(st);
         true
@@ -536,6 +550,8 @@ impl ControlCenter {
         self.want_art(st);
         self.push_footer(st);
         let w = self.win.as_ref().unwrap();
+        // (it grows out of its bar item)
+        w.ui.set_anchor_x(tessera_core::surfaces::anchors::place(0.0, &output, "controlCenter"));
         w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
         w.surface.show(0, 0);
         w.ui.invoke_focus_keys();
@@ -1825,10 +1841,20 @@ impl Part for ControlCenter {
         let look = &st.shell.look;
         let o = ui.get_panel_opacity();
         let (px, py, pw, ph) = (ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_w(), ui.get_panel_h());
+        // (it grows out of its bar item: everything on it scales about that
+        // point; first a piece's own part in the stagger (`coming`), about a point
+        // `rise` under its middle, as in the ui)
+        let (s, ox) = (ui.get_panel_scale(), ui.get_panel_ox());
+        let on_panel = |x: f32, y: f32, w: f32, h: f32| theme::grown(x, y, w, h, s, px + ox - x, py - y);
+        let t = ui.global::<ui::Theme>();
+        let (from, clock) = (t.get_cascade_from(), ui.get_clock());
+        let rise = t.get_cascade_rise() / (1.0 - from);
+        let coming = |n: usize| from + (1.0 - from) * t.invoke_cascade(clock, n as i32);
         let mut shapes = Vec::new();
         if o > 0.002 {
             if !bare {
-                shapes.push(theme::glass_shape(look, px, py, pw, ph, 36.0 + PAD, o, 1.0));
+                let (x, y, w, h) = on_panel(px, py, pw, ph);
+                shapes.push(theme::glass_shape(look, x, y, w, h, (36.0 + PAD) * s, o, 1.0));
             } else {
                 let editing = ui.get_editing();
                 let gx = px + PAD + if editing { 260.0 + 16.0 + 2.0 * PAD } else { 0.0 };
@@ -1836,50 +1862,65 @@ impl Part for ControlCenter {
                 // (the grid scrolls on a short screen: each chip where it's drawn,
                 // fading out as it goes under the view's edges; #359)
                 let (scroll, view) = (ui.get_grid_scroll(), ui.get_grid_view());
+                let tiles = w.tiles.borrow();
                 for k in 0..self.model.row_count() {
                     let r = self.model.row_data(k).unwrap();
                     let kind = defs::def(&r.id).map_or(Kind::Action, |d| d.kind);
-                    let rad = chip_radius(kind, r.cols as u8, r.rows as u8, r.w, r.h);
-                    let y = r.y - scroll;
-                    let fade = grid_fade(y, r.h, view);
+                    // (where it's drawn now: dragged, gliding to its place, pressed)
+                    let [tx, ty, tw, th, own] = tiles.get(k).copied().flatten().unwrap_or([r.x, r.y, r.w, r.h, 1.0]);
+                    let rad = chip_radius(kind, r.cols as u8, r.rows as u8, tw, th);
+                    let y = ty - scroll;
+                    let fade = grid_fade(y, th, view);
                     if fade <= 0.0 {
                         continue;
                     }
                     // (while a page is open the other controls fade, but their
                     // glass stays whole: at 40% it lost its blur and what's
                     // behind showed through sharp)
-                    shapes.push(theme::shadow_margin(theme::glass_shape(look, gx + r.x, gy + y, r.w, r.h, rad, o * fade, 1.0), 12.0));
+                    let c = coming(r.order as usize);
+                    let (x, y, w, h) = theme::grown(gx + tx, gy + y, tw, th, own, tw / 2.0, th / 2.0);
+                    let (x, y, w, h) = theme::grown(x, y, w, h, c, w / 2.0, h / 2.0 + rise);
+                    let (x, y, w, h) = on_panel(x, y, w, h);
+                    shapes.push(theme::shadow_margin(theme::glass_shape(look, x, y, w, h, rad * own * c * s, o * fade, 1.0), 12.0));
                 }
                 let fy = gy + ui.get_footer_y();
-                let fo = o;
+                // (the footer comes in as one piece, last)
+                let c = coming(self.model.row_count());
+                let foot = |x: f32, w: f32| {
+                    let (x, y, w, h) = theme::grown(x, fy, w, 40.0, c, gx + GLASS_W / 2.0 - x, 20.0 + 0.5 * rise);
+                    let (x, y, w, h) = on_panel(x, y, w, h);
+                    theme::shadow_margin(theme::glass_shape(look, x, y, w, h, 20.0 * c * s, o, 1.0), 12.0)
+                };
                 // (the battery first: no picture of you there since 16 Nov)
                 if ui.get_battery() {
-                    shapes.push(theme::shadow_margin(theme::glass_shape(look, gx, fy, ui.get_battery_w(), 40.0, 20.0, fo, 1.0), 12.0));
+                    shapes.push(foot(gx, ui.get_battery_w()));
                 }
                 let done = if editing { 74.0 } else { 40.0 };
                 let mut x = gx + GLASS_W - done;
-                shapes.push(theme::shadow_margin(theme::glass_shape(look, x, fy, done, 40.0, 20.0, fo, 1.0), 12.0));
+                shapes.push(foot(x, done));
                 for _ in 0..2 {
                     x -= 48.0;
-                    shapes.push(theme::shadow_margin(theme::glass_shape(look, x, fy, 40.0, 40.0, 20.0, fo, 1.0), 12.0));
+                    shapes.push(foot(x, 40.0));
                 }
                 if editing {
-                    shapes.push(theme::shadow_margin(theme::glass_shape(look, px, py, 260.0 + 2.0 * PAD, ui.get_gallery_h() + 2.0 * PAD, 36.0 + PAD, o, 1.0), 16.0));
+                    let (x, y, w, h) = on_panel(px, py, 260.0 + 2.0 * PAD, ui.get_gallery_h() + 2.0 * PAD);
+                    shapes.push(theme::shadow_margin(theme::glass_shape(look, x, y, w, h, (36.0 + PAD) * s, o, 1.0), 16.0));
                 }
             }
-            let s = ui.get_sub_shown();
-            if s > 0.01 {
-                let (sw, sh) = (ui.get_sub_w(), ui.get_sub_h());
-                let k = 0.96 + 0.04 * s;
-                let x = ui.get_sub_x() + (1.0 - s) * 12.0 + sw * (1.0 - k);
-                let y = ui.get_sub_top() + 24.0 * (1.0 - k);
-                shapes.push(theme::glass_shape(look, x, y, sw * k, sh * k, (36.0 + PAD) * k, o * s.min(1.0), 1.0));
+            if ui.get_sub_shown() > 0.01 {
+                let (sw, k) = (ui.get_sub_w(), ui.get_sub_scale());
+                let (x, y, w, h) = theme::grown(ui.get_sub_x(), ui.get_sub_top(), sw, ui.get_sub_h(), k, sw, ui.get_sub_oy());
+                shapes.push(theme::glass_shape(look, x, y, w, h, (36.0 + PAD) * k, ui.get_sub_opacity(), 1.0));
             }
         }
         // a control's menu (the Sharing tile's, a device's…): glass too
         if o > 0.002 && ui.get_menu_open() && ui.get_menu_go() > 0.01 && ui.get_menu_gw() > 0.0 {
-            let r = ui.global::<ui::Theme>().get_menu_radius() + 2.0;
-            shapes.push(theme::shadow_margin(theme::glass_shape(look, ui.get_menu_gx(), ui.get_menu_gy(), ui.get_menu_gw(), ui.get_menu_gh(), r, o * ui.get_menu_go(), 0.35), 16.0));
+            let (gx, gy, gw, gh, k) = (ui.get_menu_gx(), ui.get_menu_gy(), ui.get_menu_gw(), ui.get_menu_gh(), ui.get_menu_gs());
+            // (out of the pointer, as the ui)
+            let (mx, my) = ((ui.get_menu_x() - gx).min(gw).max(0.0), (ui.get_menu_y() - gy).min(gh).max(0.0));
+            let (x, y, w, h) = theme::grown(gx, gy, gw, gh, k, mx, my);
+            let r = (t.get_menu_radius() + 2.0) * k;
+            shapes.push(theme::shadow_margin(theme::glass_shape(look, x, y, w, h, r, o * ui.get_menu_go(), 0.35), 16.0));
         }
         let key = tessera_core::theme::glass_key(&shapes);
         if key != w.glass_sent {

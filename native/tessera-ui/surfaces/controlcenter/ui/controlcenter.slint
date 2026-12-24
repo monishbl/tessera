@@ -6,7 +6,7 @@
 // part fills. Pages are blocks (rows, headings, notes, segmented controls,
 // sliders) in ListRow.qml's and DetailPage.qml's looks.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Squircle, MenuPlate } from "@tessera/squircle.slint";
 import { RowRing } from "@tessera/focus.slint";
 import { ScrollIndicator, Switch, IconButton, PillButton } from "@tessera/widgets.slint";
@@ -40,6 +40,17 @@ export struct CcMod {
     order: int,
     focused: bool, // its page is open (Glass: it stays sharp)
     cheer: int, // the tour's pulses so far: a new one pulses it once
+}
+
+// Where a tile is drawn, and its own scale (a press, its page open): lib.rs
+// puts its chip of glass there
+struct CcAt {
+    i: int,
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    s: float,
 }
 
 // The tour's celebration in place: the module just changed pulses once, a
@@ -346,8 +357,11 @@ component GlassModule {
 
     // (QML: the others blur and fade back; Slint has no blur, they fade)
     opacity: 1 - 0.6 * dim; // (QML: 0.45 and a blur; without the blur, a deeper fade)
-    transform-scale: (m.focused ? 1.04 : 1) * (bg.pressed && !editing && m.kind != 2 ? 0.95 : 1);
-    animate transform-scale { duration: Theme.motion(300ms); easing: spring(0.35); }
+    // (down at once, let go on the press spring, 24 Dec; its glass follows, lib.rs)
+    property <bool> down: bg.pressed && !editing && m.kind != 2;
+    out property <float> scaling: (m.focused ? 1.04 : 1) * (down ? Theme.press-to : 1);
+    animate scaling { duration: down ? Theme.time-press-in : Theme.time-press; easing: down ? ease-out : Ease.press; }
+    transform-scale: scaling;
     transform-origin: { x: self.width / 2, y: self.height / 2 };
     accessible-role: button;
     accessible-label: m.label;
@@ -466,8 +480,8 @@ component GlassModule {
             border-radius: self.width / 2;
             background: m.on ? #ffffff : bt.has-hover ? Theme.fill-hover : Theme.toggle-off;
             animate background { duration: Theme.hover; }
-            transform-scale: bt.pressed ? 0.95 : 1;
-            animate transform-scale { duration: Theme.move-fast; }
+            transform-scale: bt.pressed ? Theme.press-to : 1;
+            animate transform-scale { duration: bt.pressed ? Theme.time-press-in : Theme.time-press; easing: bt.pressed ? ease-out : Ease.press; }
             Ic {
                 icon: m.icon;
                 fill: m.on;
@@ -2259,6 +2273,10 @@ export component PageView {
     // (false: no header at all, DetailPage's with no title, back or switch:
     // the menu bar's Sound menu, tessera-statusmenus)
     in property <bool> show-header: true;
+    // Glass: the opening surface's stagger clock (Theme.cascade; 1: at rest),
+    // and which piece of it the first row is
+    in property <float> clock: 1;
+    in property <int> first;
     callback go-back();
     callback toggled();
     callback refreshed();
@@ -2305,6 +2323,10 @@ export component PageView {
                 sub: kbd-sub;
                 g: g;
                 accent-glyph: accent-glyph;
+                // (scaled about a point under it, it rises as it grows: a row
+                // in a layout can't be moved. Half a tile's rise)
+                transform-scale: Theme.material ? 1 : Theme.cascade-from + (1 - Theme.cascade-from) * Theme.cascade(clock, first + i);
+                transform-origin: { x: self.width / 2, y: self.height / 2 + 0.5 * Theme.cascade-rise / (1 - Theme.cascade-from) };
                 do(what, text) => { block(i, what, text); }
                 menu-at(x, y) => { block-menu(i, x, y); }
                 slide(v) => { block-slide(i, v); }
@@ -2338,6 +2360,8 @@ export component ControlCenter inherits Window {
     in property <string> page-switch-label;
     in property <bool> page-refresh;
     in property <[CcBlock]> blocks;
+    // its menu bar item's left edge (surfaces::anchors): Glass grows out of it
+    in property <length> anchor-x: 100000px;
     in property <length> sub-y; // Glass: where the control that opened the page is
     in property <bool> battery;
     in property <float> battery-level;
@@ -2364,6 +2388,7 @@ export component ControlCenter inherits Window {
     out property <length> menu-gw;
     out property <length> menu-gh;
     out property <float> menu-go;
+    out property <float> menu-gs; // its scale, about the pointer
     in property <int> menu-kbd: -1; // the menu's row the keyboard is on
     in property <bool> bounce: true; // Material's press bounce (Reduce motion: off)
     in property <int> page-kbd: -1; // the page's row the keyboard is on (-2 its switch)
@@ -2373,15 +2398,22 @@ export component ControlCenter inherits Window {
     out property <float> openness: shown ? 1 : 0;
     out property <bool> page-hover: (Theme.material ? m-page.hovered : sub-page.hovered) && paging;
     out property <length> panel-x: self.width - 24px - panel-w;
-    out property <length> panel-y: 34px - (1 - min(1, openness)) * 8px;
+    // (Glass doesn't slide: it grows out of its bar item, 24 Dec)
+    out property <length> panel-y: Theme.material ? 34px - (1 - min(1, openness)) * 8px : 34px;
+    out property <float> panel-scale: Theme.material ? 1 : Theme.grow(Theme.pop-from, openness);
+    out property <length> panel-ox: max(0px, min(panel-w, anchor-x + 14px - panel-x));
     out property <length> panel-w: content-w + 2 * pad;
     out property <length> panel-h: body-h + 2 * pad;
-    out property <float> panel-opacity: min(1, max(0, openness));
+    out property <float> panel-opacity: Theme.material ? min(1, max(0, openness)) : Theme.pop-fade(openness, shown);
     out property <float> sub-show: paging && !Theme.material ? 1 : 0;
     out property <length> sub-w: 320px + 32px;
     out property <length> sub-h: sub-page.preferred-height + 32px;
     out property <length> sub-x: panel-x - sub-w - 10px;
     out property <length> sub-top: max(panel-y, min(sub-y - 16px, self.height - sub-h - 12px));
+    // the page's popover grows out of its panel side, level with the control
+    out property <float> sub-scale: Theme.grow(Theme.pop-from, sub-shown);
+    out property <length> sub-oy: max(24px, min(sub-h - 24px, sub-y + 24px - sub-top));
+    out property <float> sub-opacity: Theme.pop-fade(sub-shown, paging) * panel-opacity;
     out property <length> footer-y: Theme.material ? 0 : g-grid-view + 12px;
     // Glass: the grid as scrolled, and the height of its view (lib.rs: the
     // chips' glass follows; #359)
@@ -2392,6 +2424,7 @@ export component ControlCenter inherits Window {
     out property <float> page-t: paging && Theme.material ? 1 : 0;
 
     callback act(int);
+    callback tile-at(int, length, length, length, length, float); // CcAt
     callback open-page(int, length);
     callback secondary(int, length, length);
     callback remove(int);
@@ -2456,22 +2489,40 @@ export component ControlCenter inherits Window {
     changed shown => {
         if shown { rising = true; }
     }
+    // Glass's stagger: one clock for the tiles and the footer, one for the
+    // rows of the page beside it (Theme.cascade; at rest, 1, in Material)
+    out property <float> clock: rising || Theme.material ? 1 : 0;
+    animate clock { duration: rising && !Theme.material ? Theme.time-cascade : 0ms; }
+    // (read here, so that it is back at 0 after a close even while hidden:
+    // else it stays at 1 and the next opening does not cascade)
+    changed clock => { }
+    property <bool> sub-rising;
+    property <float> sub-clock: sub-rising || Theme.material ? 1 : 0;
+    animate sub-clock { duration: sub-rising && !Theme.material ? Theme.time-cascade : 0ms; }
+    changed sub-clock => { }
+    changed paging => {
+        if paging { sub-rising = true; }
+    }
+    changed sub-shown => {
+        if !paging && sub-shown <= 0.001 { sub-rising = false; }
+    }
     property <float> squeeze: press-now && bounce ? 1 : 0;
     animate squeeze { duration: Theme.motion(290ms); easing: spring(0.57); }
     property <float> page-shown: page-t;
     animate page-shown { duration: Theme.motion(322ms); easing: spring(0.2); }
     out property <float> sub-shown: sub-show;
-    animate sub-shown { duration: Theme.motion(363ms); easing: spring(0.31); }
+    animate sub-shown { duration: paging ? Theme.time-pop : Theme.time-out; easing: paging ? Ease.pop : Ease.leave; }
     property <float> dim-shown: paging && !Theme.material ? 1 : 0;
     animate dim-shown { duration: Theme.move-standard; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
 
     animate openness {
-        duration: Theme.motion(shown ? 370ms : Theme.popover * 0.7);
-        easing: shown ? spring(0.3) : Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.4, 0, 1, 1);
+        duration: Theme.material ? Theme.motion(shown ? 370ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
+        easing: Theme.material ? (shown ? spring(0.3) : cubic-bezier(0.3, 0, 0.8, 0.15)) : shown ? Ease.pop : Ease.leave;
     }
     changed openness => {
         if !shown && openness <= 0.001 {
             rising = false;
+            sub-rising = false;
             closed();
         }
     }
@@ -2494,6 +2545,8 @@ export component ControlCenter inherits Window {
             width: panel-w;
             height: panel-h;
             opacity: panel-opacity;
+            transform-scale: panel-scale;
+            transform-origin: { x: panel-ox, y: 0px };
             border-radius: Theme.material ? 28px : 36px + pad;
             // (Glass: the Squircle below)
             background: Theme.material ? Theme.m3-surface-container.with-alpha(Theme.panel-alpha) : transparent;
@@ -2687,7 +2740,8 @@ export component ControlCenter inherits Window {
                     x: -8px;
                     y: -8px;
                     width: 320px + 16px;
-                    height: g-grid-view + 16px;
+                    // (while the tiles rise, room for the last row's: it was cut)
+                    height: g-grid-view + 16px + (clock < 1 && grid-height <= g-grid-view + 0.5px ? Theme.cascade-rise : 0px);
                     content-width: self.width;
                     content-height: grid-height + 16px;
                     // (a wheel or a finger scrolls it; a mouse drag still moves a tile or a slider)
@@ -2698,34 +2752,49 @@ export component ControlCenter inherits Window {
                     y: 8px;
                     width: 320px;
                     height: grid-height;
-                    for m[i] in modules: gm := GlassModule {
-                        x: m.x + self.drag-dx;
-                        y: m.y + self.drag-dy;
-                        width: m.w;
-                        height: m.h;
-                        z: self.dragging ? 5 : m.focused ? 4 : 0;
-                        animate x, y { duration: Theme.motion(gm.dragging ? 0ms : 363ms); easing: spring(0.31); }
-                        animate width, height { duration: Theme.motion(363ms); easing: spring(0.31); }
-                        m: m;
-                        unit: (320px - 3 * gap) / 4;
-                        chip: bare;
-                        editing: editing;
-                        dimmed: paging && !m.focused;
-                        kbd-focus: kbd == i;
-                        accent-glyph: accent-glyph;
-                        media: media;
-                        g: g;
-                        cast: cast;
-                        casting: casting;
-                        act => { act(i); }
-                        open-page => { open-page(i, self.absolute-position.y); }
-                        secondary(x, y) => { secondary(i, x, y); }
-                        remove => { remove(i); }
-                        resize => { resize(i); }
-                        dropped(x, y) => { dropped(i, x, y); }
-                        slide(v) => { slide(i, v); }
-                        media-do(w) => { media-do(w); }
-                        pressed-any => { if paging { back(); } }
+                    // Each tile comes in on the clock: scaled about a point
+                    // under its middle, it rises as it grows (a layer of its
+                    // own: the tile's place and press have their springs).
+                    // lib.rs puts its glass through the same.
+                    for m[i] in modules: Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: 320px;
+                        height: grid-height;
+                        z: gm.dragging ? 5 : m.focused ? 4 : 0;
+                        transform-scale: Theme.cascade-from + (1 - Theme.cascade-from) * Theme.cascade(clock, m.order);
+                        transform-origin: { x: gm.x + gm.width / 2, y: gm.y + gm.height / 2 + Theme.cascade-rise / (1 - Theme.cascade-from) };
+                        gm := GlassModule {
+                            x: m.x + self.drag-dx;
+                            y: m.y + self.drag-dy;
+                            width: m.w;
+                            height: m.h;
+                            animate x, y { duration: gm.dragging ? 0ms : Theme.time-settle; easing: Ease.settle; }
+                            animate width, height { duration: Theme.time-settle; easing: Ease.settle; }
+                            property <CcAt> at: { i: i, x: self.x, y: self.y, w: self.width, h: self.height, s: self.scaling };
+                            init => { root.tile-at(self.at.i, self.at.x, self.at.y, self.at.w, self.at.h, self.at.s); }
+                            changed at => { root.tile-at(self.at.i, self.at.x, self.at.y, self.at.w, self.at.h, self.at.s); }
+                            m: m;
+                            unit: (320px - 3 * gap) / 4;
+                            chip: bare;
+                            editing: editing;
+                            dimmed: paging && !m.focused;
+                            kbd-focus: kbd == i;
+                            accent-glyph: accent-glyph;
+                            media: media;
+                            g: g;
+                            cast: cast;
+                            casting: casting;
+                            act => { act(i); }
+                            open-page => { open-page(i, self.absolute-position.y); }
+                            secondary(x, y) => { secondary(i, x, y); }
+                            remove => { remove(i); }
+                            resize => { resize(i); }
+                            dropped(x, y) => { dropped(i, x, y); }
+                            slide(v) => { slide(i, v); }
+                            media-do(w) => { media-do(w); }
+                            pressed-any => { if paging { back(); } }
+                        }
                     }
                     }
                     }
@@ -2733,6 +2802,9 @@ export component ControlCenter inherits Window {
                     Rectangle {
                         y: g-grid-view + 12px;
                         height: 40px;
+                        // (it comes in last, rising less: it stays on the panel)
+                        transform-scale: Theme.cascade-from + (1 - Theme.cascade-from) * Theme.cascade(clock, modules.length);
+                        transform-origin: { x: self.width / 2, y: self.height / 2 + 0.5 * Theme.cascade-rise / (1 - Theme.cascade-from) };
                         opacity: paging ? 0.45 : 1;
                         animate opacity { duration: 220ms; }
                         // (their glass is the plugin's, lib.rs's shapes; without it
@@ -3276,13 +3348,13 @@ export component ControlCenter inherits Window {
         // ── Glass: the page, a second popover beside the panel ──
         Rectangle {
             visible: !Theme.material && sub-shown > 0.01;
-            x: sub-x + (1 - sub-shown) * 12px;
+            x: sub-x;
             y: sub-top;
             width: sub-w;
             height: sub-h;
-            opacity: min(1, sub-shown) * panel-opacity;
-            transform-scale: 0.96 + 0.04 * sub-shown;
-            transform-origin: { x: self.width, y: 24px };
+            opacity: sub-opacity;
+            transform-scale: sub-scale;
+            transform-origin: { x: self.width, y: sub-oy };
             border-radius: 36px + pad;
             // (the page's glass is the plugin's, lib.rs: a panel colour over
             // it made the page look solid; without the plugin it stands in)
@@ -3304,6 +3376,7 @@ export component ControlCenter inherits Window {
                 blocks: blocks;
                 kbd: page-kbd;
                 kbd-sub: page-kbd-sub;
+                clock: sub-clock;
                 g: g;
                 accent-glyph: accent-glyph;
                 go-back => { back(); }
@@ -3329,16 +3402,26 @@ export component ControlCenter inherits Window {
                 root.menu-gy = self.y;
                 root.menu-gw = self.width;
                 root.menu-gh = self.height;
+                // (none of the last menu's left for the first frame's glass)
+                root.menu-go = Theme.reduce-motion ? 1 : 0;
+                root.menu-gs = Theme.reduce-motion ? 1 : Theme.pop-from;
             }
             changed x => { root.menu-gx = self.x; }
             changed y => { root.menu-gy = self.y; }
             changed width => { root.menu-gw = self.width; }
             changed height => { root.menu-gh = self.height; }
-            changed p => { root.menu-go = min(1, self.p); }
-            animate p { duration: Theme.motion(300ms); easing: spring(0.36); }
-            opacity: min(1, p);
-            transform-scale: 0.94 + 0.06 * p;
-            transform-origin: { x: 0, y: menu-y + self.height > root.height - 8px && menu-y > root.height - menu-y ? self.height : 0 };
+            changed p => {
+                root.menu-go = self.opacity;
+                root.menu-gs = self.transform-scale;
+            }
+            animate p { duration: Theme.material ? Theme.motion(300ms) : Theme.time-pop; easing: Theme.material ? spring(0.36) : Ease.pop; }
+            opacity: Theme.material ? min(1, p) : Theme.pop-fade(p, true);
+            // (Glass: out of the pointer, wherever the menu had to go)
+            transform-scale: Theme.material ? 0.94 + 0.06 * p : Theme.grow(Theme.pop-from, p);
+            transform-origin: {
+                x: Theme.material ? 0px : max(0px, min(self.width, menu-x - self.x)),
+                y: !Theme.material ? max(0px, min(self.height, menu-y - self.y)) : menu-y + self.height > root.height - 8px && menu-y > root.height - menu-y ? self.height : 0px,
+            };
             x: min(menu-x, root.width - self.width - 8px);
             y: menu-y + self.height > root.height - 8px && menu-y > root.height - menu-y ? max(8px, menu-y - self.height) : min(menu-y, root.height - self.height - 8px);
             width: 240px;

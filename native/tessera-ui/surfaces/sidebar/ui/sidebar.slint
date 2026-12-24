@@ -6,7 +6,7 @@
 // Translator.qml + LanguageButton.qml, UndoBar.qml, ChatButton.qml and
 // LensButton.qml. The numbers are theirs, per look (Theme.material).
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Busy, Spinner, Switch, Segmented, ScrollIndicator, IconButton, PillButton, MenuPanel } from "@tessera/widgets.slint";
 import { CloudAsk } from "@tessera/cloud_ask.slint";
 
@@ -712,8 +712,8 @@ component UndoBar inherits Rectangle {
             }
             ubody := Rectangle {
                 transform-origin: { x: self.width / 2, y: self.height / 2 };
-                transform-scale: ut.pressed ? (Theme.material ? (Theme.press-bounce ? 1 + min(0.06, 10px / self.width) : 1) : 0.97) : 1;
-                animate transform-scale { duration: Theme.motion(Theme.material ? 420ms : 100ms); easing: Theme.material ? spring(0.3) : linear; }
+                transform-scale: ut.pressed ? (Theme.material ? (Theme.press-bounce ? 1 + min(0.06, 10px / self.width) : 1) : Theme.press-to) : 1;
+                animate transform-scale { duration: Theme.material ? Theme.motion(420ms) : ut.pressed ? Theme.time-press-in : Theme.time-press; easing: Theme.material ? spring(0.3) : ut.pressed ? ease-out : Ease.press; }
                 border-radius: Theme.material ? 20px : Theme.radius-control;
                 background: Theme.material ? Theme.m3-inverse-primary.with-alpha(ut.pressed ? 0.1 : ut.has-hover ? 0.08 : 0) : ut.pressed ? #ffffff33 : ut.has-hover ? #ffffff1f : transparent;
                 animate background { duration: M.hover; }
@@ -1768,10 +1768,15 @@ export component Sidebar inherits Window {
     in property <length> panel-y: 6px;
     in property <length> panel-h: 600px;
     out property <float> progress: shown ? 1 : 0;
-    out property <length> slide-x: panel-x + (1 - progress) * -40px;
+    // Glass: all the way in from the screen's edge on the pop spring (24 Dec).
+    // Its left edge never passes its place, which would open a gap at the
+    // screen's edge: the overshoot stretches it to the right instead
+    out property <length> slide-x: Theme.material ? panel-x + (1 - progress) * -40px : panel-x - (1 - min(1, progress)) * (panel-x + 420px);
+    out property <float> stretch: Theme.material ? 1 : 1 + 0.5 * max(0, progress - 1);
+    out property <float> panel-opacity: Theme.material ? progress : Theme.pop-fade(progress, shown);
     animate progress {
-        duration: Theme.motion(M.panel);
-        easing: shown ? (Theme.material ? cubic-bezier(0.05, 0.7, 0.1, 1.0) : cubic-bezier(0.2, 0.9, 0.1, 1.0)) : (Theme.material ? cubic-bezier(0.3, 0.0, 0.8, 0.15) : cubic-bezier(0.4, 0.0, 1.0, 1.0));
+        duration: Theme.material ? Theme.motion(M.panel) : shown ? Theme.time-pop : Theme.time-out;
+        easing: Theme.material ? (shown ? cubic-bezier(0.05, 0.7, 0.1, 1.0) : cubic-bezier(0.3, 0.0, 0.8, 0.15)) : shown ? Ease.pop : Ease.leave;
     }
     changed progress => {
         if !shown && progress <= 0.001 { closed(); }
@@ -1970,7 +1975,9 @@ export component Sidebar inherits Window {
             y: panel-y;
             width: 420px;
             height: panel-h;
-            opacity: progress;
+            opacity: panel-opacity;
+            transform-scale-x: stretch;
+            transform-origin: { x: 0px, y: 0px };
             border-radius: Theme.radius-panel;
             // (Glass: the plugin draws the glass and its rim; Material: a
             // tonal panel with the shell's shadow, see-through as Settings'
@@ -2678,11 +2685,11 @@ export component Sidebar inherits Window {
     // name, a bubble beside it on the blur (Reduce motion: no rise)
     in property <string> hello;
     if hello != "": Rectangle {
-        x: slide-x + 420px + 14px;
+        x: slide-x + 420px * stretch + 14px;
         y: panel-y + 18px + (1 - progress) * (Theme.reduce-motion ? 0 : 10px);
         width: min(300px, hello-t.preferred-width + 32px);
         height: hello-t.preferred-height + 24px;
-        opacity: progress;
+        opacity: panel-opacity;
         border-radius: Theme.material ? 20px : 16px;
         background: Theme.material ? Theme.m3-primary-container : Theme.accent;
         drop-shadow-blur: 18px;

@@ -8,7 +8,7 @@
 // hover, click and drag from the pointer (one tracker over the spaces);
 // this draws it.
 
-import { Theme } from "@tessera/theme.slint";
+import { Theme, Ease } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { WGlyph, WIcon, WPreview, WMenu, WMenuRow } from "@tessera/wm.slint";
 import { SearchView } from "@spotlight/search.slint";
@@ -170,14 +170,18 @@ export component OverviewPanel inherits Window {
     out property <float> openness: shown ? 1 : 0;
     // (the macOS style's field sits at 36 % of the height; layout.rs's search_y)
     out property <length> sy: (mac ? round(root.height * 0.36 / 1px) * 1px : 64px);
-    out property <float> content-scale: 0.97 + 0.03 * openness;
+    // (24 Dec: Glass's spaces grow in from 93 % on the pop spring, past
+    // their size and back: gently, they fill the screen)
+    out property <float> content-scale: Theme.material ? 0.97 + 0.03 * openness : Theme.grow(0.93, openness);
+    // (never past 1; Glass whole well before it settles)
+    property <float> seen: Theme.material ? min(1, openness) : Theme.pop-fade(openness, shown);
     // Search mode: 0 the spaces, 1 searching. Search's own spring
     // (springDefault: ω 19.5, ζ 0.80), both ways; Reduce motion: at once;
     // while closed (shown off) it's put back at once.
     out property <float> search-t: searching ? 1 : 0;
     animate search-t {
-        duration: Theme.motion(shown ? 322ms : 0ms);
-        easing: spring(0.2);
+        duration: !shown ? 0ms : Theme.material ? Theme.motion(322ms) : Theme.time-settle;
+        easing: Theme.material ? spring(0.2) : Ease.settle;
     }
     // (the spaces fade as the field rises; the results grow in once it's
     // under way, and shrink away first on the way back)
@@ -185,7 +189,7 @@ export component OverviewPanel inherits Window {
     property <float> reveal: max(0, min(1, (search-t - 0.3) / 0.7));
     // The spaces as they are drawn: faded, slid down 56 px and stepped back
     // (Rust reads these for the zones' glass)
-    out property <float> content-o: min(1, openness) * (1 - rise);
+    out property <float> content-o: seen * (1 - rise);
     out property <length> content-dy: 56px * search-t;
     out property <float> content-k: content-scale * (1 - 0.08 * search-t);
 
@@ -198,6 +202,7 @@ export component OverviewPanel inherits Window {
     out property <length> search-g-x: sv.g-x;
     out property <length> search-g-top: sv.g-top;
     out property <length> search-g-w: sv.g-w;
+    out property <float> search-g-scale: sv.g-scale;
     out property <length> search-g-body-h: sv.g-body-h;
     out property <length> search-g-web-y: sv.g-web-y;
     out property <length> search-g-web-h: sv.g-web-h;
@@ -252,8 +257,9 @@ export component OverviewPanel inherits Window {
     // Glass expressive 3.6 / 0.30 → ω 15, ζ 0.63 (419 ms, bounce 0.37).
     // Closes in popover × 0.7 (154 ms) InCubic.
     animate openness {
-        duration: Theme.motion(shown ? (Theme.material ? 307ms : 419ms) : Theme.popover * 0.7);
-        easing: shown ? (Theme.material ? spring(0.11) : spring(0.37)) : cubic-bezier(0.3333, 0, 0.6667, 0);
+        // (Glass since 24 Dec: Theme's pop, and out in 130 ms)
+        duration: Theme.material ? Theme.motion(shown ? 307ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
+        easing: shown ? (Theme.material ? spring(0.11) : Ease.pop) : Theme.material ? cubic-bezier(0.3333, 0, 0.6667, 0) : Ease.leave;
     }
     changed openness => {
         if !shown && openness <= 0.001 { closed(); }
@@ -338,7 +344,7 @@ export component OverviewPanel inherits Window {
                     width: t.w;
                     height: t.h;
                     transform-scale: pressed-cell == t.id && !tile.dragged ? 0.97 : hover-cell == t.id ? 1.03 : 1;
-                    animate transform-scale { duration: Theme.move-fast; }
+                    animate transform-scale { duration: Theme.material ? Theme.move-fast : Theme.time-settle; easing: Theme.material ? linear : Ease.settle; }
                     transform-origin: { x: self.width / 2, y: self.height / 2 };
                     // the current space, or where a dragged one (or a window) lands
                     if t.current || tile.target || tile.hot: Rectangle {
@@ -488,10 +494,10 @@ export component OverviewPanel inherits Window {
                     border-color: cell.lit ? Theme.accent : c.current ? (rows-mode ? Theme.accent.with-alpha(0.55) : Theme.dark ? #36363C : #D4D4D8) : Theme.dark ? #26262A : #E4E4E7;
                     transform-scale: pressed-cell == c.id ? 0.97 : hover-cell == c.id ? 1.02 : 1;
                     // (SpringAnimation spring + 1, damping + 0.04: Material 7.08 / 0.54 → ω 21, ζ 0.80;
-                    // Glass expressive 4.0 / 0.26 → ω 15.8, ζ 0.51)
+                    // Glass: Theme's settle)
                     animate transform-scale {
-                        duration: Theme.motion(Theme.material ? 299ms : 397ms);
-                        easing: Theme.material ? spring(0.2) : spring(0.49);
+                        duration: Theme.material ? Theme.motion(299ms) : Theme.time-settle;
+                        easing: Theme.material ? spring(0.2) : Ease.settle;
                     }
                     transform-origin: { x: self.width / 2, y: self.height / 2 };
                     clip: true;
@@ -537,8 +543,8 @@ export component OverviewPanel inherits Window {
                         height: w.h;
                         // a new place glides there (once settled; not while dragged)
                         animate x, y, width, height {
-                            duration: Theme.motion(root.settled && drag-win != w.address ? 200ms : 0ms);
-                            easing: cubic-bezier(0.3333, 1, 0.6667, 1);
+                            duration: !root.settled || drag-win == w.address ? 0ms : Theme.material ? Theme.motion(200ms) : Theme.time-settle;
+                            easing: Theme.material ? cubic-bezier(0.3333, 1, 0.6667, 1) : Ease.settle;
                         }
                         radius: w.radius;
                         picture: w.picture;
@@ -753,6 +759,9 @@ export component OverviewPanel inherits Window {
         width: 100%;
         height: 100%;
         openness: root.openness;
+        shown: root.shown;
+        // (it grows in with the spaces round it)
+        from: 0.93;
         dock: search-t;
         rest-x: round((root.width - 560px) / 2 / 1px) * 1px;
         rest-y: sy + 18px;

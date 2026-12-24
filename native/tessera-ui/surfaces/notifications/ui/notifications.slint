@@ -5,7 +5,7 @@
 // Rust (src/surfaces/notifications) keeps the list, the timers and where
 // each card goes in the stack; this draws and animates them.
 
-import { Theme, Icon } from "@tessera/theme.slint";
+import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { Squircle } from "@tessera/squircle.slint";
 import { PillButton } from "@tessera/widgets.slint";
 
@@ -53,6 +53,7 @@ export struct Banner {
     front: bool,
     entered: bool, // false only while it's being added (the entrance runs from there)
     leaving: bool, // the exit runs, then Rust removes it
+    wait: int, // ms its entrance waits (several at once drop in one after another)
     // Notification Center: one of the island's alerts (its glyph on a badge
     // tinted with its colour, IslandHistoryCard.qml / MaterialAlertCard.qml)
     alert: bool,
@@ -912,7 +913,7 @@ export component Banners inherits Window {
     property <length> pill-h: Theme.material ? 32px : 26px;
 
     callback measured(int, length); // a card's height (id)
-    callback moved(int, length, length, length, length, float); // a card as drawn: id x y w h opacity (Glass's shapes)
+    callback moved(int, length, length, length, length, float, float); // a card as drawn: id x y w h opacity scale (about its foot; Glass's shapes)
     callback activated(int);
     callback dismiss-banner(int);
     callback action(int, string);
@@ -934,9 +935,12 @@ export component Banners inherits Window {
         for b in banners: Rectangle {
             // Where it is: the list when expanded, the stack when not (springs)
             property <float> enter: b.entered && !b.leaving ? 1 : 0;
+            // (Glass: dropped in from the top right, livelier than a panel;
+            // it goes past its place by less than the window's 24 px of room)
             animate enter {
-                duration: Theme.motion(b.leaving ? (Theme.material ? 160ms : 200ms) : (Theme.material ? 520ms : 420ms));
-                easing: b.leaving ? (Theme.material ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.3333, 0, 0.6667, 0)) : (Theme.material ? spring(0.5) : cubic-bezier(0.3333, 1.3, 0.6667, 1));
+                duration: Theme.material ? Theme.motion(b.leaving ? 160ms : 520ms) : b.leaving ? Theme.time-out : Theme.time-pop * 1.15;
+                delay: Theme.material || Theme.reduce-motion || b.leaving ? 0ms : b.wait * 1ms;
+                easing: Theme.material ? (b.leaving ? cubic-bezier(0.3, 0, 0.8, 0.15) : spring(0.5)) : b.leaving ? Ease.leave : Theme.snappy ? Ease.pop : spring(0.42);
             }
             // Material: a fade of its own, quicker than the slide
             property <float> fade: b.entered && !b.leaving ? 1 : 0;
@@ -945,12 +949,14 @@ export component Banners inherits Window {
                 easing: b.leaving ? cubic-bezier(0.3, 0, 0.8, 0.15) : cubic-bezier(0.3333, 1, 0.6667, 1);
             }
             property <float> place-y: b.ty / 1px;
-            animate place-y { duration: Theme.motion(420ms); easing: (Theme.material ? spring(0.5) : spring(0.32)); }
+            animate place-y { duration: Theme.material ? Theme.motion(420ms) : Theme.time-settle; easing: Theme.material ? spring(0.5) : Ease.settle; }
             property <float> sc: b.tscale;
-            animate sc { duration: Theme.motion(420ms); easing: (Theme.material ? spring(0.5) : spring(0.32)); }
+            animate sc { duration: Theme.material ? Theme.motion(420ms) : Theme.time-settle; easing: Theme.material ? spring(0.5) : Ease.settle; }
             property <float> op: b.tfade;
             animate op { duration: Theme.hover; }
-            property <float> shown: op * (Theme.material ? fade : enter);
+            property <float> shown: op * (Theme.material ? fade : Theme.pop-fade(enter, !b.leaving));
+            // its scale as drawn: its place in the stack, and as it comes
+            property <float> size: Theme.material ? sc : sc * Theme.grow(0.86, enter);
             property <bool> live: b.front || expanded; // back cards show only their edge
             // its own height (what Rust measures), and the height it's drawn
             // at: a back card is a plate the front's height, so nothing of it
@@ -971,7 +977,7 @@ export component Banners inherits Window {
             property <length> sw-live: bswipe.current-position.x - bswipe.pressed-position.x;
             property <length> sw-off: 0;
             property <length> sw-dx: bswipe.swiping ? sw-live : sw-off;
-            animate sw-dx { duration: Theme.motion(bswipe.swiping ? 0ms : sw-off != 0 ? 150ms : 322ms); easing: sw-off != 0 ? cubic-bezier(0.3333, 0, 0.6667, 0) : spring(0.5); }
+            animate sw-dx { duration: Theme.motion(bswipe.swiping ? 0ms : sw-off != 0 ? 150ms : Theme.material ? 322ms : Theme.time-settle); easing: sw-off != 0 ? cubic-bezier(0.3333, 0, 0.6667, 0) : Theme.material ? spring(0.5) : Ease.settle; }
             property <length> sw-last-x;
             property <duration> sw-last-t;
             property <float> sw-vel;
@@ -979,11 +985,11 @@ export component Banners inherits Window {
             changed bid => { self.sw-off = 0; }
 
             x: m + sw-dx + (1 - enter) * card-w * (Theme.material ? 0.4 : 0.55);
-            y: m + place-y * 1px + (Theme.material ? (1 - enter) * -16px : 0);
+            y: m + place-y * 1px + (1 - enter) * (Theme.material ? -16px : -30px);
             width: card-w;
             height: drawn-h * 1px;
             transform-origin: { x: self.width / 2, y: self.height };
-            transform-scale: sc;
+            transform-scale: size;
             opacity: shown * (1 - 0.6 * min(1, abs(sw-dx) / card-w));
             // Glass: no plugin (Hyprland's blur behind the window): a tint;
             // Material: its tonal card, elevation 3 when it's in front
@@ -1000,12 +1006,12 @@ export component Banners inherits Window {
             accessible-action-default => { root.activated(b.id); }
 
             // Glass: where the plugin draws its glass, as it moves and fades
-            property <string> geometry: self.x / 1px + " " + self.y / 1px + " " + self.width / 1px + " " + self.height / 1px + " " + sc + " " + shown;
-            changed geometry => { root.moved(b.id, self.x, self.y, self.width, self.height, shown); }
+            property <string> geometry: self.x / 1px + " " + self.y / 1px + " " + self.width / 1px + " " + self.height / 1px + " " + size + " " + shown;
+            changed geometry => { root.moved(b.id, self.x, self.y, self.width, self.height, shown, size); }
             changed natural => { root.measured(b.id, natural); }
             init => {
                 root.measured(b.id, natural);
-                root.moved(b.id, self.x, self.y, self.width, self.height, shown);
+                root.moved(b.id, self.x, self.y, self.width, self.height, shown, size);
             }
 
             sw-fly := Timer {

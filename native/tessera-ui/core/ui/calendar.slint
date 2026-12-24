@@ -215,6 +215,36 @@ export component CalendarTab {
     callback restore();
     callback join(string);
 
+    // Glass: the day's events and to-dos come in one after another, off one clock (24 Dec):
+    // started as the view opens, and by a pick of another day, month or view, never by
+    // the rows (the data comes a moment later, and again by itself)
+    property <float> come: 1;
+    property <bool> come-snap;
+    property <duration> come-wait; // (while the panel's own cards come in)
+    animate come { duration: come-snap ? 0ms : Theme.time-cascade; delay: come-snap || Theme.reduce-motion ? 0ms : come-wait; easing: linear; }
+    public function replay(wait: duration) {
+        if Theme.material { return; }
+        come-wait = wait;
+        come-snap = true;
+        come = 0;
+        come-snap = false;
+        come = 1;
+    }
+    pure function turn(i: int) -> float {
+        return Theme.material ? 1 : Theme.cascade(come, i);
+    }
+    pure function turn-scale(i: int) -> float {
+        return turn(i) == 1 ? 1 : Theme.grow(Theme.cascade-from, turn(i));
+    }
+    pure function turn-fade(i: int) -> float {
+        return i >= 12 ? 1 : Theme.pop-fade(turn(i), true);
+    }
+    // (off while the panel round it is opening: that has started it already)
+    in property <bool> live: true;
+    changed day-key => { if live { replay(0ms); } }
+    changed title => { if live { replay(0ms); } }
+    changed week => { if live { replay(0ms); } }
+
     // The wheel (CalendarWidget 273-283): it adds up, one step per notch
     // (a notch is 15 px here, Qt's 120), months or weeks; a touchpad's
     // small deltas no longer step once each
@@ -300,6 +330,7 @@ export component CalendarTab {
     property <length> menu-x;
     property <length> menu-y;
     property <length> menu-w;
+    property <bool> menu-up; // it opens above its button
     property <int> menu-hi;
     property <[NcTarget]> presets: [
         { value: "-1", label: "None" },
@@ -366,6 +397,7 @@ export component CalendarTab {
         let below = y + h + 4px;
         let above = y - 4px - lh;
         menu-y = below + lh > editor.height - 4px && above >= 4px ? above : max(4px, min(below, editor.height - 4px - lh));
+        menu-up = below + lh > editor.height - 4px && above >= 4px;
         menu-hi = which == 2 ? alert-index(ed-alert) : 0;
         menu = which;
     }
@@ -442,7 +474,11 @@ export component CalendarTab {
         ed-open = true;
     }
 
-    property <bool> ed-shown: editor.opacity > 0.01;
+    // (Glass: the editor's card pops out of its middle. Read by ed-shown, so
+    // it has its closed value before the first opening)
+    property <float> ed-pop: ed-open ? 1 : 0;
+    animate ed-pop { duration: ed-open ? Theme.time-pop : Theme.time-out; easing: ed-open ? Ease.pop : Ease.leave; }
+    property <bool> ed-shown: ed-pop > -1 && editor.opacity > 0.01;
     height: max(col.preferred-height + 24px, ed-shown ? card.height + 24px : 0);
     col := VerticalLayout {
         x: 12px;
@@ -640,6 +676,8 @@ export component CalendarTab {
                     if self.drop-here { root.drop-key = d.key; } else if root.drop-key == d.key { root.drop-key = ""; }
                 }
                 min-height: max(40px, wl.preferred-height + 10px);
+                transform-scale: root.turn-scale(i);
+                opacity: root.turn-fade(i);
                 border-radius: Theme.material ? 12px : 8px;
                 background: self.drop-here ? Theme.accent.with-alpha(0.25)
                     : Theme.material ? (d.selected ? Theme.m3-secondary-container : wtouch.has-hover ? Theme.m3-on-surface.with-alpha(0.08) : transparent)
@@ -754,146 +792,152 @@ export component CalendarTab {
         }
         if items.length > 0: VerticalLayout {
             spacing: Theme.material ? 4px : 8px;
-            for it in items: Rectangle {
-                property <bool> lifted: root.dragging && root.drag-key == it.key;
+            for it[i] in items: Rectangle {
                 height: Theme.material ? 44px : 36px;
-                border-radius: Theme.material ? 12px : 8px;
-                background: Theme.material ? (rt.has-hover ? Theme.fill-hover : Theme.fill) : rt.pressed ? Theme.fill-pressed : rt.has-hover ? Theme.fill : transparent;
-                opacity: lifted ? 0.5 : 1;
-                accessible-role: AccessibleRole.list-item;
-                accessible-label: it.title;
-                // Tab: Enter edits (opens it), Delete removes (a repeating
-                // event opens, to ask which), Space ticks a to-do
-                ikeys := FocusScope {
-                    focus-on-click: false;
-                    property <bool> keyed;
-                    focus-gained(r) => { self.keyed = r == FocusReason.tab-navigation; }
-                    key-pressed(e) => {
-                        if e.repeat { return reject; }
-                        if e.text == Key.Return {
-                            self.keyed = true;
-                            root.edit(it);
-                            return accept;
-                        }
-                        if e.text == " " && !it.event {
-                            self.keyed = true;
-                            todo-toggle(it.key);
-                            return accept;
-                        }
-                        if (e.text == Key.Delete || e.text == Key.Backspace) && (!it.event || it.editable) {
-                            self.keyed = true;
-                            if it.recurring { root.edit(it); } else { root.remove(it.key, -1); }
-                            return accept;
-                        }
-                        reject
-                    }
-                }
-                // click: edit; drag (the movable ones): to another date
-                rt := TouchArea {
-                    x: it.event ? 0 : Theme.material ? 34px : 24px;
-                    width: parent.width - self.x;
-                    mouse-cursor: root.dragging ? grabbing : it.movable ? grab : pointer;
-                    pointer-event(e) => {
-                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                            root.drag-moved = false;
-                        }
-                        if e.kind == PointerEventKind.up && root.dragging && root.drag-key == it.key {
-                            root.dragging = false;
-                            if root.drop-key != "" && root.drop-key != it.day {
-                                root.move(it.key, root.drop-key, -1);
+                Rectangle {
+                    property <bool> lifted: root.dragging && root.drag-key == it.key;
+                    property <int> nth: i + (root.week ? 4 : 0); // (after the week's days)
+                    y: (1 - root.turn(nth)) * Theme.cascade-rise;
+                    height: parent.height;
+                    transform-scale: root.turn-scale(nth);
+                    border-radius: Theme.material ? 12px : 8px;
+                    background: Theme.material ? (rt.has-hover ? Theme.fill-hover : Theme.fill) : rt.pressed ? Theme.fill-pressed : rt.has-hover ? Theme.fill : transparent;
+                    opacity: (lifted ? 0.5 : 1) * root.turn-fade(nth);
+                    accessible-role: AccessibleRole.list-item;
+                    accessible-label: it.title;
+                    // Tab: Enter edits (opens it), Delete removes (a repeating
+                    // event opens, to ask which), Space ticks a to-do
+                    ikeys := FocusScope {
+                        focus-on-click: false;
+                        property <bool> keyed;
+                        focus-gained(r) => { self.keyed = r == FocusReason.tab-navigation; }
+                        key-pressed(e) => {
+                            if e.repeat { return reject; }
+                            if e.text == Key.Return {
+                                self.keyed = true;
+                                root.edit(it);
+                                return accept;
                             }
-                            root.drop-key = "";
-                        }
-                        // (the press or the grab taken away: a scroll, a touch
-                        // cancel, the panel closed, another surface took the
-                        // pointer) the drag ends where it began, its ghost gone
-                        if e.kind == PointerEventKind.cancel && root.dragging && root.drag-key == it.key {
-                            root.dragging = false;
-                            root.drop-key = "";
-                        }
-                    }
-                    changed pressed => {
-                        if !self.pressed && root.dragging && root.drag-key == it.key {
-                            root.dragging = false;
-                            root.drop-key = "";
+                            if e.text == " " && !it.event {
+                                self.keyed = true;
+                                todo-toggle(it.key);
+                                return accept;
+                            }
+                            if (e.text == Key.Delete || e.text == Key.Backspace) && (!it.event || it.editable) {
+                                self.keyed = true;
+                                if it.recurring { root.edit(it); } else { root.remove(it.key, -1); }
+                                return accept;
+                            }
+                            reject
                         }
                     }
-                    moved => {
-                        if !it.movable || !self.pressed { return; }
-                        if !root.dragging && (abs(self.mouse-x - self.pressed-x) > 10px || abs(self.mouse-y - self.pressed-y) > 10px) {
-                            root.dragging = true;
-                            root.drag-moved = true;
-                            root.drag-key = it.key;
-                            root.drag-title = it.title;
-                            root.drop-key = "";
+                    // click: edit; drag (the movable ones): to another date
+                    rt := TouchArea {
+                        x: it.event ? 0 : Theme.material ? 34px : 24px;
+                        width: parent.width - self.x;
+                        mouse-cursor: root.dragging ? grabbing : it.movable ? grab : pointer;
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                                root.drag-moved = false;
+                            }
+                            if e.kind == PointerEventKind.up && root.dragging && root.drag-key == it.key {
+                                root.dragging = false;
+                                if root.drop-key != "" && root.drop-key != it.day {
+                                    root.move(it.key, root.drop-key, -1);
+                                }
+                                root.drop-key = "";
+                            }
+                            // (the press or the grab taken away: a scroll, a touch
+                            // cancel, the panel closed, another surface took the
+                            // pointer) the drag ends where it began, its ghost gone
+                            if e.kind == PointerEventKind.cancel && root.dragging && root.drag-key == it.key {
+                                root.dragging = false;
+                                root.drop-key = "";
+                            }
                         }
-                        if root.dragging {
-                            root.drag-gx = self.absolute-position.x + self.mouse-x;
-                            root.drag-gy = self.absolute-position.y + self.mouse-y;
+                        changed pressed => {
+                            if !self.pressed && root.dragging && root.drag-key == it.key {
+                                root.dragging = false;
+                                root.drop-key = "";
+                            }
                         }
-                    }
-                    clicked => {
-                        ikeys.keyed = false;
-                        if root.drag-moved { root.drag-moved = false; return; }
-                        root.edit(it);
-                    }
-                }
-                FocusRing { shown: ikeys.has-focus && ikeys.keyed; radius: parent.border-radius; }
-                if it.event: Rectangle {
-                    x: Theme.material ? 10px : 6px;
-                    y: Theme.material ? 10px : 5px;
-                    width: Theme.material ? 4px : 3px;
-                    height: parent.height - 2 * self.y;
-                    border-radius: 2px;
-                    background: it.color;
-                }
-                if !it.event: Tick {
-                    x: Theme.material ? 10px : 4px;
-                    y: (parent.height - self.height) / 2;
-                    checked: it.done;
-                    tint: Theme.material ? Theme.m3-tertiary : Theme.warning;
-                    ring: Theme.material ? Theme.m3-tertiary : Theme.warning;
-                    label: it.title;
-                    // (the row's Space ticks it)
-                    focusable: false;
-                    toggled => { todo-toggle(it.key); }
-                }
-                VerticalLayout {
-                    x: Theme.material ? (it.event ? 22px : 38px) : it.event ? 16px : 28px;
-                    width: parent.width - self.x - 8px - (it.link != "" ? join-b.width + 8px : 0);
-                    alignment: center;
-                    it-title := Text {
-                        text: it.title;
-                        color: !it.event && it.done ? Theme.tertiary : Theme.label;
-                        font-size: Theme.small;
-                        font-weight: 500;
-                        overflow: elide;
-                        stroke-width: 0;
-                        // (a done to-do: struck through, as the To-do tab's)
-                        if !it.event && it.done: Rectangle {
-                            y: parent.height / 2;
-                            width: min(parent.width, it-title.preferred-width);
-                            height: 1px;
-                            background: Theme.tertiary;
+                        moved => {
+                            if !it.movable || !self.pressed { return; }
+                            if !root.dragging && (abs(self.mouse-x - self.pressed-x) > 10px || abs(self.mouse-y - self.pressed-y) > 10px) {
+                                root.dragging = true;
+                                root.drag-moved = true;
+                                root.drag-key = it.key;
+                                root.drag-title = it.title;
+                                root.drop-key = "";
+                            }
+                            if root.dragging {
+                                root.drag-gx = self.absolute-position.x + self.mouse-x;
+                                root.drag-gy = self.absolute-position.y + self.mouse-y;
+                            }
+                        }
+                        clicked => {
+                            ikeys.keyed = false;
+                            if root.drag-moved { root.drag-moved = false; return; }
+                            root.edit(it);
                         }
                     }
-                    Text {
-                        text: it.sub;
-                        color: Theme.secondary;
-                        font-size: Theme.caption;
-                        overflow: elide;
+                    FocusRing { shown: ikeys.has-focus && ikeys.keyed; radius: parent.border-radius; }
+                    if it.event: Rectangle {
+                        x: Theme.material ? 10px : 6px;
+                        y: Theme.material ? 10px : 5px;
+                        width: Theme.material ? 4px : 3px;
+                        height: parent.height - 2 * self.y;
+                        border-radius: 2px;
+                        background: it.color;
                     }
-                }
-                // (a meeting: Join, at the row's end)
-                join-b := PillButton {
-                    visible: it.link != "";
-                    x: parent.width - self.width - (Theme.material ? 6px : 4px);
-                    y: (parent.height - self.height) / 2;
-                    height: Theme.material ? 32px : 26px;
-                    kind: 1;
-                    text: "Join";
-                    label: "Join " + (it.service != "" ? it.service : "the meeting") + ": " + it.title;
-                    clicked => { root.join(it.link); }
+                    if !it.event: Tick {
+                        x: Theme.material ? 10px : 4px;
+                        y: (parent.height - self.height) / 2;
+                        checked: it.done;
+                        tint: Theme.material ? Theme.m3-tertiary : Theme.warning;
+                        ring: Theme.material ? Theme.m3-tertiary : Theme.warning;
+                        label: it.title;
+                        // (the row's Space ticks it)
+                        focusable: false;
+                        toggled => { todo-toggle(it.key); }
+                    }
+                    VerticalLayout {
+                        x: Theme.material ? (it.event ? 22px : 38px) : it.event ? 16px : 28px;
+                        width: parent.width - self.x - 8px - (it.link != "" ? join-b.width + 8px : 0);
+                        alignment: center;
+                        it-title := Text {
+                            text: it.title;
+                            color: !it.event && it.done ? Theme.tertiary : Theme.label;
+                            font-size: Theme.small;
+                            font-weight: 500;
+                            overflow: elide;
+                            stroke-width: 0;
+                            // (a done to-do: struck through, as the To-do tab's)
+                            if !it.event && it.done: Rectangle {
+                                y: parent.height / 2;
+                                width: min(parent.width, it-title.preferred-width);
+                                height: 1px;
+                                background: Theme.tertiary;
+                            }
+                        }
+                        Text {
+                            text: it.sub;
+                            color: Theme.secondary;
+                            font-size: Theme.caption;
+                            overflow: elide;
+                        }
+                    }
+                    // (a meeting: Join, at the row's end)
+                    join-b := PillButton {
+                        visible: it.link != "";
+                        x: parent.width - self.width - (Theme.material ? 6px : 4px);
+                        y: (parent.height - self.height) / 2;
+                        height: Theme.material ? 32px : 26px;
+                        kind: 1;
+                        text: "Join";
+                        label: "Join " + (it.service != "" ? it.service : "the meeting") + ": " + it.title;
+                        clicked => { root.join(it.link); }
+                    }
                 }
             }
         }
@@ -995,6 +1039,7 @@ export component CalendarTab {
                 y: (root.height - self.height) / 2;
                 width: root.width - 24px;
                 height: form.preferred-height + 28px;
+                transform-scale: Theme.material ? 1 : Theme.grow(Theme.dialog-from, ed-pop);
                 // (Material: a dialog, surfaceContainerHigh with 28 px corners;
                 // Glass: frosted)
                 border-radius: Theme.material ? 28px : 16px;
@@ -1228,9 +1273,11 @@ export component CalendarTab {
                 // (it fades and grows in as the shell's menus)
                 property <float> p: 0;
                 init => { self.p = 1; }
-                animate p { duration: Theme.motion(300ms); easing: spring(0.36); }
-                opacity: min(1, self.p);
-                transform-scale: 0.94 + 0.06 * self.p;
+                animate p { duration: Theme.material ? Theme.motion(300ms) : Theme.time-pop; easing: Theme.material ? spring(0.36) : Ease.pop; }
+                opacity: Theme.material ? min(1, self.p) : Theme.pop-fade(self.p, true);
+                // (Glass: out of its button, over or under it)
+                transform-origin: { x: Theme.material ? self.width / 2 : self.width - 20px, y: Theme.material ? self.height / 2 : menu-up ? self.height : 0px };
+                transform-scale: Theme.material ? 0.94 + 0.06 * self.p : Theme.grow(Theme.pop-from, self.p);
                 // (the menus' plate, close to solid: what's under it is in this surface)
                 border-radius: Theme.radius-menu;
                 background: transparent;
@@ -1302,6 +1349,31 @@ export component TodoTab {
     callback restore();
     callback rename(string, string);
     in property <color> ink: Theme.accent; // (Glass: the accent that reads on white)
+
+    // Glass: the to-dos come in one after another, off one clock (24 Dec):
+    // started as the view opens (Notification Center, or this tab), never by
+    // the rows (the data comes a moment later, and again by itself)
+    property <float> come: 1;
+    property <bool> come-snap;
+    property <duration> come-wait; // (while the panel's own cards come in)
+    animate come { duration: come-snap ? 0ms : Theme.time-cascade; delay: come-snap || Theme.reduce-motion ? 0ms : come-wait; easing: linear; }
+    public function replay(wait: duration) {
+        if Theme.material { return; }
+        come-wait = wait;
+        come-snap = true;
+        come = 0;
+        come-snap = false;
+        come = 1;
+    }
+    pure function turn(i: int) -> float {
+        return Theme.material ? 1 : Theme.cascade(come, i);
+    }
+    pure function turn-scale(i: int) -> float {
+        return turn(i) == 1 ? 1 : Theme.grow(Theme.cascade-from, turn(i));
+    }
+    pure function turn-fade(i: int) -> float {
+        return i >= 12 ? 1 : Theme.pop-fade(turn(i), true);
+    }
     // the one being renamed (double-click; Enter or clicking away keeps it,
     // Esc cancels)
     property <string> renaming;
@@ -1367,7 +1439,7 @@ export component TodoTab {
         // menu too. The hover × waits a moment before it can be pressed: a
         // finger moves the pointer there and taps at once, which deleted the
         // to-do under a tap at the row's right end; #880)
-        for t in todos: row := FocusScope {
+        for t[i] in todos: row := FocusScope {
             property <bool> hot: th.has-hover || xb.hovered;
             property <bool> x-ready;
             changed hot => { if !hot { x-ready = false; } }
@@ -1387,104 +1459,111 @@ export component TodoTab {
                 }
                 reject
             }
-            if row.has-focus && renaming != t.key: Rectangle {
-                x: -4px;
-                width: parent.width + 8px;
-                border-radius: Theme.material ? 12px : 8px;
-                border-width: Theme.material ? 3px : 2px;
-                border-color: Theme.material ? Theme.m3-secondary : Theme.accent;
-            }
-            hover-wait := Timer {
-                interval: 300ms;
-                running: hot && !x-ready;
-                triggered => { x-ready = true; }
-            }
-            th := TouchArea {
-                double-clicked => { renaming = t.key; }
-                pointer-event(e) => {
-                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
-                        root.open-row-menu(t.key, t.text, self.mouse-x, row.y + col.y + self.mouse-y, false);
+            // (what it shows, in its turn as the tab opens)
+            Rectangle {
+                y: (1 - root.turn(i)) * Theme.cascade-rise;
+                height: parent.height;
+                transform-scale: root.turn-scale(i);
+                opacity: root.turn-fade(i);
+                if row.has-focus && renaming != t.key: Rectangle {
+                    x: -4px;
+                    width: parent.width + 8px;
+                    border-radius: Theme.material ? 12px : 8px;
+                    border-width: Theme.material ? 3px : 2px;
+                    border-color: Theme.material ? Theme.m3-secondary : Theme.accent;
+                }
+                hover-wait := Timer {
+                    interval: 300ms;
+                    running: hot && !x-ready;
+                    triggered => { x-ready = true; }
+                }
+                th := TouchArea {
+                    double-clicked => { renaming = t.key; }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                            root.open-row-menu(t.key, t.text, self.mouse-x, row.y + col.y + self.mouse-y, false);
+                        }
                     }
                 }
-            }
-            Tick {
-                x: 0;
-                y: (parent.height - self.height) / 2;
-                checked: t.done;
-                round: true;
-                tint: Theme.accent;
-                label: t.text;
-                toggled => { toggle(t.key); }
-            }
-            VerticalLayout {
-                x: 18px + (Theme.material ? 14px : 10px);
-                width: parent.width - self.x - 24px;
-                alignment: center;
-                if renaming != t.key: Text {
-                    text: t.text;
-                    color: t.done ? Theme.tertiary : Theme.label;
-                    font-size: Theme.material ? 14px : Theme.body;
-                    overflow: elide;
+                Tick {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    checked: t.done;
+                    round: true;
+                    tint: Theme.accent;
+                    label: t.text;
+                    toggled => { toggle(t.key); }
                 }
-                if renaming == t.key: TextInput {
-                    text: t.text;
-                    color: Theme.label;
-                    font-size: Theme.material ? 14px : Theme.body;
-                    single-line: true;
-                    selection-background-color: Theme.accent.with-alpha(0.4);
-                    accessible-label: "Rename " + t.text;
-                    init => {
-                        self.focus();
-                        self.select-all();
+                VerticalLayout {
+                    x: 18px + (Theme.material ? 14px : 10px);
+                    width: parent.width - self.x - 24px;
+                    alignment: center;
+                    if renaming != t.key: Text {
+                        text: t.text;
+                        color: t.done ? Theme.tertiary : Theme.label;
+                        font-size: Theme.material ? 14px : Theme.body;
+                        overflow: elide;
                     }
-                    accepted => {
-                        if self.text != "" && self.text != t.text { root.rename(t.key, self.text); }
-                        renaming = "";
-                    }
-                    changed has-focus => {
-                        if !self.has-focus && renaming == t.key {
+                    if renaming == t.key: TextInput {
+                        text: t.text;
+                        color: Theme.label;
+                        font-size: Theme.material ? 14px : Theme.body;
+                        single-line: true;
+                        selection-background-color: Theme.accent.with-alpha(0.4);
+                        accessible-label: "Rename " + t.text;
+                        init => {
+                            self.focus();
+                            self.select-all();
+                        }
+                        accepted => {
                             if self.text != "" && self.text != t.text { root.rename(t.key, self.text); }
                             renaming = "";
                         }
+                        changed has-focus => {
+                            if !self.has-focus && renaming == t.key {
+                                if self.text != "" && self.text != t.text { root.rename(t.key, self.text); }
+                                renaming = "";
+                            }
+                        }
+                        key-pressed(e) => {
+                            if e.text == Key.Escape { renaming = ""; return accept; }
+                            reject
+                        }
                     }
-                    key-pressed(e) => {
-                        if e.text == Key.Escape { renaming = ""; return accept; }
-                        reject
+                    if t.due != "": Text {
+                        text: t.due;
+                        color: t.overdue ? Theme.danger : Theme.secondary;
+                        font-size: Theme.small;
                     }
                 }
-                if t.due != "": Text {
-                    text: t.due;
-                    color: t.overdue ? Theme.danger : Theme.secondary;
-                    font-size: Theme.small;
+                // (done: struck through)
+                if t.done && renaming != t.key: Rectangle {
+                    x: 18px + (Theme.material ? 14px : 10px);
+                    y: t.due != "" ? parent.height / 2 - 8px : parent.height / 2;
+                    width: min(parent.width - self.x - 24px, done-w.preferred-width);
+                    height: 1px;
+                    background: Theme.tertiary;
+                    done-w := Text {
+                        visible: false;
+                        text: t.text;
+                        font-size: Theme.material ? 14px : Theme.body;
+                    }
                 }
-            }
-            // (done: struck through)
-            if t.done && renaming != t.key: Rectangle {
-                x: 18px + (Theme.material ? 14px : 10px);
-                y: t.due != "" ? parent.height / 2 - 8px : parent.height / 2;
-                width: min(parent.width - self.x - 24px, done-w.preferred-width);
-                height: 1px;
-                background: Theme.tertiary;
-                done-w := Text {
-                    visible: false;
-                    text: t.text;
-                    font-size: Theme.material ? 14px : Theme.body;
+                // (made while the row is there, shown while the row or the button
+                // itself has the pointer: made on the row's hover alone, it went
+                // away under the pointer and clicks missed; audit #180)
+                xb := IconButton {
+                    visible: renaming != t.key && x-ready && (th.has-hover || self.hovered);
+                    x: parent.width - self.width + 6px;
+                    y: (parent.height - self.height) / 2;
+                    width: 24px;
+                    height: 24px;
+                    icon: "\u{e4f6}"; // x
+                    icon-size: Theme.material ? 18px : 12px;
+                    icon-color: Theme.tertiary;
+                    label: "Delete " + t.text;
+                    clicked => { remove(t.key); }
                 }
-            }
-            // (made while the row is there, shown while the row or the button
-            // itself has the pointer: made on the row's hover alone, it went
-            // away under the pointer and clicks missed; audit #180)
-            xb := IconButton {
-                visible: renaming != t.key && x-ready && (th.has-hover || self.hovered);
-                x: parent.width - self.width + 6px;
-                y: (parent.height - self.height) / 2;
-                width: 24px;
-                height: 24px;
-                icon: "\u{e4f6}"; // x
-                icon-size: Theme.material ? 18px : 12px;
-                icon-color: Theme.tertiary;
-                label: "Delete " + t.text;
-                clicked => { remove(t.key); }
             }
         }
         if undo != "": HorizontalLayout {
@@ -1566,9 +1645,11 @@ export component TodoTab {
             // (it fades and grows in as the shell's menus)
             property <float> p: 0;
             init => { self.p = 1; }
-            animate p { duration: Theme.motion(300ms); easing: spring(0.36); }
-            opacity: min(1, self.p);
-            transform-scale: 0.94 + 0.06 * self.p;
+            animate p { duration: Theme.material ? Theme.motion(300ms) : Theme.time-pop; easing: Theme.material ? spring(0.36) : Ease.pop; }
+            opacity: Theme.material ? min(1, self.p) : Theme.pop-fade(self.p, true);
+            // (Glass: out of the pointer)
+            transform-origin: { x: Theme.material ? self.width / 2 : 0px, y: Theme.material ? self.height / 2 : 0px };
+            transform-scale: Theme.material ? 0.94 + 0.06 * self.p : Theme.grow(Theme.pop-from, self.p);
             // (the menus' plate, close to solid: what's under it is in this surface)
             border-radius: Theme.radius-menu;
             background: transparent;

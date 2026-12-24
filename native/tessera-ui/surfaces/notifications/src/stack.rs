@@ -225,6 +225,12 @@ impl RBox {
         self.y + self.h
     }
 
+    /// It scaled by `s` about a point (as Slint's transform-scale draws it)
+    pub fn scaled(&self, s: f32, ox: f32, oy: f32) -> RBox {
+        let (x, y, w, h) = tessera_core::theme::grown(self.x, self.y, self.w, self.h, s, ox - self.x, oy - self.y);
+        RBox::new(x, y, w, h, self.r * s)
+    }
+
     /// The part of it inside the band `lo..hi` (the list's visible rows, as
     /// the list's clip shows the card), with a strength 0..1 that fades the
     /// last 8 px away; None when nothing of it shows. A card cut by the
@@ -515,6 +521,16 @@ mod tests {
         // (out of sight)
         assert_eq!(card.clipped(0.0, 380.0), None);
         assert_eq!(card.clipped(460.0, 900.0), None);
+    }
+
+    #[test]
+    fn glass_scales_with_its_card() {
+        let b = RBox::new(10.0, 20.0, 100.0, 40.0, 18.0);
+        assert_eq!(b.scaled(1.0, 60.0, 40.0), b);
+        // about its middle: the same middle, half the size and corner
+        assert_eq!(b.scaled(0.5, 60.0, 40.0), RBox::new(35.0, 30.0, 50.0, 20.0, 9.0));
+        // about its foot: the foot stays
+        assert_eq!(b.scaled(0.5, 60.0, 60.0).bottom(), 60.0);
     }
 
     #[test]
