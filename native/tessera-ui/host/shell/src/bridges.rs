@@ -994,7 +994,7 @@ impl Bridges {
                 if due == WelcomeDue::No || self.w_shown {
                     return;
                 }
-                if !self.lk.locked && drawing(h, "welcome") {
+                if !self.lk.locked && drawing(h, "welcome") && !h.st.outputs_now().is_empty() {
                     self.w_update = due == WelcomeDue::Update;
                     self.w_count = self.first_login;
                     eprintln!("tessera-ui: welcome: opens ({due:?})");

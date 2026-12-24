@@ -332,6 +332,13 @@ impl Welcome {
         if let Some(o) = output {
             self.show_on(st, o, false);
         }
+        // (no screen known yet, right after a restart, or between two: the
+        // card waits for it, `output_added`; it was put away as seen, and a
+        // new person who picked the other look never saw the rest; 24 Dec)
+        if self.win.is_none() && st.outputs_now().is_empty() {
+            eprintln!("tessera-ui: welcome: no screen yet: the card waits for one");
+            return;
+        }
         // (it couldn't come on screen: said, and put away as seen, never retried forever)
         if self.win.is_none() {
             eprintln!("tessera-ui: welcome: couldn't open the card (no screen): put away");
