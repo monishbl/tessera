@@ -82,9 +82,6 @@ export component MissionControlPanel inherits Window {
     }
     // (never past 1: the spring overshoots, an opacity must not)
     property <float> veil: max(0, min(1, progress));
-    // Glass: the blur behind it all, evenly (Theme.time-veil)
-    out property <float> behind: shown ? 1 : 0;
-    animate behind { duration: shown ? Theme.time-veil : Theme.time-out; easing: shown ? ease-in-out : Ease.leave; }
     changed progress => {
         if !shown && progress <= 0.001 { closed(); }
     }

@@ -264,11 +264,6 @@ export global Theme {
     out property <length> cascade-rise: 14px;
     out property <float> cascade-from: 0.98;
 
-    // A whole screen blurred behind a surface: an even fade of its own (on
-    // the surface's spring nearly all of it came in one or two frames, a
-    // snap; 24 Dec). It leaves with the surface (time-out)
-    out property <duration> time-veil: reduce-motion ? 0ms : 240ms;
-
     // Morph: what's pressed becomes what it opens, as iOS's menus do (24
     // Dec). One rectangle, its place, size and corners between the control's
     // and the panel's (`mix`, t 0 → 1 on Ease.morph; the glass takes the same
