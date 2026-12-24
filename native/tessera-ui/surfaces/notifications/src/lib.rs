@@ -1461,7 +1461,9 @@ impl Part for Notifications {
                 st.shell.glass.set(&w.output, NS, &[]);
                 w.glass_sent.clear();
             }
-            self.heights.clear();
+            // (the cards' heights are kept: a card says its height only when it
+            // changes, so one on screen, forgotten here, was given the height
+            // of a card not measured yet, and its foot was cut off; 24 Dec)
             self.nc_theme(st);
         } else if self.nc_open {
             self.nc_refresh(st);
