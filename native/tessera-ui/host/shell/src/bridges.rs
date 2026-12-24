@@ -238,9 +238,7 @@ pub fn look_feed(h: &Host) -> Value {
             b["skipped"] = h.state("glassBuild")["skipped"].clone();
             (p, v, b)
         }
-        // (the version from the ping itself: the state `glass` is written by
-        // another part, maybe after this one heard the plugin was found, and
-        // Settings then said "Glass needs rebuilding" of a current one; 24 Dec)
+        // (the version from the ping itself: the state `glass` is another part's to write)
         None => (h.st.shell.plugin, tessera_core::services::hypr::plugin_version(), h.state("glassBuild").clone()),
     };
     json!({

@@ -154,9 +154,13 @@ fn stray_focus(f: &Fresh) -> Option<String> {
     if front.pinned || shown(front.workspace.id) {
         return None;
     }
+    // (a minimised window, or one on a scratchpad that's put away, stays there)
     let ws = f.focused_ws();
     let next = f.clients.iter().filter(|c| c.workspace.id == ws && c.mapped && !c.hidden).min_by_key(|c| if c.focus_history_id < 0 { i32::MAX } else { c.focus_history_id });
-    Some(next.map(|c| c.address.clone()).unwrap_or_default())
+    match next {
+        Some(c) => Some(c.address.clone()),
+        None => (front.workspace.id > 0).then(String::new),
+    }
 }
 
 pub fn spaces_return(cfg: &Value) -> bool {
@@ -969,6 +973,10 @@ mod tests {
         // nothing on the space in front
         f.clients = vec![win("0xc", 102, 0)];
         assert_eq!(stray_focus(&f).as_deref(), Some(""));
+        // … nor there: minimised, it isn't brought out
+        f.clients = vec![win("0xc", -97, 0)];
+        f.monitors[0]["specialWorkspace"]["id"] = json!(0);
+        assert_eq!(stray_focus(&f), None);
     }
 
     #[test]

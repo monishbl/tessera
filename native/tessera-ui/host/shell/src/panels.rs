@@ -188,6 +188,15 @@ impl Model {
         self.settings_open = true;
     }
 
+    /// The Settings shortcut, and `toggle settings`: closes the window when it's open
+    pub fn toggle_settings(&mut self, now: i64) {
+        if self.settings_open {
+            self.settings_open = false;
+        } else {
+            self.open_settings(None, None, now);
+        }
+    }
+
     /// Panels.settingsPage = …: an older page id goes to where that page is now
     pub fn set_settings_page(&mut self, page: &str) {
         match settings_alias(page) {
@@ -302,6 +311,7 @@ impl Panels {
             // (Settings is a window of its own, not a panel: opened as one it
             // never heard what only the shell knows; 24 Dec)
             "show" | "open" if str_arg(a, 0) == "settings" => self.m.open_settings(None, None, now),
+            "toggle" | "toggleAt" if str_arg(a, 0) == "settings" => self.m.toggle_settings(now),
             "show" | "open" => {
                 let action = a.get(2).and_then(Value::as_str).filter(|_| str_arg(a, 0) == "session");
                 self.m.show(&panel_of(str_arg(a, 0)), opt(str_arg(a, 1)), a.get(2).and_then(Value::as_f64), action, &f, &first);
@@ -341,13 +351,7 @@ impl Panels {
             }
             "openSettings" => self.m.open_settings(opt(str_arg(a, 0)), opt(str_arg(a, 1)), now),
             // the Settings shortcut: closes the window when it is open
-            "toggleSettings" => {
-                if self.m.settings_open {
-                    self.m.settings_open = false;
-                } else {
-                    self.m.open_settings(None, None, now);
-                }
-            }
+            "toggleSettings" => self.m.toggle_settings(now),
             "openAppStore" => self.m.open_app_store(a.get(0).cloned().unwrap_or(Value::Null), now),
             "closeAppStore" => self.m.app_store_open = false,
             "quickLook" | "quicklook" => {
@@ -935,6 +939,15 @@ mod tests {
         assert_eq!(ready_answer(false, Duration::from_secs(1)), "no");
         assert_eq!(ready_answer(true, Duration::from_millis(300)), "yes");
         assert_eq!(ready_answer(false, Duration::from_secs(16)), "yes");
+    }
+
+    #[test]
+    fn settings_toggles_as_a_window() {
+        let mut m = Model { settings_page: "sound".into(), ..Default::default() };
+        m.toggle_settings(1);
+        assert!(m.settings_open && m.open.is_empty() && m.settings_page == "sound");
+        m.toggle_settings(2);
+        assert!(!m.settings_open && m.open.is_empty());
     }
 
     #[test]
