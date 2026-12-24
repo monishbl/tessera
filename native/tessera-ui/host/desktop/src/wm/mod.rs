@@ -196,6 +196,8 @@ pub struct Wm {
     screentime: screentime::ScreenTime,
     reopen: reopen::Reopen,
     names: names::Names,
+    /// the window whose name is being typed in the bar ("": none)
+    names_asked: String,
     /// the tags' look as last sent (light, dark, material)
     tags_look: Option<(bool, bool)>,
     locked_sent: Option<bool>,
@@ -236,6 +238,7 @@ impl Wm {
             screentime: Default::default(),
             reopen: Default::default(),
             names: Default::default(),
+            names_asked: String::new(),
             tags_look: None,
             locked_sent: None,
             open_seen: String::new(),
@@ -290,7 +293,17 @@ impl Wm {
     }
 
     // ── names given to windows and spaces (names.rs) ─────────────────────────
+    /// The bar's field goes, and with it its hold of the keyboard
+    fn names_unask(&mut self, h: &mut Host) {
+        if !std::mem::take(&mut self.names_asked).is_empty() {
+            h.set_state("names", Value::Null);
+        }
+    }
     fn names_event(&mut self, h: &mut Host, name: &str, data: &str) {
+        // (typing a name: never on with the bar covered, or over another window)
+        if !self.names_asked.is_empty() && names::ends_asking(&self.names_asked, name, data) {
+            self.names_unask(h);
+        }
         let id = || data.split(',').next().and_then(|i| i.trim().parse::<i32>().ok()).unwrap_or(0);
         let changed = match name {
             "closewindow" => self.names.window_closed(data),
@@ -356,6 +369,7 @@ impl Wm {
             "focus.tick" => self.modes.tick(h, io),
             "focus.save" => self.modes.save(),
             "findptr.done" => self.findp.tick_done(h),
+            "names.giveup" => self.names_unask(h),
             "names.settle" => io.fetch_then(|wm, h, _io, f| {
                 let live = f.workspaces.iter().filter_map(|w| w["id"].as_i64().map(|i| i as i32)).collect();
                 // (no spaces at all: no answer)
@@ -395,6 +409,9 @@ impl Wm {
         }
         // Edit Widgets ends when a panel opens over it (Launchpad, Spotlight…)
         let open = h.state("open").as_str().unwrap_or("").to_string();
+        if locked || names::hides_the_bar(&open) {
+            self.names_unask(h);
+        }
         if open != self.open_seen {
             if !open.is_empty() {
                 self.feed.stop_editing(h);
@@ -475,14 +492,22 @@ impl Wm {
             // names for the session (names.rs): [address ("" in front), name], [space id, name]
             "names.window" => {
                 self.name_window(h, &s(0), &s(1));
-                h.set_state("names", Value::Null);
+                self.names_unask(h);
             }
             // the bar on the screen in use asks for the front window's (menubar.slint)
             "names.ask" => {
-                let ask = h.st.shell.get::<tessera_core::services::clients::Windows>().and_then(|w| Some(json!({"window": w.active_client()?.address, "output": w.focused_monitor()?.name})));
-                h.set_state("names", ask.unwrap_or(Value::Null));
+                // (only where the bar is seen: the field has the keyboard, and
+                // over a full-screen window or a panel it took it unseen)
+                let hidden = names::hides_the_bar(h.state("open").as_str().unwrap_or("")) || h.state("locked").as_bool().unwrap_or(false);
+                let ask = h.st.shell.get::<tessera_core::services::clients::Windows>().and_then(|w| {
+                    let c = w.active_client().filter(|c| !hidden && c.fullscreen < 2)?;
+                    Some((c.address.clone(), w.focused_monitor()?.name.clone()))
+                });
+                self.names_asked = ask.as_ref().map(|a| a.0.clone()).unwrap_or_default();
+                h.set_state("names", ask.map_or(Value::Null, |(w, o)| json!({"window": w, "output": o})));
+                self.io.arm("names.giveup", 60_000);
             }
-            "names.cancel" => h.set_state("names", Value::Null),
+            "names.cancel" => self.names_unask(h),
             "names.space" => {
                 if self.names.set_space(n(0), &s(1)) {
                     self.names_changed(h);

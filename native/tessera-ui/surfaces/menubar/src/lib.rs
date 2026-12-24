@@ -1495,7 +1495,7 @@ impl Menubar {
             ui.set_more_open(sheet.open_on(&b.output));
             ui.set_more_able(card_kind.is_some_and(more::has_more));
             ui.set_stats_line(more::stats_in_view(inside, card_kind, !self.island.activities.is_empty(), view.pinned_rest));
-            let revealed = !cfg.auto_hide || b.hovered || panel_here || menu_here || (cfg.island && event.is_some());
+            let revealed = !cfg.auto_hide || b.hovered || panel_here || menu_here || (cfg.island && event.is_some()) || (!shell.str("names.window").is_empty() && shell.str("names.output") == b.output);
             // (the scene's blur is up: only the island comes above it, never the bar's items)
             let chrome = !over_fs || (cfg.auto_hide && (b.hovered || panel_here || menu_here));
             ui.set_revealed(revealed);
@@ -1523,6 +1523,16 @@ impl Menubar {
                 ui.set_window_name(shell.get("spaces.windows")[a.as_str()].as_str().unwrap_or("").into());
             } else if !ui.get_name_asking() {
                 ui.set_name_was(shell.get("spaces.windows")[asked.as_str()].as_str().unwrap_or("").into());
+            }
+            if !asking && ui.get_name_asking() {
+                // (now, not after the next frame: a covered bar draws none,
+                // and kept the keyboard for good)
+                let typing = ui.get_island_typing() || ui.get_island_grab();
+                b.typing = typing;
+                if !typing {
+                    b.surface.layer.set_keyboard_interactivity(if b.keys { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::None });
+                    b.surface.layer.commit();
+                }
             }
             ui.set_name_asking(asking);
             ui.set_window_menu(cfg.window_menu);

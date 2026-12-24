@@ -52,6 +52,24 @@ fn addr(a: &str) -> String {
     if a.starts_with("0x") { a.to_string() } else { format!("0x{a}") }
 }
 
+/// A panel over the bar, or with the keyboard (the bar's own menus aren't)
+pub fn hides_the_bar(open: &str) -> bool {
+    !matches!(open, "" | "windowMenu" | "systemMenu")
+}
+
+/// Whether Hyprland's event ends the typing of `asked`'s name: it closed,
+/// another window came in front, something went full screen, or you moved on
+pub fn ends_asking(asked: &str, event: &str, data: &str) -> bool {
+    match event {
+        "closewindow" => addr(data) == asked,
+        // (none in front: the bar has the keyboard)
+        "activewindowv2" => !matches!(data.trim(), "" | ",") && addr(data) != asked,
+        "fullscreen" => data.trim() != "0",
+        "workspacev2" | "focusedmonv2" => true,
+        _ => false,
+    }
+}
+
 impl Names {
     pub fn is_empty(&self) -> bool {
         self.windows.is_empty() && self.spaces.is_empty()
@@ -164,6 +182,16 @@ mod tests {
         assert_eq!(clean("\u{1b}[1m"), "[1m");
         assert_eq!(clean(&"é".repeat(80)).chars().count(), MAX);
         assert_eq!(clean(" \n "), "");
+    }
+
+    #[test]
+    fn typing_a_name_ends_when_the_bar_is_covered() {
+        let e = |n: &str, d: &str| ends_asking("0xa1", n, d);
+        assert!(e("closewindow", "a1") && !e("closewindow", "b2"));
+        assert!(e("fullscreen", "1") && !e("fullscreen", "0"));
+        assert!(e("activewindowv2", "b2") && !e("activewindowv2", "a1") && !e("activewindowv2", "") && !e("activewindowv2", ","));
+        assert!(e("workspacev2", "2,2") && !e("windowtitlev2", "a1,x"));
+        assert!(hides_the_bar("overview") && !hides_the_bar("") && !hides_the_bar("windowMenu"));
     }
 
     #[test]
