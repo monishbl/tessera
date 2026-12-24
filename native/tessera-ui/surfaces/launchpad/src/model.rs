@@ -136,11 +136,26 @@ impl Lib {
         // (the open folder by its name: a category before it coming or going
         // must not turn it into another)
         let open = self.folder.and_then(|f| self.folders.get(f)).map(|f| f.name.clone());
+        let chosen = self.names().into_iter().nth(self.selected).filter(|_| self.selected > 0);
         self.apps = sorted(apps);
         self.folders = folders(&self.apps);
         self.letters = letters(&self.apps);
         self.folder = open.and_then(|n| self.folders.iter().position(|f| f.name == n));
+        // (and the one chosen is still that one: an app installed before it
+        // in the list passed the choice, and Enter, to its neighbour)
+        if let Some(i) = chosen.and_then(|c| self.names().iter().position(|n| *n == c)) {
+            self.selected = i;
+        }
         self.clamp();
+    }
+
+    /// What's in view: the apps' ids, or the folders' names
+    fn names(&self) -> Vec<String> {
+        if self.showing_apps() {
+            self.visible().into_iter().map(|a| self.apps[a].id.clone()).collect()
+        } else {
+            self.folders.iter().map(|f| f.name.clone()).collect()
+        }
     }
 
     pub fn showing_apps(&self) -> bool {
@@ -379,6 +394,18 @@ mod tests {
         assert_eq!(names, vec!["2048", "Éditeur", "微信", "Ark", "Zed"]);
         let lt: Vec<&str> = l.letters.iter().map(|(a, _)| a.as_str()).collect();
         assert_eq!(lt, vec!["#", "A", "Z"]);
+    }
+
+    #[test]
+    fn the_chosen_app_stays_chosen_when_another_is_installed() {
+        let mut l = lib();
+        l.set_view(1);
+        l.select(2);
+        let mut apps = l.apps.clone();
+        assert_eq!(apps[l.visible()[l.selected]].name, "Firefox");
+        apps.push(app("Blender", &["Graphics"]));
+        l.set_apps(apps);
+        assert_eq!((l.selected, l.apps[l.visible()[l.selected]].name.as_str()), (3, "Firefox"));
     }
 
     #[test]
