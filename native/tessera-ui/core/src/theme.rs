@@ -1140,6 +1140,16 @@ pub fn grown(x: f32, y: f32, w: f32, h: f32, s: f32, ox: f32, oy: f32) -> (f32, 
     (x + ox * (1.0 - s), y + oy * (1.0 - s), w * s, h * s)
 }
 
+/// The glass under a menu that grows out of what opened it
+/// (core/ui/menu-morph.slint): its `at-x … at-r` as drawn this frame and its
+/// opacity. None once there's nothing to see, or while the box it starts
+/// from has no size: send no shape then.
+pub fn morph_glass(look: &Look, at: [f32; 5], opacity: f32, bevel: f32) -> Option<GlassShape> {
+    let [x, y, w, h, r] = at;
+    // (a corner can't be more than half the side: the control's may be)
+    (opacity > 0.002 && w >= 1.0 && h >= 1.0).then(|| glass_shape(look, x, y, w, h, r.clamp(0.0, w.min(h) / 2.0), opacity.min(1.0), bevel))
+}
+
 /// Glass on the wallpaper, as the QML's desktop widgets draw it: not the
 /// plugin's material but glass.frag's mode 0 (Glass.qml outside a glass
 /// window), which refracts the wallpaper baked fully blurred: so frost 1, the
@@ -1232,6 +1242,19 @@ mod tests {
         assert_ne!(glass_key(&a.to_vec()), glass_key(&b.to_vec()));
         assert_ne!(glass_key(&Vec::<[f32; 21]>::new()), glass_key(&vec![[0.0f32; 19]]));
         assert!(!glass_key(&None::<[f32; 21]>).is_empty());
+    }
+
+    #[test]
+    fn a_morphing_menus_glass_is_what_is_drawn() {
+        let look = look_from(&json!({}), None, none);
+        let s = morph_glass(&look, [10.0, 20.0, 200.0, 120.0, 14.0], 1.0, 0.35).unwrap();
+        assert_eq!(s[..5], [10.0, 20.0, 200.0, 120.0, 14.0]);
+        assert_eq!(s[17], 1.0);
+        // (at the pointer's small box: never a corner past half its side)
+        assert_eq!(morph_glass(&look, [0.0, 0.0, 28.0, 28.0, 40.0], 0.5, 1.0).unwrap()[4], 14.0);
+        // (gone, or no size yet: nothing sent)
+        assert!(morph_glass(&look, [0.0, 0.0, 28.0, 28.0, 10.0], 0.0, 1.0).is_none());
+        assert!(morph_glass(&look, [0.0, 0.0, 0.0, 28.0, 10.0], 1.0, 1.0).is_none());
     }
 
     fn none(_: &str) -> Option<String> {

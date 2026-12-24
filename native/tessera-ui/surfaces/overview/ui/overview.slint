@@ -179,6 +179,16 @@ export component OverviewPanel inherits Window {
     in property <length> menu-h;
     in property <bool> menu-up;
     in-out property <int> menu-current: -1;
+    // (Rust: before it opens at another place while it's still going back)
+    in property <bool> menu-cut;
+    // the menu as drawn, for its glass
+    out property <float> menu-t: wmenu.t;
+    out property <length> menu-at-x: wmenu.at-x;
+    out property <length> menu-at-y: wmenu.at-y;
+    out property <length> menu-at-w: wmenu.at-w;
+    out property <length> menu-at-h: wmenu.at-h;
+    out property <length> menu-at-r: wmenu.at-r;
+    out property <float> menu-at-o: wmenu.at-o;
 
     out property <float> openness: shown ? 1 : 0;
     // (the macOS style's field sits at 36 % of the height; layout.rs's search_y)
@@ -879,7 +889,9 @@ export component OverviewPanel inherits Window {
     }
 
     // A right-click menu: a window or a space to another display
-    if menu-shown: WMenu {
+    wmenu := WMenu {
+        open: menu-shown;
+        cut: menu-cut;
         rows: menu-rows;
         point-x: menu-x;
         point-y: menu-y;

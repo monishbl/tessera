@@ -7,6 +7,7 @@
 // icon, the spinner) are here and used by shoteditor.slint and quicklook.slint.
 
 import { Theme, Ease } from "@tessera/theme.slint";
+import { MenuMorph } from "@tessera/menu-morph.slint";
 import { KeyStop, FocusRing } from "@tessera/focus.slint";
 import { Switch, Segmented, IconButton } from "@tessera/widgets.slint";
 
@@ -556,6 +557,11 @@ component StToolButton inherits Rectangle {
     // the toolbar's keys are on it (#1067)
     in property <bool> keyed-ring;
     callback clicked();
+    // the options open: where the Options button is in the window
+    callback opening(length, length);
+    changed options-open => {
+        if options-open && t.kind == 2 && shown { root.opening(root.absolute-position.x + 2px, root.absolute-position.y + 2px); }
+    }
     property <bool> active: tt.pressed || (t.kind == 2 && options-open);
     width: !shown ? 0 : (t.kind == 1 ? 17px : t.kind == 2 ? opt-w : compact ? 56px : 104px) + 4px;
     height: 56px;
@@ -700,10 +706,21 @@ export component ScreenToolbar inherits Window {
     // above are at rest, for the pointer)
     out property <float> body-scale: body.transform-scale;
     out property <float> body-opacity: body.opacity;
-    out property <length> opt-x: opts.x;
-    out property <length> opt-y: opts.y + body.y;
-    out property <length> opt-w: opts.width;
-    out property <length> opt-h: options-open ? opts.height : 0;
+    out property <length> opt-x: opts.home-x;
+    out property <length> opt-y: opts.home-y + body.y;
+    out property <length> opt-w: opts.home-w;
+    out property <length> opt-h: options-open ? opts.home-h : 0;
+    // the options as drawn, for their glass (in the bar's body: scaled with it)
+    out property <length> opt-at-x: opts.at-x;
+    out property <length> opt-at-y: opts.at-y + body.y;
+    out property <length> opt-at-w: opts.at-w;
+    out property <length> opt-at-h: opts.at-h;
+    out property <length> opt-at-r: opts.at-r;
+    out property <float> opt-at-o: opts.at-o;
+    // the Options button: they grow out of it and go back into it
+    // (menu-morph.slint, 24 Dec); the bar's middle until it has said
+    property <length> opt-from-x: bar.x + (bar.width - opt-bw) / 2;
+    property <length> opt-from-y: bar.y + 6px;
     out property <length> menu-top: menu-open ? menu.y + body.y : bar.y + body.y;
 
     background: transparent;
@@ -796,24 +813,32 @@ export component ScreenToolbar inherits Window {
             transform-origin: { x: bar.x + bar.width / 2, y: bar.y + bar.height / 2 };
 
             // ── Options, above the bar ──
-            opts := Rectangle {
-                visible: options-open;
-                width: 360px;
+            opts := MenuMorph {
+                open: options-open;
+                home-w: 360px;
                 // (no taller than the room above the bar: many microphones scroll)
-                height: min(list.preferred-height + 28px, max(160px, bar.y - 8px - 16px));
-                x: (root.width - self.width) / 2;
-                y: bar.y - 8px - self.height;
-                border-radius: Theme.radius-popover;
+                home-h: min(list.preferred-height + 28px, max(160px, bar.y - 8px - 16px));
+                home-x: (root.width - self.home-w) / 2;
+                home-y: bar.y - 8px - self.home-h;
+                home-r: Theme.radius-popover;
+                from-x: opt-from-x;
+                from-y: opt-from-y;
+                from-w: opt-bw;
+                from-h: 52px;
+                from-r: 12px;
+                // (Material: there at once, gone at once)
+                material-t: options-open ? 1 : 0;
+                material-from: 1;
                 // (Glass on the plugin: only its glass, as ScreenToolbar's options)
-                background: Theme.material ? Theme.m3-surface-container : Theme.plugin ? transparent : Theme.panel;
-                border-width: Theme.material || Theme.plugin ? 0 : 0.5px; // (without the plugin, the edge the other panels have)
-                border-color: Theme.separator;
-                drop-shadow-blur: Theme.material ? 16px : 0;
-                drop-shadow-offset-y: Theme.material ? 4px : 0;
-                drop-shadow-color: Theme.material ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.4 : 0.16) : transparent;
+                fill: Theme.material ? Theme.m3-surface-container : Theme.plugin ? transparent : Theme.panel;
+                shadow: Theme.material ? 16px : 0px;
+                shadow-y: 4px;
+                shadow-color: Theme.m3-shadow.with-alpha(Theme.dark ? 0.4 : 0.16);
+                Rectangle {
+                width: opts.home-w;
+                height: opts.home-h;
                 accessible-role: groupbox;
                 accessible-label: "Options";
-                TouchArea { }
                 Flickable {
                     x: 0;
                     y: 0;
@@ -924,6 +949,7 @@ export component ScreenToolbar inherits Window {
                     }
                 }
                 }
+                }
             }
 
             // ── The bar ──
@@ -966,6 +992,10 @@ export component ScreenToolbar inherits Window {
                             shown: i < root.fit.split;
                             keyed-ring: keys.has-focus && keys.keyed && root.kb-tool == i;
                             clicked => { root.tool(i); }
+                            opening(x, y) => {
+                                root.opt-from-x = x - body.absolute-position.x;
+                                root.opt-from-y = y - body.absolute-position.y;
+                            }
                         }
                     }
                     row := HorizontalLayout {
@@ -980,6 +1010,10 @@ export component ScreenToolbar inherits Window {
                             shown: !root.two-rows || i > root.fit.split;
                             keyed-ring: keys.has-focus && keys.keyed && root.kb-tool == i;
                             clicked => { root.tool(i); }
+                            opening(x, y) => {
+                                root.opt-from-x = x - body.absolute-position.x;
+                                root.opt-from-y = y - body.absolute-position.y;
+                            }
                         }
                         // Recording only: Record (Material: a split button whose menu
                         // records the other areas straight away)

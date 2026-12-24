@@ -465,10 +465,9 @@ impl Toolbar {
         if p > 0.002 {
             let (x, y, w, h) = drawn(bx, by, bw, bh);
             shapes.push(theme::glass_shape(&st.shell.look, x, y, w, h, 22.0 * s, p, 1.0));
-            if oh > 0.0 {
-                let (x, y, w, h) = drawn(ox, oy, ow, oh);
-                shapes.push(theme::glass_shape(&st.shell.look, x, y, w, h, 18.0 * s, p, 0.35));
-            }
+            // (the options as they're drawn, going back into their button too)
+            let (x, y, w, h) = drawn(ui.get_opt_at_x(), ui.get_opt_at_y(), ui.get_opt_at_w(), ui.get_opt_at_h());
+            shapes.extend(theme::morph_glass(&st.shell.look, [x, y, w, h, ui.get_opt_at_r() * s], p * ui.get_opt_at_o(), 0.35));
         }
         let output = w.output.clone();
         super::send_glass(st, &output, NS, &shapes, &mut w.glass_sent);

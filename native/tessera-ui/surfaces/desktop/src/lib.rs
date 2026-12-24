@@ -121,7 +121,8 @@ enum Act {
     SmartRotate,
     Button(String, String),
     TodayOptions,
-    WidgetOptions(String),
+    /// what the options are of, and which widget asked (its place in `placed`)
+    WidgetOptions(String, usize),
     EditWidgets,
     Remove(usize),
     Wallpaper,
@@ -253,6 +254,8 @@ pub struct Desktop {
     spots: HashMap<String, (i32, i32)>,
     selected: String,
     open_stack: String,
+    /// the one opened last (it goes back into its icon after `open_stack` is cleared)
+    stack_was: String,
     // per widget (by key)
     cal_day: HashMap<String, (i64, i64, i64)>,
     stack_at: HashMap<String, usize>,
@@ -339,6 +342,12 @@ fn rgb(c: Color) -> [u8; 3] {
 
 fn strs(v: &Value) -> Vec<String> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
+/// An icon's picture on the desktop, from its spot (desktop.slint's IconCell:
+/// 48 px, centred in the cell less its 6 px gap, 3 px down)
+fn icon_box((c, r): (i32, i32)) -> [f32; 4] {
+    [grid::ORIGIN.0 + c as f32 * grid::SPOT + (grid::SPOT - 6.0 - 48.0) / 2.0, grid::ORIGIN.1 + r as f32 * grid::SPOT + 3.0, 48.0, 48.0]
 }
 
 fn ask(what: &str, args: Vec<Value>) {
@@ -603,6 +612,8 @@ impl Desktop {
         let glass = st.shell.plugin && !st.shell.look.material;
         let stack = self.items.iter().find(|i| i.key == self.open_stack && i.is_stack()).cloned();
         let stack_at = stack.as_ref().map(|it| self.stack_panel_at(it));
+        // (the icon it opens from, or goes back into: the last one's as it leaves)
+        let stack_from = stack.as_ref().map(|i| i.key.clone()).or_else(|| Some(self.stack_was.clone())).and_then(|k| self.items.iter().find(|i| i.key == k).and_then(|_| self.spots.get(&k))).map(|&s| icon_box(s)).unwrap_or_default();
         let win = self.win.as_mut().unwrap();
         // one row per widget, by its key, changed in place: adding or removing
         // one inserts or removes just that one; the rest keep their elements
@@ -631,7 +642,20 @@ impl Desktop {
             None => win.ui.set_ghost_on(false),
         }
         // an open stack's files
-        win.ui.set_stack_open(stack.is_some() && c.icons);
+        let open = stack.is_some() && c.icons;
+        if let Some(it) = stack.as_ref().filter(|it| open && it.key != self.stack_was) {
+            // (another one while the last is still up: from its own icon)
+            win.ui.set_stack_cut(true);
+            win.ui.get_stack_t();
+            win.ui.set_stack_cut(false);
+            self.stack_was = it.key.clone();
+        }
+        let [fx, fy, fw, fh] = stack_from;
+        win.ui.set_stack_from_x(fx);
+        win.ui.set_stack_from_y(fy);
+        win.ui.set_stack_from_w(fw);
+        win.ui.set_stack_from_h(fh);
+        win.ui.set_stack_open(open);
         if let (Some(it), Some((sx, sy))) = (stack, stack_at) {
             win.ui.set_stack_x(sx);
             win.ui.set_stack_y(sy);
@@ -673,6 +697,17 @@ impl Desktop {
         }
         // (the other rows are the same values: set_keyed leaves them be)
         win.widgets.set_keyed(rows, |r| r.key.clone());
+    }
+
+    /// A file's picture on the desktop, or in the open stack (x, y, w, h)
+    fn file_box(&self, path: &str) -> Option<[f32; 4]> {
+        if let Some(it) = self.items.iter().find(|i| !i.is_stack() && i.path == path) {
+            return self.spots.get(&it.key).map(|&s| icon_box(s));
+        }
+        let it = self.items.iter().find(|i| i.key == self.open_stack && i.is_stack())?;
+        let i = it.stack.iter().position(|e| e.path == path)?;
+        let (x, y) = self.stack_panel_at(it);
+        Some([x + 12.0 + (i % 4) as f32 * 96.0 + 24.0, y + 36.0 + (i / 4) as f32 * 96.0 + 10.0, 48.0, 48.0])
     }
 
     fn stack_panel_at(&self, it: &IconItem) -> (f32, f32) {
@@ -1728,7 +1763,7 @@ impl Desktop {
         }
         if inner == "webClip" {
             rows.push(sep());
-            rows.push(row("Web clip options…", Act::WidgetOptions(format!("webClip:{id}"))));
+            rows.push(row("Web clip options…", Act::WidgetOptions(format!("webClip:{id}"), i)));
             if clip::ClipCfg::read(&clip::cfg_value(&st.shell.cfg, &id)).is_some() {
                 rows.push(row("Refresh now", Act::ClipRefresh(id.clone())));
                 rows.push(row("Open page", Act::ClipOpen(id.clone())));
@@ -1736,7 +1771,7 @@ impl Desktop {
         }
         if ["photos", "worldClock", "stocks", "stack", "system"].contains(&w.kind.as_str()) {
             rows.push(sep());
-            rows.push(row("Widget options…", Act::WidgetOptions(w.kind.clone())));
+            rows.push(row("Widget options…", Act::WidgetOptions(w.kind.clone(), i)));
         }
         rows.push(sep());
         rows.push(row("Edit widgets…", Act::EditWidgets));
@@ -1787,6 +1822,12 @@ impl Desktop {
             self.menu = Some(MenuWin { surface, ui, a11y, open: false, rows: Vec::new(), ui_rows, glass_sent: String::new() });
         }
         let mw = self.menu.as_mut().unwrap();
+        // (still going back to where it last was: out of the pointer anew)
+        if !mw.open && (mw.ui.get_point_x(), mw.ui.get_point_y()) != (x, y) {
+            mw.ui.set_cut(true);
+            mw.ui.get_t();
+            mw.ui.set_cut(false);
+        }
         let ui_rows: Vec<ui::DeskMenuRow> = rows.iter().map(|r| ui::DeskMenuRow { text: r.text.as_str().into(), enabled: r.enabled, danger: r.danger, separator: r.act.is_none() }).collect();
         mw.ui_rows.set(ui_rows);
         // (ContextMenu.qml: about 7.5 px a character, at least 200)
@@ -1805,9 +1846,9 @@ impl Desktop {
         mw.ui.invoke_open();
     }
 
-    /// Close the menu: gone at once (ContextMenu.qml has no exit animation),
-    /// then click-through on the loop's next turn (M::MenuClosed: the overlay
-    /// must never stay up over the desktop, taking clicks)
+    /// Close the menu: click-through on the loop's next turn (M::MenuClosed:
+    /// the overlay must never stay up over the desktop, taking clicks), while
+    /// it goes back to the pointer (Material's is gone at once)
     fn close_menu(&mut self, st: &State) {
         if let Some(mw) = &mut self.menu {
             if mw.open {
@@ -1820,7 +1861,7 @@ impl Desktop {
     }
 
     fn menu_chosen(&mut self, st: &mut State, i: i32) {
-        let Some(act) = self.menu.as_ref().and_then(|m| m.rows.get(i as usize)).and_then(|r| r.act.clone()) else { return };
+        let Some(act) = self.menu.as_ref().filter(|m| m.open).and_then(|m| m.rows.get(i as usize)).and_then(|r| r.act.clone()) else { return };
         self.close_menu(st);
         let c = Self::cfg(st);
         match act {
@@ -1853,7 +1894,14 @@ impl Desktop {
                 ask("buttons", vec![json!(id), json!(l)]);
             }
             Act::TodayOptions => ask("today", vec![json!(true)]),
-            Act::WidgetOptions(k) => ask("options", vec![json!(k)]),
+            Act::WidgetOptions(k, i) => {
+                // (the dialog grows out of the widget)
+                if let (Some(p), Some(w)) = (self.placed.get(i), &self.win) {
+                    let ((x, y), (pw, ph)) = (Grid::home(p.col, p.row), grid::pixel_size(&p.size));
+                    st.shell.sender(options::OPT_NAME)(Box::new(options::From { output: w.output.clone(), rect: [x, y, pw, ph, 36.0] }));
+                }
+                ask("options", vec![json!(k)]);
+            }
             Act::EditWidgets => ask("edit", vec![]),
             Act::Remove(i) => self.save(grid::remove(&self.list, i)),
             Act::Wallpaper => ask("show", vec![json!("wallpaper")]),
@@ -1861,7 +1909,13 @@ impl Desktop {
             Act::ShowFiles => write_cfg("desktop", "icons", json!(!c.icons)),
             Act::Settings => shell::ask("panels.openSettings", json!(["desktop"])),
             Act::Open(p) => ask("open", vec![json!(p)]),
-            Act::QuickLook(p) => ask("quickLook", vec![json!(p)]),
+            Act::QuickLook(p) => {
+                // (it grows out of the file's icon)
+                if let (Some([x, y, w, h]), Some(win)) = (self.file_box(&p), &self.win) {
+                    st.shell.sender("quicklook")(Box::new(json!({"quickLookFrom": [x, y, w, h, 10.0], "path": p, "output": win.output})));
+                }
+                ask("quickLook", vec![json!(p)]);
+            }
             Act::Share(ps) => ask("share", vec![json!(ps)]),
             Act::Reveal(p) => ask("reveal", vec![json!(p)]),
             Act::CopyPath(p) => crate::util::pipe_to(&["wl-copy"], p.into_bytes()),
@@ -2437,10 +2491,13 @@ impl Part for Desktop {
                     st.set_input_region(&mw.surface, Some(&[]));
                     mw.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
                     mw.surface.layer.commit();
-                    if let Some(w) = &self.win {
-                        st.shell.glass.set(&w.output, MENU_NS, &[]);
+                    // (its glass goes with it, after_frame; told again once it's gone)
+                    if mw.ui.get_at_o() <= 0.002 {
+                        if let Some(w) = &self.win {
+                            st.shell.glass.set(&w.output, MENU_NS, &[]);
+                        }
+                        mw.glass_sent.clear();
                     }
-                    mw.glass_sent.clear();
                 }
             }
         }
@@ -2528,12 +2585,11 @@ impl Part for Desktop {
             // (on the wallpaper: the QML's WidgetFrame glass, mode 0, bevel 20, margin 20)
             shapes.push(theme::wallpaper_glass_shape(&look, x, y, pw * s, ph * s, 36.0 * s, a * present, 20.0 * s, 20.0 * s));
         }
-        if w.ui.get_stack_open() {
-            let rows = (w.ui.get_stack_files().row_count().min(16).div_ceil(4)) as f32;
-            // (popping out about its middle, as drawn)
-            let (pw, ph, s) = (4.0 * 96.0 + 24.0, rows * 96.0 + 48.0, w.ui.get_stack_scale());
-            let (x, y, pw, ph) = theme::grown(w.ui.get_stack_x(), w.ui.get_stack_y(), pw, ph, s, pw / 2.0, ph / 2.0);
-            shapes.push(theme::wallpaper_glass_shape(&look, x, y, pw, ph, 18.0 * s, w.ui.get_stack_fade(), 18.0 * s, 20.0));
+        // (the open stack's panel, out of its icon and back into it, as drawn)
+        let (ui, o) = (&w.ui, w.ui.get_stack_at_o());
+        if o > 0.002 && ui.get_stack_at_w() >= 1.0 {
+            let r = ui.get_stack_at_r();
+            shapes.push(theme::wallpaper_glass_shape(&look, ui.get_stack_at_x(), ui.get_stack_at_y(), ui.get_stack_at_w(), ui.get_stack_at_h(), r, o, r, 20.0));
         }
         let key = format!("{shapes:?}");
         if key != w.glass_sent {
@@ -2546,14 +2602,10 @@ impl Part for Desktop {
                 return;
             }
             let ui = &mw.ui;
-            let p = ui.get_panel_fade();
-            let s = ui.get_panel_scale();
-            // (out of the pointer, as drawn)
-            let (x, y, pw, ph) = theme::grown(ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_width(), ui.get_panel_height(), s, ui.get_panel_ox(), ui.get_panel_oy());
-            let shape = theme::glass_shape(&look, x, y, pw, ph, ui.get_radius() * s, p, 1.0);
+            let shape = theme::morph_glass(&look, [ui.get_at_x(), ui.get_at_y(), ui.get_at_w(), ui.get_at_h(), ui.get_at_r()], ui.get_at_o(), 1.0);
             let key = format!("{shape:?}");
             if key != mw.glass_sent {
-                st.shell.glass.set(&output, MENU_NS, if p > 0.002 { std::slice::from_ref(&shape) } else { &[] });
+                st.shell.glass.set(&output, MENU_NS, shape.as_slice());
                 mw.glass_sent = key;
             }
         }

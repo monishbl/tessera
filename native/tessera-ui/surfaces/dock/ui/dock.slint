@@ -11,6 +11,7 @@
 
 import { Theme, Ease, Icon } from "@tessera/theme.slint";
 import { MenuRow } from "@tessera/widgets.slint";
+import { MenuMorph } from "@tessera/menu-morph.slint";
 
 export struct DockSlot {
     key: string, // the item (kind:id): rows are kept by it
@@ -295,10 +296,15 @@ export component Dock inherits Window {
                 opacity: 0.8;
             }
             // The name above the hovered icon, on frosted glass
-            if !Theme.material && s.hot: Rectangle {
+            // (in and out on a short fade, 4 px up, no bounce; not under the
+            // icon's menu, which comes out over it: 24 Dec)
+            property <float> named: !Theme.material && s.hot && !root.popup-open ? 1 : 0;
+            animate named { duration: Theme.hover; easing: ease-out; }
+            if named > 0.001: Rectangle {
+                opacity: named;
                 // (at most 320 px: a minimized window's long title is cut short)
                 x: s.lead + (cell.sz - self.width) / 2;
-                y: -parent.lift - parent.hop - self.height - 10px;
+                y: -parent.lift - parent.hop - self.height - 10px + (Theme.reduce-motion ? 0px : (1 - named) * 4px);
                 width: min(320px, name.preferred-width + 20px);
                 height: 26px;
                 border-radius: 13px;
@@ -513,27 +519,23 @@ export component DockMenu inherits Window {
     in property <bool> glass-plugin;
     in-out property <int> current: -1;
     in-out property <int> armed: -1; // a row waiting for confirmation
-    // (spring 5 / damping 0.36 in QML; no exit animation there: it goes at once)
-    out property <float> progress: shown ? 1 : 0;
-    animate progress {
-        duration: !shown ? 0ms : Theme.material ? Theme.motion(350ms) : Theme.time-pop;
-        easing: Theme.material ? spring(0.36) : Ease.pop;
-    }
-    out property <length> panel-x: panel.x;
-    out property <length> panel-y: panel.y;
-    out property <length> panel-width: panel.width;
-    out property <length> panel-height: panel.height;
-    out property <float> panel-scale: panel.transform-scale;
-    out property <float> panel-opacity: panel.opacity;
-    // Glass grows out of the icon it's for: that x, in the panel (24 Dec)
-    out property <length> panel-from-x: Theme.material ? panel.width / 2 : max(0, min(panel.width, root.point-x - panel.x));
-    out property <length> radius: Theme.radius-menu;
+    // the icon it's for, as it's drawn: its left edge, how far its bottom is
+    // above the screen's, its size (0: not known). The menu grows out of it
+    // and goes back into it (menu-morph.slint, 24 Dec); Material's springs up
+    // and goes at once
+    in property <length> from-x;
+    in property <length> from-bottom;
+    in property <length> from-size;
+    // the menu as drawn, for its glass
+    out property <length> at-x: panel.at-x;
+    out property <length> at-y: panel.at-y;
+    out property <length> at-w: panel.at-w;
+    out property <length> at-h: panel.at-h;
+    out property <length> at-r: panel.at-r;
+    out property <float> at-o: panel.at-o;
     callback chosen(int);
     callback dismissed();
-    callback closed(); // the close animation ended
-    changed progress => {
-        if !shown && progress <= 0.001 { closed(); }
-    }
+    callback closed(); // it's back in the icon
 
     background: transparent;
     no-frame: true;
@@ -587,27 +589,26 @@ export component DockMenu inherits Window {
             if e.text == Key.Return || e.text == " " { choose(current); return accept; }
             reject
         }
-        panel := Rectangle {
+        panel := MenuMorph {
+            open: root.shown;
+            home-w: root.menu-width;
+            home-h: rows-layout.preferred-height;
+            home-x: max(0, min(root.width - self.home-w, root.point-x - self.home-w / 2));
+            home-y: max(8px, root.height - root.point-bottom - self.home-h);
+            from-x: root.from-x;
+            from-y: root.height - root.from-bottom - root.from-size;
+            from-w: root.from-size;
+            from-h: root.from-size;
+            from-r: root.from-size * 0.225;
+            pop-x: Theme.material ? self.home-w / 2 : max(0px, min(self.home-w, root.point-x - self.home-x));
+            pop-y: self.home-h;
+            on-glass: root.glass-plugin;
+            gone => { root.closed(); }
+            Rectangle {
             width: root.menu-width;
             height: rows-layout.preferred-height;
-            x: max(0, min(root.width - self.width, root.point-x - self.width / 2));
-            y: max(8px, root.height - root.point-bottom - self.height);
-            opacity: Theme.material ? min(1, root.progress) : Theme.pop-fade(root.progress, root.shown);
-            transform-origin: { x: root.panel-from-x, y: self.height };
-            transform-scale: Theme.material ? 0.94 + 0.06 * root.progress : Theme.grow(Theme.pop-from, root.progress);
-            border-radius: root.radius;
-            background: Theme.material ? Theme.menu-bg : (root.glass-plugin ? transparent : Theme.panel);
-            // (the plugin's glass has its own rim, on its own curve)
-            border-width: Theme.material || root.glass-plugin ? 0 : 0.5px;
-            border-color: Theme.separator;
-            drop-shadow-blur: Theme.material ? 12px : 0;
-            drop-shadow-offset-y: 2px;
-            // (none on the plugin's glass: Slint's shadow is a filled box, and
-            // darkened the see-through menu, 24 Dec)
-            drop-shadow-color: root.glass-plugin ? transparent : Theme.dark ? #00000066 : #00000029;
             accessible-role: list;
             accessible-label: "Dock menu";
-            TouchArea {} // (clicks between rows stay in the menu)
             rows-layout := VerticalLayout {
                 padding: 5px;
                 // (the kit's menu row, as the desktop's and the overview's)
@@ -622,6 +623,7 @@ export component DockMenu inherits Window {
                     hovered => { root.current = i; }
                     activate => { root.choose(i); }
                 }
+            }
             }
         }
     }

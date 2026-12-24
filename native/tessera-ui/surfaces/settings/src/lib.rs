@@ -106,6 +106,8 @@ pub enum M {
     /// a key the window got while a menu is open: the menu's
     MenuKey(String),
     PopoverDismiss,
+    /// a closed menu or popover is back in its control
+    PopupGone,
     MenuPick(i32),
     MenuDismiss,
     Undo,
@@ -142,6 +144,14 @@ struct PopWin {
 struct MenuWin {
     surface: Rc<Surface>,
     ui: ui::SettingsMenu,
+}
+
+/// A popup closed and going back into its control (Glass): it takes no clicks,
+/// and goes for good when it's back (M::PopupGone), or before another popup
+/// opens or the window goes (one popup's grab at a time)
+enum Leaving {
+    Menu(MenuWin),
+    Popover(PopWin),
 }
 
 /// A build's number, its page and its actions
@@ -230,6 +240,7 @@ pub struct Settings {
     anchor: (f32, f32, f32, f32),
     /// the page's popover open (Glass › Appearance's Advanced…)
     popover: Option<PopWin>,
+    leaving: Vec<Leaving>,
     /// when a click elsewhere closed it: that click on its own button must
     /// not open it again
     popover_dismissed: Option<std::time::Instant>,
@@ -360,6 +371,16 @@ pub fn grow_x(kind: &MenuKind, aw: f32, w: f32) -> f32 {
         return 0.0;
     }
     ((w - aw).max(0.0) + aw / 2.0).clamp(0.0, w)
+}
+
+/// That control's footprint inside the popup's top edge (x, w, h), for the
+/// morph; no width: at the pointer
+fn grow_box(kind: &MenuKind, aw: f32, ah: f32, w: f32, h: f32) -> [f32; 3] {
+    if *kind == MenuKind::Pointer {
+        return [0.0; 3];
+    }
+    let fw = aw.clamp(1.0, w.max(1.0));
+    [(grow_x(kind, aw, w) - fw / 2.0).clamp(0.0, (w - fw).max(0.0)), fw, ah.clamp(1.0, h.max(1.0))]
 }
 
 /// A menu's size (logical px): its longest label (characters), its rows,
@@ -500,6 +521,7 @@ impl Settings {
     fn drop_window(&mut self, st: &mut State) {
         self.close_menu(st);
         self.close_popover(st);
+        self.drop_leaving(st);
         self.focus_timer.stop();
         self.spin_timer.stop();
         self.minute_timer.stop();
@@ -521,6 +543,7 @@ impl Settings {
     /// room. Sized from its items as ActionMenu.qml: 44/32 px each, 360/320
     /// at most (it scrolls inside), at least 240/220 wide.
     fn open_menu(&mut self, st: &mut State, id: String, at: (f32, f32, f32, f32)) {
+        self.drop_leaving(st);
         let Some(items) = self.menus.get(&id) else { return };
         let Some(win) = &self.win else { return };
         let material = st.shell.look.material;
@@ -563,7 +586,12 @@ impl Settings {
             ui.on_pick(move |i| s(M::MenuPick(i)));
         }
         ui.on_dismiss(move || s(M::MenuDismiss));
-        ui.set_grow_x(grow_x(&kind, aw, w as f32));
+        let [fx, fw, fh] = grow_box(&kind, aw, ah, w as f32, h as f32);
+        ui.set_from_x(fx);
+        ui.set_from_w(fw);
+        ui.set_from_h(fh);
+        let s = Self::sender(st);
+        ui.on_gone(move || s(M::PopupGone));
         ui.show().expect("show the settings menu");
         ui.invoke_opened();
         ui.invoke_settle(checked);
@@ -605,6 +633,7 @@ impl Settings {
             self.local.remove(&key);
             return;
         }
+        self.drop_leaving(st);
         let Some(win) = &self.win else { return };
         let (x, y, aw, ah) = self.anchor;
         // (300 wide; as tall as the window has room for, at most 840, the rest scrolls)
@@ -632,7 +661,12 @@ impl Settings {
         ui.on_dismiss(move || s(M::PopoverDismiss));
         let sub = b.sub.to_string();
         ui.set_b(b);
-        ui.set_grow_x(grow_x(&MenuKind::Menu, aw, w as f32));
+        let [fx, fw, fh] = grow_box(&MenuKind::Menu, aw, ah, w as f32, h as f32);
+        ui.set_from_x(fx);
+        ui.set_from_w(fw);
+        ui.set_from_h(fh);
+        let s = Self::sender(st);
+        ui.on_gone(move || s(M::PopupGone));
         ui.show().expect("show the settings popover");
         ui.invoke_opened();
         self.popover = Some(PopWin { surface, ui, key, sub });
@@ -642,9 +676,40 @@ impl Settings {
     fn close_popover(&mut self, st: &mut State) {
         if let Some(p) = self.popover.take() {
             self.local.remove(&p.key);
-            let _ = p.ui.hide();
-            p.surface.hide();
-            st.drop_surface(&p.surface);
+            p.ui.invoke_leave();
+            self.leave(st, Leaving::Popover(p));
+        }
+    }
+
+    /// Clicks go through it at once; it goes when it's back in its control
+    /// (Material's now, as the QML's)
+    fn leave(&mut self, st: &mut State, l: Leaving) {
+        let s = match &l {
+            Leaving::Menu(m) => &m.surface,
+            Leaving::Popover(p) => &p.surface,
+        };
+        st.set_input_region(s, Some(&[]));
+        self.leaving.push(l);
+        if st.shell.look.material {
+            self.drop_leaving(st);
+        }
+    }
+
+    fn drop_leaving(&mut self, st: &mut State) {
+        // (in the order they were closed: a menu before the popover under it)
+        for l in std::mem::take(&mut self.leaving) {
+            let s = match l {
+                Leaving::Menu(m) => {
+                    let _ = m.ui.hide();
+                    m.surface
+                }
+                Leaving::Popover(p) => {
+                    let _ = p.ui.hide();
+                    p.surface
+                }
+            };
+            s.hide();
+            st.drop_surface(&s);
         }
     }
 
@@ -657,9 +722,8 @@ impl Settings {
 
     fn close_menu(&mut self, st: &mut State) {
         if let Some(m) = self.menu.take() {
-            let _ = m.ui.hide();
-            m.surface.hide();
-            st.drop_surface(&m.surface);
+            m.ui.invoke_leave();
+            self.leave(st, Leaving::Menu(m));
         }
         self.menu_id.clear();
         self.menu_action = None;
@@ -740,6 +804,8 @@ impl Settings {
         self.spin_timer.stop();
         self.close_menu(st);
         self.close_popover(st);
+        // (their window goes from under them)
+        self.drop_leaving(st);
         self.toast_timer.stop();
         self.toast_undo = None;
         if let Some(w) = &self.win {
@@ -1268,6 +1334,7 @@ impl Part for Settings {
                 }
             }
             M::MenuDismiss => self.close_menu(st),
+            M::PopupGone => self.drop_leaving(st),
             M::FocusCheck => {
                 let k = st.keyboard_surface();
                 if !k.is_some_and(|k| self.owns(&k)) {
@@ -1483,6 +1550,8 @@ impl Part for Settings {
         if self.popover.as_ref().is_some_and(|m| Rc::ptr_eq(&m.surface, s)) {
             self.popover_dismissed = Some(std::time::Instant::now());
             self.close_popover(st);
+            // (the compositor has taken it off the screen already)
+            self.drop_leaving(st);
             self.rebuild(st);
             return;
         }
@@ -1490,6 +1559,12 @@ impl Part for Settings {
         if self.menu.as_ref().is_some_and(|m| Rc::ptr_eq(&m.surface, s)) {
             self.menu_dismissed = Some((self.menu_id.clone(), std::time::Instant::now()));
             self.close_menu(st);
+            self.drop_leaving(st);
+            return;
+        }
+        // (one on its way back already)
+        if self.leaving.iter().any(|l| matches!(l, Leaving::Menu(MenuWin { surface, .. }) | Leaving::Popover(PopWin { surface, .. }) if Rc::ptr_eq(surface, s))) {
+            self.drop_leaving(st);
             return;
         }
         if self.win.as_ref().is_some_and(|w| Rc::ptr_eq(&w.surface, s)) {
@@ -1630,6 +1705,10 @@ mod tests {
         assert_eq!(grow_x(&MenuKind::Menu, 40.0, 220.0), 200.0);
         // (a list narrower than its control: left edges line up)
         assert_eq!(grow_x(&MenuKind::Dropdown, 300.0, 280.0), 150.0);
+        // its box, never wider or taller than the popup (it's cut to it)
+        assert_eq!(grow_box(&MenuKind::Menu, 40.0, 28.0, 220.0, 160.0), [180.0, 40.0, 28.0]);
+        assert_eq!(grow_box(&MenuKind::Dropdown, 300.0, 28.0, 280.0, 20.0), [0.0, 280.0, 20.0]);
+        assert_eq!(grow_box(&MenuKind::Pointer, 1.0, 0.0, 220.0, 160.0), [0.0; 3]);
     }
 
     #[test]

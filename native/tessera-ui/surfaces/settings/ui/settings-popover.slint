@@ -6,18 +6,26 @@
 // The panel: GlassPopupBackground (menu background, hairline, radius
 // control + 16); taller than it has room for, it scrolls.
 
-import { Theme, Ease } from "@tessera/theme.slint";
+import { Theme } from "@tessera/theme.slint";
+import { MenuMorph } from "@tessera/menu-morph.slint";
 import { SBlock, SBus } from "settings-kit.slint";
 import { Advanced } from "settings-look.slint";
 
 export component SettingsPopover inherits Window {
     in property <SBlock> b;
-    // (as the menu's: it grows out of the button that opened it, 24 Dec)
-    in property <length> grow-x;
-    property <float> openness: Theme.material ? 1 : 0;
-    animate openness { duration: Theme.time-pop; easing: Ease.pop; }
+    // the control's footprint on this popup's top edge (Rust: grow_box); its
+    // width 0: a menu at the pointer, whose corner this is. Glass grows out of
+    // it and goes back into it (menu-morph.slint, 24 Dec); the popup is no
+    // larger than the menu, so it never goes past its size
+    in property <length> from-x;
+    in property <length> from-w;
+    in property <length> from-h;
+    property <bool> up;
+    out property <float> t: plate.t;
     // (Rust says when: not in init, which runs before the theme is given)
-    public function opened() { openness = 1; }
+    public function opened() { up = true; }
+    public function leave() { up = false; }
+    callback gone(); // back in the control: its popup can go
     callback dismiss();
     background: transparent;
     default-font-family: Theme.font;
@@ -33,14 +41,29 @@ export component SettingsPopover inherits Window {
             if e.text == Key.Escape { root.dismiss(); return accept; }
             reject
         }
-        Rectangle {
-            transform-scale: min(1, Theme.grow(Theme.pop-from, root.openness));
-            transform-origin: { x: root.grow-x, y: 0px };
-            opacity: Theme.pop-fade(root.openness, true);
-            border-radius: Theme.radius-control + 16px;
-            background: Theme.menu-bg;
+        plate := MenuMorph {
+            open: root.up;
+            home-w: root.width;
+            home-h: root.height;
+            from-x: root.from-x;
+            from-w: root.from-w;
+            from-h: root.from-h;
+            from-r: 8px;
+            at-point: root.from-w <= 0px;
+            bound: true;
+            // (Material: there at once, gone at once)
+            material-t: root.up ? 1 : 0;
+            material-from: 1;
+            on-glass: false;
+            shadow: 0px;
+            gone => { root.gone(); }
+            home-r: Theme.radius-control + 16px;
+            fill: Theme.menu-bg;
             border-width: 1px;
-            border-color: Theme.separator;
+            Rectangle {
+            width: root.width;
+            height: root.height;
+            border-radius: Theme.radius-control + 16px;
             clip: true;
             scroll := Flickable {
                 content-height: body.preferred-height;
@@ -57,6 +80,7 @@ export component SettingsPopover inherits Window {
                 height: max(24px, scroll.height * scroll.height / body.preferred-height);
                 y: 8px + (-scroll.content-y / max(1px, body.preferred-height - scroll.height)) * (parent.height - 16px - self.height);
                 background: Theme.label.with-alpha(0.25);
+            }
             }
         }
     }

@@ -347,7 +347,16 @@ struct Win {
     found: Rows<ui::QlFound>,
 }
 
+/// A box in a message (x, y, width, height, corners, on the opener's screen)
+fn from_box(b: &[Value]) -> Option<[f32; 5]> {
+    let n: Vec<f32> = b.iter().filter_map(|v| v.as_f64().map(|v| v as f32)).collect();
+    <[f32; 5]>::try_from(n).ok().filter(|b| b[2] >= 1.0 && b[3] >= 1.0)
+}
+
 pub struct QuickLook {
+    /// the icon the next file is opened from: when it was said, the file, its
+    /// screen, its box ("quickLookFrom", sent before the shell is asked)
+    from: Option<(Instant, String, String, [f32; 5])>,
     win: Option<Win>,
     open: bool,
     path: String,
@@ -381,6 +390,7 @@ pub struct QuickLook {
 impl Default for QuickLook {
     fn default() -> Self {
         QuickLook {
+            from: None,
             win: None,
             open: false,
             path: String::new(),
@@ -580,6 +590,14 @@ impl QuickLook {
         w.ui.set_shape(crate::surfaces::shapes::outline("cookie12").into());
         w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         w.surface.show(0, 0);
+        // (out of the file's icon, when what opened it said just now where that is)
+        let from = self.from.take().filter(|(at, p, o, _)| at.elapsed() < std::time::Duration::from_secs(2) && p == path && *o == output);
+        let [fx, fy, fw, fh, fr] = from.map(|f| f.3).unwrap_or_default();
+        w.ui.set_from_x(fx);
+        w.ui.set_from_y(fy);
+        w.ui.set_from_w(fw);
+        w.ui.set_from_h(fh);
+        w.ui.set_from_r(fr);
         w.ui.set_shown(true);
         w.ui.invoke_focus_keys();
         self.push();
@@ -1101,7 +1119,9 @@ impl Part for QuickLook {
         let msg = match msg.downcast::<Value>() {
             Ok(v) => {
                 // The shell's Live Text answers and state (RustBridge.qml)
-                if let Some(k) = v["livetext"].as_str() {
+                if let Some(b) = v["quickLookFrom"].as_array() {
+                    self.from = from_box(b).map(|b| (Instant::now(), v["path"].as_str().unwrap_or("").to_string(), v["output"].as_str().unwrap_or("").to_string(), b));
+                } else if let Some(k) = v["livetext"].as_str() {
                     let done = self.live.borrow_mut().done(k, &v["result"]);
                     if done {
                         if self.live.borrow().found {
@@ -1364,10 +1384,7 @@ impl Part for QuickLook {
             return;
         }
         let ui = &w.ui;
-        let (p, s) = (ui.get_card_opacity(), ui.get_card_scale());
-        let (cw, ch) = (ui.get_card_w(), ui.get_card_h());
-        let (x, y) = (ui.get_card_x() + cw * (1.0 - s) / 2.0, ui.get_card_y() + ch * (1.0 - s) / 2.0);
-        let shapes = if p > 0.002 { vec![theme::glass_shape(&st.shell.look, x, y, cw * s, ch * s, 20.0 * s, p, 1.0)] } else { Vec::new() };
+        let shapes: Vec<_> = theme::morph_glass(&st.shell.look, [ui.get_at_x(), ui.get_at_y(), ui.get_at_w(), ui.get_at_h(), ui.get_at_r()], ui.get_at_o(), 1.0).into_iter().collect();
         let key = tessera_core::theme::glass_key(&shapes);
         if key != w.glass_sent {
             st.shell.glass.set(&w.output, NS, &shapes);
@@ -1390,6 +1407,15 @@ impl Part for QuickLook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_icon_it_grows_out_of() {
+        let b = |v: Value| from_box(v.as_array().unwrap());
+        assert_eq!(b(serde_json::json!([40, 57, 48, 48, 10])), Some([40.0, 57.0, 48.0, 48.0, 10.0]));
+        // (no size, or not a box: the plain pop)
+        assert_eq!(b(serde_json::json!([40, 57, 0, 0, 10])), None);
+        assert_eq!(b(serde_json::json!([40, 57])), None);
+    }
 
     #[test]
     fn what_a_file_is() {

@@ -11,6 +11,7 @@
 //               render, or a CSS selector) and how often it's refreshed
 
 import { Theme, Ease } from "@tessera/theme.slint";
+import { MenuMorph } from "@tessera/menu-morph.slint";
 import { IconButton, TextField, Switch, Segmented, PillButton } from "@tessera/widgets.slint";
 
 component Lbl inherits Text {
@@ -37,13 +38,20 @@ export component WidgetOptions inherits Window {
     in property <int> graph; // 0 area, 1 bars, 2 line
     in property <bool> shown;
     in property <bool> on-glass;
-    // the dialog, for the glass (window px)
-    out property <float> fade: Theme.material ? min(1, progress) : Theme.pop-fade(progress, shown);
-    out property <float> scale: Theme.material ? 0.96 + 0.04 * progress : Theme.grow(Theme.dialog-from, progress);
-    out property <float> body-x: card.x / 1px + m / 1px;
-    out property <float> body-y: card.y / 1px + m / 1px;
-    out property <float> body-w: card.width / 1px - 2 * m / 1px;
-    out property <float> body-h: card.height / 1px - 2 * m / 1px;
+    // the widget it's for (its width 0: not known): Glass's dialog grows out
+    // of it and goes back into it (menu-morph.slint, 24 Dec)
+    in property <length> from-x;
+    in property <length> from-y;
+    in property <length> from-w;
+    in property <length> from-h;
+    in property <length> from-r;
+    // the dialog as drawn, for its glass
+    out property <length> at-x: card.at-x;
+    out property <length> at-y: card.at-y;
+    out property <length> at-w: card.at-w;
+    out property <length> at-h: card.at-h;
+    out property <length> at-r: card.at-r;
+    out property <float> at-o: card.at-o;
     callback commit(string); // the field's text, as it loses focus
     callback choose(); // the photos folder: the file chooser
     callback rotate(bool);
@@ -81,17 +89,12 @@ export component WidgetOptions inherits Window {
     property <float> drag-y0;
     property <float> drag-x1;
     property <float> drag-y1;
-    property <length> m: 24px;
     property <length> pad: Theme.material ? 24px : 20px;
+    // (Material's own; Glass's is the card's)
     property <float> progress: shown ? 1 : 0;
     animate progress {
-        duration: Theme.material ? Theme.motion(shown ? 520ms : 192ms) : shown ? Theme.time-pop : Theme.time-out;
-        easing: !shown ? cubic-bezier(0.4, 0.0, 1.0, 1.0) : Theme.material ? spring(0.4) : Ease.pop;
-    }
-    changed progress => {
-        if !shown && progress <= 0.001 {
-            closed();
-        }
+        duration: Theme.motion(shown ? 520ms : 192ms);
+        easing: shown ? spring(0.4) : cubic-bezier(0.4, 0.0, 1.0, 1.0);
     }
     function finish() {
         if has-field {
@@ -112,7 +115,7 @@ export component WidgetOptions inherits Window {
 
     // The scrim: a click outside closes
     Rectangle {
-        background: #000000.with-alpha(0.25 * clamp(progress, 0, 1));
+        background: #000000.with-alpha(0.25 * clamp(card.t, 0, 1));
         TouchArea {
             clicked => { root.finish(); }
         }
@@ -125,34 +128,35 @@ export component WidgetOptions inherits Window {
             }
             reject
         }
-        card := Rectangle {
-            width: 420px + 2 * pad + 2 * m;
-            height: col.preferred-height + 2 * pad + 2 * m;
-            x: (root.width - self.width) / 2;
-            y: (root.height - self.height) / 2 - 40px;
-            opacity: fade;
-            transform-scale: scale;
+        card := MenuMorph {
+            open: shown;
+            home-w: 420px + 2 * pad;
+            home-h: col.preferred-height + 2 * pad;
+            home-r: 28px;
+            home-x: (root.width - self.home-w) / 2;
+            home-y: (root.height - self.home-h) / 2 - 40px;
+            from-x: root.from-x;
+            from-y: root.from-y;
+            from-w: root.from-w;
+            from-h: root.from-h;
+            from-r: root.from-r;
+            pop-from: Theme.dialog-from;
+            material-from: 0.96;
+            material-t: progress;
+            on-glass: root.on-glass;
+            fill: on-glass ? transparent : Theme.material ? Theme.m3-surface-container.with-alpha(Theme.blur ? Theme.panel-alpha : 1) : Theme.panel;
+            shadow: 24px;
+            shadow-y: 6px;
+            shadow-color: Theme.dark ? #0000003d : #0000001a;
+            gone => { root.closed(); }
             Rectangle {
-                x: m;
-                y: m;
-                width: parent.width - 2 * m;
-                height: parent.height - 2 * m;
-                border-radius: 28px;
-                background: on-glass ? transparent : Theme.material ? Theme.m3-surface-container.with-alpha(Theme.blur ? Theme.panel-alpha : 1) : Theme.panel;
-                border-width: Theme.material || on-glass ? 0px : 0.5px;
-                border-color: Theme.separator;
-                drop-shadow-blur: 24px;
-                drop-shadow-offset-y: 6px;
-                // (none on the plugin's glass: a filled box under the see-through card)
-                drop-shadow-color: on-glass ? transparent : Theme.dark ? #0000003d : #0000001a;
-                // (clicks on the dialog stay here)
-                TouchArea { }
-            }
+            width: card.home-w;
+            height: card.home-h;
             col := VerticalLayout {
-                x: m + pad;
-                y: m + pad;
+                x: pad;
+                y: pad;
                 width: 420px;
-                height: parent.height - 2 * m - 2 * pad;
+                height: parent.height - 2 * pad;
                 spacing: 16px;
                 alignment: start;
                 Text {
@@ -348,6 +352,7 @@ export component WidgetOptions inherits Window {
                         }
                     }
                 }
+            }
             }
         }
     }

@@ -953,6 +953,17 @@ impl Emoji {
         let x = (cx - tw / 2.0).clamp(0.0, 396.0 - tw);
         let y = if cy - th - 4.0 >= LIST_TOP { cy - th - 4.0 } else { cy + r.h + 4.0 };
         if let Some(w) = &self.win {
+            // (out of the emoji's cell; another one's, if one is still going back)
+            let from = (cx - cw / 2.0, cy);
+            if !w.ui.get_tone_open() && (w.ui.get_tone_from_x(), w.ui.get_tone_from_y()) != from {
+                w.ui.set_tone_cut(true);
+                w.ui.get_tone_t();
+                w.ui.set_tone_cut(false);
+            }
+            w.ui.set_tone_from_x(from.0);
+            w.ui.set_tone_from_y(from.1);
+            w.ui.set_tone_from_w(cw);
+            w.ui.set_tone_from_h(r.h);
             w.ui.set_tone_x(x);
             w.ui.set_tone_y(y);
             w.ui.set_tone_choice(self.mem.tone(&d.emoji[c.i]) as i32);
@@ -1483,10 +1494,9 @@ impl Part for Emoji {
         let o = ui.get_body_opacity();
         let mut shapes = vec![theme::glass_shape(&st.shell.look, x, y, gw, gh, 22.0 * s, o, 1.0)];
         // the skin-tone popup: glass of its own, over the panel's
-        if ui.get_tone_open() {
-            let r = ui.global::<ui::Theme>().get_menu_radius();
-            shapes.push(theme::shadow_margin(theme::glass_shape(&st.shell.look, ui.get_tone_gx(), ui.get_tone_gy(), 6.0 * 40.0 + 8.0, 48.0, r, o * ui.get_tone_go(), 0.35), 16.0));
-        }
+        // (as it's drawn, going back into its emoji too)
+        let tone = [ui.get_tone_gx(), ui.get_tone_gy(), ui.get_tone_gw(), ui.get_tone_gh(), ui.get_tone_gr()];
+        shapes.extend(theme::morph_glass(&st.shell.look, tone, o * ui.get_tone_go(), 0.35).map(|s| theme::shadow_margin(s, 16.0)));
         let key = tessera_core::theme::glass_key(&shapes);
         if key != w.glass_sent {
             st.shell.glass.set(&w.output, NS, if o > 0.002 { &shapes } else { &[] });

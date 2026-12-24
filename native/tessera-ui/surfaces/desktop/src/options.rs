@@ -25,8 +25,16 @@
 use super::*;
 use tessera_core::services::bridge::ShellState;
 
-const OPT_NAME: &str = "widgetoptions"; // (the panel is Panels' "widgetOptions": host/shell PANEL_NAMES)
+pub(crate) const OPT_NAME: &str = "widgetoptions"; // (the panel is Panels' "widgetOptions": host/shell PANEL_NAMES)
 const OPT_NS: &str = "tessera:widgetOptions";
+
+/// The widget whose menu asked for its options (sent just before the shell is
+/// asked to open them): the dialog grows out of it
+pub(crate) struct From {
+    pub output: String,
+    /// x, y, width, height, corners, on its screen
+    pub rect: [f32; 5],
+}
 
 enum Msg {
     Commit(String),
@@ -62,6 +70,8 @@ pub struct WidgetOptions {
     preview_for: String,
     preview_size: (u32, u32),
     preview_gen: u64,
+    /// when it asked, its screen, its box (From)
+    from: Option<(std::time::Instant, String, [f32; 5])>,
 }
 
 /// "webClip:<id>" → ("webClip", id); any other kind as it is
@@ -318,7 +328,17 @@ impl WidgetOptions {
             self.win = Some(OptWin { output, surface, ui, shown: false, glass_sent: String::new(), kind: String::from("\u{0}"), settled: false });
         }
         self.fill(st);
+        // (from the widget whose menu asked just now; opened otherwise, none)
+        let from = self.from.take();
         let Some(w) = self.win.as_mut() else { return };
+        if !w.shown {
+            let [x, y, fw, fh, r] = from.filter(|(at, o, _)| *o == w.output && at.elapsed() < std::time::Duration::from_secs(1)).map(|f| f.2).unwrap_or_default();
+            w.ui.set_from_x(x);
+            w.ui.set_from_y(y);
+            w.ui.set_from_w(fw);
+            w.ui.set_from_h(fh);
+            w.ui.set_from_r(r);
+        }
         w.surface.layer.set_keyboard_interactivity(tessera_core::outside::POPOVER_KEYS);
         w.surface.show(0, 0);
         st.set_input_region(&w.surface, None);
@@ -411,6 +431,13 @@ impl Part for WidgetOptions {
     }
 
     fn message(&mut self, st: &mut State, msg: Box<dyn Any + Send>) {
+        let msg = match msg.downcast::<From>() {
+            Ok(f) => {
+                self.from = Some((std::time::Instant::now(), f.output, f.rect));
+                return;
+            }
+            Err(m) => m,
+        };
         let Ok(m) = msg.downcast::<Msg>() else { return };
         match *m {
             Msg::Commit(t) => self.commit(st, &t),
@@ -566,13 +593,10 @@ impl Part for WidgetOptions {
             return;
         }
         let ui = &w.ui;
-        let (p, s) = (ui.get_fade(), ui.get_scale());
-        let (bx, by, bw, bh) = (ui.get_body_x(), ui.get_body_y(), ui.get_body_w(), ui.get_body_h());
-        let (sw, sh) = (bw * s, bh * s);
-        let shape = theme::glass_shape(&st.shell.look, bx + (bw - sw) / 2.0, by + (bh - sh) / 2.0, sw, sh, 28.0 * s, p, 1.0);
+        let shape = theme::morph_glass(&st.shell.look, [ui.get_at_x(), ui.get_at_y(), ui.get_at_w(), ui.get_at_h(), ui.get_at_r()], ui.get_at_o(), 1.0);
         let key = format!("{shape:?}");
         if key != w.glass_sent {
-            st.shell.glass.set(&w.output, OPT_NS, if p > 0.002 { std::slice::from_ref(&shape) } else { &[] });
+            st.shell.glass.set(&w.output, OPT_NS, shape.as_slice());
             w.glass_sent = key;
         }
     }

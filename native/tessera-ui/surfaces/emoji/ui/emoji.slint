@@ -7,7 +7,7 @@
 // keys; this draws it.
 
 import { Theme, Ease, Icon } from "@tessera/theme.slint";
-import { MenuPlate } from "@tessera/squircle.slint";
+import { MenuMorph } from "@tessera/menu-morph.slint";
 import { SearchField, IconButton, KeyHint, Busy, StateShape, ScrollIndicator, TextButton } from "@tessera/widgets.slint";
 
 export struct ECell {
@@ -79,9 +79,20 @@ export component EmojiPicker inherits Window {
     in property <length> tone-x;
     in property <length> tone-y;
     // the skin-tone popup on screen, for its glass (lib.rs)
-    out property <length> tone-gx;
-    out property <length> tone-gy;
-    out property <float> tone-go; // (and how far it has faded in)
+    out property <length> tone-gx: content.absolute-position.x + tones.at-x;
+    out property <length> tone-gy: content.absolute-position.y + tones.at-y;
+    out property <length> tone-gw: tones.at-w;
+    out property <length> tone-gh: tones.at-h;
+    out property <length> tone-gr: tones.at-r;
+    out property <float> tone-go: tones.at-o; // (and how much of it is there)
+    // the emoji it's for: the chooser grows out of its cell and goes back
+    // into it (menu-morph.slint, 24 Dec)
+    in property <length> tone-from-x;
+    in property <length> tone-from-y;
+    in property <length> tone-from-w;
+    in property <length> tone-from-h;
+    in property <bool> tone-cut; // (another emoji's: from its own cell)
+    out property <float> tone-t: tones.t;
     in property <[string]> tone-forms;
     in-out property <int> tone-choice;
     // GIFs
@@ -623,8 +634,12 @@ export component EmojiPicker inherits Window {
                     triggered => { tip = true; }
                 }
                 // its name on hover, after a moment
-                if tip && tt.has-hover && !tt.pressed: Rectangle {
-                    y: parent.height + 4px;
+                // (a quick fade each way, 4 px of movement)
+                property <float> tip-o: tip && tt.has-hover && !tt.pressed ? 1 : 0;
+                animate tip-o { duration: Theme.hover; easing: ease-out; }
+                if tip-o > 0.002: Rectangle {
+                    opacity: tip-o;
+                    y: parent.height + 4px * tip-o;
                     x: (parent.width - self.width) / 2;
                     width: tip-text.preferred-width + 16px;
                     height: 24px;
@@ -649,25 +664,28 @@ export component EmojiPicker inherits Window {
 
             // ── Skin tones (right-click, hold, or Alt+Down); Material: a
             // floating toolbar, a pill ──
-            if tone-open: Rectangle {
-                x: tone-x;
-                y: tone-y;
-                // (it fades and grows in as the shell's menus)
-                property <float> p: 0;
-                init => { root.tone-go = Theme.reduce-motion ? 1 : 0; self.p = 1; root.tone-gx = self.absolute-position.x; root.tone-gy = self.absolute-position.y; }
-                changed p => { root.tone-go = min(1, self.p); }
-                animate p { duration: Theme.motion(300ms); easing: spring(0.36); }
-                opacity: min(1, p);
-                changed x => { root.tone-gx = self.absolute-position.x; }
-                changed y => { root.tone-gy = self.absolute-position.y; }
-                width: 6 * 40px + 8px;
-                height: 48px;
-                border-radius: Theme.material ? self.height / 2 : Theme.menu-radius;
+            tones := MenuMorph {
+                open: tone-open;
+                cut: tone-cut;
+                home-x: tone-x;
+                home-y: tone-y;
+                home-w: 6 * 40px + 8px;
+                home-h: 48px;
+                home-r: Theme.material ? 24px : Theme.menu-radius;
+                from-x: tone-from-x;
+                from-y: tone-from-y;
+                from-w: tone-from-w;
+                from-h: tone-from-h;
                 // (Glass: the plugin's glass under it, lib.rs, and the menus'
                 // plate, close to solid: the emoji are in this surface, over
                 // that glass, and showed between the tones)
-                background: Theme.material ? Theme.m3-surface-container-highest : transparent;
-                if !Theme.material: MenuPlate { radius: Theme.menu-radius; }
+                solid: !Theme.material;
+                fill: Theme.m3-surface-container-highest;
+                shadow: 0px;
+                material-from: 1;
+                Rectangle {
+                width: tones.home-w;
+                height: tones.home-h;
                 accessible-role: AccessibleRole.list;
                 accessible-label: "Skin tone";
                 HorizontalLayout {
@@ -701,6 +719,7 @@ export component EmojiPicker inherits Window {
                             }
                         }
                     }
+                }
                 }
             }
         }

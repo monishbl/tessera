@@ -7,6 +7,7 @@
 // screen, as the QML's.
 
 import { Theme, Ease } from "@tessera/theme.slint";
+import { MenuMorph } from "@tessera/menu-morph.slint";
 import { ScrollIndicator } from "@tessera/widgets.slint";
 import { StIc, StIcon } from "screentools.slint";
 import { LtBox, LtBar, LiveTextLayer, LiveTextBar } from "shoteditor.slint";
@@ -96,9 +97,13 @@ component QlButton inherits Rectangle {
         running: touch.has-hover && tooltip != "" && !touch.pressed && !tip-ready;
         triggered => { tip-ready = true; }
     }
-    if tip-ready && touch.has-hover && tooltip != "": Rectangle {
+    // (a quick fade each way, 4 px of movement)
+    property <float> tip-o: tip-ready && touch.has-hover && tooltip != "" ? 1 : 0;
+    animate tip-o { duration: Theme.hover; easing: ease-out; }
+    if tip-o > 0.002: Rectangle {
+        opacity: tip-o;
         x: (root.width - self.width) / 2;
-        y: root.height + 8px;
+        y: root.height + 4px + 4px * tip-o;
         width: tip-row.preferred-width + 16px;
         height: Theme.material ? 24px : 28px;
         border-radius: Theme.material ? 4px : 8px;
@@ -227,13 +232,23 @@ export component QuickLook inherits Window {
     callback lt-retry();
     callback lt-install();
 
-    out property <float> progress: shown ? 1 : 0;
-    out property <length> card-x: card.x;
-    out property <length> card-y: card.y;
-    out property <length> card-w: card.width;
-    out property <length> card-h: card.height;
-    out property <float> card-scale: card.transform-scale;
-    out property <float> card-opacity: card.opacity;
+    // (Material's own; Glass's is the card's)
+    property <float> progress: shown ? 1 : 0;
+    // the file's icon it was opened from (its width 0: not known): Glass's
+    // card grows out of it and goes back into it (menu-morph.slint, 24 Dec)
+    in property <length> from-x;
+    in property <length> from-y;
+    in property <length> from-w;
+    in property <length> from-h;
+    in property <length> from-r;
+    // the card's width at rest, and as drawn, for its glass
+    out property <length> card-w: card.home-w;
+    out property <length> at-x: card.at-x;
+    out property <length> at-y: card.at-y;
+    out property <length> at-w: card.at-w;
+    out property <length> at-h: card.at-h;
+    out property <length> at-r: card.at-r;
+    out property <float> at-o: card.at-o;
     // the picture as drawn (Live Text's layer goes exactly over it)
     out property <length> shown-w: pic-w;
     out property <length> shown-h: pic-h;
@@ -249,12 +264,8 @@ export component QuickLook inherits Window {
     }
 
     animate progress {
-        // (24 Dec: Glass pops from 88 % about its middle)
-        duration: Theme.material ? Theme.motion(shown ? 200ms : 140ms) : shown ? Theme.time-pop : Theme.time-out;
-        easing: shown ? (Theme.material ? cubic-bezier(0.3333, 1, 0.6667, 1) : Ease.pop) : Theme.material ? cubic-bezier(0.3333, 0, 0.6667, 0) : Ease.leave;
-    }
-    changed progress => {
-        if !shown && progress <= 0.001 { closed(); }
+        duration: Theme.motion(shown ? 200ms : 140ms);
+        easing: shown ? cubic-bezier(0.3333, 1, 0.6667, 1) : cubic-bezier(0.3333, 0, 0.6667, 0);
     }
 
     keys := FocusScope {
@@ -268,7 +279,7 @@ export component QuickLook inherits Window {
 
     // The scrim: a click on it closes
     Rectangle {
-        background: Theme.material ? Theme.m3-scrim.with-alpha(0.32 * progress) : #000000.with-alpha(0.3 * max(0, min(1, progress)));
+        background: Theme.material ? Theme.m3-scrim.with-alpha(0.32 * progress) : #000000.with-alpha(0.3 * max(0, min(1, card.t)));
         TouchArea {
             enabled: shown;
             clicked => { root.close-it(); }
@@ -289,27 +300,35 @@ export component QuickLook inherits Window {
     property <float> nat-h: kind == "image" && picture-ready ? natural-h : kind == "video" ? 720 : kind == "pdf" ? natural-h : kind == "text" || kind == "folder" ? 900 : has-found ? 560 : 260;
     property <float> k: min(1, max-w / 1px / max(1, nat-w), max-h / 1px / max(1, nat-h));
     // the picture inside the body, fitted (PreserveAspectFit)
-    property <length> body-w: card.width - 24px;
-    property <length> body-h: card.height - header - 12px - footer;
+    property <length> body-w: card.home-w - 24px;
+    property <length> body-h: card.home-h - header - 12px - footer;
     property <float> aspect: max(0.01, nat-w) / max(0.01, nat-h);
     property <length> pic-w: min(body-w, body-h * aspect);
     property <length> pic-h: min(body-h, body-w / aspect);
 
-    card := Rectangle {
-        width: max(min-w, nat-w * k * 1px);
-        height: nat-h * k * 1px + header + footer;
-        x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
-        opacity: Theme.material ? progress : Theme.pop-fade(progress, shown);
-        transform-scale: Theme.material ? 0.94 + 0.06 * progress : Theme.grow(Theme.dialog-from, progress);
-        border-radius: Theme.material ? Theme.radius-panel : 20px;
+    card := MenuMorph {
+        open: shown;
+        home-w: max(min-w, nat-w * k * 1px);
+        home-h: nat-h * k * 1px + header + footer;
+        home-x: (root.width - self.home-w) / 2;
+        home-y: (root.height - self.home-h) / 2;
+        home-r: Theme.material ? Theme.radius-panel : 20px;
+        from-x: root.from-x;
+        from-y: root.from-y;
+        from-w: root.from-w;
+        from-h: root.from-h;
+        from-r: root.from-r;
+        pop-from: Theme.dialog-from;
+        material-t: progress;
+        gone => { root.closed(); }
         // (Glass on the plugin: only its glass; Theme.panel over it made it darker than the other Glass panels)
-        background: Theme.material ? Theme.m3-surface-container : Theme.plugin ? transparent : Theme.panel;
-        border-width: Theme.material || Theme.plugin ? 0 : 0.5px; // (without the plugin, the edge the other panels have)
-        border-color: Theme.separator;
-        drop-shadow-blur: Theme.material ? 24px : 0;
-        drop-shadow-offset-y: Theme.material ? 6px : 0;
-        drop-shadow-color: Theme.material ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.4 : 0.16) : transparent;
+        fill: Theme.material ? Theme.m3-surface-container : Theme.plugin ? transparent : Theme.panel;
+        shadow: Theme.material ? 24px : 0px;
+        shadow-y: 6px;
+        shadow-color: Theme.m3-shadow.with-alpha(Theme.dark ? 0.4 : 0.16);
+        Rectangle {
+        width: card.home-w;
+        height: card.home-h;
         accessible-role: groupbox;
         accessible-label: file-name;
         // (clicks on the card don't close it; the Back button does)
@@ -571,8 +590,8 @@ export component QuickLook inherits Window {
         if Theme.material: Rectangle {
             y: 0;
             height: header;
-            border-top-left-radius: card.border-radius;
-            border-top-right-radius: card.border-radius;
+            border-top-left-radius: card.home-r;
+            border-top-right-radius: card.home-r;
             background: Theme.m3-surface-container-high;
         }
         HorizontalLayout {
@@ -727,6 +746,7 @@ export component QuickLook inherits Window {
                     }
                 }
             }
+        }
         }
     }
 }
