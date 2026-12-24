@@ -14,6 +14,16 @@ fn s(v: &Value) -> String {
 
 /// The keyboard button's choices, as saved in `keyboard.oskButton`
 /// (tessera_core::settings::OskButton reads them; "touch" when unset)
+/// The pointer size in words, beside its slider
+fn pointer_size_name(size: f32) -> &'static str {
+    match size as i32 {
+        ..=24 => "Normal",
+        25..=48 => "Large",
+        49..=72 => "Larger",
+        _ => "Largest",
+    }
+}
+
 pub const OSK_BUTTON: [&str; 3] = ["always", "touch", "off"];
 
 pub fn osk_button_index(saved: &str) -> i32 {
@@ -148,7 +158,12 @@ pub fn accessibility(cx: &mut Ctx, p: &mut Page) {
         "Ring"
     };
     let link = cx.link("mouse", "Shake to find the pointer");
-    p.group("Pointer").row(Row::link("Shake to find the pointer", "mouse").target("Shake to find the pointer").icon("cursor").detail("In Mouse & Trackpad").value(value).id(link));
+    let size = cx.f("appearance.cursorSize").clamp(24.0, 96.0) as f32;
+    let pick = cx.num("appearance.cursorSize", 8.0);
+    p.group("Pointer")
+        .footer("Apps that are already open may keep the old size until they're opened again.")
+        .row(Row::new("Pointer size").detail("Makes the pointer easier to see, everywhere").value(pointer_size_name(size)).slider(size, 24.0, 96.0, 8.0, pick))
+        .row(Row::link("Shake to find the pointer", "mouse").target("Shake to find the pointer").icon("cursor").detail("In Mouse & Trackpad").value(value).id(link));
 
     // ── More options ──
     p.more(cx);

@@ -213,6 +213,7 @@ Singleton {
                 property int screenCornerRadius: 12
                 property int windowRadius: 20 // app window corners (continuous curve)
                 property string cursor: "bibata" // pointer: bibata (both looks) | macos (from before, while installed)
+                property int cursorSize: 24 // the pointer's size (24 .. 96); hypr/tessera/cursor.lua reads it at login
                 property string windowOpacity: "subtle" // app windows see-through: off | subtle | more | custom (fullscreen, video and games stay opaque)
                 property real windowOpacityActive: 0.97 // custom: the focused window
                 property real windowOpacityInactive: 0.93 // custom: the other windows
@@ -289,6 +290,11 @@ Singleton {
                 property list<string> quietWhile: [] // sharing | mirroring | recording | game | fullscreen: no banners then
                 property list<string> quietOffered: [] // those a banner has asked about already (once each)
                 property bool hideShared: true // only the app's name while the whole screen is shared or mirrored
+            }
+
+            // (Rust shell) Clipboard history (host-desktop screen/clipboard.rs)
+            property JsonObject clipboard: JsonObject {
+                property int keepHours: 0 // what was copied longer ago than this leaves the history (pinned items stay); 0 = kept
             }
 
             // (Rust shell) Notification digest: quiet messages and mail summed up

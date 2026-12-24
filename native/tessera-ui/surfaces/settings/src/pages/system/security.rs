@@ -24,6 +24,14 @@ fn strings(v: &Value) -> Vec<String> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
+/// "Keep clipboard history" (`clipboard.keepHours`; 0: until it's cleared)
+const CLIP_HOURS: [i64; 5] = [0, 1, 24, 168, 720];
+
+/// Which choice is on; -1: hours of their own, from the file
+fn clip_index(hours: i64) -> i32 {
+    CLIP_HOURS.iter().position(|h| *h == hours).map_or(-1, |i| i as i32)
+}
+
 /// The fingers in fprintd's order, with their names (Fingerprint.fingerNames)
 pub fn fingers(feed: &Value) -> Vec<(String, String)> {
     feed["fingerprint"]["fingerOrder"]
@@ -656,6 +664,16 @@ pub fn security(cx: &mut Ctx, p: &mut Page) {
             .segmented(&["Island", "Dot", "Both"], values.iter().position(|v| *v == ind).unwrap_or(0) as i32, pick)
             .width(240.0),
     );
+    let hours = cx.f("clipboard.keepHours").max(0.0) as i64;
+    let pick = cx.pick_values("clipboard.keepHours", CLIP_HOURS.iter().map(|h| Value::from(*h)).collect());
+    let mut keep = Row::new("Keep clipboard history")
+        .detail("What you copied longer ago leaves the history. Pinned items always stay")
+        .choice(&["Until I clear it", "For an hour", "For a day", "For a week", "For a month"].map(String::from), clip_index(hours), pick)
+        .width(220.0);
+    if clip_index(hours) < 0 {
+        keep = keep.placeholder(format!("For {hours} hours"));
+    }
+    p.group("").row(keep);
     recently_used(cx, p);
 
     let check = &sys["check"];
@@ -714,6 +732,11 @@ pub fn security(cx: &mut Ctx, p: &mut Page) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clipboard_history_is_kept_unless_you_say() {
+        assert_eq!((clip_index(0), clip_index(24), clip_index(5)), (0, 2, -1));
+    }
 
     #[test]
     fn a_finger_works_at_every_prompt_and_never_at_the_login_screen() {

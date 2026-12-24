@@ -41,7 +41,14 @@ struct Applied {
     opacity: String,
     custom: (u64, u64), // f64 bits would do; ×1000 rounded is enough for a slider
     cursor: String,
+    cursor_size: i64,
     tabs: String,
+}
+
+/// The pointer's size (Settings → Accessibility): 24 unless changed, up to
+/// 96, the largest the theme is drawn in
+pub fn cursor_size(cfg: &Value) -> i64 {
+    cfg["appearance"]["cursorSize"].as_f64().unwrap_or(24.0).round().clamp(24.0, 96.0) as i64
 }
 
 pub struct System {
@@ -520,6 +527,7 @@ impl System {
                 (a["windowOpacityInactive"].as_f64().unwrap_or(0.93) * 1000.0).round() as u64,
             ),
             cursor: if (a["look"].as_str() == Some("material") && a["materialCursor"].as_bool().unwrap_or(false)) || a["cursor"].as_str().unwrap_or("bibata") == "bibata" { "Bibata-Modern-Classic".into() } else { "macOS".into() },
+            cursor_size: cursor_size(h.cfg()),
             tabs: a["windowTabs"].as_str().unwrap_or("hyprland").to_string(),
         };
         let was = self.applied.clone();
@@ -539,8 +547,8 @@ impl System {
         } else if now.opacity == "custom" && now.custom != w.custom {
             self.t_opacity.once(self.tx(), 80); // while a slider moves
         }
-        if first || now.cursor != w.cursor {
-            Self::apply_cursor(&now.cursor);
+        if first || now.cursor != w.cursor || now.cursor_size != w.cursor_size {
+            Self::apply_cursor(&now.cursor, now.cursor_size);
         }
         // The window tab style is read by the Hyprland config (tabs.lua):
         // reload it once the change is saved
@@ -571,12 +579,14 @@ impl System {
         }
         Self::hypr_eval(&format!("hl.config({{ decoration = {{ active_opacity = {}, inactive_opacity = {}, fullscreen_opacity = 1.0 }} }})", o.0, o.1));
     }
-    fn apply_cursor(theme: &str) {
+    fn apply_cursor(theme: &str, size: i64) {
         if theme.is_empty() {
             return;
         }
         // (Hyprland draws macOS-hypr, the sharper hyprcursor build, when it's installed)
-        tessera_core::services::bridge::run(&["sh", "-c", "h=$1; [ \"$1\" = macOS ] && [ -d /usr/share/icons/macOS-hypr ] && h=macOS-hypr; hyprctl setcursor \"$h\" 24 >/dev/null; gsettings set org.gnome.desktop.interface cursor-theme \"$1\" 2>/dev/null", "sh", theme]);
+        tessera_core::services::bridge::run(&["sh", "-c", "h=$1; [ \"$1\" = macOS ] && [ -d /usr/share/icons/macOS-hypr ] && h=macOS-hypr; hyprctl setcursor \"$h\" \"$2\" >/dev/null; gsettings set org.gnome.desktop.interface cursor-theme \"$1\" 2>/dev/null; gsettings set org.gnome.desktop.interface cursor-size \"$2\" 2>/dev/null", "sh", theme, &size.to_string()]);
+        // (apps started from now on, those that read neither)
+        Self::hypr_eval(&format!("hl.env(\"XCURSOR_SIZE\", \"{size}\"); hl.env(\"HYPRCURSOR_SIZE\", \"{size}\")"));
     }
     fn apply_shader(&self) {
         let path = if self.anti_flash { util::root().join("shell/assets/hypr/antiflashbang.glsl").to_string_lossy().into_owned() } else { String::new() };
@@ -818,7 +828,7 @@ impl Service for System {
             }
             "cursorTheme" => {
                 if let Some(t) = args.get(0).and_then(Value::as_str).or(args.as_str()) {
-                    Self::apply_cursor(t);
+                    Self::apply_cursor(t, cursor_size(h.cfg()));
                 }
             }
             "identifySong" => {
