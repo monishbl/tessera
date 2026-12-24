@@ -308,7 +308,7 @@ impl AppStore {
             return;
         }
         let longest = (0..n).filter_map(|i| self.menu_rows.get(i)).map(|m| m.text.chars().count()).max().unwrap_or(0);
-        let mw = ((longest as f32 * 7.6 + 16.0 + 20.0 + 12.0 + 16.0).max(200.0)).ceil() as u32;
+        let mw = ((longest as f32 * 7.6 + 20.0 + 20.0 + 12.0 + 20.0).max(200.0)).ceil() as u32;
         let mh = (n as u32) * 44 + 16;
         let spec = tessera_core::wayland::PopupSpec {
             namespace: "tessera:appstore-menu",

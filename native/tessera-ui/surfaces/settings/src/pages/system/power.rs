@@ -392,7 +392,7 @@ pub fn power(cx: &mut Ctx, p: &mut Page) {
                         .detail(energy_detail(*secs, *share))
                         .ctl("system", "energy", quit.unwrap_or_default())
                         .num((secs / most) as f32)
-                        .data(if kind != "proc" { vec![btn("Quit")] } else { Vec::new() }),
+                        .data(vec![if kind != "proc" { btn("Quit") } else { btn("") }]),
                 );
             }
         }

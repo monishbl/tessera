@@ -572,14 +572,20 @@ export component InputCtl inherits VerticalLayout {
             }
         }
     }
-    // Controls on a settings row's right
-    if !whole && r.sub == "icon" && r.data.length > 0: SIcon {
+}
+
+// Controls on a settings row's right: each its own width, so the row leaves
+// it room (in InputCtl, sized by the row, a mark sat over the card's edge)
+export component InputInline inherits HorizontalLayout {
+    in property <SetRow> r;
+    alignment: end;
+    if r.sub == "icon" && r.data.length > 0: SIcon {
         g: r.data[0].icon;
         fill: r.data[0].on;
         size: r.data[0].style == 4 ? 20px : 18px;
         color: r.data[0].style == 4 ? Theme.warning : r.data[0].style == 3 ? Theme.success : Theme.secondary;
     }
-    if !whole && r.sub == "field": InField {
+    if r.sub == "field": InField {
         width: r.width > 0 ? r.width : 220px;
         text: r.text;
         gen: r.num;
@@ -588,7 +594,7 @@ export component InputCtl inherits VerticalLayout {
         edited(t) => { SBus.act(r.id, 0, 0, t); }
         committed(t) => { SBus.act(r.id, 1, 0, t); }
     }
-    if !whole && r.sub == "fieldbtns": HorizontalLayout {
+    if r.sub == "fieldbtns": HorizontalLayout {
         spacing: 8px;
         VerticalLayout {
             alignment: center;

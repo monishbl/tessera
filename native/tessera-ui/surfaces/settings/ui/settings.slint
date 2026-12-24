@@ -13,7 +13,7 @@ import { SIc, SOpt, SetRow, SBlock, SPage, SSection, SResult, SBus, SG, SM, SIco
 import { LookBlock, LookCtl } from "settings-look.slint";
 import { NotifyBlock, NotifyCtl } from "settings-notify.slint";
 import { DevicesBlock, DevicesCtl } from "settings-devices.slint";
-import { InputBlock, InputCtl } from "settings-input.slint";
+import { InputBlock, InputCtl, InputInline } from "settings-input.slint";
 import { AccountsBlock, AccountsCtl } from "settings-accounts.slint";
 import { SystemBlock, SystemCtl } from "settings-system.slint";
 import { AboutBlock, AboutCtl } from "settings-about.slint";
@@ -31,7 +31,9 @@ component Control {
         || (r.group == "accounts" && (r.sub == "field" || r.sub == "source"))
         || (r.group == "system" && (r.sub == "pick-add" || r.sub == "energy"))
         // (About's row controls all size themselves: Health's status spilled past the card)
-        || r.group == "about";
+        || r.group == "about"
+        // (Keyboard's, Gestures' and Dictation's too: a mark sat over the card's edge)
+        || r.group == "input";
     // (in a layout, so the row reserves what the control takes: a long
     // label no longer pushes it past the row's edge)
     min-width: body.min-width;
@@ -221,12 +223,12 @@ component Control {
         if r.control == "custom" && inline && r.group == "accounts": AccountsCtl { r: r; }
         if r.control == "custom" && inline && r.group == "system": SystemCtl { r: r; }
         if r.control == "custom" && inline && r.group == "about": AboutCtl { r: r; }
+        if r.control == "custom" && inline && r.group == "input": InputInline { r: r; }
     }
     // (outside the layout: the whole-row ones size themselves from the row,
     // and inside it they would size the row from themselves, a loop)
     if r.control == "custom" && !inline && r.group == "notify": NotifyCtl { r: r; }
     if r.control == "custom" && !inline && r.group == "devices": DevicesCtl { r: r; }
-    if r.control == "custom" && r.group == "input": InputCtl { r: r; }
     if r.control == "custom" && !inline && r.group == "accounts": AccountsCtl { r: r; }
     if r.control == "custom" && !inline && r.group == "system": SystemCtl { r: r; }
 }
@@ -1444,9 +1446,9 @@ export component SettingsWindow inherits Window {
                 background: @linear-gradient(180deg, side.bg.with-alpha(0) 0%, side.bg 100%);
             }
             side-bar := ScrollBar {
-                x: parent.width - 12px - 2px;
+                x: parent.width - 11px; // (its thumb 2 px off the rows' chosen fill)
                 y: side-scroll.y;
-                height: side-scroll.height;
+                height: side-scroll.height - 8px; // (off the window's round corner)
                 content-y <=> side-scroll.content-y;
                 viewport-h: side-scroll.content-height;
                 visible-h: side-scroll.height;
@@ -1536,7 +1538,7 @@ export component SettingsWindow inherits Window {
             page-bar := ScrollBar {
                 x: parent.width - 12px - 2px;
                 y: page-scroll.y;
-                height: page-scroll.height;
+                height: page-scroll.height - 8px; // (off the window's round corner)
                 content-y <=> page-scroll.content-y;
                 viewport-h: page-scroll.content-height;
                 visible-h: page-scroll.height;

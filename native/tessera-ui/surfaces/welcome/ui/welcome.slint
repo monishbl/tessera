@@ -1372,12 +1372,14 @@ export component Welcome inherits Window {
                         height: 44px;
                         spacing: 12px;
                         if step > 0: PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 0;
                             text: "Back";
                             clicked => { root.back(); }
                         }
                         if step != 4: PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 1;
                             text: "Continue";
@@ -1398,30 +1400,35 @@ export component Welcome inherits Window {
                         height: 44px;
                         spacing: 12px;
                         if tour-stage == "intro" && tour-extra: PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 0;
                             text: "Skip";
                             clicked => { root.tour-act("skip"); }
                         }
                         if tour-stage == "intro": PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 1;
                             text: "Try it";
                             clicked => { root.tour-act("go"); }
                         }
                         if tour-stage == "tip": PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 1;
                             text: "Continue";
                             clicked => { root.tour-act("next"); }
                         }
                         if tour-stage == "resume": PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 0;
                             text: "Later";
                             clicked => { root.tour-act("later"); }
                         }
                         if tour-stage == "resume": PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 1;
                             text: "Continue";
