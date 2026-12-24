@@ -385,6 +385,7 @@ pub struct QuickLook {
     /// the folder shown: its entries and their icons
     folder: Vec<(String, &'static str)>,
     folder_icons: HashMap<&'static str, slint::Image>,
+    lt: LtRows,
 }
 
 impl Default for QuickLook {
@@ -417,6 +418,7 @@ impl Default for QuickLook {
             tx: None,
             folder: Vec::new(),
             folder_icons: HashMap::new(),
+            lt: LtRows::default(),
         }
     }
 }
@@ -487,21 +489,21 @@ impl QuickLook {
             });
         }
         {
-            let (live, weak, ocr) = (self.live.clone(), ui.as_weak(), self.ocr.clone());
+            let (live, weak, ocr, lt) = (self.live.clone(), ui.as_weak(), self.ocr.clone(), self.lt.clone());
             ui.on_lt_press(move |x, y, s| {
                 let Some(ui) = weak.upgrade() else { return };
                 let (sx, ox, oy) = map(&live.borrow(), &ui);
                 live.borrow_mut().press(x / sx + ox, y / sx + oy, s, sx);
-                push_live(&live.borrow(), &ocr.borrow(), &ui);
+                push_live(&live.borrow(), &ocr.borrow(), &ui, &lt);
             });
         }
         {
-            let (live, weak, ocr) = (self.live.clone(), ui.as_weak(), self.ocr.clone());
+            let (live, weak, ocr, lt) = (self.live.clone(), ui.as_weak(), self.ocr.clone(), self.lt.clone());
             ui.on_lt_drag(move |x, y| {
                 let Some(ui) = weak.upgrade() else { return };
                 let (sx, ox, oy) = map(&live.borrow(), &ui);
                 live.borrow_mut().drag(x / sx + ox, y / sx + oy, sx, sx);
-                push_live(&live.borrow(), &ocr.borrow(), &ui);
+                push_live(&live.borrow(), &ocr.borrow(), &ui, &lt);
             });
         }
         {
@@ -513,12 +515,12 @@ impl QuickLook {
             });
         }
         {
-            let (live, weak, ocr) = (self.live.clone(), ui.as_weak(), self.ocr.clone());
+            let (live, weak, ocr, lt) = (self.live.clone(), ui.as_weak(), self.ocr.clone(), self.lt.clone());
             ui.on_lt_double(move |x, y| {
                 let Some(ui) = weak.upgrade() else { return };
                 let (sx, ox, oy) = map(&live.borrow(), &ui);
                 live.borrow_mut().double(x / sx + ox, y / sx + oy, sx);
-                push_live(&live.borrow(), &ocr.borrow(), &ui);
+                push_live(&live.borrow(), &ocr.borrow(), &ui, &lt);
             });
         }
         icons(&ui, st.shell.look.material);
@@ -528,6 +530,7 @@ impl QuickLook {
         ui.set_rows(rows.model());
         let found = Rows::new();
         ui.set_found(found.model());
+        ui.set_boxes(self.lt.boxes.model());
         ui.show().expect("show quick look");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
         self.win = Some(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), input_on: None, rows, found });
@@ -627,6 +630,11 @@ impl QuickLook {
             w.ui.set_shown(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             w.surface.layer.commit();
+            // (closed before its first frame: it never moved, so no closing
+            // animation will say so; it stayed mapped, an invisible layer)
+            if w.ui.get_at_o() <= 0.001 {
+                w.surface.hide();
+            }
         }
         if tell {
             crate::shell::ask("panels.quickLook", json!([""]));
@@ -840,7 +848,7 @@ impl QuickLook {
             crate::shell::ask("livetext.read", args);
         }
         if let Some(w) = &self.win {
-            push_live(&self.live.borrow(), &self.ocr.borrow(), &w.ui);
+            push_live(&self.live.borrow(), &self.ocr.borrow(), &w.ui, &self.lt);
         }
     }
 
@@ -850,7 +858,7 @@ impl QuickLook {
         }
         self.live.borrow_mut().said = what.to_string();
         if let Some(w) = &self.win {
-            push_live(&self.live.borrow(), &self.ocr.borrow(), &w.ui);
+            push_live(&self.live.borrow(), &self.ocr.borrow(), &w.ui, &self.lt);
         }
         let tx = self.tx.clone();
         self.said.start(slint::TimerMode::SingleShot, Duration::from_millis(2000), move || {
@@ -935,7 +943,7 @@ impl QuickLook {
         // (Material: a circle while it plays, a rounded square while paused)
         ui.set_play_shape(if self.player.playing { crate::surfaces::shapes::outline("circle") } else { ROUNDED_SQUARE.to_string() }.into());
         ui.set_shape(crate::surfaces::shapes::outline(if self.kind == "audio" { "sunny" } else { "cookie12" }).into());
-        push_live(&self.live.borrow(), &self.ocr.borrow(), ui);
+        push_live(&self.live.borrow(), &self.ocr.borrow(), ui, &self.lt);
     }
 
     fn key(&mut self, text: &str, ctrl: bool) {
@@ -1053,9 +1061,17 @@ fn map(live: &Live, ui: &ui::QuickLook) -> (f32, f32, f32) {
     (sx.max(0.0001), shown.0, shown.1)
 }
 
-fn push_live(live: &Live, ocr: &Ocr, ui: &ui::QuickLook) {
-    ui.set_boxes(ltui::boxes(live, (0.0, 0.0, 0.0, 0.0), ui.get_shown_w(), ui.get_shown_h()));
-    ui.set_lt(ltui::bar(live, ocr, ui.global::<ui::Theme>().get_material(), ui.get_card_w() - 24.0));
+/// Live Text's word boxes and chips, in place (rows.rs): remade at every
+/// change, a chip under the pointer lost its hover, and a press on it
+#[derive(Clone, Default)]
+struct LtRows {
+    boxes: Rows<ui::LtBox>,
+    chips: Rows<ui::LtChip>,
+}
+
+fn push_live(live: &Live, ocr: &Ocr, ui: &ui::QuickLook, lt: &LtRows) {
+    ltui::set_boxes(&lt.boxes, live, (0.0, 0.0, 0.0, 0.0), ui.get_shown_w(), ui.get_shown_h());
+    ui.set_lt(ltui::bar_in(live, ocr, ui.global::<ui::Theme>().get_material(), ui.get_card_w() - 24.0, &lt.chips));
 }
 
 /// The look's icons (again when the look changes: the window is kept)

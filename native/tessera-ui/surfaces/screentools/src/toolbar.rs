@@ -202,6 +202,11 @@ impl Toolbar {
             w.ui.set_menu_open(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             w.surface.layer.commit();
+            // (closed before its first frame: it never moved, so no closing
+            // animation will say so; it stayed mapped, an invisible layer)
+            if w.ui.get_progress() <= 0.001 {
+                w.surface.hide();
+            }
         }
         if tell {
             crate::shell::closed(PANEL);

@@ -2142,6 +2142,14 @@ impl Shots {
 
     pub fn look(&mut self, st: &mut State) {
         let m = st.shell.look.material;
+        // (a label being typed is only in the window: kept as it is so far,
+        // as when its screen goes; light turning dark lost it)
+        if self.editor.is_some() {
+            let mut c = self.core.borrow_mut();
+            c.commit_text();
+            c.draft = None;
+            c.pressed = false;
+        }
         // (sizes, icons and shapes follow the look: made again)
         if let Some(w) = self.thumb.take() {
             Glass::clear_now(&w.output, NS_THUMB);
