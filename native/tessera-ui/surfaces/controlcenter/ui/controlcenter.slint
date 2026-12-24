@@ -2735,6 +2735,27 @@ export component ControlCenter inherits Window {
                         height: 40px;
                         opacity: paging ? 0.45 : 1;
                         animate opacity { duration: 220ms; }
+                        // (their glass is the plugin's, lib.rs's shapes; without it
+                        // the panel's tint stands in, as under the tiles: they were
+                        // all but invisible on the wallpaper, 24 Dec)
+                        if bare && !Theme.plugin && battery: Rectangle {
+                            x: 0;
+                            width: battery-w;
+                            height: 40px;
+                            border-radius: 20px;
+                            background: Theme.panel;
+                        }
+                        if bare && !Theme.plugin: Rectangle {
+                            for i in 3: Rectangle {
+                                visible: !(editing && i == 0); // (Done has its own fill)
+                                x: parent.width - (editing ? 74px : 40px) - i * 48px;
+                                y: 0;
+                                width: 40px;
+                                height: 40px;
+                                border-radius: 20px;
+                                background: Theme.panel;
+                            }
+                        }
                         // (no picture of you here: the user asked it gone, 16 Nov)
                         Rectangle {
                             visible: false;

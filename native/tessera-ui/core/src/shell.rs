@@ -260,8 +260,12 @@ pub trait Part {
     /// config.json changed (st.shell.cfg and .look are already the new ones);
     /// `look`: the look itself changed (colours, Glass/Material)
     fn config_changed(&mut self, st: &mut State, look: bool) {}
-    /// The glass plugin was found or lost (st.shell.plugin)
-    fn plugin_changed(&mut self, st: &mut State) {}
+    /// The glass plugin was found or lost (st.shell.plugin). By default as a
+    /// changed look: a window made ahead kept the theme it was made with, so
+    /// without the plugin the power dialog had no card at all (24 Dec)
+    fn plugin_changed(&mut self, st: &mut State) {
+        self.config_changed(st, true);
+    }
     /// A service's new reading (read it with st.shell.get::<T>())
     fn data(&mut self, st: &mut State, what: TypeId) {}
     /// This kind of reading can't wait while a window animates (runloop's
