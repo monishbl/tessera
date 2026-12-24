@@ -2080,11 +2080,20 @@ component RecentList inherits VerticalLayout {
             }
         }
     }
+    // (the rows' highlight goes 8 px past their words each side: the list is
+    // that much wider, or it cut the highlight's padding and corners off)
+    Rectangle {
+    height: min(count * 40px, 300px);
     sb-list1844 := Flickable {
-        height: min(count * 40px, 300px);
+        x: -8px;
+        width: parent.width + 16px;
+        height: parent.height;
+        content-width: self.width;
         content-height: count * 40px;
         interactive: count * 40px > 300px;
         VerticalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
             spacing: 4px;
             for l[i] in rows: line := Rectangle {
                 visible: i >= skip;
@@ -2131,9 +2140,9 @@ component RecentList inherits VerticalLayout {
                     opacity: line.leaving ? 0 : 1 - min(0.7, abs(off) / max(1px, line.width));
                     animate opacity { duration: line.leaving ? 150ms : 0ms; }
                     Rectangle {
-                        x: -6px;
-                        width: parent.width + 12px;
-                        border-radius: 10px;
+                        x: -8px;
+                        width: parent.width + 16px;
+                        border-radius: 12px;
                         background: ink.with-alpha(lt.has-hover || xt.has-hover ? 0.08 : 0);
                         animate background { duration: Theme.hover; }
                     }
@@ -2235,6 +2244,7 @@ component RecentList inherits VerticalLayout {
             content-height: sb-list1844.content-height;
             view-height: sb-list1844.height;
         }
+    }
     }
 }
 
