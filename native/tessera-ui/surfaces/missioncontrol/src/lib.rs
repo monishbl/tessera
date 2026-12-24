@@ -340,7 +340,7 @@ impl MissionControl {
                         if self.expose.is_empty() && id != active {
                             self.thumbs.ask(st, NAME, &c.address, ((w * scale).ceil().max(1.0) as u32, (h * scale).ceil().max(1.0) as u32));
                         }
-                        let pic = self.thumbs.images.get(&c.address).cloned();
+                        let pic = self.thumbs.small(&c.address).cloned();
                         ui::McMini { x: (c.at.0 - mon.x) as f32 * s, y: (c.at.1 - mon.y) as f32 * s, w, h, has_icon: icon.is_some(), icon: icon.unwrap_or_default(), has_picture: pic.is_some(), picture: pic.unwrap_or_default() }
                     })
                     .collect();

@@ -286,6 +286,8 @@ impl AppIcons {
 pub struct Thumbs {
     cap: Option<Capturer>,
     pub images: HashMap<String, slint::Image>,
+    /// small copies of the large ones, for a strip (`small`)
+    minis: HashMap<String, slint::Image>,
     pub failed: HashSet<String>,
     asked: HashSet<String>,
     /// the largest each was asked for in this opening
@@ -309,6 +311,30 @@ pub struct Thumbs {
     pids: HashMap<String, i64>,
     shown: HashMap<String, u64>,
     tried: HashMap<String, i64>,
+}
+
+/// A picture wider than a strip's could be, averaged down by whole pixels
+/// (None: small enough as it is)
+fn shrunk(px: &SharedPixelBuffer<Rgba8Pixel>) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let (w, h) = (px.width(), px.height());
+    let k = (w.max(h) / 320).min(w).min(h);
+    if k < 2 {
+        return None;
+    }
+    let src = px.as_slice();
+    let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(w / k, h / k);
+    for (i, o) in out.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (i as u32 % (w / k) * k, i as u32 / (w / k) * k);
+        let mut s = [0u32; 4];
+        for yy in y..y + k {
+            for p in &src[(yy * w + x) as usize..(yy * w + x + k) as usize] {
+                s = [s[0] + p.r as u32, s[1] + p.g as u32, s[2] + p.b as u32, s[3] + p.a as u32];
+            }
+        }
+        let n = k * k;
+        *o = Rgba8Pixel { r: (s[0] / n) as u8, g: (s[1] / n) as u8, b: (s[2] / n) as u8, a: (s[3] / n) as u8 };
+    }
+    Some(out)
 }
 
 /// Whether `max` asks for clearly more than the `had` it was taken at
@@ -348,6 +374,12 @@ impl Thumbs {
         self.asked.insert(address.to_string());
         let gen = self.gen;
         self.capturer(st, part).ask(address, max, gen);
+    }
+
+    /// This window's picture for a small place (a strip): a large one drawn
+    /// that small came out as specks
+    pub fn small(&self, address: &str) -> Option<&slint::Image> {
+        self.minis.get(address).filter(|_| self.images.contains_key(address)).or_else(|| self.images.get(address))
     }
 
     /// Take these again and again (the rest: once), at `interval` ms
@@ -396,6 +428,10 @@ impl Thumbs {
         match s.px {
             Some(px) => {
                 self.failed.remove(&s.address);
+                match shrunk(&px) {
+                    Some(m) => self.minis.insert(s.address.clone(), slint::Image::from_rgba8(m)),
+                    None => self.minis.remove(&s.address),
+                };
                 self.images.insert(s.address, slint::Image::from_rgba8(px));
             }
             None => {
@@ -461,6 +497,7 @@ impl Thumbs {
         let p = self.plan(when);
         for a in &p.drop {
             self.images.remove(a);
+            self.minis.remove(a);
             self.pids.remove(a);
             self.stale.remove(a);
         }
@@ -471,6 +508,7 @@ impl Thumbs {
     pub fn clear(&mut self) {
         self.gen += 1;
         self.images.clear();
+        self.minis.clear();
         self.failed.clear();
         self.asked.clear();
         self.sizes.clear();
@@ -485,6 +523,7 @@ impl Thumbs {
         self.asked.clear();
         self.sizes.clear();
         self.images.clear();
+        self.minis.clear();
     }
 }
 
@@ -628,6 +667,20 @@ impl Landing {
 
 #[cfg(test)]
 mod way_tests {
+    #[test]
+    fn a_large_picture_gets_a_small_copy_of_its_average() {
+        use super::{shrunk, Rgba8Pixel, SharedPixelBuffer};
+        let mut b = SharedPixelBuffer::<Rgba8Pixel>::new(1300, 700);
+        for (i, p) in b.make_mut_slice().iter_mut().enumerate() {
+            let v = if (i % 1300 + i / 1300) % 2 == 0 { 255 } else { 0 };
+            *p = Rgba8Pixel { r: v, g: v, b: v, a: 255 };
+        }
+        let s = shrunk(&b).unwrap();
+        assert_eq!((s.width(), s.height()), (325, 175));
+        assert!(s.as_slice().iter().all(|p| p.r.abs_diff(127) < 2 && p.a == 255));
+        assert!(shrunk(&SharedPixelBuffer::<Rgba8Pixel>::new(300, 200)).is_none());
+    }
+
     #[test]
     fn a_strips_picture_is_taken_again_for_the_stage() {
         use super::larger;
