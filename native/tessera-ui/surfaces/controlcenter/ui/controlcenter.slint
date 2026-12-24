@@ -96,7 +96,9 @@ export struct CcGal {
 
 export struct CcBlock {
     kind: int, // 0 head, 1 row, 2 note, 3 seg, 4 slider, 5 pass, 6 notice, 7 app, 8 gap, 9 field, 10 graph, 11 picture, 12 buttons
-    graph: string, // a graph's line (Path commands in a 60 × 100 box)
+    graph: string, // a graph's line (Path commands in a graph-w × 46 box: its own size, so it fills it)
+    graph-fill: string, // and the area under it
+    graph-w: float,
     id: string,
     icon: CcIc,
     pic: image,
@@ -1324,6 +1326,9 @@ export component Block inherits VerticalLayout {
     callback menu-at(length, length);
     callback slide(float);
     property <bool> m3: Theme.material;
+    // Glass: the rows' corner (Control Center's page, a rounder panel, asks
+    // for rounder rows)
+    in property <length> row-r: Theme.radius-control;
     property <length> row-h: m3 ? (b.status != "" ? 56px : 48px) : 40px;
 
     // Head
@@ -1333,7 +1338,7 @@ export component Block inherits VerticalLayout {
         padding-bottom: m3 ? 6px : 2px;
         Text {
             text: b.title;
-            color: m3 ? Theme.m3-primary : Theme.tertiary;
+            color: m3 ? Theme.m3-primary : Theme.secondary;
             font-size: m3 ? 14px : Theme.caption;
             font-weight: m3 ? 500 : 600;
         }
@@ -1355,11 +1360,11 @@ export component Block inherits VerticalLayout {
         animate inner { duration: Theme.move-spatial; easing: spring(0.4); }
         // Material: the segment (Glass: a hover fill)
         Rectangle {
-            border-radius: m3 ? 0 : Theme.radius-control;
-            border-top-left-radius: m3 ? (b.first ? 20px : inner) : Theme.radius-control;
-            border-top-right-radius: m3 ? (b.first ? 20px : inner) : Theme.radius-control;
-            border-bottom-left-radius: m3 ? (b.last ? 20px : inner) : Theme.radius-control;
-            border-bottom-right-radius: m3 ? (b.last ? 20px : inner) : Theme.radius-control;
+            border-radius: m3 ? 0 : row-r;
+            border-top-left-radius: m3 ? (b.first ? 20px : inner) : row-r;
+            border-top-right-radius: m3 ? (b.first ? 20px : inner) : row-r;
+            border-bottom-left-radius: m3 ? (b.last ? 20px : inner) : row-r;
+            border-bottom-right-radius: m3 ? (b.last ? 20px : inner) : row-r;
             background: m3 ? (b.hl ? Theme.m3-primary-container : Theme.m3-surface-container-high).mix(b.hl ? Theme.m3-on-primary-container : Theme.m3-on-surface, rt.pressed ? 0.9 : rt.has-hover ? 0.92 : 1)
                 : rt.pressed ? Theme.fill-pressed : rt.has-hover ? Theme.fill : transparent;
             animate background { duration: Theme.hover; }
@@ -1368,7 +1373,7 @@ export component Block inherits VerticalLayout {
         // Flickable clips, which cut a ring drawn outside to two short lines)
         RowRing {
             shown: focused;
-            radius: m3 ? 20px : Theme.radius-control;
+            radius: m3 ? 20px : row-r;
         }
         rt := TouchArea {
             enabled: !b.dis;
@@ -1490,7 +1495,7 @@ export component Block inherits VerticalLayout {
         wrap: word-wrap;
         horizontal-alignment: b.center ? center : left;
         text: b.title;
-        color: b.tone == 2 ? Theme.danger : b.tone == 1 ? Theme.tertiary : Theme.secondary;
+        color: b.tone == 2 ? Theme.danger : Theme.secondary;
         font-size: b.tone == 1 ? Theme.caption : Theme.small;
       }
     }
@@ -1750,6 +1755,10 @@ export component Block inherits VerticalLayout {
 
     // Why it doesn't work, and the fix (ServiceNotice.qml)
     if b.kind == 6: VerticalLayout {
+        // (6 a side, as a note's: `tw` is the page less these, so the words
+        // are centred under the icon, not 6 px to its left)
+        padding-left: 6px;
+        padding-right: 6px;
         padding-top: 12px;
         padding-bottom: 12px;
         spacing: 8px;
@@ -1760,6 +1769,9 @@ export component Block inherits VerticalLayout {
             color: Theme.tertiary;
         }
         Text {
+            // (its own width, as the line under it: measured without one it
+            // took two lines' height and the next line was cut)
+            width: b.tw;
             horizontal-alignment: center;
             wrap: word-wrap;
             text: b.title;
@@ -1848,7 +1860,7 @@ export component Block inherits VerticalLayout {
         height: 76px;
         property <color> tint: m3 ? Theme.m3-primary : Theme.accent;
         Ic {
-            x: 4px;
+            x: 6px;
             y: 2px;
             width: 18px;
             height: 18px;
@@ -1857,7 +1869,7 @@ export component Block inherits VerticalLayout {
             color: Theme.secondary;
         }
         Text {
-            x: 28px;
+            x: 30px;
             y: 0;
             height: 22px;
             vertical-alignment: center;
@@ -1867,7 +1879,7 @@ export component Block inherits VerticalLayout {
             font-weight: 600;
         }
         Text {
-            x: parent.width - self.width - 4px;
+            x: parent.width - self.width - 6px;
             width: self.preferred-width;
             y: 0;
             height: 22px;
@@ -1885,16 +1897,16 @@ export component Block inherits VerticalLayout {
             if b.graph != "": Path {
                 width: parent.width;
                 height: parent.height;
-                viewbox-width: 60;
-                viewbox-height: 100;
+                viewbox-width: b.graph-w;
+                viewbox-height: 46;
                 fill: tint.with-alpha(0.18);
-                commands: b.graph + " L 60 100 L 0 100 Z";
+                commands: b.graph-fill;
             }
             if b.graph != "": Path {
                 width: parent.width;
                 height: parent.height;
-                viewbox-width: 60;
-                viewbox-height: 100;
+                viewbox-width: b.graph-w;
+                viewbox-height: 46;
                 stroke: tint;
                 stroke-width: 1.5px;
                 commands: b.graph;
@@ -1969,11 +1981,12 @@ export component Block inherits VerticalLayout {
     if b.kind == 7: Rectangle {
         height: 34px;
         Rectangle {
-            x: 2px;
+            // (the rows' own columns: their badge at 6 or 10, their words after)
+            x: m3 ? 10px + 4px : 6px;
             y: 0;
             width: 28px;
             height: 28px;
-            border-radius: m3 ? 14px : 6px;
+            border-radius: m3 ? 14px : Theme.radius-small;
             background: mt.pressed ? Theme.fill-pressed : mt.has-hover ? Theme.fill : transparent;
             animate background { duration: Theme.hover; }
             accessible-role: button;
@@ -2020,17 +2033,18 @@ export component Block inherits VerticalLayout {
                 radius: parent.border-radius;
             }
         }
-        property <length> out-w: b.act.t != "" ? min(out-measure.preferred-width, (self.width - 38px) * 0.45) + 34px : 0;
+        property <length> name-x: m3 ? 60px : 44px;
+        property <length> out-w: b.act.t != "" ? min(out-measure.preferred-width, (self.width - name-x) * 0.45) + 34px : 0;
         out-measure := Text {
             visible: false;
             text: b.status;
             font-size: Theme.small;
         }
         Text {
-            x: 38px;
+            x: name-x;
             y: 0;
             height: 28px;
-            width: parent.width - 38px - out-w;
+            width: parent.width - name-x - out-w;
             vertical-alignment: center;
             overflow: elide;
             text: b.title;
@@ -2044,7 +2058,7 @@ export component Block inherits VerticalLayout {
             y: 0;
             width: out-w;
             height: 28px;
-            border-radius: m3 ? 14px : 6px;
+            border-radius: m3 ? 14px : Theme.radius-small;
             background: b.hl ? Theme.fill-pressed : mixot.pressed ? Theme.fill-pressed : mixot.has-hover ? Theme.fill : transparent;
             animate background { duration: Theme.hover; }
             accessible-role: button;
@@ -2100,8 +2114,9 @@ component PageHeader {
         width: root.width;
         y: 0;
         Text {
-            x: 2px;
-            width: parent.width - 2px - (refresh ? 28px + 8px : 0) - (has-switch ? 38px + 10px : 0);
+            // (the column of the sections' heads and the rows' badges)
+            x: 6px;
+            width: parent.width - 6px - (refresh ? 28px + 8px : 0) - (has-switch ? 38px + 10px : 0);
             overflow: elide;
             text: title;
             color: Theme.label;
@@ -2274,6 +2289,7 @@ export component PageView {
     // (false: no header at all, DetailPage's with no title, back or switch:
     // the menu bar's Sound menu, tessera-statusmenus)
     in property <bool> show-header: true;
+    in property <length> row-r: Theme.radius-control;
     // Glass: the opening surface's stagger clock (Theme.cascade; 1: at rest),
     // and which piece of it the first row is
     in property <float> clock: 1;
@@ -2322,6 +2338,7 @@ export component PageView {
                 b: b;
                 focused: i == kbd;
                 sub: kbd-sub;
+                row-r: row-r;
                 g: g;
                 accent-glyph: accent-glyph;
                 // (scaled about a point under it, it rises as it grows: a row
@@ -2458,6 +2475,9 @@ export component ControlCenter inherits Window {
     out property <length> grid-scroll: Theme.material ? 0 : -g-flick.content-y;
     out property <length> grid-view: Theme.material ? m-grid-view : g-grid-view;
     out property <length> battery-w: bat-row.preferred-width + 28px;
+    // the footer's last button (the pencil, or Done while editing): the row
+    // less Settings and Power, 40 each, and the gaps after them
+    out property <length> done-w: foot-row.preferred-width - 96px;
     out property <length> gallery-h: gal-col.preferred-height;
     out property <float> page-t: paging && Theme.material ? 1 : 0;
 
@@ -2944,7 +2964,7 @@ export component ControlCenter inherits Window {
                                 }
                             }
                         }
-                        HorizontalLayout {
+                        foot-row := HorizontalLayout {
                             x: parent.width - self.preferred-width;
                             width: self.preferred-width;
                             spacing: 8px;
@@ -3424,6 +3444,9 @@ export component ControlCenter inherits Window {
                 kbd: page-kbd;
                 kbd-sub: page-kbd-sub;
                 clock: sub-clock;
+                // (its panel's corner is 52 and the rows sit 16 in: rows as
+                // round as they can be, half their height, clear of it)
+                row-r: 20px;
                 g: g;
                 accent-glyph: accent-glyph;
                 go-back => { back(); }
