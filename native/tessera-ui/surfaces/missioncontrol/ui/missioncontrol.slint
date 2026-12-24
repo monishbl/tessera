@@ -128,7 +128,8 @@ export component MissionControlPanel inherits Window {
         background: Theme.m3-scrim.with-alpha(0.5 * veil);
     }
     if !Theme.material: Rectangle {
-        background: #000000.with-alpha(0.18 * veil);
+        // (light glass: a light veil under its dark words, as the Overview's)
+        background: Theme.dark ? #000000.with-alpha(0.18 * veil) : #ffffff.with-alpha(0.45 * veil);
     }
 
     keys := FocusScope {
@@ -341,7 +342,7 @@ export component MissionControlPanel inherits Window {
             }
             // Material: Android's recents chip under the card
             if Theme.material: Rectangle {
-                property <length> cw: min(chip.preferred-width + 24px, parent.width + 40px);
+                property <length> cw: min(chip.preferred-width, parent.width + 40px);
                 x: (parent.width - cw) / 2;
                 y: parent.height + 10px;
                 width: cw;
@@ -354,11 +355,17 @@ export component MissionControlPanel inherits Window {
                     spacing: 8px;
                     padding-left: 12px;
                     padding-right: 12px;
-                    if t.has-icon: Image {
+                    // (the picture in a box of its own: a layout puts a sized
+                    // child at the top, where the icon sat above its words)
+                    if t.has-icon: Rectangle {
                         width: 20px;
-                        height: 20px;
-                        source: t.chip-icon;
-                        accessible-role: none;
+                        Image {
+                            width: 20px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            source: t.chip-icon;
+                            accessible-role: none;
+                        }
                     }
                     Text {
                         max-width: t.w + 40px - 24px - 28px;

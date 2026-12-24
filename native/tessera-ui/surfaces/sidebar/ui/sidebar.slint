@@ -392,11 +392,11 @@ component Message inherits VerticalLayout {
         SIcon {
             g: msg.source == "Asked by voice" ? G.microphone : msg.source == "From Search" ? G.search : G.sparkle;
             size: 11px;
-            color: Theme.tertiary;
+            color: Theme.secondary;
         }
         Text {
             text: msg.source;
-            color: Theme.tertiary;
+            color: Theme.secondary;
             font-size: Theme.caption;
             vertical-alignment: center;
         }
@@ -564,7 +564,7 @@ component Message inherits VerticalLayout {
         if msg.steps != "" && msg.status != "streaming": HorizontalLayout {
             alignment: start;
             spacing: 5px;
-            SIcon { g: G.check; size: 11px; color: Theme.tertiary; }
+            SIcon { g: G.check; size: 11px; color: Theme.secondary; }
             Text {
                 text: msg.steps;
                 wrap: word-wrap;
@@ -579,20 +579,25 @@ component Message inherits VerticalLayout {
             spacing: 8px;
             Text {
                 text: msg.model + (msg.status == "stopped" ? " · stopped" : "");
-                color: Theme.tertiary;
+                color: Theme.secondary;
                 font-size: Theme.caption;
                 vertical-alignment: center;
             }
             Rectangle {
-                width: Theme.material ? 28px : 22px;
+                width: Theme.material ? 28px : 24px;
                 height: self.width;
                 border-radius: self.width / 2;
                 background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(cp.pressed ? 0.1 : cp.has-hover ? 0.08 : 0) : cp.has-hover ? Theme.fill : transparent;
                 accessible-role: button;
                 accessible-label: "Copy reply";
                 accessible-action-default => { copy(msg.text); copied = true; }
-                SIcon { g: copied ? G.check : G.copy; size: Theme.material ? 14px : 12px; color: Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary; }
+                SIcon { g: copied ? G.check : G.copy; size: Theme.material ? 14px : 12px; color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary; }
                 cp := TouchArea {
+                    // (28 px to hit)
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 28px;
+                    height: 28px;
                     mouse-cursor: pointer;
                     clicked => {
                         copy(msg.text);
@@ -602,7 +607,7 @@ component Message inherits VerticalLayout {
             }
             // Read aloud (Stop while it reads)
             Rectangle {
-                width: Theme.material ? 28px : 22px;
+                width: Theme.material ? 28px : 24px;
                 height: self.width;
                 border-radius: self.width / 2;
                 background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(ra.pressed ? 0.1 : ra.has-hover || speaking ? 0.08 : 0) : ra.has-hover || speaking ? Theme.fill : transparent;
@@ -612,9 +617,13 @@ component Message inherits VerticalLayout {
                 SIcon {
                     g: speaking ? G.stop : G.speaker;
                     size: Theme.material ? 14px : 12px;
-                    color: speaking ? (Theme.material ? Theme.m3-primary : Theme.accent) : Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
+                    color: speaking ? (Theme.material ? Theme.m3-primary : Theme.accent) : Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
                 }
                 ra := TouchArea {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 28px;
+                    height: 28px;
                     mouse-cursor: pointer;
                     clicked => { read-aloud(msg.text); }
                 }
@@ -771,7 +780,7 @@ component MenuItem inherits Rectangle {
     }
     Text {
         x: text-x;
-        width: parent.width - self.x - 6px;
+        width: parent.width - self.x - 10px;
         text: root.text;
         overflow: elide;
         color: ink;
@@ -835,7 +844,7 @@ component History inherits Rectangle {
     // ── Search
     sb := Rectangle {
         height: Theme.material ? 44px : 30px;
-        border-radius: Theme.material ? self.height / 2 : Theme.radius-control - 2px;
+        border-radius: Theme.material ? self.height / 2 : Theme.radius-control;
         background: Theme.material ? Theme.m3-surface-container-high.mix(Theme.m3-on-surface, sh.has-hover && !field.has-focus ? 0.92 : 1) : Theme.fill;
         border-width: Theme.material ? (field.has-focus ? 2px : 0px) : 1px;
         border-color: field.has-focus ? Theme.accent : Theme.separator;
@@ -989,7 +998,7 @@ component History inherits Rectangle {
                 if c.header == "": Rectangle {
                     y: 1px;
                     height: parent.height - 2px;
-                    border-radius: Theme.material ? 16px : 8px;
+                    border-radius: Theme.material ? 16px : Theme.radius-control;
                     property <bool> hot: rt.has-hover || mb.hovered || menu-for == c.id;
                     property <float> layer: rt.pressed ? 0.1 : hot ? 0.08 : 0;
                     background: Theme.material ? (c.open ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, 1 - layer) : Theme.m3-on-surface.with-alpha(layer))
@@ -1002,11 +1011,8 @@ component History inherits Rectangle {
                     accessible-action-default => { open(c.id); }
                     // The keyboard's place in the list
                     if sel && keys.has-focus && by-keys && renaming != c.id: Rectangle {
-                        x: Theme.material ? -3px : -2px;
-                        y: self.x;
-                        width: parent.width - 2 * self.x;
-                        height: parent.height - 2 * self.y;
-                        border-radius: parent.border-radius - self.x;
+                        // (on the row's edge, not outside it: the list clips)
+                        border-radius: parent.border-radius;
                         border-width: Theme.material ? 3px : 2px;
                         border-color: Theme.material ? Theme.m3-secondary : Theme.accent;
                     }
@@ -1518,7 +1524,8 @@ component Translate inherits Rectangle {
         x: list-open == 1 ? fb.x : tb.x;
         y: bar-h + 4px;
         width: fb.width;
-        height: min(260px, ll.preferred-height + 10px);
+        // (half a row shows at the end: there are more)
+        height: min(Theme.material ? 252px : 265px, ll.preferred-height + 10px);
         sb-list1590 := Flickable {
             x: 5px;
             y: 5px;
@@ -1529,8 +1536,8 @@ component Translate inherits Rectangle {
                 for l[i] in langs: Rectangle {
                     // (the target can't be "Detect")
                     visible: list-open == 1 || i > 0;
-                    height: self.visible ? (Theme.material ? 40px : 28px) : 0px;
-                    border-radius: Theme.material ? 12px : 7px;
+                    height: self.visible ? (Theme.material ? 44px : 30px) : 0px;
+                    border-radius: Theme.material ? 12px : 8px;
                     background: lt.has-hover ? (Theme.material ? Theme.highlight : Theme.accent) : transparent;
                     accessible-role: list-item;
                     accessible-label: l.name;
@@ -2380,9 +2387,18 @@ export component Sidebar inherits Window {
                         background: Theme.material ? Theme.m3-surface-container-high : Theme.fill;
                         border-width: Theme.material ? 0px : 1px;
                         border-color: composer.has-focus ? Theme.accent.with-alpha(0.6) : Theme.separator;
+                        // (the buttons' room under them: half of what a line of text leaves,
+                        // so they're centred on it, and stay at the foot as it grows)
+                        property <length> tool-gap: ((Theme.material ? 32px : 22px) + one-line.preferred-height - tools.height) / 2;
+                        one-line := Text {
+                            visible: false;
+                            text: "A";
+                            font-size: M.body;
+                        }
                         tools := HorizontalLayout {
                             x: 6px;
-                            y: parent.height - self.height - (Theme.material ? 6px : 3px);
+                            // (on one line with the send button and the words)
+                            y: parent.height - self.height - tool-gap;
                             height: Theme.material ? 36px : 28px;
                             width: self.preferred-width;
                             spacing: 0px;
@@ -2408,7 +2424,7 @@ export component Sidebar inherits Window {
                                 long-pressed => { model-menu = false; shot-menu = true; }
                             }
                             IconButton {
-                                width: 18px;
+                                width: 24px;
                                 height: Theme.material ? 36px : 28px;
                                 icon: G.caret-up.p;
                                 symbol: G.caret-up.m;
@@ -2481,7 +2497,7 @@ export component Sidebar inherits Window {
                         }
                         send-button := Rectangle {
                             x: parent.width - self.width - 6px;
-                            y: parent.height - self.height - 6px;
+                            y: parent.height - self.height - tool-gap;
                             width: Theme.material ? 36px : 28px;
                             height: self.width;
                             border-radius: Theme.material && st.pressed ? 10px : self.width / 2;
@@ -2617,7 +2633,7 @@ export component Sidebar inherits Window {
                                 }
                                 MenuItem {
                                     text: "Manage models…";
-                                    text-x: Theme.material ? 40px : 12px;
+                                    text-x: Theme.material ? 40px : 26px;
                                     clicked => {
                                         model-menu = false;
                                         manage-models();

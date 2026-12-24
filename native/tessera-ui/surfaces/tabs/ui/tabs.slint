@@ -75,12 +75,18 @@ export component TabBar inherits Window {
                 spacing: 6px;
                 // (a narrow tab drops its icon, so the title keeps the room;
                 // eight tabs left two letters of it; audit #49)
-                if iconed: Image {
+                // (in a box of its own: a layout puts a sized child at the
+                // top, where the icon sat above its title)
+                if iconed: Rectangle {
                     width: 14px;
-                    height: 14px;
-                    opacity: hot ? 0 : 1;
-                    source: t.icon;
-                    accessible-role: none;
+                    Image {
+                        y: (parent.height - self.height) / 2;
+                        width: 14px;
+                        height: 14px;
+                        opacity: hot ? 0 : 1;
+                        source: t.icon;
+                        accessible-role: none;
+                    }
                 }
                 Text {
                     max-width: max(0px, strip.tab-w - (iconed ? 60px : 24px));
@@ -105,7 +111,7 @@ export component TabBar inherits Window {
                 }
             }
             // Close, on hover: where the icon is (a narrow tab, with no
-            // icon: at its left end); a 20 px target that shows its press
+            // icon: at its left end); 20 px that show its press, 24 to hit
             Rectangle {
                 opacity: hot ? 1 : 0;
                 x: iconed ? row.x + 7px - self.width / 2 : 2px;
@@ -127,6 +133,10 @@ export component TabBar inherits Window {
                     tint: Theme.material && t.front ? Theme.m3-on-secondary-container : Theme.secondary;
                 }
                 xa := TouchArea {
+                    x: -2px;
+                    y: -2px;
+                    width: parent.width + 4px;
+                    height: parent.height + 4px;
                     clicked => { close-tab(i); }
                 }
             }

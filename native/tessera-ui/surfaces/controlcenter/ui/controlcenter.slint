@@ -1769,8 +1769,8 @@ export component Block inherits VerticalLayout {
             color: Theme.tertiary;
         }
         Text {
-            // (its own width, as the line under it: measured without one it
-            // took two lines' height and the next line was cut)
+            // (its own width, as the line under it, so both wrap and centre alike;
+            // the second line was cut in Material)
             width: b.tw;
             horizontal-alignment: center;
             wrap: word-wrap;
@@ -2716,7 +2716,7 @@ export component ControlCenter inherits Window {
                                     if it.why != "": Text {
                                         text: it.why;
                                         overflow: elide;
-                                        color: Theme.tertiary;
+                                        color: Theme.secondary;
                                         font-size: Theme.caption;
                                     }
                                 }
@@ -2724,7 +2724,7 @@ export component ControlCenter inherits Window {
                                     visible: it.why == "";
                                     x: parent.width - 10px - 18px - 8px - self.preferred-width;
                                     text: it.sizes;
-                                    color: Theme.tertiary;
+                                    color: Theme.secondary;
                                     font-size: Theme.caption;
                                     vertical-alignment: center;
                                     height: parent.height;
