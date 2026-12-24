@@ -5,7 +5,9 @@
 //!          focused on top; fullscreen fills the miniature); a row per display
 //!          with several (overview.displays: rows), or on every screen with
 //!          its own spaces (each), the other displays then drop zones on the
-//!          edges that face them
+//!          edges that face them; at each row's end a + the size of a space
+//!          (24 Dec): a click makes a new space and goes there, a window
+//!          dropped on it, or between two spaces, makes one with it there
 //!   macos  a strip of spaces per display on a bar at the top, a + for a new
 //!          space, and only the search in the middle; each space shows its
 //!          windows as they last looked (one picture as it opens, never
@@ -15,7 +17,9 @@
 //! another space (or a display's zone, or push it against that display's
 //! edge) to move it; drag a space (by its empty area or its title) to put it
 //! elsewhere in its row, or onto another display; right-click a window or a
-//! space for its menu. The arrows pick a space, Enter goes there. Typing
+//! space for its menu (the Menu key or Shift+F10: the picked space's), where
+//! a space also opens a new window of an app it has, or the App Drawer to
+//! open any app there. The arrows pick a space or a +, Enter goes there. Typing
 //! searches in place (27 Nov, searching.rs): the field is Search's own, the
 //! same view and controller as Search's window (tessera_spotlight::search:
 //! apps, files, settings, the AI, the dictionary, sums, the reading list,
@@ -123,14 +127,15 @@ fn handles(c: KeyCtx, text: &str) -> bool {
     if c.menu {
         return is(Key::Escape) || is(Key::Return) || is(Key::UpArrow) || is(Key::DownArrow) || text == " ";
     }
-    is(Key::Escape) || is(Key::Return) || is(Key::UpArrow) || is(Key::DownArrow) || (!c.searching && (is(Key::LeftArrow) || is(Key::RightArrow)))
+    is(Key::Escape) || is(Key::Return) || is(Key::UpArrow) || is(Key::DownArrow) || (!c.searching && (is(Key::LeftArrow) || is(Key::RightArrow) || is(Key::Menu)))
 }
 
 /// The keys the field (Search's) gives away: a menu's, the spaces' (nothing
 /// typed), or while searching Search's own (search::handles, Esc among them)
 fn takes(c: KeyCtx, s: search::KeyCtx, text: &str, shift: bool, ctrl: bool) -> bool {
     if c.menu || !c.searching {
-        return handles(c, text);
+        // (Shift+F10: the picked space's menu, as the Menu key)
+        return handles(c, text) || (!c.menu && shift && text == SharedString::from(Key::F10).as_str());
     }
     search::handles(s, text, shift, ctrl)
 }
@@ -162,6 +167,12 @@ enum Press {
 enum Act {
     WindowToDisplay(String, String),
     WindowToSpace(String, i32),
+    /// onto a new space after the last of this display's
+    WindowToNew(String, String),
+    /// go to a space and start this app (its entry's id) there
+    NewWindow(i32, String),
+    /// go to a space and open the App Drawer on its display
+    OpenApp(i32, String),
     SpaceToDisplay(i32, String),
     /// a space's windows as a layout (Rust only: host wm/layouts.rs)
     SaveLayout(i32),
@@ -182,6 +193,36 @@ struct Menu {
     y: f32,
     up: bool,
     current: i32,
+}
+
+impl MenuItem {
+    fn row(text: String, enabled: bool, act: Act) -> Self {
+        Self { text, header: false, separator: false, enabled, act: Some(act) }
+    }
+    fn line() -> Self {
+        Self { text: String::new(), header: false, separator: true, enabled: false, act: None }
+    }
+}
+
+/// The apps with a window on a space, for its menu's "New window of …":
+/// (entry id, name), the last used first, four at most; not the shell's own
+/// windows, nor one without an entry to start
+fn apps_on(wins: &Windows, apps: &Apps, id: i32) -> Vec<(String, String)> {
+    let mut list: Vec<&Client> = wins.clients.iter().filter(|c| c.workspace.id == id && !c.pinned).collect();
+    list.sort_by_key(|c| c.focus_history_id);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for c in list {
+        if wm::own_window(&c.class) {
+            continue;
+        }
+        if let Some(e) = apps.entry_for(&c.class).filter(|e| !e.exec.is_empty()) {
+            if !out.iter().any(|(i, _)| *i == e.id) {
+                out.push((e.id.clone(), if e.name.is_empty() { e.id.clone() } else { e.name.clone() }));
+            }
+        }
+    }
+    out.truncate(4);
+    out
 }
 
 impl Menu {
@@ -224,13 +265,14 @@ struct Win {
     w: f32,
     h: f32,
     rows: Vec<(String, Vec<i32>)>,
-    rows_mode: bool,
     cells: Vec<CellBox>,
     minis: HashMap<i32, Vec<Mini>>,
     plus: Vec<Rect>,
     zone_defs: Vec<Zone>,
     zones: Vec<ZoneBox>,
     bar_h: f32,
+    /// the space the keys (or the pointer, in the grid) are on; below 0 a
+    /// row's + (layout::plus_id)
     picked: i32,
     hover_cell: i32,
     pressed_cell: i32,
@@ -243,7 +285,8 @@ struct Win {
     edge_zone: String,
     drag_win: String,
     drop_cell: i32,
-    /// macOS: a window dragged off the spaces makes a new one (layout::new_space_drop)
+    /// a window dragged onto a + or between two spaces makes a new one
+    /// (layout::new_space_drop, grid_space_drop)
     new_drop: Option<NewDrop>,
     zone_hot: String,
     chip_hot: i32,
@@ -258,6 +301,7 @@ struct Win {
     l_tile_minis: HashMap<i32, Rows<ui::OvMini>>,
     l_labels: Rows<ui::OvLabel>,
     l_pluses: Rows<ui::OvPlus>,
+    l_new_cells: Rows<ui::OvNew>,
     l_zones: Rows<ui::OvZone>,
     l_zone_chips: HashMap<String, Rows<ui::OvChip>>,
     l_menu: Rows<ui::WMenuRow>,
@@ -445,6 +489,8 @@ impl Overview {
         ui.set_tiles(l_tiles.model());
         ui.set_labels(l_labels.model());
         ui.set_pluses(l_pluses.model());
+        let l_new_cells = Rows::new();
+        ui.set_new_cells(l_new_cells.model());
         ui.set_zones(l_zones.model());
         ui.set_menu_rows(l_menu.model());
         ui.show().expect("show overview");
@@ -459,7 +505,6 @@ impl Overview {
             w: 1920.0,
             h: 1080.0,
             rows: Vec::new(),
-            rows_mode: false,
             cells: Vec::new(),
             minis: HashMap::new(),
             plus: Vec::new(),
@@ -491,6 +536,7 @@ impl Overview {
             l_tile_minis: HashMap::new(),
             l_labels,
             l_pluses,
+            l_new_cells,
             l_zones,
             l_zone_chips: HashMap::new(),
             l_menu,
@@ -681,12 +727,13 @@ impl Overview {
                     (n.clone(), self.info.shown_for(n, &snap), g.h / g.w.max(1.0))
                 })
                 .collect();
-            let cols = layout::columns(rows_mode, rows.iter().map(|r| r.1.len()).max().unwrap_or(1));
+            // (each row's + is a cell too)
+            let cols = layout::columns(rows_mode, rows.iter().map(|r| r.1.len() + 1).max().unwrap_or(1));
             let here = geo_of(&wins, &out, (ww, wh));
             let others: Vec<(String, Geo)> = displays.iter().filter(|n| **n != out).map(|n| (n.clone(), geo_of(&wins, n, (ww, wh)))).collect();
             let zone_defs = if each { spaces::edge_zones(here, &others) } else { Vec::new() };
             let side = if zone_defs.iter().any(|z| z.side.vertical()) { 160.0 } else { 0.0 };
-            let cell_w = layout::cell_w(ww, wh, cols, rows_mode, side, &rows.iter().map(|r| (r.1.len(), r.2)).collect::<Vec<_>>());
+            let cell_w = layout::cell_w(ww, wh, cols, rows_mode, side, &rows.iter().map(|r| (r.1.len() + 1, r.2)).collect::<Vec<_>>());
             let mut minis: HashMap<i32, Vec<Mini>> = HashMap::new();
             let mut cells_ui: Vec<ui::OvCell> = Vec::new();
             let mut tiles_ui: Vec<ui::OvTile> = Vec::new();
@@ -834,17 +881,21 @@ impl Overview {
                         });
                         cells.push(c.clone());
                     }
+                    plus.push(r.plus);
                 }
             }
             let w = &mut self.wins[i];
             w.w = ww;
             w.h = wh;
             w.rows = rows.iter().map(|r| (r.0.clone(), r.1.clone())).collect();
-            w.rows_mode = rows_mode;
             w.cells = cells;
             w.minis = minis;
             w.plus = plus;
             w.bar_h = bar_h;
+            // (the picked one closed, or its display went: the current space)
+            if !layout::spots(&w.cells, &w.plus).iter().any(|s| s.0 == w.picked) {
+                w.picked = snap.active.get(&w.output).copied().unwrap_or(1);
+            }
             w.zone_defs = zone_defs;
             let ui = &w.ui;
             ui.set_mac(mac);
@@ -862,7 +913,16 @@ impl Overview {
             w.l_cells.set_keyed(cells_ui, |c| c.id);
             w.l_tiles.set_keyed(tiles_ui, |t| t.id);
             w.l_labels.set(labels);
-            w.l_pluses.set(w.plus.iter().map(|p| ui::OvPlus { x: p.x, y: p.y, size: p.w }).collect());
+            let label = |i: usize| -> SharedString {
+                match w.rows.get(i).filter(|_| rows_mode) {
+                    Some(r) => format!("New space on {}", self.info.label_for_name(&r.0)).into(),
+                    None => "New space".into(),
+                }
+            };
+            let none: &[Rect] = &[];
+            let (strip, grid) = if mac { (w.plus.as_slice(), none) } else { (none, w.plus.as_slice()) };
+            w.l_pluses.set(strip.iter().enumerate().map(|(i, p)| ui::OvPlus { x: p.x, y: p.y, size: p.w, label: label(i) }).collect());
+            w.l_new_cells.set(grid.iter().enumerate().map(|(i, p)| ui::OvNew { x: p.x, y: p.y, w: p.w, h: p.h, title_y: p.y + p.h + 8.0, label: label(i) }).collect());
             ui.set_bar_h(bar_h);
             Self::zones_into(&self.info, &snap, w, mac, m);
             Self::push_state(w, &self.gone_win, self.space_gone, &snap);
@@ -922,7 +982,7 @@ impl Overview {
         ui.set_pressed_cell(w.pressed_cell);
         ui.set_hover_win(w.hover_win.as_str().into());
         let (px, py) = w.pointer;
-        let hp = w.plus.iter().position(|p| p.has(px, py)).map(|i| i as i32).unwrap_or(-1);
+        let hp = layout::plus_at(&w.plus, !ui.get_mac(), px, py).map(|i| i as i32).unwrap_or(-1);
         ui.set_plus_hover(if matches!(w.press, Press::None) { hp } else { -1 });
         ui.set_plus_pressed(match w.press {
             Press::Plus(i) => i as i32,
@@ -1115,25 +1175,31 @@ impl Overview {
             }
             return;
         }
-        let mac = Self::cfg(st).style == "macos";
-        let ids: Vec<i32> = self.wins[i].cells.iter().map(|c| c.id).collect();
-        let cols = layout::columns(self.wins[i].rows_mode, self.wins[i].rows.iter().map(|r| r.1.len()).max().unwrap_or(1)) as i32;
         if is(Key::Escape) {
             self.close(st, true);
         } else if is(Key::Return) {
             let id = self.wins[i].picked;
-            self.go(st, id);
-        } else if is(Key::LeftArrow) || is(Key::RightArrow) {
-            let w = &mut self.wins[i];
-            w.picked = layout::step(&ids, w.picked, if is(Key::LeftArrow) { -1 } else { 1 });
-            w.ui.set_picked(w.picked);
-        } else if is(Key::UpArrow) || is(Key::DownArrow) {
-            let up = is(Key::UpArrow);
-            if !mac {
-                let w = &mut self.wins[i];
-                w.picked = layout::step(&ids, w.picked, if up { -cols } else { cols });
-                w.ui.set_picked(w.picked);
+            match layout::plus_row(id) {
+                Some(row) => self.new_space(st, i, row),
+                None => self.go(st, id),
             }
+        } else if is(Key::LeftArrow) || is(Key::RightArrow) || is(Key::UpArrow) || is(Key::DownArrow) {
+            let (dx, dy) = if is(Key::LeftArrow) { (-1, 0) } else if is(Key::RightArrow) { (1, 0) } else if is(Key::UpArrow) { (0, -1) } else { (0, 1) };
+            let w = &mut self.wins[i];
+            w.picked = layout::step(&layout::spots(&w.cells, &w.plus), w.picked, dx, dy);
+            w.ui.set_picked(w.picked);
+        } else if is(Key::Menu) || (shift && is(Key::F10)) {
+            // the picked space's menu, its first row chosen
+            let (wins, snap) = Self::data(st);
+            let w = &self.wins[i];
+            let Some(c) = w.cells.iter().find(|c| c.id == w.picked).cloned() else { return };
+            let items = self.space_menu(st, &wins, &snap, w, c.id);
+            let (x, y) = c.rect.center();
+            self.open_menu(st, i, items, x, y);
+            if let Some(m) = &mut self.wins[i].menu {
+                m.step(1);
+            }
+            Self::push_state(&self.wins[i], &self.gone_win, self.space_gone, &snap);
         }
     }
 
@@ -1142,6 +1208,13 @@ impl Overview {
     fn go(&mut self, st: &mut State, id: i32) {
         self.close(st, true);
         wm::ask("spaces.go", serde_json::json!([id]));
+    }
+
+    /// A new space at the end of a row (its display's), and there
+    fn new_space(&mut self, st: &mut State, i: usize, row: usize) {
+        let Some(name) = self.wins.get(i).and_then(|w| w.rows.get(row)).map(|r| r.0.clone()) else { return };
+        self.close(st, true);
+        wm::ask("spaces.newSpace", serde_json::json!([name]));
     }
 
     /// Overview.focusWindow: a minimized one comes back; else its space and it
@@ -1162,6 +1235,33 @@ impl Overview {
         wm::ask("spaces.sendWindowToDisplay", serde_json::json!([address, name]));
     }
 
+    /// A dragged window let go (both styles): onto a zone's space, a display,
+    /// a space, or where it makes a new one. `from`: the space it was in
+    fn drop_window(&mut self, st: &State, i: usize, address: &str, from: i32) {
+        let (wins, snap) = Self::data(st);
+        let w = &self.wins[i];
+        let (edge, chip, zone, target) = (w.edge_zone.clone(), w.chip_hot, w.zone_hot.clone(), w.drop_cell);
+        let new = w.new_drop.as_ref().and_then(|d| w.rows.get(d.row).map(|r| (r.0.clone(), r.1.clone(), d.before)));
+        let ws_of = wins.clients.iter().find(|c| c.address == address).map(|c| c.workspace.id).unwrap_or(0);
+        let already = !edge.is_empty() && snap.active.get(&edge) == Some(&ws_of);
+        if chip > 0 {
+            self.move_window(address, chip);
+        } else if !edge.is_empty() && !already {
+            self.move_window_to_display(address, &edge);
+        } else if !zone.is_empty() {
+            self.move_window_to_display(address, &zone);
+        } else if target > 0 && target != from && target != ws_of {
+            self.move_window(address, target);
+        } else if let Some((name, order, before)) = new {
+            // a new space with it: after the last, or in front of `before`
+            wm::ask("spaces.sendWindowNew", serde_json::json!([address, name, order, before]));
+        } else {
+            return;
+        }
+        self.gone_win = address.to_string();
+        self.arm_ungone(st);
+    }
+
     fn move_space(&mut self, st: &State, snap: &Snapshot, id: i32, name: &str) {
         if !snap.workspaces.iter().any(|w| w.id == id) {
             return;
@@ -1175,15 +1275,13 @@ impl Overview {
         let host = Self::host_of(snap);
         let c = wins.clients.iter().find(|c| c.address == address);
         let here = c.and_then(|c| host.get(&c.workspace.id).cloned()).unwrap_or_else(|| w.output.clone());
-        let item = |text: String, act: Act| MenuItem { text, header: false, separator: false, enabled: true, act: Some(act) };
-        let mut out = Vec::new();
+        let item = |text: String, act: Act| MenuItem::row(text, true, act);
+        let mut out = vec![item("Move to a new space".into(), Act::WindowToNew(address.into(), here.clone()))];
         for n in self.displays(wins) {
             if n == here {
                 continue;
             }
-            if !out.is_empty() {
-                out.push(MenuItem { text: String::new(), header: false, separator: true, enabled: false, act: None });
-            }
+            out.push(MenuItem::line());
             let label = self.info.label_for_name(&n);
             out.push(item(format!("Move to {label}"), Act::WindowToDisplay(address.into(), n.clone())));
             let act = snap.active.get(&n).copied().unwrap_or(0);
@@ -1191,30 +1289,35 @@ impl Overview {
                 out.push(item(format!("Move to {} on {label}", self.info.title(id, &n, "Space")), Act::WindowToSpace(address.into(), id)));
             }
         }
-        if out.is_empty() {
-            out.push(MenuItem { text: "Only one display is connected".into(), header: false, separator: false, enabled: false, act: None });
-        }
         out
     }
 
-    fn space_menu(&self, wins: &Windows, snap: &Snapshot, w: &Win, id: i32) -> Vec<MenuItem> {
+    fn space_menu(&self, st: &State, wins: &Windows, snap: &Snapshot, w: &Win, id: i32) -> Vec<MenuItem> {
         let host = Self::host_of(snap);
         let owner = self.info.owner_name(id);
         let here = host.get(&id).cloned().unwrap_or(if owner.is_empty() { w.output.clone() } else { owner });
         let exists = snap.workspaces.iter().any(|x| x.id == id);
-        let mut out: Vec<MenuItem> = self
-            .displays(wins)
+        // Open something there: another window of an app it has, or any app
+        // (the App Drawer, once there: what opens lands on the space shown)
+        let mut out: Vec<MenuItem> = st
+            .shell
+            .get::<Apps>()
+            .map(|a| apps_on(wins, a, id))
+            .unwrap_or_default()
             .into_iter()
-            .filter(|n| *n != here)
-            .map(|n| MenuItem { text: format!("Move space to {}", self.info.label_for_name(&n)), header: false, separator: false, enabled: exists, act: Some(Act::SpaceToDisplay(id, n)) })
+            .map(|(app, name)| MenuItem::row(format!("New window of {name}"), true, Act::NewWindow(id, app)))
             .collect();
-        if out.is_empty() {
-            out.push(MenuItem { text: "Only one display is connected".into(), header: false, separator: false, enabled: false, act: None });
+        out.push(MenuItem::row("Open an app here…".into(), true, Act::OpenApp(id, here.clone())));
+        let mut others: Vec<MenuItem> =
+            self.displays(wins).into_iter().filter(|n| *n != here).map(|n| MenuItem::row(format!("Move space to {}", self.info.label_for_name(&n)), exists, Act::SpaceToDisplay(id, n))).collect();
+        if !others.is_empty() {
+            out.push(MenuItem::line());
+            out.append(&mut others);
         }
         // Saved layouts: this space's windows saved, or one put back (on
         // this space when it's empty, else a new one)
         let has_windows = wins.clients.iter().any(|c| c.workspace.id == id && !c.pinned);
-        out.push(MenuItem { text: String::new(), header: false, separator: true, enabled: false, act: None });
+        out.push(MenuItem::line());
         out.push(MenuItem { text: "Save as layout".into(), header: false, separator: false, enabled: has_windows, act: Some(Act::SaveLayout(id)) });
         let names = wm::layouts::names();
         if !names.is_empty() {
@@ -1251,6 +1354,18 @@ impl Overview {
         match act {
             Some(Act::WindowToDisplay(a, n)) => self.move_window_to_display(&a, &n),
             Some(Act::WindowToSpace(a, id)) => self.move_window(&a, id),
+            // (after that display's last: no order needed)
+            Some(Act::WindowToNew(a, n)) => wm::ask("spaces.sendWindowNew", serde_json::json!([a, n, [], 0])),
+            Some(Act::NewWindow(id, app)) => {
+                self.go(st, id);
+                if let Some(e) = st.shell.get::<Apps>().and_then(|a| a.by_id(&app)) {
+                    tessera_core::services::apps::launch(e);
+                }
+            }
+            Some(Act::OpenApp(id, n)) => {
+                self.go(st, id);
+                tessera_core::shell::ask("panels.show", serde_json::json!(["launchpad", n]));
+            }
             Some(Act::SpaceToDisplay(id, n)) => self.move_space(st, &snap, id, &n),
             Some(Act::SaveLayout(id)) => wm::ask("tiling.saveLayout", serde_json::json!(["", id])),
             Some(Act::RestoreLayout(n)) => {
@@ -1336,8 +1451,9 @@ impl Overview {
                 w.ui.set_drag_copy(copy);
                 w.ui.set_dragging_win(true);
                 w.edge_zone = edge;
-                w.drop_cell = Self::hit(w, mac, px, py).map(|h| h.0).unwrap_or(0);
+                w.drop_cell = layout::space_at(&w.cells, px, py);
                 self.track_zone(st, i, px, py);
+                Self::track_new(&mut self.wins[i], mac, px, py);
             }
             Press::Space { id, row, from, moved } => {
                 let (cx, cy) = (px.clamp(0.0, w.w - 1.0), py.clamp(0.0, w.h - 1.0));
@@ -1369,15 +1485,12 @@ impl Overview {
                     w.ui.set_proxy_x(px);
                     w.ui.set_proxy_y(py);
                     w.edge_zone = edge;
-                    w.drop_cell = Self::hit(w, mac, px, py).map(|h| h.0).unwrap_or(0);
+                    // (its title too: it said the window would go there, and
+                    // letting go on it did nothing, 24 Dec)
+                    w.drop_cell = layout::space_at(&w.cells, px, py);
                     self.icons.flush(send(st));
                     self.track_zone(st, i, px, py);
-                    let w = &mut self.wins[i];
-                    w.new_drop = if w.drop_cell == 0 && w.edge_zone.is_empty() && w.zone_hot.is_empty() && w.chip_hot == 0 {
-                        layout::new_space_drop(&w.cells, &w.plus, w.bar_h, px, py)
-                    } else {
-                        None
-                    };
+                    Self::track_new(&mut self.wins[i], mac, px, py);
                 } else {
                     // the space, along the strip (and off it toward a zone)
                     let dx = px.clamp(0.0, w.w - 1.0) - from.0;
@@ -1398,12 +1511,25 @@ impl Overview {
                     if !mac {
                         w.picked = id;
                     }
+                } else if let (false, Some(row)) = (mac, layout::plus_at(&w.plus, true, px, py)) {
+                    w.picked = layout::plus_id(row);
                 }
             }
             _ => {}
         }
         let (gone, sg) = (self.gone_win.clone(), self.space_gone);
         Self::push_state(&self.wins[i], &gone, sg, &snap);
+    }
+
+    /// Where a dragged window would make a new space, when it's over nothing else
+    fn track_new(w: &mut Win, mac: bool, px: f32, py: f32) {
+        w.new_drop = if w.drop_cell != 0 || !w.edge_zone.is_empty() || !w.zone_hot.is_empty() || w.chip_hot != 0 {
+            None
+        } else if mac {
+            layout::new_space_drop(&w.cells, &w.plus, w.bar_h, px, py)
+        } else {
+            layout::grid_space_drop(&w.cells, &w.plus, px, py)
+        };
     }
 
     /// A window dragged over a zone: held there a moment, its spaces open
@@ -1453,19 +1579,19 @@ impl Overview {
         let w = &self.wins[i];
         let hit = Self::hit(w, mac, px, py);
         let title = w.cells.iter().find(|c| Self::title_hit(c, px, py)).map(|c| (c.id, c.row));
-        let plus = if mac { w.plus.iter().position(|p| p.has(px, py)) } else { None };
+        let plus = layout::plus_at(&w.plus, !mac, px, py);
         let zone = Self::zone_at(w, px, py).map(|z| z.name.clone());
         if button == 1 {
             // right: a space's menu at once (a window's on release)
             if let Some((id, _, None)) = &hit {
-                let items = self.space_menu(&wins, &snap, w, *id);
+                let items = self.space_menu(st, &wins, &snap, w, *id);
                 self.open_menu(st, i, items, px, py);
             } else if let (None, Some((id, _)), false) = (&hit, title, mac) {
-                let items = self.space_menu(&wins, &snap, w, id);
+                let items = self.space_menu(st, &wins, &snap, w, id);
                 self.open_menu(st, i, items, px, py);
             } else if let Some((id, _, Some(_))) = &hit {
                 if mac {
-                    let items = self.space_menu(&wins, &snap, w, *id);
+                    let items = self.space_menu(st, &wins, &snap, w, *id);
                     self.open_menu(st, i, items, px, py);
                 }
             }
@@ -1545,33 +1671,11 @@ impl Overview {
         let cancel = button == 3;
         match press {
             Press::Window { cell, address, moved, .. } => {
-                let w = &self.wins[i];
-                if !moved {
-                    if !cancel {
-                        self.focus_window(st, &address);
-                    }
-                } else if !cancel {
-                    let (edge, chip, zone, target) = (w.edge_zone.clone(), w.chip_hot, w.zone_hot.clone(), w.drop_cell);
-                    let ws_of = wins.clients.iter().find(|c| c.address == address).map(|c| c.workspace.id).unwrap_or(0);
-                    let already = !edge.is_empty() && snap.active.get(&edge) == Some(&ws_of);
-                    let moved_it = if chip > 0 {
-                        self.move_window(&address, chip);
-                        true
-                    } else if !edge.is_empty() && !already {
-                        self.move_window_to_display(&address, &edge);
-                        true
-                    } else if !zone.is_empty() {
-                        self.move_window_to_display(&address, &zone);
-                        true
-                    } else if target > 0 && target != cell && target != ws_of {
-                        self.move_window(&address, target);
-                        true
+                if !cancel {
+                    if moved {
+                        self.drop_window(st, i, &address, cell);
                     } else {
-                        false
-                    };
-                    if moved_it {
-                        self.gone_win = address;
-                        self.arm_ungone(st);
+                        self.focus_window(st, &address);
                     }
                 }
                 let w = &mut self.wins[i];
@@ -1596,28 +1700,9 @@ impl Overview {
                 }
             }
             Press::Tile { id, row, window, moved, .. } => {
-                let w = &self.wins[i];
                 if let (Some(a), true) = (&window, moved) {
                     if !cancel {
-                        let (edge, chip, zone, target) = (w.edge_zone.clone(), w.chip_hot, w.zone_hot.clone(), w.drop_cell);
-                        let ws_of = wins.clients.iter().find(|c| c.address == *a).map(|c| c.workspace.id).unwrap_or(0);
-                        if chip > 0 {
-                            self.move_window(a, chip);
-                        } else if !zone.is_empty() {
-                            self.move_window_to_display(a, &zone);
-                        } else if !edge.is_empty() && snap.active.get(&edge) != Some(&ws_of) {
-                            self.move_window_to_display(a, &edge);
-                        } else if target > 0 && target != ws_of {
-                            self.move_window(a, target);
-                        } else if let Some(d) = w.new_drop.clone() {
-                            // a new space with it: after the last, or in front of `before`
-                            let (name, order) = w.rows.get(d.row).cloned().unwrap_or_default();
-                            if !name.is_empty() {
-                                wm::ask("spaces.sendWindowNew", serde_json::json!([a, name, order, d.before]));
-                                self.gone_win = a.clone();
-                                self.arm_ungone(st);
-                            }
-                        }
+                        self.drop_window(st, i, a, id);
                     }
                     let w = &mut self.wins[i];
                     w.ui.set_proxy_shown(false);
@@ -1628,6 +1713,7 @@ impl Overview {
                         self.focus_window(st, &a);
                     }
                 } else if moved {
+                    let w = &self.wins[i];
                     let (zone, drop) = (w.space_zone.clone(), w.drop_on);
                     let order = w.rows.get(row).map(|r| r.1.clone()).unwrap_or_default();
                     if !cancel {
@@ -1643,10 +1729,8 @@ impl Overview {
                 }
             }
             Press::Plus(p) => {
-                if !cancel && self.wins[i].plus.get(p).is_some_and(|r| r.has(px, py)) {
-                    let name = self.wins[i].rows.get(p).map(|r| r.0.clone()).unwrap_or_default();
-                    self.close(st, true);
-                    wm::ask("spaces.newSpace", serde_json::json!([name]));
+                if !cancel && layout::plus_at(&self.wins[i].plus, !mac, px, py) == Some(p) {
+                    self.new_space(st, i, p);
                 }
             }
             Press::Zone(z) => {
@@ -1888,10 +1972,8 @@ impl Part for Overview {
                 }
             }
             M::NewSpace(o, p) => {
-                let name = self.wins.iter().find(|w| w.output == o).and_then(|w| w.rows.get(p.max(0) as usize)).map(|r| r.0.clone());
-                if let Some(name) = name {
-                    self.close(st, true);
-                    wm::ask("spaces.newSpace", serde_json::json!([name]));
+                if let Some(i) = self.wins.iter().position(|w| w.output == o) {
+                    self.new_space(st, i, p.max(0) as usize);
                 }
             }
             M::ActivateZone(z) => {
@@ -2042,9 +2124,26 @@ mod tests {
         // nothing typed: the spaces' keys (Left and Right pick a space; no Tab)
         assert!(takes(KeyCtx::default(), s, &k(Key::LeftArrow), false, false));
         assert!(!takes(KeyCtx::default(), s, &k(Key::Tab), false, false));
+        // the picked space's menu: the Menu key, or Shift+F10
+        assert!(takes(KeyCtx::default(), s, &k(Key::Menu), false, false));
+        assert!(takes(KeyCtx::default(), s, &k(Key::F10), true, false) && !takes(KeyCtx::default(), s, &k(Key::F10), false, false));
         // a menu open: its keys, searching or not
         let menu = KeyCtx { searching: true, menu: true };
         assert!(takes(menu, s, " ", false, false) && !takes(menu, s, &k(Key::Tab), false, false));
+    }
+
+    #[test]
+    fn a_spaces_menu_offers_a_new_window_of_its_apps() {
+        use tessera_core::services::{apps::Entry, clients::WsRef};
+        let e = |id: &str, name: &str, exec: &str| Entry { id: id.into(), name: name.into(), exec: exec.into(), ..Default::default() };
+        let apps = Apps::from_entries(vec![e("firefox", "Firefox", "firefox"), e("foot", "Foot", "foot"), e("broken", "Broken", "")]);
+        let c = |class: &str, ws: i32, focus: i32| Client { address: format!("{class}{focus}"), class: class.into(), workspace: WsRef { id: ws, name: ws.to_string() }, focus_history_id: focus, ..Default::default() };
+        let w = Windows { clients: vec![c("firefox", 1, 3), c("foot", 1, 1), c("foot", 1, 2), c("tessera-settings", 1, 0), c("broken", 1, 4), c("firefox", 2, 5)], ..Default::default() };
+        let got = |id: i32| apps_on(&w, &apps, id).into_iter().map(|a| a.1).collect::<Vec<_>>();
+        // each once, the last used first; not the shell's own, nor one that can't be started
+        assert_eq!(got(1), vec!["Foot", "Firefox"]);
+        assert_eq!(got(2), vec!["Firefox"]);
+        assert!(got(3).is_empty());
     }
 
     #[test]

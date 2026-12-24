@@ -53,13 +53,16 @@ pub fn stack(c: &Client) -> i32 {
     }
 }
 
-/// Spaces per line: up to 5 (6 with a row per display)
+/// The room between the grid's cells
+pub const GRID_GAP: f32 = 24.0;
+
+/// Spaces per line (`most`: the longest row's cells, its + among them): up to 5 (6 with a row per display)
 pub fn columns(rows_mode: bool, most: usize) -> usize {
     most.max(1).min(if rows_mode { 6 } else { 5 })
 }
 
 /// One cell width for every row, each row keeping its display's shape:
-/// `rows` (spaces, aspect h/w) per row
+/// `rows` (cells: its spaces and the +, aspect h/w) per row
 pub fn cell_w(w: f32, h: f32, columns: usize, rows_mode: bool, side_reserve: f32, rows: &[(usize, f32)]) -> f32 {
     let c = columns.max(1) as f32;
     let by_width = (w - 160.0 - side_reserve - (c - 1.0) * 24.0) / c;
@@ -105,9 +108,12 @@ pub struct RowBox {
     /// the display's label (rows mode)
     pub label: (f32, f32),
     pub cells: Vec<CellBox>,
+    /// the + after its last space, a cell like them (its title under it as theirs)
+    pub plus: Rect,
 }
 
-/// The grid: `rows` (display, its spaces, its aspect) under the search
+/// The grid: `rows` (display, its spaces, its aspect) under the search, a +
+/// for a new space at each row's end (24 Dec; it wraps like any cell)
 pub fn grid(w: f32, h: f32, rows: &[(String, Vec<i32>, f32)], columns: usize, cell_w: f32, rows_mode: bool, material: bool) -> Vec<RowBox> {
     let cols = columns.max(1);
     let line_h = |aspect: f32| cell_w * aspect + 8.0 + SMALL_H;
@@ -115,28 +121,28 @@ pub fn grid(w: f32, h: f32, rows: &[(String, Vec<i32>, f32)], columns: usize, ce
         let lines = n.max(1).div_ceil(cols) as f32;
         (if rows_mode { BODY_H + 8.0 } else { 0.0 }) + lines * line_h(aspect) + (lines - 1.0) * 24.0
     };
-    let total: f32 = rows.iter().map(|(_, ids, a)| row_h(ids.len(), *a)).sum::<f32>() + 32.0 * (rows.len().max(1) - 1) as f32;
+    let total: f32 = rows.iter().map(|(_, ids, a)| row_h(ids.len() + 1, *a)).sum::<f32>() + 32.0 * (rows.len().max(1) - 1) as f32;
     let search_bottom = search_y(false, h) + SEARCH_H + 2.0 * SEARCH_M;
     let mut y = (search_bottom + 40.0).max((h - total) / 2.0);
     let mut out = Vec::new();
     for (ri, (name, ids, aspect)) in rows.iter().enumerate() {
-        let shown = ids.len().min(cols).max(1) as f32;
+        let shown = (ids.len() + 1).min(cols) as f32;
         let gw = shown * cell_w + (shown - 1.0) * 24.0;
         let x0 = ((w - gw) / 2.0).round();
         let label = (x0 + if material { 12.0 } else { 0.0 }, y);
         let top = y + if rows_mode { BODY_H + 8.0 } else { 0.0 };
         let ch = cell_w * aspect;
+        let place = |i: usize| Rect { x: x0 + (i % cols) as f32 * (cell_w + GRID_GAP), y: top + (i / cols) as f32 * (line_h(*aspect) + 24.0), w: cell_w, h: ch };
         let cells = ids
             .iter()
             .enumerate()
             .map(|(i, &id)| {
-                let (col, line) = ((i % cols) as f32, (i / cols) as f32);
-                let r = Rect { x: x0 + col * (cell_w + 24.0), y: top + line * (line_h(*aspect) + 24.0), w: cell_w, h: ch };
+                let r = place(i);
                 CellBox { id, row: ri, rect: r, title: Rect { x: r.x, y: r.y + ch + 8.0, w: cell_w, h: SMALL_H } }
             })
             .collect();
-        out.push(RowBox { name: name.clone(), label, cells });
-        y += row_h(ids.len(), *aspect) + 32.0;
+        out.push(RowBox { name: name.clone(), label, cells, plus: place(ids.len()) });
+        y += row_h(ids.len() + 1, *aspect) + 32.0;
     }
     out
 }
@@ -262,13 +268,87 @@ pub fn nearest_x(cells: &[CellBox], row: usize, px: f32) -> i32 {
     best.0
 }
 
-/// Move the picked space by `n` places
-pub fn step(ids: &[i32], picked: i32, n: i32) -> i32 {
-    if ids.is_empty() {
+/// The + of row `row`, as the keys pick it (the spaces are their ids, above 0)
+pub fn plus_id(row: usize) -> i32 {
+    -(row as i32) - 1
+}
+
+/// The row whose + is picked (None: a space is)
+pub fn plus_row(picked: i32) -> Option<usize> {
+    (picked < 0).then(|| (-picked - 1) as usize)
+}
+
+/// What the arrows go through, in reading order: each row's spaces, then its +
+pub fn spots(cells: &[CellBox], plus: &[Rect]) -> Vec<(i32, Rect)> {
+    let rows = plus.len().max(cells.iter().map(|c| c.row + 1).max().unwrap_or(0));
+    (0..rows)
+        .flat_map(|row| cells.iter().filter(move |c| c.row == row).map(|c| (c.id, c.rect)).chain(plus.get(row).map(|r| (plus_id(row), *r))))
+        .collect()
+}
+
+/// The arrows: Left and Right the one before or after; Up and Down the
+/// nearest on the line above or below (by where they are: counting a line's
+/// worth of places went askew between displays with fewer spaces, 24 Dec)
+pub fn step(spots: &[(i32, Rect)], picked: i32, dx: i32, dy: i32) -> i32 {
+    if spots.is_empty() {
         return picked;
     }
-    let i = ids.iter().position(|&x| x == picked).unwrap_or(0) as i32;
-    ids[(i + n).clamp(0, ids.len() as i32 - 1) as usize]
+    let i = spots.iter().position(|s| s.0 == picked).unwrap_or(0);
+    if dy == 0 {
+        return spots[(i as i32 + dx).clamp(0, spots.len() as i32 - 1) as usize].0;
+    }
+    let (px, py) = spots[i].1.center();
+    let off = |r: &Rect| (r.center().1 - py) * dy as f32;
+    let Some(line) = spots.iter().map(|s| off(&s.1)).filter(|d| *d > 1.0).min_by(f32::total_cmp) else { return spots[i].0 };
+    spots
+        .iter()
+        .filter(|s| (off(&s.1) - line).abs() <= 1.0)
+        .min_by(|a, b| (a.1.center().0 - px).abs().total_cmp(&(b.1.center().0 - px).abs()))
+        .map_or(picked, |s| s.0)
+}
+
+/// The + under a point (`titled`: the grid's, its title under it too)
+pub fn plus_at(plus: &[Rect], titled: bool, px: f32, py: f32) -> Option<usize> {
+    let more = if titled { 8.0 + SMALL_H } else { 0.0 };
+    plus.iter().position(|r| Rect { h: r.h + more, ..*r }.has(px, py))
+}
+
+/// The space a dragged window would go to: its picture or its title (0: none)
+pub fn space_at(cells: &[CellBox], px: f32, py: f32) -> i32 {
+    cells.iter().find(|c| Rect { h: c.title.y + c.title.h - c.rect.y, ..c.rect }.has(px, py)).map_or(0, |c| c.id)
+}
+
+/// The grid: a window dropped on a row's + (or right after its last space)
+/// makes a new space there, between two cells one in front of the right one;
+/// at a full line's end it goes in front of the next line's first. Anywhere
+/// else is nothing: letting go there cancels the drag.
+pub fn grid_space_drop(cells: &[CellBox], plus: &[Rect], px: f32, py: f32) -> Option<NewDrop> {
+    if space_at(cells, px, py) != 0 {
+        return None;
+    }
+    if let Some(row) = plus_at(plus, true, px, py) {
+        return Some(NewDrop { row, before: 0, gap: None });
+    }
+    for (row, _) in plus.iter().enumerate() {
+        let line: Vec<&CellBox> = cells.iter().filter(|c| c.row == row).collect();
+        for (i, c) in line.iter().enumerate() {
+            if py < c.rect.y || py >= c.title.y + c.title.h {
+                continue;
+            }
+            let (l, r) = (c.rect.x, c.rect.x + c.rect.w);
+            let mark = |x: f32| Some(Rect { x, y: c.rect.y, w: 0.0, h: c.rect.h });
+            if px >= l - GRID_GAP && px < l {
+                return Some(NewDrop { row, before: c.id, gap: mark(l - GRID_GAP / 2.0) });
+            }
+            if px >= r && px < r + GRID_GAP {
+                return Some(match line.get(i + 1) {
+                    Some(n) => NewDrop { row, before: n.id, gap: mark(r + GRID_GAP / 2.0) },
+                    None => NewDrop { row, before: 0, gap: None },
+                });
+            }
+        }
+    }
+    None
 }
 
 /// A window dragged on the macOS strip makes a new space there (its row and
@@ -280,7 +360,7 @@ pub fn new_space_drop(cells: &[CellBox], plus: &[Rect], bar_h: f32, px: f32, py:
         return None;
     }
     // a space (its picture or its title) is a move onto that space
-    if cells.iter().any(|c| c.rect.has(px, py) || Rect { y: c.rect.y, h: c.title.y + c.title.h - c.rect.y, ..c.rect }.has(px, py)) {
+    if space_at(cells, px, py) != 0 {
         return None;
     }
     let slack = |r: &Rect| Rect { x: r.x - 8.0, y: r.y - 8.0, w: r.w + 16.0, h: r.h + 16.0 };
@@ -318,7 +398,7 @@ pub fn new_space_drop(cells: &[CellBox], plus: &[Rect], bar_h: f32, px: f32, py:
     Some(NewDrop { row, before: 0, gap: None })
 }
 
-/// Where a dragged window would make a new space (new_space_drop)
+/// Where a dragged window would make a new space (new_space_drop, grid_space_drop)
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewDrop {
     pub row: usize,
@@ -423,12 +503,104 @@ mod tests {
         assert_eq!(b[0].rect.h, 68.0 + 80.0 + 8.0);
     }
 
+    /// A grid as the Overview lays it out: its cells and each row's +
+    fn laid(rows: &[(String, Vec<i32>, f32)], rows_mode: bool) -> (Vec<CellBox>, Vec<Rect>) {
+        let cols = columns(rows_mode, rows.iter().map(|r| r.1.len() + 1).max().unwrap());
+        let cw = cell_w(1920.0, 1080.0, cols, rows_mode, 0.0, &rows.iter().map(|r| (r.1.len() + 1, r.2)).collect::<Vec<_>>());
+        let g = grid(1920.0, 1080.0, rows, cols, cw, rows_mode, false);
+        (g.iter().flat_map(|r| r.cells.clone()).collect(), g.iter().map(|r| r.plus).collect())
+    }
+
     #[test]
-    fn arrows_step_within_the_spaces() {
-        assert_eq!(step(&[1, 2, 3], 2, 1), 3);
-        assert_eq!(step(&[1, 2, 3], 3, 5), 3);
-        assert_eq!(step(&[1, 2, 3], 1, -5), 1);
-        assert_eq!(step(&[], 4, 1), 4);
+    fn the_grid_has_a_plus_after_each_rows_last_space() {
+        // two spaces: beside the second, a cell like it
+        let (c, p) = laid(&[("eDP-1".into(), vec![1, 2], 0.5625)], false);
+        assert_eq!((p[0].x, p[0].y, p[0].w, p[0].h), (c[1].rect.x + c[1].rect.w + 24.0, c[1].rect.y, c[1].rect.w, c[1].rect.h));
+        // the three centred together
+        assert!((c[0].rect.x + p[0].x + p[0].w - 1920.0).abs() <= 1.0);
+        // a full line: it wraps to the next
+        let (c, p) = laid(&[("eDP-1".into(), vec![1, 2, 3, 4, 5], 0.5625)], false);
+        assert_eq!(p[0].x, c[0].rect.x);
+        assert!(p[0].y > c[0].title.y + c[0].title.h);
+        // one for each display, and the next display's row starts below it
+        let (c, p) = laid(&[("A".into(), vec![1, 2, 3, 4, 5, 6], 0.5625), ("B".into(), vec![101], 0.5625)], true);
+        assert_eq!(p.len(), 2);
+        assert!(p[0].y > c[0].rect.y && c[6].rect.y > p[0].y + p[0].h);
+        assert_eq!(p[1].y, c[6].rect.y);
+        // twenty spaces on 1366x768: the last line, the + alone on it, is on the screen
+        let a = 768.0 / 1366.0;
+        let cw = cell_w(1366.0, 768.0, 5, false, 0.0, &[(21, a)]);
+        let g = grid(1366.0, 768.0, &[("eDP-1".into(), (1..=20).collect(), a)], 5, cw, false, false);
+        assert!(g[0].plus.y + g[0].plus.h + 8.0 + SMALL_H <= 768.0);
+    }
+
+    #[test]
+    fn the_arrows_reach_every_space_and_the_plus() {
+        let (c, p) = laid(&[("eDP-1".into(), vec![1, 2, 3, 4, 5, 6, 7], 0.5625)], false);
+        let s = spots(&c, &p);
+        assert_eq!(s.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5, 6, 7, -1]);
+        assert_eq!(step(&s, 2, 1, 0), 3);
+        assert_eq!(step(&s, 7, 1, 0), -1);
+        assert_eq!(step(&s, -1, 1, 0), -1);
+        assert_eq!(step(&s, 1, -1, 0), 1);
+        // down a line: the one below; past the line's end, its last (the +)
+        assert_eq!((step(&s, 1, 0, 1), step(&s, 2, 0, 1), step(&s, 5, 0, 1)), (6, 7, -1));
+        assert_eq!((step(&s, 7, 0, -1), step(&s, 1, 0, -1), step(&s, 6, 0, 1)), (2, 1, 6));
+        assert_eq!(step(&[], 4, 1, 0), 4);
+        assert_eq!((plus_row(plus_id(0)), plus_row(plus_id(2)), plus_row(3)), (Some(0), Some(2), None));
+    }
+
+    #[test]
+    fn down_goes_to_the_next_displays_row_whatever_its_length() {
+        // one space on A, four on B: down from A's only space is B's first
+        let (c, p) = laid(&[("A".into(), vec![1], 0.5625), ("B".into(), vec![101, 102, 103, 104], 0.5625)], true);
+        let s = spots(&c, &p);
+        let below = step(&s, 1, 0, 1);
+        assert!([101, 102, 103].contains(&below), "{below}");
+        let x = |id: i32| s.iter().find(|q| q.0 == id).unwrap().1.center().0;
+        assert!(s.iter().filter(|q| q.0 > 100).all(|q| (q.1.center().0 - x(1)).abs() >= (x(below) - x(1)).abs()));
+        assert!([1, -1].contains(&step(&s, 104, 0, -1)));
+        // the strip's one row: nothing above or below, the + at its end
+        let m = mac(1920.0, 1080.0, &[("A".into(), vec![1, 2], 0.5625)], false, false);
+        let s = spots(&m.rows[0].tiles, &[m.rows[0].plus]);
+        assert_eq!((step(&s, 1, 0, 1), step(&s, 2, 0, -1), step(&s, 2, 1, 0)), (1, 2, -1));
+    }
+
+    #[test]
+    fn a_window_dropped_on_the_grids_plus_or_between_cells_makes_a_space() {
+        let (c, p) = laid(&[("eDP-1".into(), vec![1, 2, 3, 4, 5, 6], 0.5625)], false);
+        let mid = |i: usize| c[i].rect.center().1;
+        let at = |px: f32, py: f32| grid_space_drop(&c, &p, px, py).map(|d| (d.row, d.before, d.gap.map(|g| g.x)));
+        // on a space or its title: a move there
+        assert_eq!(at(c[1].rect.x + 5.0, mid(1)), None);
+        assert_eq!(at(c[1].rect.x + 5.0, c[1].title.y + 2.0), None);
+        assert_eq!(space_at(&c, c[1].rect.x + 5.0, c[1].title.y + 2.0), 2);
+        // the +, its title too
+        let (px, py) = p[0].center();
+        assert_eq!(at(px, py), Some((0, 0, None)));
+        assert_eq!(at(px, p[0].y + p[0].h + 10.0), Some((0, 0, None)));
+        assert_eq!(plus_at(&p, false, px, p[0].y + p[0].h + 10.0), None);
+        // between 1 and 2: in front of 2, marked in the middle
+        let g = c[1].rect.x - 12.0;
+        assert_eq!(at(g, mid(0)), Some((0, 2, Some(g))));
+        // left of the first: in front of it
+        assert_eq!(at(c[0].rect.x - 5.0, mid(0)).map(|d| d.1), Some(1));
+        // a full line's end, and the next line's start: in front of 6
+        assert_eq!(at(c[4].rect.x + c[4].rect.w + 5.0, mid(4)).map(|d| d.1), Some(6));
+        assert_eq!(at(c[5].rect.x - 5.0, mid(5)).map(|d| d.1), Some(6));
+        // between the last and the +: after the last
+        assert_eq!(at(c[5].rect.x + c[5].rect.w + 5.0, mid(5)), Some((0, 0, None)));
+        // the background: nothing
+        assert_eq!(at(20.0, mid(0)), None);
+        assert_eq!(at(c[0].rect.x + 5.0, 1070.0), None);
+    }
+
+    #[test]
+    fn a_window_dropped_in_another_displays_row_goes_there() {
+        let (c, p) = laid(&[("A".into(), vec![1, 2], 0.5625), ("B".into(), vec![101, 102], 0.5625)], true);
+        let (px, py) = p[1].center();
+        assert_eq!(grid_space_drop(&c, &p, px, py).map(|d| (d.row, d.before)), Some((1, 0)));
+        assert_eq!(grid_space_drop(&c, &p, c[3].rect.x - 6.0, c[3].rect.center().1).map(|d| (d.row, d.before)), Some((1, 102)));
     }
 
     #[test]

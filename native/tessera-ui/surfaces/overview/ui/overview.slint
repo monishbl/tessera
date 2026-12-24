@@ -77,6 +77,17 @@ export struct OvPlus {
     x: length,
     y: length,
     size: length,
+    label: string,
+}
+
+// The grid's +: a cell like a space's at the end of each row
+export struct OvNew {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    title-y: length,
+    label: string,
 }
 
 export struct OvChip {
@@ -109,7 +120,8 @@ export component OverviewPanel inherits Window {
     in property <[OvCell]> cells;
     in property <[OvLabel]> labels;
     in property <[OvTile]> tiles;
-    in property <[OvPlus]> pluses;
+    in property <[OvPlus]> pluses; // the strip's +, a row's each
+    in property <[OvNew]> new-cells; // the grid's
     in property <[OvZone]> zones;
     in property <length> bar-h;
     // Typing searches here (Search's own, tessera_spotlight::search): the
@@ -121,7 +133,7 @@ export component OverviewPanel inherits Window {
     in property <color> glass-fill: Theme.panel;
     in property <color> scrim: black;
     // What the pointer is doing (Rust decides from where it is)
-    in property <int> picked;
+    in property <int> picked; // a space's id; below 0 a row's + (-1 the first's)
     in property <int> hover-cell;
     in property <int> pressed-cell;
     in property <string> hover-win;
@@ -145,7 +157,7 @@ export component OverviewPanel inherits Window {
     in property <bool> any-drag;
     in property <string> gone-win; // dropped elsewhere, hidden until it lands
     in property <int> space-gone;
-    // macOS: a window dragged to make a new space: onto a + (its row), or
+    // A window dragged to make a new space: onto a + (its row), or
     // between two spaces (a bar in the gap there)
     in property <int> new-plus: -1;
     in property <bool> new-gap-shown;
@@ -328,6 +340,7 @@ export component OverviewPanel inherits Window {
                 property <bool> dragged: drag-space == t.id;
                 property <bool> target: drag-space > 0 && drop-on == t.id && !dragged;
                 property <bool> hot: drop-cell == t.id;
+                property <bool> lit: t.id == picked || target || hot;
                 x: t.x + (dragged ? drag-dx : 0);
                 y: t.y + (dragged ? drag-dy : 0);
                 width: t.w;
@@ -346,15 +359,17 @@ export component OverviewPanel inherits Window {
                     transform-scale: pressed-cell == t.id && !tile.dragged ? 0.97 : hover-cell == t.id ? 1.03 : 1;
                     animate transform-scale { duration: Theme.material ? Theme.move-fast : Theme.time-settle; easing: Theme.material ? linear : Ease.settle; }
                     transform-origin: { x: self.width / 2, y: self.height / 2 };
-                    // the current space, or where a dragged one (or a window) lands
-                    if t.current || tile.target || tile.hot: Rectangle {
+                    // the space the arrows are on (the current one at first;
+                    // it moved unseen before 24 Dec), or where a dragged one
+                    // (or a window) lands; the current one fainter meanwhile
+                    if t.current || tile.lit: Rectangle {
                         x: Theme.material ? -5px : -3px;
                         y: self.x;
                         width: parent.width - 2 * self.x;
                         height: parent.height - 2 * self.x;
                         border-radius: Theme.material ? 21px : 13px;
                         border-width: 3px;
-                        border-color: Theme.accent;
+                        border-color: tile.lit ? Theme.accent : Theme.accent.with-alpha(0.45);
                     }
                     Rectangle {
                         border-radius: Theme.material ? 16px : 10px;
@@ -418,13 +433,14 @@ export component OverviewPanel inherits Window {
                 animate border-radius { duration: Theme.motion(100ms); }
                 animate transform-scale { duration: Theme.motion(200ms); easing: spring(0.5); }
                 property <bool> hot: new-plus == i;
+                property <bool> chosen: picked == -(i + 1); // (the arrows are on it)
                 background: Theme.material ? Theme.m3-secondary-container.mix(Theme.m3-on-secondary-container, plus-pressed == i || self.hot ? 0.9 : plus-hover == i ? 0.92 : 1)
                     : plus-pressed == i || self.hot ? Theme.fill-hover : plus-hover == i ? Theme.fill : transparent;
-                border-width: self.hot ? 3px : Theme.material ? 0 : 1px;
-                border-color: self.hot ? Theme.accent : Theme.separator;
+                border-width: self.hot || self.chosen ? 3px : Theme.material ? 0 : 1px;
+                border-color: self.hot || self.chosen ? Theme.accent : Theme.separator;
                 transform-scale: self.hot ? 1.15 : Theme.material && plus-pressed == i ? 0.94 : 1;
                 accessible-role: button;
-                accessible-label: "New space";
+                accessible-label: p.label;
                 accessible-action-default => { new-space(i); }
                 WIcon {
                     glyph: g-plus;
@@ -465,6 +481,69 @@ export component OverviewPanel inherits Window {
                     color: Theme.material ? Theme.m3-on-surface : Theme.dark ? #ffffff.with-alpha(0.85) : Theme.label; // (light glass: dark text)
                     font-size: Theme.body;
                     font-weight: 600;
+                    accessible-role: none;
+                }
+            }
+            // + a new empty space at the end of each row, a cell like a
+            // space's (before them, so a dragged space passes over it)
+            for p[i] in new-cells: plus := Rectangle {
+                property <bool> hot: new-plus == i;
+                property <bool> lit: picked == -(i + 1) || hot;
+                property <bool> over: plus-hover == i || plus-pressed == i || hot;
+                x: p.x;
+                y: p.y;
+                width: p.w;
+                height: p.title-y - p.y + 16px;
+                accessible-role: button;
+                accessible-label: p.label;
+                accessible-action-default => { new-space(i); }
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: p.w;
+                    height: p.h;
+                    border-radius: Theme.material ? Theme.radius-tile : 14px;
+                    background: Theme.material ? Theme.m3-surface-container.with-alpha(plus.over ? 0.9 : 0.6)
+                        : Theme.dark ? #1A1A1D.with-alpha(plus.over ? 0.7 : 0.4) : #F4F4F5.with-alpha(plus.over ? 0.75 : 0.45);
+                    border-width: plus.lit ? (Theme.material ? 3px : 2px) : 1px;
+                    border-color: plus.lit ? Theme.accent : Theme.material ? Theme.m3-outline-variant : Theme.separator;
+                    transform-scale: plus-pressed == i ? 0.97 : plus.over ? 1.02 : 1;
+                    animate transform-scale {
+                        duration: Theme.material ? Theme.motion(299ms) : Theme.time-settle;
+                        easing: Theme.material ? spring(0.2) : Ease.settle;
+                    }
+                    transform-origin: { x: self.width / 2, y: self.height / 2 };
+                    WIcon {
+                        glyph: g-plus;
+                        size: max(16px, min(32px, p.h * 0.25));
+                        tint: Theme.material ? Theme.m3-on-surface-variant : Theme.dark ? #ffffff.with-alpha(plus.lit ? 0.95 : 0.7) : plus.lit ? Theme.label : Theme.secondary;
+                    }
+                }
+                // (Material: on a chip, as the spaces' titles)
+                if Theme.material: Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: p.title-y - p.y - 4px;
+                    width: min(parent.width, nt.preferred-width) + 20px;
+                    height: 23px;
+                    border-radius: self.height / 2;
+                    background: plus.lit ? Theme.m3-surface-container-highest : Theme.m3-surface-container-high;
+                    nt := Text {
+                        text: "New space";
+                        color: Theme.m3-on-surface;
+                        font-size: Theme.small;
+                        font-weight: 500;
+                        accessible-role: none;
+                    }
+                }
+                if !Theme.material: Text {
+                    y: p.title-y - p.y;
+                    width: parent.width;
+                    horizontal-alignment: center;
+                    text: "New space";
+                    color: Theme.dark ? #ffffff.with-alpha(plus.lit ? 0.95 : 0.7) : plus.lit ? Theme.label : Theme.secondary;
+                    font-size: Theme.small;
+                    font-weight: 500;
+                    overflow: elide;
                     accessible-role: none;
                 }
             }
@@ -733,6 +812,16 @@ export component OverviewPanel inherits Window {
         hovered: true;
         transform-scale: 1.04;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
+    }
+    // The grid: a window dropped here makes a new space between these two
+    // (over the window dragged, as large as a space: it hid the bar)
+    if new-gap-shown && !mac: Rectangle {
+        x: new-gap-x - 2px;
+        y: new-gap-y;
+        width: 4px;
+        height: new-gap-h;
+        border-radius: 2px;
+        background: Theme.accent;
     }
     // (macOS) the app's icon follows the pointer
     if proxy-shown: Rectangle {
