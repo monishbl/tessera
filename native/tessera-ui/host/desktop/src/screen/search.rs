@@ -264,8 +264,13 @@ impl SearchSvc {
                 let fresh = self.notes.as_ref().is_some_and(|(at, f, _)| *f == folder && at.elapsed() < NOTES_FRESH);
                 if !fresh {
                     // (a folder on a drive that hasn't answered: as last listed)
-                    let list = tessera_core::away::known("notes", std::path::Path::new(&folder), |d| list_notes(&d.to_string_lossy())).unwrap_or_default();
-                    self.notes = Some((std::time::Instant::now(), folder.clone(), list));
+                    let list = tessera_core::away::known("notes", std::path::Path::new(&folder), |d| list_notes(&d.to_string_lossy()));
+                    match list {
+                        Some(l) => self.notes = Some((std::time::Instant::now(), folder.clone(), l)),
+                        // (another folder's notes aren't this one's)
+                        None if self.notes.as_ref().is_some_and(|(_, f, _)| *f != folder) => self.notes = None,
+                        None => {}
+                    }
                 }
                 let mut found: Vec<(i64, String, String)> = self.notes.as_ref().map(|(_, _, l)| l.iter().filter(|(_, name, _)| name.to_lowercase().contains(&q)).cloned().collect()).unwrap_or_default();
                 found.sort_by(|a, b| b.0.cmp(&a.0));

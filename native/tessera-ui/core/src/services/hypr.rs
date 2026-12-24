@@ -193,7 +193,7 @@ const RELEVANT: &[&str] = &[
     "moveworkspacev2>>", "openwindow>>", "closewindow>>", "movewindowv2>>", "monitoraddedv2>>", "monitorremovedv2>>",
     "fullscreen>>", "changefloatingmode>>", "pin>>", "togglegroup>>", "moveintogroup>>", "moveoutofgroup>>",
     // (dynamic spaces renumber with change_id: host/desktop/src/wm/dynspace.rs)
-    "renameworkspace>>",
+    "renameworkspace>>", "changeworkspaceid>>",
 ];
 
 /// Watches socket2; sends a fresh snapshot after each burst of relevant events
