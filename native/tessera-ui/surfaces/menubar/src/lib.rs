@@ -132,6 +132,8 @@ enum M {
     /// the bar's right side changed its squeeze: look again (#383)
     Squeeze,
     Menu(String, String, f32),
+    /// the window's name was typed (None: left as it was)
+    NameDone(Option<String>),
     Clicked(String, String, bool, f32),
     MenuActivated(i32),
     MenuTile(i32, i32),
@@ -540,7 +542,7 @@ impl Menubar {
             let keys = b.ui.get_island_keys();
             // (the assistant's field: the keyboard at once, without a click)
             // (the ⋯ sheet open: the same, so Esc reaches it)
-            let typing = b.ui.get_island_typing() || b.ui.get_island_grab();
+            let typing = b.ui.get_island_typing() || b.ui.get_island_grab() || b.ui.get_name_asking();
             if keys != b.keys || typing != b.typing {
                 b.keys = keys;
                 b.typing = typing;
@@ -1509,7 +1511,20 @@ impl Menubar {
             ui.set_island_art(island_art && !asst_open_here);
             ui.set_reduce_motion(st.shell.cfg["appearance"]["reduceMotion"].as_bool().unwrap_or(false));
             ui.set_app_menu(cfg.app_menu);
-            ui.set_app_name(app_name.as_str().into());
+            // the front window's name for the session, and typing it here (host
+            // wm/names.rs; asked for on one display. The bar has the keyboard
+            // meanwhile, so no window is in front: the app stays the one named)
+            let asked = shell.str("names.window").to_string();
+            let asking = !asked.is_empty() && shell.str("names.output") == b.output;
+            if !asking {
+                ui.set_app_name(app_name.as_str().into());
+                let a = &snapshot.window.address;
+                let a = if a.is_empty() || a.starts_with("0x") { a.clone() } else { format!("0x{a}") };
+                ui.set_window_name(shell.get("spaces.windows")[a.as_str()].as_str().unwrap_or("").into());
+            } else if !ui.get_name_asking() {
+                ui.set_name_was(shell.get("spaces.windows")[asked.as_str()].as_str().unwrap_or("").into());
+            }
+            ui.set_name_asking(asking);
             ui.set_window_menu(cfg.window_menu);
             ui.set_window_title(if cfg.window_title { snapshot.window.title.as_str() } else { "" }.into());
             ui.set_open_menu(
@@ -3018,6 +3033,13 @@ impl Menubar {
                     self.refresh(st);
                 }
             }
+            M::NameDone(name) => {
+                let asked = st.shell.get::<ShellState>().map(|s| s.str("names.window").to_string()).unwrap_or_default();
+                match name {
+                    Some(n) if !asked.is_empty() => tessera_core::wm::ask("names.window", serde_json::json!([asked, n])),
+                    _ => tessera_core::wm::ask("names.cancel", serde_json::json!([])),
+                }
+            }
             M::Menu(o, kind, x) => {
                 let k = match kind.as_str() {
                     "app" => MenuKind::App,
@@ -3385,7 +3407,7 @@ impl Menubar {
         // (the assistant open in this island: the whole window, which covers
         // the screen meanwhile, so a press outside the island closes it)
         // (the ⋯ sheet open: the same, a press outside it closes it)
-        if cfg.island && revealed && (ui.get_island_typing() || ui.get_island_grab()) {
+        if (cfg.island && revealed && (ui.get_island_typing() || ui.get_island_grab())) || ui.get_name_asking() {
             return vec![(0, 0, w as i32, h as i32)];
         }
         if revealed && chrome {
@@ -3703,6 +3725,14 @@ impl Part for Menubar {
             let (to, o) = (to.clone(), out.clone());
             ui.on_menu(move |k, x| to(Box::new(M::Menu(o.clone(), k.to_string(), x))));
         }
+        ui.on_name_done({
+            let to = to.clone();
+            move |t| to(Box::new(M::NameDone(Some(t.to_string()))))
+        });
+        ui.on_name_cancel({
+            let to = to.clone();
+            move || to(Box::new(M::NameDone(None)))
+        });
         {
             let (to, o) = (to.clone(), out.clone());
             ui.on_clicked(move |id, b, x| to(Box::new(M::Clicked(o.clone(), id.to_string(), b == slint::platform::PointerEventButton::Right, x))));

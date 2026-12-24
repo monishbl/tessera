@@ -33,7 +33,7 @@ const OTHERS: &[&str] = &[
     "reset", "lock", "reportBug", "appExpose", "showDesktop", "settings", "screenshotScreen", "screenshotRegion", "ocr", "screenTranslate", "record",
     "askScreen", "circleSearch", "circleSearchPointer", "lens", "searchSelection", "darkMode", "caffeine", "replyLatest", "shareSelection", "shelf", "pointerDown", "pointerUp", "dictate",
     "dictateRelease", "dictateEscape", "voice", "voiceRelease", "assistant", "spotlightRelease", "tabs", "pip", "snap-restore", "switcher", "switcherBack", "switcherCommit", "captions", "findPointer", "superTap",
-    "superTapCancel", "superTapRelease", "closeFront", "dismiss", "reopenClosed", "volumeUp", "volumeDown", "volumeMute", "micMute", "brightnessUp", "brightnessDown",
+    "superTapCancel", "superTapRelease", "closeFront", "dismiss", "reopenClosed", "nameWindow", "volumeUp", "volumeDown", "volumeMute", "micMute", "brightnessUp", "brightnessDown",
     "minimize", "mediaPlay", "mediaNext", "mediaPrev", "keyboardLayoutNext",
 ];
 
@@ -375,6 +375,7 @@ impl Shortcuts {
             "findPointer" => h.ask("desktop.findPointer", json!([])),
             // Ctrl+Super+Shift+T: the window closed last, back where it was (host-desktop wm/reopen.rs)
             "reopenClosed" => h.ask("wm", json!(["reopen.last"])),
+            "nameWindow" => h.ask("wm", json!(["names.ask"])),
             "superTap" => self.super_down = now_ms(),
             "superTapCancel" => self.super_down = 0,
             "superTapRelease" => {

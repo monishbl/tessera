@@ -18,6 +18,7 @@
 //!   DesktopFeed.qml     feed.rs        the desktop's feed and calls
 //!   RustWindows.qml     here           the `wm` call and what the views are told
 //!   Switcher.qml        here           step / commit for the Rust switcher
+//!   (Rust only)         names.rs       names given to windows and spaces, for the session
 //!   (Rust only)         reopen.rs      reopen a closed window, the recently closed list
 //!
 //! Hyprland's events (its socket2) arrive from one thread as `Msg::Ev`;
@@ -38,6 +39,7 @@ mod focushist;
 pub(crate) mod focusmodes;
 pub mod hx;
 mod layouts;
+mod names;
 mod reopen;
 mod rules;
 mod screentime;
@@ -193,6 +195,9 @@ pub struct Wm {
     feed: feed::Feed,
     screentime: screentime::ScreenTime,
     reopen: reopen::Reopen,
+    names: names::Names,
+    /// the tags' look as last sent (light, dark, material)
+    tags_look: Option<(bool, bool)>,
     locked_sent: Option<bool>,
     /// The panel open when last looked (Edit Widgets ends when another opens)
     open_seen: String,
@@ -230,6 +235,8 @@ impl Wm {
             feed: Default::default(),
             screentime: Default::default(),
             reopen: Default::default(),
+            names: Default::default(),
+            tags_look: None,
             locked_sent: None,
             open_seen: String::new(),
             plugin_seen: false,
@@ -251,6 +258,7 @@ impl Wm {
         self.rules.event(h, &mut self.io, name);
         self.apptheme.event(h, &mut self.io, name);
         self.reopen.event(h, &mut self.io, name, data);
+        self.names_event(h, name, data);
         if name == "activewindowv2" {
             self.io.arm("apps.recent", 300);
         }
@@ -274,6 +282,48 @@ impl Wm {
             self.desk.renumbered(&pairs);
             self.reopen.renumbered(&pairs);
             self.layouts.renumbered(&pairs);
+            if self.names.renumbered(&pairs) {
+                self.names_changed(h);
+            }
+        }
+    }
+
+    // ── names given to windows and spaces (names.rs) ─────────────────────────
+    fn names_event(&mut self, h: &mut Host, name: &str, data: &str) {
+        let id = || data.split(',').next().and_then(|i| i.trim().parse::<i32>().ok()).unwrap_or(0);
+        let changed = match name {
+            "closewindow" => self.names.window_closed(data),
+            "createworkspacev2" => self.names.space_new(id()),
+            "destroyworkspacev2" => {
+                // (it may only be taking another number: that's said just after)
+                if self.names.space_gone(id()) {
+                    self.io.arm("names.settle", 1500);
+                }
+                false
+            }
+            _ => false,
+        };
+        if changed {
+            self.names_changed(h);
+        }
+    }
+
+    /// Kept for the shell starting again, and told to all that show them
+    fn names_changed(&mut self, h: &mut Host) {
+        self.names.save();
+        self.spaces.names = self.names.spaces.clone();
+        self.spaces.window_names = self.names.windows.iter().map(|(a, w)| (a.clone(), w.name.clone())).collect();
+        self.spaces.resend(h);
+        self.names.send_tags(h.st.shell.look.dark, h.st.shell.look.material);
+    }
+
+    /// [what, name]: what a window ("0x…", "" the one in front) or a space (its id)
+    fn name_window(&mut self, h: &mut Host, address: &str, name: &str) {
+        let Some(w) = h.st.shell.get::<tessera_core::services::clients::Windows>() else { return };
+        let a = if address.is_empty() { w.active.clone() } else { address.to_string() };
+        let Some(pid) = w.clients.iter().find(|c| c.address == a).map(|c| c.pid) else { return };
+        if self.names.set_window(&a, pid, name) {
+            self.names_changed(h);
         }
     }
 
@@ -305,6 +355,11 @@ impl Wm {
             "focus.tick" => self.modes.tick(h, io),
             "focus.save" => self.modes.save(),
             "findptr.done" => self.findp.tick_done(h),
+            "names.settle" => {
+                if self.names.settle() {
+                    self.names_changed(h);
+                }
+            }
             "reopen.look" => self.reopen.look(io),
             "reopen.timeout" => self.reopen.rule_off(io),
             "feed.send" => {
@@ -349,6 +404,13 @@ impl Wm {
             if plugin {
                 self.apptheme.plugin_ready(&self.io);
             }
+            self.tags_look = None;
+        }
+        // (the plugin starts blank, and the tags follow the look)
+        let look = (h.st.shell.look.dark, h.st.shell.look.material);
+        if plugin && self.tags_look != Some(look) {
+            self.tags_look = Some(look);
+            self.names.send_tags(look.0, look.1);
         }
     }
 
@@ -406,6 +468,22 @@ impl Wm {
                 let mut io = self.io.take();
                 self.spaces_follow(h, &mut io);
                 self.io.restore(io);
+            }
+            // names for the session (names.rs): [address ("" in front), name], [space id, name]
+            "names.window" => {
+                self.name_window(h, &s(0), &s(1));
+                h.set_state("names", Value::Null);
+            }
+            // the bar on the screen in use asks for the front window's (menubar.slint)
+            "names.ask" => {
+                let ask = h.st.shell.get::<tessera_core::services::clients::Windows>().and_then(|w| Some(json!({"window": w.active_client()?.address, "output": w.focused_monitor()?.name})));
+                h.set_state("names", ask.unwrap_or(Value::Null));
+            }
+            "names.cancel" => h.set_state("names", Value::Null),
+            "names.space" => {
+                if self.names.set_space(n(0), &s(1)) {
+                    self.names_changed(h);
+                }
             }
             // a display came (back), as its connect effect hands over (DisplayFx)
             "spaces.arrive" => self.spaces.arrive(&mut self.io, &s(0)),
@@ -493,10 +571,10 @@ impl Service for Wm {
     fn calls(&self) -> &'static [&'static str] {
         // ("focus" and "findpointer" are asked by no surface today but by the
         // shell's own shortcuts and Control Center: nobody else lists them)
-        &["apps", "desktop", "wm", "spaces", "tiling", "stacks", "overview", "switcher", "focus", "findpointer", "decorations"]
+        &["apps", "desktop", "wm", "spaces", "tiling", "stacks", "overview", "switcher", "focus", "findpointer", "decorations", "names"]
     }
     fn ipc_targets(&self) -> &'static [&'static str] {
-        &["tiling", "focus", "findpointer", "switcher", "spaces"]
+        &["tiling", "focus", "findpointer", "switcher", "spaces", "names"]
     }
     /// The desktop's feed (and the screen time in it) every 2 s, on the
     /// host's shared second (a timer of its own before 17 Nov)
@@ -568,6 +646,16 @@ impl Service for Wm {
         spaceswitch::config_changed(h);
         self.reopen.begin(h, &mut io);
         self.setups.begin(&mut io);
+        // (the names from before the shell started again, of what is still there)
+        self.names = names::Names::load();
+        if !self.names.is_empty() {
+            io.fetch_then(|wm, h, _io, f| {
+                let windows = f.clients.iter().map(|c| (c.address.clone(), c.pid)).collect();
+                let spaces = f.workspaces.iter().filter_map(|w| w["id"].as_i64().map(|i| i as i32)).collect();
+                wm.names.only(&windows, &spaces);
+                wm.names_changed(h);
+            });
+        }
         io.arm("wm.sendall", 800);
         self.io.restore(io);
     }
@@ -634,6 +722,19 @@ impl Service for Wm {
             // tessera-ui ipc call spaces <focus|send|move|new|newmove> <N|next|prev>
             // (keybinds.lua's TESSERA_SPACE past the keys' own names, N > 10)
             // … spaces sendTo <window address> <N> (the Window menu; you stay)
+            // tessera-ui ipc call names window <address|active> [name…]
+            // … names space <id> [name…] (no name: taken away); names ask (typed in the bar)
+            "names" => {
+                let a = args.first().cloned().unwrap_or_default();
+                let name = args.get(1..).unwrap_or_default().join(" ");
+                match func {
+                    "window" => self.wm_call(h, "names.window", &[json!(if a == "active" { String::new() } else { a }), json!(name)]),
+                    "ask" => self.wm_call(h, "names.ask", &[]),
+                    "space" => self.wm_call(h, "names.space", &[json!(a.parse::<i32>().unwrap_or(0)), json!(name)]),
+                    _ => {}
+                }
+                None
+            }
             "spaces" if func == "sendTo" => {
                 let n: i32 = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(0);
                 self.wm_call(h, "spaces.sendWindowTo", &[json!(args.first().cloned().unwrap_or_default()), json!(n)]);

@@ -183,6 +183,7 @@ pub fn window(win: &Client, style: &str) -> Vec<Row> {
             },
             has,
         ),
+        en(Row { shortcut: combo("SUPER SHIFT F2", style), ..item("Name this window…", Action::Ipc(vec!["names".into(), "ask".into()])) }, has),
         // (no tick: nothing here knows whether the window is in PiP)
         en(Row { shortcut: combo("SUPER ALT P", style), ..item("Picture in Picture", Action::Ipc(vec!["tiling".into(), "pip".into()])) }, has),
         sep(),

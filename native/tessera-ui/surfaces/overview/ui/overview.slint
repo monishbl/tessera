@@ -268,6 +268,16 @@ export component OverviewPanel inherits Window {
     callback activate-zone(string); // a display: its space showing
     callback menu-activate(int);
     callback menu-dismissed();
+    // A space's name, typed under it (names for the session): its field over
+    // the title, everything else waiting; Enter or a click elsewhere keeps
+    // it, Esc leaves it as it was, empty takes it away
+    in property <bool> naming;
+    in property <length> naming-x; // the title's middle
+    in property <length> naming-y;
+    in property <string> naming-text;
+    in property <string> naming-hint; // what it's called without one
+    callback name-done(string);
+    callback name-cancel();
     callback closed();
     // The usual setups under the field (setups.slint, src/setups.rs)
     in property <[OvSetup]> setups;
@@ -915,5 +925,57 @@ export component OverviewPanel inherits Window {
         current <=> menu-current;
         activate(i) => { menu-activate(i); }
         dismissed => { menu-dismissed(); }
+    }
+
+    if naming: TouchArea {
+        clicked => { name-done(name-in.text); }
+        Rectangle {
+            width: min(220px, max(112px, max(name-in.preferred-width, hint.preferred-width) + 24px));
+            height: 26px;
+            x: max(8px, min(root.width - self.width - 8px, naming-x - self.width / 2));
+            y: naming-y - (self.height - 16px) / 2;
+            border-radius: Theme.material ? self.height / 2 : 8px;
+            background: Theme.material ? Theme.m3-surface-container-highest : Theme.dark ? #1A1A1D : #FFFFFF;
+            border-width: 2px;
+            border-color: Theme.accent;
+            // (a click in the field stays in it)
+            TouchArea { mouse-cursor: text; }
+            hint := Text {
+                visible: name-in.text == "";
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: naming-hint;
+                color: Theme.secondary;
+                font-size: Theme.small;
+                accessible-role: none;
+            }
+            Rectangle {
+                x: 10px;
+                width: parent.width - 20px;
+                clip: true;
+                name-in := TextInput {
+                    width: 100%;
+                    height: 100%;
+                    single-line: true;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    text: naming-text;
+                    color: Theme.label;
+                    selection-background-color: Theme.accent;
+                    selection-foreground-color: Theme.on-accent;
+                    font-size: Theme.small;
+                    font-weight: 600;
+                    accessible-label: "Name of this space";
+                    accepted => { name-done(self.text); }
+                    key-pressed(e) => {
+                        if e.text == Key.Escape { name-cancel(); return accept; }
+                        // (Tab would hand the keys to Search's field)
+                        if e.text == Key.Tab || e.text == Key.Backtab { return accept; }
+                        reject
+                    }
+                    init => { self.focus(); self.select-all(); }
+                }
+            }
+        }
     }
 }

@@ -472,7 +472,7 @@ impl Switcher {
                     let icon = self.icons.get(st, &key, 48.0, scale, true);
                     let small = self.icons.get(st, &key, 16.0, scale, true);
                     let pic = self.thumbs.images.get(&c.address).cloned();
-                    let title = [c.title.clone(), entry.map(|e| e.name.clone()).unwrap_or_default(), c.class.clone(), "Window".into()].into_iter().find(|s| !s.is_empty()).unwrap();
+                    let title = [self.info.window(&c.address, &c.title).to_string(), entry.map(|e| e.name.clone()).unwrap_or_default(), c.class.clone(), "Window".into()].into_iter().find(|s| !s.is_empty()).unwrap();
                     let place = if c.minimized() {
                         "Minimized".to_string()
                     } else if c.workspace.id > 0 && c.workspace.id != here {

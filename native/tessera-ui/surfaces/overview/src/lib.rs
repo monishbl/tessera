@@ -117,6 +117,8 @@ enum M {
     ActivateZone(String),
     MenuActivate(String, i32),
     MenuDismissed(String),
+    NameDone(String, String),
+    NameCancel(String),
     Closed(String),
     Expand(String, String),
     Collapse(String, String),
@@ -187,6 +189,8 @@ enum Act {
     SpaceToDisplay(i32, String),
     /// a space's windows as a layout (Rust only: host wm/layouts.rs)
     SaveLayout(i32),
+    /// type a space's name, under it
+    NameSpace(i32),
     RestoreLayout(String),
 }
 
@@ -307,6 +311,8 @@ struct Win {
     expanded: Option<String>,
     pointer: (f32, f32),
     menu: Option<Menu>,
+    /// the space whose name is being typed (0 none)
+    naming: i32,
     timers: [slint::Timer; 2],
     // The lists, handed to the window once (changed in place)
     l_aside: Rows<ui::OvAside>,
@@ -510,6 +516,8 @@ impl Overview {
         {
             let o = o.clone();
             on!(on_menu_dismissed, | | M::MenuDismissed(o.clone()));
+            on!(on_name_done, |t| M::NameDone(o.clone(), t.to_string()));
+            on!(on_name_cancel, | | M::NameCancel(o.clone()));
         }
         {
             let o = o.clone();
@@ -685,6 +693,8 @@ impl Overview {
         self.key_ctx.set(KeyCtx::default());
         for w in &mut self.wins {
             w.menu = None;
+            w.naming = 0;
+            w.ui.set_naming(false);
             w.ui.set_menu_shown(false);
             w.ui.set_shown(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -855,7 +865,7 @@ impl Overview {
                     .map(|c| {
                         let r = layout::place_in((c.at.0 as f32, c.at.1 as f32), (c.size.0 as f32, c.size.1 as f32), g, &all_geo);
                         let full = layout::is_full(c);
-                        Mini { address: c.address.clone(), class: c.class.clone(), title: c.title.clone(), rect: Rect { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k }, full }
+                        Mini { address: c.address.clone(), class: c.class.clone(), title: self.info.window(&c.address, &c.title).to_string(), rect: Rect { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k }, full }
                     })
                     .collect();
                 (out, g)
@@ -1425,6 +1435,7 @@ impl Overview {
             .map(|(app, name)| MenuItem::row(format!("New window of {name}"), true, Act::NewWindow(id, app)))
             .collect();
         out.push(MenuItem::row("Open an app here…".into(), true, Act::OpenApp(id, here.clone())));
+        out.push(MenuItem::row(if self.info.names.contains_key(&id) { "Rename space…" } else { "Name space…" }.into(), exists, Act::NameSpace(id)));
         let mut others: Vec<MenuItem> =
             self.displays(wins).into_iter().filter(|n| *n != here).map(|n| MenuItem::row(format!("Move space to {}", self.info.label_for_name(&n)), exists, Act::SpaceToDisplay(id, n))).collect();
         if !others.is_empty() {
@@ -1484,12 +1495,70 @@ impl Overview {
                 tessera_core::shell::ask("panels.show", serde_json::json!(["launchpad", n]));
             }
             Some(Act::SpaceToDisplay(id, n)) => self.move_space(st, &snap, id, &n),
+            Some(Act::NameSpace(id)) => self.start_naming(st, i, id),
             Some(Act::SaveLayout(id)) => wm::ask("tiling.saveLayout", serde_json::json!(["", id])),
             Some(Act::RestoreLayout(n)) => {
                 wm::ask("panels.closeOpen", serde_json::json!([]));
                 wm::ask("tiling.restoreLayout", serde_json::json!([n]));
             }
             None => {}
+        }
+    }
+
+    // ── A space's name (for the session: host wm/names.rs) ──────────────────
+
+    /// A click on a space: there; on its title: its name is typed there (a
+    /// space Hyprland doesn't have yet can't be named: it isn't one)
+    fn go_or_name(&mut self, st: &mut State, snap: &Snapshot, i: usize, id: i32, px: f32, py: f32) {
+        let on_title = self.wins[i].cells.iter().any(|c| c.id == id && !c.rect.has(px, py) && Self::title_hit(c, px, py));
+        if on_title && snap.workspaces.iter().any(|w| w.id == id) {
+            self.start_naming(st, i, id);
+        } else {
+            self.go(st, id);
+        }
+    }
+
+    fn start_naming(&mut self, st: &mut State, i: usize, id: i32) {
+        let Some(t) = self.wins[i].cells.iter().find(|c| c.id == id).map(|c| c.title) else { return };
+        // (the keyboard is on the focused display: here, for as long as it's typed)
+        if self.wins[i].output != self.key_out {
+            for w in &self.wins {
+                w.surface.layer.set_keyboard_interactivity(if w.output == self.wins[i].output { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
+                w.surface.layer.commit();
+            }
+        }
+        let name = self.info.names.get(&id).cloned().unwrap_or_default();
+        let hint = format!("Space {}", self.info.number(id));
+        let w = &mut self.wins[i];
+        w.naming = id;
+        w.ui.set_naming_x(t.x + t.w / 2.0);
+        w.ui.set_naming_y(t.y);
+        w.ui.set_naming_text(name.as_str().into());
+        w.ui.set_naming_hint(hint.as_str().into());
+        w.ui.set_naming(true);
+        let _ = st;
+    }
+
+    /// Typed (None: left as it was): the field goes, the keys are Search's again
+    fn name_done(&mut self, _st: &mut State, out: &str, name: Option<String>) {
+        let Some(i) = self.wins.iter().position(|w| w.output == out) else { return };
+        let id = std::mem::take(&mut self.wins[i].naming);
+        self.wins[i].ui.set_naming(false);
+        if id == 0 || !self.open {
+            return;
+        }
+        if let Some(n) = name {
+            wm::ask("names.space", serde_json::json!([id, n]));
+        }
+        for w in &self.wins {
+            let key = w.output == self.key_out;
+            if out != self.key_out {
+                w.surface.layer.set_keyboard_interactivity(if key { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
+                w.surface.layer.commit();
+            }
+            if key {
+                w.view.focus();
+            }
         }
     }
 
@@ -1823,7 +1892,7 @@ impl Overview {
                     }
                     Self::reset_drag(&mut self.wins[i]);
                 } else if !cancel {
-                    self.go(st, id);
+                    self.go_or_name(st, &snap, i, id, px, py);
                 }
             }
             Press::Tile { id, row, window, moved, .. } => {
@@ -1854,7 +1923,7 @@ impl Overview {
                     }
                     Self::reset_drag(&mut self.wins[i]);
                 } else if !cancel {
-                    self.go(st, id);
+                    self.go_or_name(st, &snap, i, id, px, py);
                 }
             }
             Press::Plus(p) => {
@@ -2157,6 +2226,8 @@ impl Part for Overview {
                     self.menu_activate(st, i, r);
                 }
             }
+            M::NameDone(o, t) => self.name_done(st, &o, Some(t)),
+            M::NameCancel(o) => self.name_done(st, &o, None),
             M::MenuDismissed(o) => {
                 if let Some(i) = self.wins.iter().position(|w| w.output == o) {
                     self.menu_dismissed(st, i);

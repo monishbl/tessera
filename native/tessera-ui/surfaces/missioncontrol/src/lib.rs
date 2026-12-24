@@ -381,7 +381,10 @@ impl MissionControl {
                     has_icon: icon.is_some(),
                     icon: icon.unwrap_or_default(),
                     chip_icon: chip.unwrap_or_default(),
-                    title: if c.title.is_empty() { c.class.as_str().into() } else { c.title.as_str().into() },
+                    title: match self.info.window(&c.address, &c.title) {
+                        "" => c.class.as_str().into(),
+                        t => t.into(),
+                    },
                 }
             })
             .collect();

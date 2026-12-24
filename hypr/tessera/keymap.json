@@ -761,6 +761,15 @@
   }
  },
  {
+  "id": "name-window",
+  "keys": "$MOD + SHIFT + F2",
+  "group": "Window",
+  "label": "Name this window (until it closes)",
+  "action": {
+   "shell": "nameWindow"
+  }
+ },
+ {
   "id": "minimize",
   "keys": "$MOD + M",
   "group": "Window",

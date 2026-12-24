@@ -26,11 +26,15 @@ pub struct Info {
     pub order: Vec<String>,
     /// the numbers spaces show, from the last `renumber`
     pub numbers: BTreeMap<i32, i32>,
+    /// names given for the session (host wm/names.rs): spaces', and windows'
+    /// by address
+    pub names: BTreeMap<i32, String>,
+    pub windows: BTreeMap<String, String>,
 }
 
 impl Default for Info {
     fn default() -> Self {
-        Self { bases: BTreeMap::new(), labels: BTreeMap::new(), count: 5, open: true, sequential: false, order: Vec::new(), numbers: BTreeMap::new() }
+        Self { bases: BTreeMap::new(), labels: BTreeMap::new(), count: 5, open: true, sequential: false, order: Vec::new(), numbers: BTreeMap::new(), names: BTreeMap::new(), windows: BTreeMap::new() }
     }
 }
 
@@ -58,7 +62,9 @@ impl Info {
         let bases = v["bases"].as_object().map(|o| o.iter().filter_map(|(k, b)| b.as_i64().map(|b| (k.clone(), b as i32))).collect()).unwrap_or_default();
         let labels = v["labels"].as_object().map(|o| o.iter().filter_map(|(k, l)| Some((k.parse().ok()?, l.as_str()?.to_string()))).collect()).unwrap_or_default();
         let order = v["order"].as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default();
-        Self { bases, labels, count: v["count"].as_i64().map(|c| c as i32).unwrap_or(count), open: v["open"].as_bool().unwrap_or(true), sequential: v["sequential"].as_bool().unwrap_or(false), order, numbers: BTreeMap::new() }
+        let names = v["names"].as_object().map(|o| o.iter().filter_map(|(k, n)| Some((k.parse().ok()?, n.as_str()?.to_string()))).collect()).unwrap_or_default();
+        let windows = v["windows"].as_object().map(|o| o.iter().filter_map(|(k, n)| Some((k.clone(), n.as_str()?.to_string()))).collect()).unwrap_or_default();
+        Self { names, windows, bases, labels, count: v["count"].as_i64().map(|c| c as i32).unwrap_or(count), open: v["open"].as_bool().unwrap_or(true), sequential: v["sequential"].as_bool().unwrap_or(false), order, numbers: BTreeMap::new() }
     }
 
     /// The numbers spaces show, from what Hyprland has now, as the keys
@@ -105,10 +111,15 @@ impl Info {
         id > 0 && base_of_id(id) == self.base_of(name)
     }
 
-    /// "Space 3", or "Space 3 · U2720Q" when it belongs to another display
+    /// A window's name, if you gave it one, else its title
+    pub fn window<'a>(&'a self, address: &str, title: &'a str) -> &'a str {
+        self.windows.get(address).map_or(title, String::as_str)
+    }
+
+    /// The name you gave it, else "Space 3"; with "· U2720Q" when it belongs to another display
     /// (one that is connected: a space of one that is gone is this one's now)
     pub fn title(&self, id: i32, name: &str, word: &str) -> String {
-        let t = format!("{word} {}", self.number(id));
+        let t = self.names.get(&id).cloned().unwrap_or_else(|| format!("{word} {}", self.number(id)));
         let owner = self.owner_label(id);
         if self.is_own(id, name) || owner.is_empty() || self.guest(id) {
             t

@@ -405,6 +405,11 @@ impl Dock {
         }
     }
 
+    /// Names given to windows, by address (host wm/names.rs)
+    fn window_names(st: &State) -> &serde_json::Value {
+        st.shell.get::<ShellState>().map_or(&serde_json::Value::Null, |s| s.get("spaces.windows"))
+    }
+
     /// The items again, from the data (and their icons, rendered as needed)
     fn rebuild(&mut self, st: &mut State) {
         let s = self.settings_now(st);
@@ -417,6 +422,7 @@ impl Dock {
             self.recent_read = true;
         }
         let mut items = model::build(&s, apps, w, &self.recent);
+        model::named(&mut items, Self::window_names(st));
         // the app that asked for attention hops (once per request)
         let urgent: BTreeSet<String> = w.urgent.clone();
         for it in items.iter_mut().filter(|i| i.kind.is_app()) {
@@ -1268,7 +1274,8 @@ impl Part for Dock {
             // — a terminal's spinner, many times a second — rebuilt the
             // model and redrew the dock each time)
             if self.recent_read && st.shell.get::<Apps>().is_some() {
-                let items = model::build(&self.settings_now(st), st.shell.get::<Apps>().unwrap(), &w, &self.recent);
+                let mut items = model::build(&self.settings_now(st), st.shell.get::<Apps>().unwrap(), &w, &self.recent);
+                model::named(&mut items, Self::window_names(st));
                 if items == self.items && w.urgent == self.urgent {
                     return;
                 }

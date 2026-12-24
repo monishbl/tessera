@@ -397,6 +397,15 @@ export component Bar inherits Window {
     in property <string> app-name: "Desktop";
     in property <bool> window-menu: true;
     in property <string> window-title;
+    // the name you gave the window in front (for the session), beside its app;
+    // `name-asking`: it's typed there (Super Shift F2, the Window menu)
+    in property <string> window-name;
+    in property <bool> name-asking;
+    in property <string> name-was;
+    callback name-done(string);
+    callback name-cancel();
+    property <string> name-typed;
+    property <length> name-room: name-asking ? 172px : window-name != "" ? 100px : 0px;
     in property <string> open-menu; // system | app | window | "" (its highlight)
     // centre: the spaces alone, or the island (which shows them)
     in property <bool> spaces-shown;
@@ -478,9 +487,14 @@ export component Bar inherits Window {
     // and 8 px from it. The left's app name shortens with "…" to fit; Rust
     // folds the right's tray and then drops its least important items while
     // it needs more (#383)
+    // (a press anywhere else keeps what's typed, as Enter: the window takes
+    // every press while a name is typed)
+    if name-asking: TouchArea {
+        clicked => { root.name-done(root.name-typed); }
+    }
     out property <length> side-room: max(0px, (self.width - (island-on ? island.rest-w : spaces-shown ? spaces.width + 20px : 0px)) / 2 - 16px);
     out property <length> right-need: right.preferred-width;
-    property <length> name-cap: max(48px, side-room - logo-item.width - win-item.width);
+    property <length> name-cap: max(48px, side-room - logo-item.width - win-item.width - name-room);
     callback menu(string, length); // system | app | window, at x
     callback clicked(string, PointerEventButton, length); // an entry: its id
     in property <bool> menu-up; // a bar item's menu or panel is open here
@@ -758,6 +772,62 @@ export component Bar inherits Window {
                     max-text: root.name-cap - 18px;
                     clicked(x) => { root.menu("app", x); }
                 }
+                if window-name != "" && !name-asking: Text {
+                    max-width: 160px;
+                    text: window-name + "  ";
+                    color: root.ink.with-alpha(0.72);
+                    font-size: Theme.body;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    accessible-label: "Name of this window: " + window-name;
+                }
+                if name-asking: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 160px;
+                        height: 24px;
+                        border-radius: Theme.material ? self.height / 2 : Theme.radius-item;
+                        background: root.ink.with-alpha(0.12);
+                        border-width: 1.5px;
+                        border-color: Theme.accent;
+                        TouchArea { mouse-cursor: text; }
+                        Text {
+                            visible: name-in.text == "";
+                            x: 9px;
+                            width: parent.width - 18px;
+                            vertical-alignment: center;
+                            text: "Name this window";
+                            color: root.ink.with-alpha(0.55);
+                            font-size: Theme.body;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                        Rectangle {
+                            x: 9px;
+                            width: parent.width - 18px;
+                            clip: true;
+                            name-in := TextInput {
+                                width: 100%;
+                                height: 100%;
+                                single-line: true;
+                                vertical-alignment: center;
+                                text: name-was;
+                                color: root.ink;
+                                selection-background-color: Theme.accent;
+                                selection-foreground-color: Theme.on-accent;
+                                font-size: Theme.body;
+                                accessible-label: "Name of this window";
+                                accepted => { root.name-done(self.text); }
+                                key-pressed(e) => {
+                                    if e.text == Key.Escape { root.name-cancel(); return accept; }
+                                    reject
+                                }
+                                edited => { root.name-typed = self.text; }
+                                init => { root.name-typed = self.text; self.focus(); self.select-all(); }
+                            }
+                        }
+                    }
+                }
                 win-item := LeftItem {
                     visible: window-menu;
                     width: window-menu ? self.natural-w : 0px;
@@ -769,7 +839,7 @@ export component Bar inherits Window {
                     clicked(x) => { root.menu("window", x); }
                 }
                 if window-title != "": Text {
-                    max-width: max(0px, min(root.width / 2 - 8px - 360px, side-room - logo-item.width - app-item.width - win-item.width));
+                    max-width: max(0px, min(root.width / 2 - 8px - 360px, side-room - logo-item.width - app-item.width - win-item.width - name-room));
                     text: window-title;
                     color: root.ink.with-alpha(0.65);
                     font-size: Theme.body;

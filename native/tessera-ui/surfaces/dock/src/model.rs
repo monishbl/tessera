@@ -96,6 +96,15 @@ pub fn windows_of(apps: &Apps, w: &Windows, id: &str) -> Vec<String> {
 }
 
 /// The dock's items, flat, with section breaks marked
+/// A minimized window you gave a name says it, not its title
+pub fn named(items: &mut [Item], names: &serde_json::Value) {
+    for it in items.iter_mut().filter(|i| i.kind == Kind::Minimized) {
+        if let Some(n) = it.windows.first().and_then(|a| names[a.as_str()].as_str()) {
+            it.name = n.into();
+        }
+    }
+}
+
 pub fn build(s: &Settings, apps: &Apps, w: &Windows, recent: &[String]) -> Vec<Item> {
     let active = w.active_client().map(|c| app_of(apps, c));
     let fill = |mut it: Item| {

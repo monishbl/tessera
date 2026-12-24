@@ -496,6 +496,12 @@ void controlsExit() {
     g_decos.clear();
 }
 
+// Material's container and ink, for the names' tags (tags.cpp)
+void controlsColors(CHyprColor& bg, CHyprColor& ink) {
+    bg  = g_mBg;
+    ink = g_mInk;
+}
+
 // "controls-style glass" / "controls-style material <rrggbb> <rrggbb>"
 static bool hexColor(const std::string& h, CHyprColor& out) {
     if (h.size() != 6 || h.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)

@@ -23,6 +23,7 @@
 // hyprctl tessera-glass pointer-policy <0..2> <corner px>
 // hyprctl tessera-glass pointer-confine <monitor|-> (1.5-second lease)
 // hyprctl tessera-glass controls on|off [dark|light]   (see controls.cpp)
+// hyprctl tessera-glass tags <look> [<font>], tag <0xaddress> [<name>]   (see tags.cpp)
 // hyprctl tessera-glass window-frost <0..1>  (accepted, unused: frost is one blur everywhere)
 // (and, on its own, trackpad long presses: hold.cpp)
 //
@@ -71,6 +72,10 @@ const std::string& pointerProblem();
 std::string pointerCommand(const std::string&, std::istringstream&);
 void        controlsInit(HANDLE);
 void        controlsExit();
+void        tagsInit(HANDLE);
+void        tagsExit();
+std::string tagsCommand(const std::string& look, const std::string& font);
+std::string tagCommand(const std::string& address, const std::string& name);
 void        holdInit();
 void        holdExit();
 std::string controlsCommand(const std::string& state, const std::string& theme);
@@ -941,6 +946,13 @@ static std::string onCommand(std::string request) {
         in >> style >> bg >> ink;
         return controlsStyleCommand(style, bg, ink);
     }
+    // names given to windows (tags.cpp): "tags <look> [<font>]", "tag <0xaddress> [<name>]"
+    if (verb == "tags" || verb == "tag") {
+        std::string first, rest;
+        in >> first;
+        std::getline(in >> std::ws, rest);
+        return verb == "tags" ? tagsCommand(first, rest) : tagCommand(first, rest);
+    }
     if (verb == "controls") {
         std::string state, theme;
         in >> state >> theme;
@@ -1047,7 +1059,7 @@ static std::string onCommand(std::string request) {
             g_shapes[key] = std::move(shapes);
         return "ok";
     }
-    return "error: unknown verb (set, clear, ping, stats, controls, controls-style, groups, window-frost, frametimes)";
+    return "error: unknown verb (set, clear, ping, stats, controls, controls-style, groups, tags, tag, window-frost, frametimes)";
 }
 
 APICALL EXPORT std::string PLUGIN_API_VERSION() {
@@ -1077,6 +1089,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     pointerInit(handle);
     controlsInit(handle);
+    tagsInit(handle);
     dragInit(handle);
     holdInit(); // (trackpad long presses: hold.cpp)
     g_frameListener = Event::bus()->m_events.render.pre.listen([](PHLMONITOR m) {
@@ -1129,6 +1142,7 @@ APICALL EXPORT void PLUGIN_EXIT() {
     g_dragButton.reset();
     pointerExit();
     controlsExit();
+    tagsExit();
     holdExit();
     if (g_cmd)
         HyprlandAPI::unregisterHyprCtlCommand(g_handle, g_cmd);

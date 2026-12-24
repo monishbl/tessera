@@ -52,6 +52,9 @@ pub struct Spaces {
     /// numbers spaces were given anew, (from, to), for all that is kept by
     /// space to follow (Wm::spaces_follow takes them)
     pub renamed: Vec<(i32, i32)>,
+    /// names given to spaces and windows (names.rs), told with the rest
+    pub names: BTreeMap<i32, String>,
+    pub window_names: BTreeMap<String, String>,
     /// menubar.workspaceCount: how many always show with fixed numbers
     count: i32,
     /// every display we know, by identity (state.json's spaces.displays)
@@ -915,7 +918,7 @@ impl Spaces {
     // ── what the views get ───────────────────────────────────────────────────
     pub fn json(&self, count: i64) -> Value {
         let labels: serde_json::Map<String, Value> = self.labels.iter().map(|(b, l)| (b.to_string(), json!(l))).collect();
-        json!({"bases": self.bases, "labels": labels, "count": count, "open": self.open, "order": self.order, "sequential": self.sequential && self.open})
+        json!({"bases": self.bases, "labels": labels, "count": count, "open": self.open, "order": self.order, "sequential": self.sequential && self.open, "names": self.names, "windows": self.window_names})
     }
     /// To the views and the menu bar's state, when it changed
     pub fn tell(&mut self, h: &mut Host) {
@@ -923,7 +926,7 @@ impl Spaces {
         let count = tessera_core::wm::workspace_count(h.cfg()) as i64;
         self.read_cfg(h.cfg());
         let v = self.json(count);
-        h.set_state("spaces", json!({"bases": v["bases"], "labels": v["labels"], "order": v["order"], "sequential": v["sequential"]}));
+        h.set_state("spaces", json!({"bases": v["bases"], "labels": v["labels"], "order": v["order"], "sequential": v["sequential"], "names": v["names"], "windows": v["windows"]}));
         self.sent = v.to_string();
         for n in ["overview", "missioncontrol", "switcher"] {
             h.tell(n, json!({"spaces": v}));
