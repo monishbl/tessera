@@ -1965,10 +1965,12 @@ export struct DeskMenuRow {
     enabled: bool,
     danger: bool,
     separator: bool,
+    checked: bool,
 }
 
 export component DeskMenu inherits Window {
     in property <[DeskMenuRow]> rows;
+    in property <bool> ticks; // some row can have a tick
     in property <length> point-x;
     in property <length> point-y;
     in property <length> menu-width: 200px;
@@ -2067,6 +2069,8 @@ export component DeskMenu inherits Window {
                     separator: r.separator;
                     enabled: r.enabled;
                     danger: r.danger;
+                    checked: r.checked;
+                    ticks: root.ticks;
                     hot: root.current == i;
                     hovered => { root.current = i; }
                     activate => { root.chosen(i); }

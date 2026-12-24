@@ -146,17 +146,19 @@ struct Row {
     text: String,
     enabled: bool,
     danger: bool,
+    /// can be on or off, and which (a tick before the words)
+    tick: Option<bool>,
     act: Option<Act>,
 }
 
 fn row(text: impl Into<String>, act: Act) -> Row {
-    Row { text: text.into(), enabled: true, danger: false, act: Some(act) }
+    Row { text: text.into(), enabled: true, danger: false, tick: None, act: Some(act) }
 }
 fn sep() -> Row {
-    Row { text: String::new(), enabled: false, danger: false, act: None }
+    Row { text: String::new(), enabled: false, danger: false, tick: None, act: None }
 }
-fn check(on: bool, text: &str) -> String {
-    format!("{}{text}", if on { "✓ " } else { "    " })
+fn check(on: bool, text: impl Into<String>, act: Act) -> Row {
+    Row { tick: Some(on), ..row(text, act) }
 }
 
 struct Win {
@@ -1781,7 +1783,7 @@ impl Desktop {
                 row(format!("Open {}", it.name), Act::OpenStack(it.key.clone())),
                 row(format!("Share {n} {}", if n == 1 { "file…" } else { "files…" }), Act::Share(it.stack.iter().map(|e| e.path.clone()).collect())),
                 sep(),
-                row("✓ Use stacks", Act::UseStacks(false)),
+                check(true, "Use stacks", Act::UseStacks(false)),
             ];
         }
         let _ = st;
@@ -1805,7 +1807,7 @@ impl Desktop {
         let Some(w) = self.placed.get(i) else { return rows };
         let def = grid::kind(&w.kind);
         for s in def.map_or(&[][..], |d| d.sizes) {
-            rows.push(Row { enabled: *s != w.size, ..row(check(*s == w.size, grid::size_name(s)), Act::Resize(i, s)) });
+            rows.push(Row { enabled: *s != w.size, ..check(*s == w.size, grid::size_name(s), Act::Resize(i, s)) });
         }
         // its own items
         let inner = if w.kind == "stack" {
@@ -1825,7 +1827,7 @@ impl Desktop {
                 let chosen: Vec<String> = self.feed.shortcut_buttons.get(&id).cloned().unwrap_or_else(|| feed::SHORTCUT_DEFAULTS.iter().map(|s| s.to_string()).collect());
                 rows.push(sep());
                 for a in &self.feed.actions {
-                    rows.push(row(check(chosen.contains(&a.title), &tessera_core::rank::shown(a.title.trim_end_matches('…'))), Act::Button(id.clone(), a.title.clone())));
+                    rows.push(check(chosen.contains(&a.title), tessera_core::rank::shown(a.title.trim_end_matches('…')), Act::Button(id.clone(), a.title.clone())));
                 }
             }
             _ => {}
@@ -1834,10 +1836,10 @@ impl Desktop {
             let on: Vec<String> = self.feed.stacks.get(&w.id).cloned().unwrap_or_else(|| feed::STACK_DEFAULTS.iter().map(|s| s.to_string()).collect());
             rows.push(sep());
             for k in grid::KINDS.iter().filter(|k| k.id != "stack" && k.id != "notes" && k.sizes.contains(&w.size.as_str())) {
-                rows.push(row(check(on.iter().any(|x| x == k.id), k.label), Act::StackKind(w.id.clone(), k.id.to_string())));
+                rows.push(check(on.iter().any(|x| x == k.id), k.label, Act::StackKind(w.id.clone(), k.id.to_string())));
             }
             rows.push(sep());
-            rows.push(row(check(c.smart_rotate, "Smart rotate"), Act::SmartRotate));
+            rows.push(check(c.smart_rotate, "Smart rotate", Act::SmartRotate));
         }
         if inner == "webClip" {
             rows.push(sep());
@@ -1863,8 +1865,8 @@ impl Desktop {
             row("Edit widgets…", Act::EditWidgets),
             row("Change wallpaper…", Act::Wallpaper),
             sep(),
-            row(check(c.use_stacks, "Use stacks"), Act::UseStacks(!c.use_stacks)),
-            row(check(c.icons, "Show files on desktop"), Act::ShowFiles),
+            check(c.use_stacks, "Use stacks", Act::UseStacks(!c.use_stacks)),
+            check(c.icons, "Show files on desktop", Act::ShowFiles),
             sep(),
             row("Desktop settings…", Act::Settings),
         ]
@@ -1906,11 +1908,13 @@ impl Desktop {
             mw.ui.get_t();
             mw.ui.set_cut(false);
         }
-        let ui_rows: Vec<ui::DeskMenuRow> = rows.iter().map(|r| ui::DeskMenuRow { text: r.text.as_str().into(), enabled: r.enabled, danger: r.danger, separator: r.act.is_none() }).collect();
+        let ui_rows: Vec<ui::DeskMenuRow> = rows.iter().map(|r| ui::DeskMenuRow { text: r.text.as_str().into(), enabled: r.enabled, danger: r.danger, separator: r.act.is_none(), checked: r.tick == Some(true) }).collect();
         mw.ui_rows.set(ui_rows);
+        let ticks = rows.iter().any(|r| r.tick.is_some());
+        mw.ui.set_ticks(ticks);
         // (ContextMenu.qml: about 7.5 px a character, at least 200)
         let widest = rows.iter().map(|r| r.text.chars().count()).max().unwrap_or(0);
-        mw.ui.set_menu_width((widest as f32 * 7.5 + 40.0).max(200.0));
+        mw.ui.set_menu_width((widest as f32 * 7.5 + if ticks { 54.0 } else { 40.0 }).max(200.0));
         mw.ui.set_point_x(x);
         mw.ui.set_point_y(y);
         mw.ui.set_glass_plugin(st.shell.plugin && !st.shell.look.material);

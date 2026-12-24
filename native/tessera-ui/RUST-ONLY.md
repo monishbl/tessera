@@ -620,3 +620,11 @@ Removed: the passkeys daemon, its Settings group, its polkit-dialog requests and
 | App windows open and resize without going past their size (bounce 0 in hypr/tessera/look.lua): Hyprland smeared their edges into a border | 24 Dec | done (sandbox film) | this branch |
 | Island: a recent alert's highlight keeps its 8 px of padding and round corners (its scrolling list cut them off) | 24 Dec | done | this branch |
 | Quick Settings (Glass): the other controls stay behind an open page or menu, blurred and dimmed, their glass edges softer (they faded away); the page blurs what's under it more and tints it | user, 24 Dec | unit tests; not yet seen on screen | this branch |
+| Quick Settings (Glass): a blurred area is always redrawn whole (a part of it blurred twice showed as a darker box); an open page's colour has its glass's own corners (a second edge showed) | 24 Dec | done (sandbox) | this branch |
+| Banners keep their height when the theme changes (one with long words was cut off); a critical one leaves after a minute at most and stays in Notification Center; calls and "until dismissed" as before | user, 24 Dec | done (sandbox) | this branch |
+| Welcome waits for a screen, and comes back after a look change | 24 Dec | done (sandbox) | this branch |
+| Settings: an untitled group keeps its place when rows above it come and go (its rows blinked) | user, 24 Dec | done (sandbox film) | this branch |
+| Panels closed before their first frame leave no invisible layer (Control Center, Notification Center, the bar's, Wi-Fi and status menus, the dock's, Settings' menus) | 24 Dec | done (sandbox) | this branch |
+| Lists that change in place: only the row that moved is made again; a row being typed in or pressed stays (Wi-Fi passwords, replies, Clear all, Stop and Quit, the mixer) | 24 Dec | unit tests | this branch |
+| Steady round: about 60 smaller blinks, jumps and lost clicks in the bar, island, notifications, desktop, dock, Overview, Settings, App Store, Search, assistant, polkit and lock (commits of steady-a..d) | user, 24 Dec | unit tests; some seen in the sandbox | this branch |
+| The desktop's and widgets' menus: a real tick, and all words on one line (the ticks were part of the text) | 24 Dec | unit tests | this branch |

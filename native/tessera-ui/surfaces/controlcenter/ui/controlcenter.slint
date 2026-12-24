@@ -3420,7 +3420,12 @@ export component ControlCenter inherits Window {
             height: sub-dh;
             border-radius: min(sub-dr, min(self.width, self.height) / 2);
             backdrop-blur: max(0, min(1, sub-shown)) * 24px;
-            background: Theme.panel.with-alpha(0.62 * max(0, min(1, sub-shown)) * panel-opacity);
+            // (the colour on the glass's own curve: a circular one of the
+            // same radius left a second edge at each corner)
+            Squircle {
+                radius: min(sub-dr, min(self.width, self.height) / 2);
+                fill: Theme.panel.with-alpha(0.62 * max(0, min(1, sub-shown)) * panel-opacity);
+            }
         }
 
         // ── Glass: the page, grown out of its control ──

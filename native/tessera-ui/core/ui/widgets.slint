@@ -1026,14 +1026,19 @@ export component MenuRow inherits Rectangle {
     in property <bool> hot;
     in property <bool> armed;
     in property <string> confirm;
+    // a tick before the words; `ticks`: some row of this menu can have one, so
+    // every row's words start past it, on one line (as the bar's menus)
+    in property <bool> checked;
+    in property <bool> ticks;
     callback activate();
     callback hovered();
     property <bool> item: !header && !separator;
     property <bool> lit: hot && enabled && item;
     property <string> shown-text: armed && item ? confirm : text;
+    property <length> text-x: ticks ? 26px : 12px;
     height: separator ? 11px : header ? 26px : 28px;
     accessible-role: list-item;
-    accessible-label: shown-text;
+    accessible-label: checked && item ? shown-text + ", on" : shown-text;
     accessible-enabled: enabled;
     accessible-action-default => { if enabled && item { activate(); } }
     if separator: Rectangle {
@@ -1043,7 +1048,7 @@ export component MenuRow inherits Rectangle {
         background: Theme.separator;
     }
     if header: Text {
-        x: 12px;
+        x: text-x;
         y: parent.height - self.height - 4px;
         text: root.text;
         color: Theme.material ? Theme.m3-primary : Theme.secondary;
@@ -1054,9 +1059,17 @@ export component MenuRow inherits Rectangle {
     if item: Rectangle {
         border-radius: Theme.radius-menu-row;
         background: armed ? Theme.danger : lit ? (danger && !Theme.material ? Theme.danger : Theme.highlight) : rt.pressed ? Theme.fill-pressed : transparent;
+        if checked: SymIcon {
+            x: 7px;
+            width: 14px;
+            text: "\u{e182}"; // check
+            bold: true;
+            font-size: 12px;
+            color: lit ? Theme.on-highlight : !enabled ? Theme.tertiary : Theme.label;
+        }
         Text {
-            x: 12px;
-            width: parent.width - 24px;
+            x: text-x;
+            width: parent.width - text-x - 12px;
             height: parent.height;
             text: root.shown-text;
             font-size: Theme.body;
