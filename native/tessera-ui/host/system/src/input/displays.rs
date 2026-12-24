@@ -3,10 +3,15 @@
 //!
 //! Displays: resolution, refresh rate, scale, rotation, mirroring and
 //! arrangement applied live with `hyprctl eval hl.monitor(…)`; saved in
-//! config displays.monitors (one tab-separated line per changed display) and
-//! in <config dir>/monitors.lua (loaded by hyprland.lua at login); put back on
-//! start, after a config reload and when a display is plugged in, only where
-//! Hyprland differs; risky changes wait 15 s for Keep, then go back.
+//! config displays.monitors (one tab-separated line per changed display, by
+//! the display itself and not its connector: `Saved`) and in <config
+//! dir>/monitors.lua (loaded by hyprland.lua at login); put back on start,
+//! after a config reload and when a display is plugged in, only where Hyprland
+//! differs; risky changes wait 15 s for Keep, then go back.
+//!
+//! A closed lid beside another display that's on: the built-in one leaves the
+//! desktop until it opens or the other goes (`lid_step`; hypr/tessera/
+//! displays.lua turns it off, and undoes it without the shell).
 //!
 //! DisplayFx: which way a connected/removed display is (the arrangement), the
 //! "runs" the connect overlay shows (modules/osd/DisplayConnect.qml reads
@@ -18,6 +23,7 @@
 //! IpcHandler). State for other services: bus "displays" and "displayfx".
 
 use super::common::*;
+use crate::net::common::Watch;
 use serde_json::{json, Value};
 use std::any::Any;
 use tessera_core::host::{Host, Service};
@@ -173,13 +179,97 @@ fn parse_raw(list: &[Value]) -> Vec<Mon> {
         .collect()
 }
 
-pub fn line_of(name: &str, s: &St) -> String {
-    [name.to_string(), s.mode.clone(), s.x.to_string(), s.y.to_string(), js_num(s.scale), s.transform.to_string(), (if s.enabled { "1" } else { "0" }).into(), s.mirror.clone()].join("\t")
+/// A display's saved settings, kept by what it is (24 Dec: by connector, a
+/// monitor at work got the one at home's resolution, or its "off", on the
+/// same port). `sel` is how Hyprland names it too: "desc:<make model serial>",
+/// or the connector for one without a description and for the second of two
+/// the same (the rule Spaces uses, wm/spacemap.rs). `of`: the description a
+/// connector's line was saved for, so it's never another display's; empty in
+/// a line from before 24 Dec, whoever's it was.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    pub sel: String,
+    pub of: String,
+    pub st: St,
+}
+
+/// A display's (sel, of) among those connected
+pub fn key_of(m: &Mon, mons: &[Mon]) -> (String, String) {
+    let d = m.description.trim();
+    if d.is_empty() {
+        (m.name.clone(), String::new())
+    } else if mons.iter().any(|o| o.description.trim() == d && o.name < m.name) {
+        (m.name.clone(), d.to_string())
+    } else {
+        (format!("desc:{d}"), String::new())
+    }
+}
+
+/// Which saved entry is this display's
+pub fn entry_of(saved: &[Saved], m: &Mon, mons: &[Mon]) -> Option<usize> {
+    let d = m.description.trim();
+    // (its own connector's line first: one of two the same, now alone)
+    if !d.is_empty() {
+        if let Some(i) = saved.iter().position(|s| s.sel == m.name && s.of == d) {
+            return Some(i);
+        }
+    }
+    let (sel, of) = key_of(m, mons);
+    saved.iter().position(|s| s.sel == sel && s.of == of)
+}
+
+/// Lines from before 24 Dec go to the display that's on their connector now,
+/// as they did until then (what it mirrors too). One whose connector has
+/// nothing on it waits; a display with its own entry leaves the line for the
+/// one it was meant for. None: nothing to move.
+pub fn by_identity(saved: &[Saved], mons: &[Mon]) -> Option<Vec<Saved>> {
+    let mut out = saved.to_vec();
+    for m in mons.iter().filter(|m| !m.description.trim().is_empty()) {
+        if entry_of(&out, m, mons).is_some() {
+            continue;
+        }
+        if let Some(i) = out.iter().position(|s| s.sel == m.name && s.of.is_empty()) {
+            (out[i].sel, out[i].of) = key_of(m, mons);
+            out[i].st.mirror = mirror_sel(&out[i].st.mirror, mons);
+        }
+    }
+    (out != saved).then_some(out)
+}
+
+/// What a display mirrors, as saved: by what it is
+fn mirror_sel(name: &str, mons: &[Mon]) -> String {
+    mons.iter().find(|m| m.name == name).map_or_else(|| name.to_string(), |m| key_of(m, mons).0)
+}
+
+/// …and the connector it's on now
+fn mirror_now(sel: &str, mons: &[Mon]) -> String {
+    mons.iter().find(|m| key_of(m, mons).0 == sel).map_or_else(|| sel.to_string(), |m| m.name.clone())
+}
+
+/// Would a rule for `sel` also reach this display? (Hyprland takes "desc:" as
+/// the start of a description: two the same, or one model's name in another's)
+fn reaches(sel: &str, m: &Mon) -> bool {
+    sel.strip_prefix("desc:").is_some_and(|d| m.description.trim().starts_with(d))
+}
+
+/// The order rules go to Hyprland in, whose last match counts: a shorter
+/// description before a longer one, connectors last
+fn rule_order(sel: &str) -> (bool, usize) {
+    (!sel.starts_with("desc:"), if sel.starts_with("desc:") { sel.len() } else { 0 })
+}
+
+pub fn line_of(e: &Saved) -> String {
+    let s = &e.st;
+    let mut f = vec![e.sel.clone(), s.mode.clone(), s.x.to_string(), s.y.to_string(), js_num(s.scale), s.transform.to_string(), (if s.enabled { "1" } else { "0" }).into(), s.mirror.clone()];
+    if !e.of.is_empty() {
+        f.push(e.of.clone());
+    }
+    f.join("\t")
 }
 
 /// Config lines -> entries in order (Displays.savedMap)
-pub fn saved_map(lines: &[String]) -> Vec<(String, St)> {
-    let mut out: Vec<(String, St)> = Vec::new();
+pub fn saved_map(lines: &[String]) -> Vec<Saved> {
+    let mut out: Vec<Saved> = Vec::new();
     for line in lines {
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() < 8 || f[0].is_empty() {
@@ -194,34 +284,52 @@ pub fn saved_map(lines: &[String]) -> Vec<(String, St)> {
             enabled: f[6] != "0",
             mirror: f[7].into(),
         };
-        if let Some(e) = out.iter_mut().find(|(n, _)| n == f[0]) {
-            e.1 = st;
+        let of = f.get(8).copied().unwrap_or("");
+        if let Some(e) = out.iter_mut().find(|e| e.sel == f[0] && e.of == of) {
+            e.st = st;
         } else {
-            out.push((f[0].into(), st));
+            out.push(Saved { sel: f[0].into(), of: of.into(), st });
         }
     }
     out
 }
 
 pub fn spec(name: &str, s: &St) -> String {
-    if !s.enabled {
-        return format!("hl.monitor({{ output = {}, disabled = true }})", lua_str(name));
-    }
-    let mode = if s.mode.is_empty() { "preferred" } else { &s.mode };
-    let mut f = format!("output = {}, mode = {}, position = {}, scale = {}", lua_str(name), lua_str(mode), lua_str(&format!("{}x{}", s.x, s.y)), js_num(s.scale));
-    if s.transform != 0 {
-        f += &format!(", transform = {}", s.transform);
-    }
-    if !s.mirror.is_empty() {
-        f += &format!(", mirror = {}", lua_str(&s.mirror));
-    }
-    format!("hl.monitor({{ {f} }})")
+    format!("hl.monitor({})", table(name, s))
 }
 
-pub fn file_text(map: &[(String, St)]) -> String {
+/// `spec`'s table
+fn table(name: &str, s: &St) -> String {
+    if !s.enabled {
+        return format!("{{ output = {}, disabled = true }}", lua_str(name));
+    }
+    let mode = if s.mode.is_empty() { "preferred" } else { &s.mode };
+    // (every field, every time: Hyprland adds a rule to the one with the same
+    // name, so a display turned off, rotated or mirrored stayed so when the
+    // field was left out; 24 Dec)
+    format!(
+        "{{ output = {}, mode = {}, position = {}, scale = {}, transform = {}, mirror = {}, disabled = false }}",
+        lua_str(name),
+        lua_str(mode),
+        lua_str(&format!("{}x{}", s.x, s.y)),
+        js_num(s.scale),
+        s.transform,
+        lua_str(&s.mirror)
+    )
+}
+
+pub fn file_text(map: &[Saved]) -> String {
     let mut s = String::from("-- Generated by Tessera from Settings → Displays; changes here are overwritten.\n-- Loaded from hyprland.lua: pcall(dofile, TESSERA_USER_DIR .. \"/monitors.lua\")\n");
-    for (k, v) in map {
-        s += &spec(k, v);
+    let mut rules: Vec<&Saved> = map.iter().collect();
+    rules.sort_by_key(|e| rule_order(&e.sel)); // (stable: else as saved)
+    for e in rules {
+        // (one of two the same, off: by its connector alone this could be
+        // another display's, or the only one's. The shell turns it off once
+        // it has seen which it is)
+        if !e.of.is_empty() && !e.st.enabled {
+            continue;
+        }
+        s += &spec(&e.sel, &e.st);
         s.push('\n');
     }
     s
@@ -293,6 +401,34 @@ pub fn lit(saved: Option<&St>, tried: usize) -> St {
         s.mode = "preferred".into();
     }
     s
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LidDo {
+    Nothing,
+    /// the built-in display off the desktop
+    Off(String),
+    /// …and back
+    On,
+    /// it came back by itself (displays.lua): nothing to undo
+    Forget,
+}
+
+/// What the lid asks of the built-in display. `away`: the one the lid has off
+pub fn lid_wants(closed: Option<bool>, outs: &[Out], away: Option<&str>) -> LidDo {
+    let other = outs.iter().any(|o| o.on && !o.built_in);
+    let panel = outs.iter().find(|o| o.built_in);
+    match (closed == Some(true) && other, away) {
+        (true, None) if panel.is_some_and(|p| p.on) => LidDo::Off(panel.map(|p| p.name.clone()).unwrap_or_default()),
+        (false, Some(n)) if outs.iter().any(|o| o.on && o.name == n) => LidDo::Forget,
+        (false, Some(_)) => LidDo::On,
+        _ => LidDo::Nothing,
+    }
+}
+
+/// A line of logind's that says the lid changed, or the computer woke
+fn lid_line(l: &str) -> bool {
+    l.contains("'LidClosed'") || (l.contains("PrepareForSleep") && l.contains("false"))
 }
 
 fn mode_same(a: &str, b: &str) -> bool {
@@ -410,14 +546,22 @@ enum M {
     HandoverLimit(u64),
     PreviewNext(u64, String, i64, String),
     Armed,
+    /// logind's LidClosed, read
+    Lid(Option<bool>),
+    /// it changed, or the computer woke: read it once it has settled
+    LidHeard,
+    LidSettled(u64),
+    LidWatchEnded,
 }
 
 struct Pending {
     name: String,
-    state: St,
+    /// (sel, of), as it was then
+    key: (String, String),
     /// what was on screen (not `state` for a display kept on though saved off)
     live: St,
-    had_saved: bool,
+    /// its saved entry before (none: it had none)
+    saved: Option<Saved>,
 }
 
 #[derive(Default)]
@@ -436,7 +580,7 @@ pub struct Displays {
     /// a risky change's saved state, written only when it's kept: saved at
     /// once, a black screen and a forced power-off left it for the next
     /// login too (audit #55)
-    pending_save: Option<Vec<(String, St)>>,
+    pending_save: Option<Vec<Saved>>,
     confirm_left: i64,
     countdown_gen: u64,
     settle_gen: u64,
@@ -466,6 +610,13 @@ pub struct Displays {
     handover_gen: u64,
     preview_gen: u64,
     started: bool,
+    // The lid
+    /// logind's LidClosed (None: no lid, or not known yet)
+    lid: Option<bool>,
+    lid_gen: u64,
+    lid_watch: Option<Watch>,
+    /// the built-in display while the lid has it off: how it was
+    lid_away: Option<(String, St)>,
 }
 
 impl Displays {
@@ -520,7 +671,7 @@ impl Displays {
                 json!({
                     "name": m.name, "description": m.description, "label": m.label, "width": m.width, "height": m.height,
                     "refresh": m.refresh, "mode": m.mode, "x": m.x, "y": m.y, "scale": m.scale, "transform": m.transform,
-                    "enabled": m.enabled, "mirror": m.mirror, "builtIn": m.built_in, "modes": m.modes,
+                    "enabled": m.enabled, "lidClosed": self.lid_away.as_ref().is_some_and(|(n, _)| *n == m.name), "mirror": m.mirror, "builtIn": m.built_in, "modes": m.modes,
                     "lw": lw, "lh": lh, "number": self.number_of(&m.name), "scales": scales
                 })
             })
@@ -550,6 +701,15 @@ impl Displays {
         order.iter().position(|m| m.name == name).map(|i| i + 1).unwrap_or(0)
     }
 
+    /// A display as it is; the built-in one a closed lid has off, as it was
+    /// (24 Dec: anything saved meanwhile would have saved it as off for good)
+    fn now_of(&self, m: &Mon) -> St {
+        match &self.lid_away {
+            Some((n, s)) if *n == m.name && !m.enabled => s.clone(),
+            _ => Self::state_of(m),
+        }
+    }
+
     fn state_of(m: &Mon) -> St {
         let mut mode = m.mode.clone();
         if let Some(kept) = Self::kept_rate(&m.name) {
@@ -558,25 +718,45 @@ impl Displays {
         St { mode, x: m.x, y: m.y, scale: m.scale, transform: m.transform, enabled: m.enabled, mirror: m.mirror.clone() }
     }
 
-    fn save(&mut self, h: &mut Host, map: &[(String, St)]) {
-        self.saved = map.iter().map(|(k, v)| line_of(k, v)).collect();
+    fn save(&mut self, map: &[Saved]) {
+        self.saved = map.iter().map(line_of).collect();
         crate::util::config_set("displays.monitors", json!(self.saved));
-        let file = tessera_core::theme::config_path().with_file_name("monitors.lua");
-        let text = file_text(map);
-        std::thread::spawn(move || {
-            let _ = crate::util::write_atomic(&file, &text);
-        });
-        let _ = h;
+        // (in order: a thread for each write could leave an older arrangement
+        // in the file than in the settings, 24 Dec)
+        tessera_core::cfgfile::write_later(Self::lua_file(), file_text(map).into_bytes());
+    }
+
+    fn lua_file() -> std::path::PathBuf {
+        tessera_core::theme::config_path().with_file_name("monitors.lua")
+    }
+
+    /// Lines from before 24 Dec, given to the displays connected now
+    fn migrate(&mut self) {
+        let saved = saved_map(&self.saved);
+        if let Some(new) = by_identity(&saved, &self.monitors) {
+            if let Some(p) = self.pending_save.as_mut() {
+                *p = by_identity(p, &self.monitors).unwrap_or_else(|| p.clone());
+            }
+            self.save(&new);
+        }
     }
 
     fn eval_all(&mut self, h: &mut Host, entries: &[(String, St)]) {
         let mut entries = entries.to_vec();
+        // (the built-in display under a closed lid: saved, on once it opens)
+        if let Some((n, _)) = &self.lid_away {
+            let after = |o: &Out| entries.iter().rev().find(|(e, _)| *e == o.name).map_or(o.on, |(_, s)| s.enabled);
+            if self.outs.iter().any(|o| o.name != *n && after(o)) {
+                entries.retain(|(e, _)| e != n);
+            }
+        }
         if let Some(name) = keep_one_on(&self.outs, &entries, self.lit_tries) {
             // (live only: the saved "off" stays, for when another display is back)
             entries.retain(|(n, _)| *n != name);
             if !self.outs.iter().any(|o| o.name == name && o.on) && self.lit_tries < 6 {
                 let saved = self.wanted();
-                let s = lit(saved.iter().find(|(n, _)| *n == name).map(|(_, s)| s), self.lit_tries);
+                let own = self.monitors.iter().find(|m| m.name == name).and_then(|m| entry_of(&saved, m, &self.monitors));
+                let s = lit(own.map(|i| &saved[i].st), self.lit_tries);
                 eprintln!("tessera-ui: displays: none would be on: turning on {name}");
                 self.lit_tries += 1;
                 entries.push((name, s));
@@ -585,15 +765,32 @@ impl Displays {
         if entries.is_empty() {
             return;
         }
-        hyprctl_eval(&entries.iter().map(|(n, s)| spec(n, s)).collect::<Vec<_>>().join("\n"));
+        hyprctl_eval(&self.rules(&entries).iter().map(|(n, s)| spec(n, s)).collect::<Vec<_>>().join("\n"));
         self.settle_gen += 1;
         after(h.sender("Displays"), 700, M::Settle(self.settle_gen));
+    }
+
+    /// What to tell Hyprland for these displays: by what each is, as the file
+    /// does, and the others a rule would also reach (two the same) told theirs
+    /// again after it
+    fn rules(&self, entries: &[(String, St)]) -> Vec<(String, St)> {
+        let mons = &self.monitors;
+        let sel = |n: &str| mons.iter().find(|m| m.name == n).map_or_else(|| n.to_string(), |m| key_of(m, mons).0);
+        let mut out: Vec<(String, St)> = entries.iter().map(|(n, s)| (sel(n), St { mirror: mirror_sel(&s.mirror, mons), ..s.clone() })).collect();
+        for m in mons.iter().filter(|m| !entries.iter().any(|(n, _)| *n == m.name)) {
+            if out.iter().any(|(s, _)| reaches(s, m)) {
+                let now = Self::state_of(m);
+                out.push((sel(&m.name), St { mirror: mirror_sel(&now.mirror, mons), ..now }));
+            }
+        }
+        out.sort_by_key(|(s, _)| rule_order(s));
+        out
     }
 
     /// The displays as they should be: a change waiting for Keep counts (24
     /// Dec: a display just turned back on was plugged in as far as Hyprland
     /// says, and the older saved "off" was put back half a second later)
-    fn wanted(&self) -> Vec<(String, St)> {
+    fn wanted(&self) -> Vec<Saved> {
         self.pending_save.clone().unwrap_or_else(|| saved_map(&self.saved))
     }
 
@@ -601,8 +798,9 @@ impl Displays {
         let saved = self.wanted();
         let mut todo: Vec<(String, St)> = Vec::new();
         for m in &self.monitors {
-            let Some((_, s)) = saved.iter().find(|(n, _)| *n == m.name) else { continue };
-            let mut now = Self::state_of(m);
+            let Some(i) = entry_of(&saved, m, &self.monitors) else { continue };
+            let s = &St { mirror: mirror_now(&saved[i].st.mirror, &self.monitors), ..saved[i].st.clone() };
+            let mut now = self.now_of(m);
             if Self::kept_rate(&m.name).is_some() {
                 now.mode = s.mode.clone();
             }
@@ -627,8 +825,9 @@ impl Displays {
             let name = item["name"].as_str().unwrap_or("").to_string();
             let changes = &item["changes"];
             let Some(m) = self.monitors.iter().find(|x| x.name == name) else { continue };
-            let old = Self::state_of(m);
-            let had = saved.iter().find(|(n, _)| *n == name).map(|(_, s)| s.clone());
+            let old = self.now_of(m);
+            let entry = entry_of(&saved, m, &self.monitors);
+            let had = entry.map(|i| St { mirror: mirror_now(&saved[i].st.mirror, &self.monitors), ..saved[i].st.clone() });
             let mut next = had.clone().unwrap_or_else(|| old.clone());
             if let Some(v) = changes["mode"].as_str() {
                 next.mode = v.into();
@@ -688,13 +887,26 @@ impl Displays {
                 }
             }
             let live = if kept_off { old.clone() } else { had.clone().unwrap_or_else(|| old.clone()) };
-            before.push(Pending { name: name.clone(), state: had.clone().unwrap_or(old), live, had_saved: had.is_some() });
-            let keep = St { enabled: next.enabled && !kept_off, ..next.clone() };
-            if let Some(e) = saved.iter_mut().find(|(n, _)| *n == name) {
-                e.1 = keep;
-            } else {
-                saved.push((name.clone(), keep));
+            let key = entry.map_or_else(|| key_of(m, &self.monitors), |i| (saved[i].sel.clone(), saved[i].of.clone()));
+            before.push(Pending { name: name.clone(), key: key.clone(), live, saved: entry.map(|i| saved[i].clone()) });
+            let keep = Saved { sel: key.0, of: key.1, st: St { enabled: next.enabled && !kept_off, mirror: mirror_sel(&next.mirror, &self.monitors), ..next.clone() } };
+            // (one the same as this, with nothing saved, would get this one's
+            // settings at the next login: its own are saved with them)
+            let twins: Vec<Saved> = self
+                .monitors
+                .iter()
+                .filter(|o| o.name != name && reaches(&keep.sel, o) && entry_of(&saved, o, &self.monitors).is_none())
+                .map(|o| {
+                    let (sel, of) = key_of(o, &self.monitors);
+                    let st = self.now_of(o);
+                    Saved { sel, of, st: St { mirror: mirror_sel(&st.mirror, &self.monitors), ..st } }
+                })
+                .collect();
+            match entry {
+                Some(i) => saved[i] = keep,
+                None => saved.push(keep),
             }
+            saved.extend(twins);
             entries.push((name, next));
         }
         if entries.is_empty() {
@@ -731,17 +943,17 @@ impl Displays {
             // (live only until Keep: what's on disk stays the last kept)
             self.pending_save = Some(saved);
         } else {
-            self.save(h, &saved);
+            self.save(&saved);
         }
         self.eval_all(h, &entries);
         self.publish();
     }
 
-    fn keep(&mut self, h: &mut Host) {
+    fn keep(&mut self) {
         self.countdown_gen += 1;
         self.pending_revert = None;
         if let Some(saved) = self.pending_save.take() {
-            self.save(h, &saved);
+            self.save(&saved);
         }
         self.publish();
     }
@@ -752,17 +964,10 @@ impl Displays {
         let back = self.pending_revert.take().unwrap_or_default();
         let mut saved = saved_map(&self.saved);
         for b in &back {
-            if b.had_saved {
-                if let Some(e) = saved.iter_mut().find(|(n, _)| *n == b.name) {
-                    e.1 = b.state.clone();
-                } else {
-                    saved.push((b.name.clone(), b.state.clone()));
-                }
-            } else {
-                saved.retain(|(n, _)| *n != b.name);
-            }
+            saved.retain(|e| (&e.sel, &e.of) != (&b.key.0, &b.key.1));
+            saved.extend(b.saved.clone());
         }
-        self.save(h, &saved);
+        self.save(&saved);
         let entries: Vec<(String, St)> = back.into_iter().map(|b| (b.name, b.live)).collect();
         self.eval_all(h, &entries);
         self.publish();
@@ -777,14 +982,74 @@ impl Displays {
         self.pending_save = None;
         self.saved.clear();
         crate::util::config_set("displays.monitors", json!([]));
-        let file = tessera_core::theme::config_path().with_file_name("monitors.lua");
-        std::thread::spawn(move || {
-            let _ = std::fs::remove_file(&file);
+        // (after a write asked for before it, which would bring the file back)
+        tessera_core::cfgfile::FILES.run(|| {
+            let _ = std::fs::remove_file(Self::lua_file());
             crate::util::run_async(&["hyprctl", "reload", "config-only"]);
         });
         self.settle_gen += 1;
         after(h.sender("Displays"), 700, M::Settle(self.settle_gen));
         self.publish();
+    }
+
+    // ── The lid ──
+
+    /// Hear the lid, on a computer that has one
+    fn lid_hear(&mut self, h: &Host) {
+        let send = h.sender("Displays");
+        let ended = h.sender("Displays");
+        self.lid_watch = Some(Watch::start(
+            &["gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1", "--object-path", "/org/freedesktop/login1"],
+            None,
+            move |l| {
+                if lid_line(&l) {
+                    send(Box::new(M::LidHeard));
+                }
+            },
+            move |_, stopped| {
+                if !stopped {
+                    ended(Box::new(M::LidWatchEnded));
+                }
+            },
+        ));
+    }
+
+    fn lid_read(h: &Host) {
+        let send = h.sender("Displays");
+        tessera_core::inhibit::lid_closed_then(move |c| send(Box::new(M::Lid(c))));
+    }
+
+    /// The built-in display off the desktop while the lid is closed and
+    /// another display is on, back when either ends. Only Hyprland is told,
+    /// never the settings or monitors.lua, and hypr/tessera/displays.lua turns
+    /// it off only beside a display that's on, and puts it back by itself when
+    /// the lid opens or that one goes, with the shell gone too
+    fn lid_step(&mut self, h: &mut Host) {
+        match lid_wants(self.lid, &self.outs, self.lid_away.as_ref().map(|(n, _)| n.as_str())) {
+            LidDo::Nothing => {}
+            LidDo::Forget => self.lid_away = None,
+            LidDo::Off(name) => {
+                let Some(m) = self.monitors.iter().find(|m| m.name == name) else { return };
+                // (as it is on screen, whatever Settings has saved)
+                let now = St { mode: m.mode.clone(), enabled: true, ..Self::state_of(m) };
+                let sel = key_of(m, &self.monitors).0;
+                let on = table(&sel, &St { mirror: mirror_sel(&now.mirror, &self.monitors), ..now.clone() });
+                hyprctl_eval(&format!("if TESSERA_LID_CLOSE then TESSERA_LID_CLOSE({}, {on}) end", lua_str(&name)));
+                self.lid_away = Some((name, now));
+                self.settle(h);
+            }
+            LidDo::On => {
+                self.lid_away = None;
+                hyprctl_eval("if TESSERA_LID_OPEN then TESSERA_LID_OPEN() end");
+                self.restore_pending = true; // (what was changed meanwhile)
+                self.settle(h);
+            }
+        }
+    }
+
+    fn settle(&mut self, h: &Host) {
+        self.settle_gen += 1;
+        after(h.sender("Displays"), 700, M::Settle(self.settle_gen));
     }
 
     fn identify(&mut self, h: &mut Host) {
@@ -1070,7 +1335,7 @@ impl Service for Displays {
                 let l = a(0).as_array().cloned().unwrap_or_default();
                 self.set_many(h, &l);
             }
-            "keep" => self.keep(h),
+            "keep" => self.keep(),
             "revert" => self.revert(h),
             "reset" | "resetAll" => self.reset_all(h),
             "identify" => self.identify(h),
@@ -1091,6 +1356,9 @@ impl Service for Displays {
             Ok(e) => {
                 match e.name.as_str() {
                     "configreloaded" | "monitoraddedv2" => {
+                        if e.name == "configreloaded" {
+                            self.lid_away = None; // (a reload turns it on again: asked for anew)
+                        }
                         self.restore_pending = true;
                         self.restore_gen += 1;
                         after(h.sender("Displays"), 500, M::RestoreDelay(self.restore_gen));
@@ -1119,6 +1387,11 @@ impl Service for Displays {
                     }
                     let first = !self.loaded;
                     self.loaded = true;
+                    self.migrate();
+                    // (only a laptop has a lid; logind answers on any computer)
+                    if first && !Self::sandbox() && self.outs.iter().any(|o| o.built_in) {
+                        Self::lid_read(h);
+                    }
                     if self.restore_pending {
                         self.restore_pending = false;
                         self.restore(h);
@@ -1128,6 +1401,7 @@ impl Service for Displays {
                         // (nothing to put back, but one display has to be on)
                         self.eval_all(h, &[]);
                     }
+                    self.lid_step(h);
                     self.publish();
                 }
                 if self.read_again {
@@ -1204,6 +1478,38 @@ impl Service for Displays {
                 }
             }
             M::Armed => self.armed = true,
+            M::Lid(c) => {
+                if c.is_some() && self.lid_watch.is_none() {
+                    self.lid_hear(h);
+                }
+                let first = self.lid.is_none();
+                self.lid = c.or(self.lid);
+                if first && c == Some(false) {
+                    // (off since before the shell started again, the lid
+                    // opened meanwhile: displays.lua knows)
+                    hyprctl_eval("if TESSERA_LID_OPEN then TESSERA_LID_OPEN() end");
+                }
+                if c.is_some() && self.loaded {
+                    self.refresh(h);
+                }
+            }
+            M::LidHeard => {
+                // (a lid closed and opened again at once changes nothing, and
+                // one about to sleep the computer mostly has by then)
+                self.lid_gen += 1;
+                after(h.sender("Displays"), 800, M::LidSettled(self.lid_gen));
+            }
+            M::LidSettled(g) => {
+                if g == self.lid_gen {
+                    Self::lid_read(h);
+                }
+            }
+            M::LidWatchEnded => {
+                self.lid_watch = None;
+                // (the bus restarted, or gdbus was ended: heard again shortly)
+                self.lid_gen += 1;
+                after(h.sender("Displays"), 10_000, M::LidSettled(self.lid_gen));
+            }
         }
     }
 }
@@ -1227,11 +1533,13 @@ mod tests {
     #[test]
     fn saved_lines_and_lua() {
         let s = St { mode: "1920x1080@60.00".into(), x: 0, y: 0, scale: 1.5, transform: 1, enabled: true, mirror: String::new() };
-        let l = line_of("DP-1", &s);
-        assert_eq!(l, "DP-1\t1920x1080@60.00\t0\t0\t1.5\t1\t1\t");
-        let m = saved_map(&[l]);
-        assert_eq!(m[0].1, s);
-        assert_eq!(spec("DP-1", &s), "hl.monitor({ output = \"DP-1\", mode = \"1920x1080@60.00\", position = \"0x0\", scale = 1.5, transform = 1 })");
+        let e = Saved { sel: "desc:Dell U27 1".into(), of: String::new(), st: s.clone() };
+        let l = line_of(&e);
+        assert_eq!(l, "desc:Dell U27 1\t1920x1080@60.00\t0\t0\t1.5\t1\t1\t");
+        assert_eq!(saved_map(&[l]), vec![e]);
+        let twin = Saved { sel: "DP-2".into(), of: "Dell U27 1".into(), st: s.clone() };
+        assert_eq!(saved_map(&[line_of(&twin)]), vec![twin]);
+        assert_eq!(spec("DP-1", &s), "hl.monitor({ output = \"DP-1\", mode = \"1920x1080@60.00\", position = \"0x0\", scale = 1.5, transform = 1, mirror = \"\", disabled = false })");
         let off = St { enabled: false, ..s.clone() };
         assert_eq!(spec("DP-2", &off), "hl.monitor({ output = \"DP-2\", disabled = true })");
         assert!(same(&St { mode: "1920x1080@60".into(), ..s.clone() }, &St { mode: "1920x1080@60.01".into(), ..s.clone() }));
@@ -1295,10 +1603,110 @@ mod tests {
 
     #[test]
     fn a_change_waiting_for_keep_is_what_a_replug_puts_back() {
-        let mut d = Displays { saved: vec![line_of("DP-1", &st(false))], ..Displays::default() };
-        assert!(!d.wanted()[0].1.enabled);
-        d.pending_save = Some(vec![("DP-1".into(), st(true))]);
-        assert!(d.wanted()[0].1.enabled);
+        let mut d = Displays { saved: vec![line_of(&entry("DP-1", st(false)))], ..Displays::default() };
+        assert!(!d.wanted()[0].st.enabled);
+        d.pending_save = Some(vec![entry("DP-1", st(true))]);
+        assert!(d.wanted()[0].st.enabled);
+    }
+
+    fn entry(sel: &str, st: St) -> Saved {
+        Saved { sel: sel.into(), of: String::new(), st }
+    }
+    fn mon(name: &str, description: &str) -> Mon {
+        let mut m = parse(&[json!({"name": name, "description": description, "width": 1920, "height": 1200, "refreshRate": 60.0, "scale": 1.0})]).remove(0);
+        m.built_in = is_builtin(name);
+        m
+    }
+    fn plain(enabled: bool) -> St {
+        St { mirror: String::new(), ..st(enabled) }
+    }
+
+    #[test]
+    fn another_monitor_on_the_same_port_keeps_its_own_settings() {
+        let home = mon("DP-1", "Dell U2720Q AAA");
+        let work = mon("DP-1", "LG 27UK BBB");
+        let saved = [entry("desc:Dell U2720Q AAA", plain(false))];
+        assert_eq!(entry_of(&saved, &home, &[home.clone()]), Some(0));
+        assert_eq!(entry_of(&saved, &work, &[work.clone()]), None);
+        // the same one on another port
+        let moved = mon("HDMI-A-1", "Dell U2720Q AAA");
+        assert_eq!(entry_of(&saved, &moved, &[moved.clone()]), Some(0));
+    }
+
+    #[test]
+    fn settings_from_before_go_to_the_display_there_now() {
+        let mons = [mon("eDP-1", "BOE 0x0 1"), mon("DP-1", "Dell U2720Q AAA")];
+        // (the built-in one mirrors DP-1; DP-3's display isn't here)
+        let old = saved_map(&[line_of(&entry("eDP-1", st(true))), line_of(&entry("DP-1", plain(false))), line_of(&entry("DP-3", plain(true)))]);
+        let new = by_identity(&old, &mons).unwrap();
+        assert_eq!(new.iter().map(|e| e.sel.as_str()).collect::<Vec<_>>(), ["desc:BOE 0x0 1", "desc:Dell U2720Q AAA", "DP-3"]);
+        assert_eq!(new[0].st.mirror, "desc:Dell U2720Q AAA");
+        assert_eq!(St { mirror: "DP-1".into(), ..new[0].st.clone() }, old[0].st);
+        assert_eq!(new[1].st, old[1].st);
+        // done once; and a display with its own doesn't take DP-3's
+        assert_eq!(by_identity(&new, &mons), None);
+        assert_eq!(by_identity(&new, &[mon("DP-3", "Dell U2720Q AAA")]), None);
+    }
+
+    #[test]
+    fn two_the_same_are_told_apart_by_connector() {
+        let two = [mon("DP-1", "Dell U27"), mon("DP-2", "Dell U27")];
+        assert_eq!(key_of(&two[0], &two), ("desc:Dell U27".into(), String::new()));
+        assert_eq!(key_of(&two[1], &two), ("DP-2".into(), "Dell U27".into()));
+        let saved = [entry("desc:Dell U27", plain(true)), Saved { sel: "DP-2".into(), of: "Dell U27".into(), st: plain(false) }];
+        assert_eq!((entry_of(&saved, &two[0], &two), entry_of(&saved, &two[1], &two)), (Some(0), Some(1)));
+        // another display on that connector: not its "off"
+        let other = mon("DP-2", "LG 27UK");
+        assert_eq!(entry_of(&saved, &other, &[other.clone()]), None);
+        // …which isn't in the file by connector either; and the last rule wins there
+        let t = file_text(&saved);
+        assert!(!t.contains("disabled = true"), "{t}");
+        let t = file_text(&[Saved { st: plain(true), ..saved[1].clone() }, saved[0].clone()]);
+        assert!(t.find("desc:Dell U27").unwrap() < t.find("\"DP-2\"").unwrap());
+        // changing the first tells the second its own again, after it
+        let d = Displays { monitors: two.to_vec(), ..Displays::default() };
+        assert_eq!(d.rules(&[("DP-1".into(), plain(true))]).iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(), ["desc:Dell U27", "DP-2"]);
+    }
+
+    #[test]
+    fn the_lid_and_the_built_in_display() {
+        let o = |name: &str, on: bool| Out { name: name.into(), built_in: is_builtin(name), on };
+        let docked = [o("eDP-1", true), o("DP-1", true)];
+        assert_eq!(lid_wants(Some(true), &docked, None), LidDo::Off("eDP-1".into()));
+        assert_eq!(lid_wants(Some(false), &docked, None), LidDo::Nothing);
+        assert_eq!(lid_wants(None, &docked, None), LidDo::Nothing);
+        // asked once, not again and again when Hyprland won't
+        assert_eq!(lid_wants(Some(true), &docked, Some("eDP-1")), LidDo::Nothing);
+        // never the only one on
+        assert_eq!(lid_wants(Some(true), &[o("eDP-1", true)], None), LidDo::Nothing);
+        assert_eq!(lid_wants(Some(true), &[o("eDP-1", true), o("DP-1", false)], None), LidDo::Nothing);
+        // opened, or the other one gone
+        let shut = [o("eDP-1", false), o("DP-1", true)];
+        assert_eq!(lid_wants(Some(true), &shut, Some("eDP-1")), LidDo::Nothing);
+        assert_eq!(lid_wants(Some(false), &shut, Some("eDP-1")), LidDo::On);
+        assert_eq!(lid_wants(Some(true), &shut[..1], Some("eDP-1")), LidDo::On);
+        // displays.lua had it back already
+        assert_eq!(lid_wants(Some(true), &docked[..1], Some("eDP-1")), LidDo::Forget);
+        // one you turned off in Settings stays off
+        assert_eq!(lid_wants(Some(false), &shut, None), LidDo::Nothing);
+        // a desktop
+        assert_eq!(lid_wants(Some(true), &[o("DP-1", true), o("DP-2", true)], None), LidDo::Nothing);
+    }
+
+    #[test]
+    fn a_closed_lid_is_never_saved_as_off() {
+        let mut m = mon("eDP-1", "BOE 0x0 1");
+        m.enabled = false;
+        let d = Displays { monitors: vec![m.clone()], lid_away: Some(("eDP-1".into(), plain(true))), ..Displays::default() };
+        assert_eq!(d.now_of(&m), plain(true));
+        assert!(!Displays::default().now_of(&m).enabled);
+    }
+
+    #[test]
+    fn what_logind_says_about_the_lid() {
+        assert!(lid_line("/org/freedesktop/login1: org.freedesktop.DBus.Properties.PropertiesChanged ('org.freedesktop.login1.Manager', {'LidClosed': <true>}, @as [])"));
+        assert!(lid_line("/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (false,)"));
+        assert!(!lid_line("/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (true,)"));
     }
 
     #[test]

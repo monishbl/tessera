@@ -63,7 +63,7 @@ impl FindPointer {
                 "-f".into(),
                 "sh".into(),
                 "-c".into(),
-                "h=$1; [ \"$1\" = macOS ] && [ -d /usr/share/icons/macOS-hypr ] && h=macOS-hypr; s=${XCURSOR_SIZE:-24}; l=${XDG_RUNTIME_DIR:-/tmp}/tessera-findpointer.lock; exec 9>\"$l\"; flock -n 9 || exit 0; trap 'hyprctl setcursor \"$h\" \"$s\" >/dev/null' EXIT INT TERM HUP; hyprctl setcursor \"$h\" $((s * 5 / 2)) >/dev/null; sleep 0.75".into(),
+                "h=$1; [ \"$1\" = macOS ] && [ -d /usr/share/icons/macOS-hypr ] && h=macOS-hypr; s=$(gsettings get org.gnome.desktop.interface cursor-size 2>/dev/null); s=${s:-24}; l=${XDG_RUNTIME_DIR:-/tmp}/tessera-findpointer.lock; exec 9>\"$l\"; flock -n 9 || exit 0; trap 'hyprctl setcursor \"$h\" \"$s\" >/dev/null' EXIT INT TERM HUP; hyprctl setcursor \"$h\" $((s * 5 / 2)) >/dev/null; sleep 0.75".into(),
                 "sh".into(),
                 theme.into(),
             ]);

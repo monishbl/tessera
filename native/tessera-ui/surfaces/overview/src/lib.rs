@@ -904,7 +904,7 @@ impl Overview {
             ui.set_mac(mac);
             ui.set_rows_mode(rows_mode);
             ui.set_wallpapers(cfg.wallpapers);
-            ui.set_wallpaper(self.wall.image.clone().unwrap_or_default());
+            ui.set_wallpaper(self.wall.on(&w.output).unwrap_or_default());
             let wl = keyed_lists(&mut w.l_cell_wins, cell_wins, |x: &ui::OvWin| x.address.clone());
             let ml = keyed_lists(&mut w.l_tile_minis, tile_minis, |x: &ui::OvMini| x.address.clone());
             for c in &mut cells_ui {

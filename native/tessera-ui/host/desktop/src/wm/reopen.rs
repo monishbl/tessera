@@ -131,6 +131,21 @@ const DIALOG_TITLES: &[&str] = &[
     "unlock keyring",
     "picture-in-picture",
     "picture in picture",
+    // (the common languages of rules.lua's PIP_TITLES, 24 Dec)
+    "bild im bild",
+    "bild-im-bild",
+    "incrustation vidéo",
+    "imagen en imagen",
+    "imagen superpuesta",
+    "pantalla en pantalla",
+    "scherm in scherm",
+    "obraz w obrazie",
+    "bild i bild",
+    "bilde i bilde",
+    "картинка в картинке",
+    "ピクチャー イン ピクチャー",
+    "画中画",
+    "子母畫面",
 ];
 
 fn matches_pattern(p: &str, s: &str) -> bool {

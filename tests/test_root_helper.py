@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import pwd
+import re
 import shutil
 import socket
 import stat
@@ -1306,7 +1307,7 @@ class SysUpdate(unittest.TestCase):
         # one pkexec: this folder's helper (not installed yet), which installs itself
         pk = [c for c in calls if c.startswith("pkexec ")]
         self.assertEqual(len(pk), 1, calls)
-        self.assertIn(f"{SOURCE} update --system --setup {ROOT / 'shell'} --broker", pk[0])
+        self.assertRegex(pk[0], re.escape(f"{SOURCE} update --system --setup {ROOT / 'shell'}") + r"( --trust-built [0-9a-f]{64})? --broker")
         # yay asks tessera-sudo, never pkexec
         yay = [c for c in calls if c.startswith("yay ")][0]
         self.assertIn(f"--sudo {SHIM}", yay)

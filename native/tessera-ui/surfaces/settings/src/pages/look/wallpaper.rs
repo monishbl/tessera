@@ -59,6 +59,48 @@ pub fn is_current_set(s: &Value, dynamic: &str, light: &str, dark: &str, folder:
     }
 }
 
+/// A picture for one display alone (`wallpaper.displays`), while there's more
+/// than one, or one that has its own (24 Dec)
+fn per_display(cx: &mut Ctx, p: &mut Page) {
+    let displays: Vec<Value> = feed(cx)["wallDisplays"].as_array().cloned().unwrap_or_default();
+    let lines = cx.list("wallpaper.displays");
+    let own = |key: &str| lines.iter().find_map(|l| l.split_once('\t').filter(|(k, _)| *k == key).map(|(_, p)| p.to_string()));
+    if displays.len() < 2 && !displays.iter().any(|d| own(d["key"].as_str().unwrap_or("")).is_some()) {
+        return;
+    }
+    let mut rows = Vec::new();
+    for d in &displays {
+        let key = d["key"].as_str().unwrap_or("").to_string();
+        let mine = own(&key);
+        let act = cx.on(move |cx, a| {
+            let put = |cx: &mut Ctx, path: &str| {
+                let lines = cx.list("wallpaper.displays");
+                cx.set("wallpaper.displays", json!(tessera_core::wallpaper::with_own(&lines, &key, path)));
+            };
+            // (the chooser's answer comes back here with the path in `s`)
+            if !a.s.is_empty() {
+                let path = crate::model::expand_home(a.s.trim(), &std::env::var("HOME").unwrap_or_default());
+                if tessera_core::wallpaper::is_picture_any_case(&path) {
+                    put(cx, &path);
+                } else {
+                    cx.toast("Choose a JPEG, PNG or WebP picture", None);
+                }
+            } else if a.i == 1 {
+                put(cx, "");
+            } else {
+                cx.choose_file(&a.id, false, "Choose a wallpaper for this display", "~/Pictures", IMAGES);
+            }
+        });
+        let detail = mine.as_deref().map_or_else(|| "Same as every display".to_string(), |m| std::path::Path::new(m).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        rows.push(Row::new(d["label"].as_str().unwrap_or("")).detail(detail).buttons(vec![Opt::new("Choose picture…"), Opt::new("Use the same").off(mine.is_none())], act));
+    }
+    let g = p.group("Each display");
+    g.footer("One picture shows on every display unless you choose another here. Colours keep coming from the main one.");
+    for r in rows {
+        g.row(r);
+    }
+}
+
 pub fn wallpaper(cx: &mut Ctx, p: &mut Page) {
     let path = wallpaper_path(cx);
     if !path.is_empty() {
@@ -80,6 +122,8 @@ pub fn wallpaper(cx: &mut Ctx, p: &mut Page) {
         }
     });
     p.group("").row(Row::new("Picture").detail("Any image on your computer, or pick one below").button(if busy { "Choosing…" } else { "Choose picture…" }, choose).enabled(!busy));
+
+    per_display(cx, p);
 
     // Light/dark pairs and time-of-day folders found in the wallpaper folder
     let sets: Vec<Value> = feed(cx)["sets"].as_array().cloned().unwrap_or_default();

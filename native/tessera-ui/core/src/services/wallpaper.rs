@@ -179,11 +179,37 @@ pub fn measured(path: &str) -> WallTop {
     if let Ok(mut c) = CACHE.lock() {
         c.retain(|(p, _, _)| p != path);
         c.push((path.to_string(), key, w.clone()));
-        if c.len() > 4 {
+        // (a display's own picture too, one each at most)
+        if c.len() > 12 {
             c.remove(0);
         }
     }
     w
+}
+
+/// A picture's measurement if there is one, without looking at the file
+fn cached(path: &str) -> Option<WallTop> {
+    CACHE.lock().ok()?.iter().find(|(p, _, _)| p == path).map(|(_, _, w)| w.clone())
+}
+
+/// The displays' own pictures being measured
+static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn sample_once(path: &str, tx: &Sender<Msg>) {
+    if let Ok(mut a) = ASKED.lock() {
+        if a.iter().any(|p| p == path) {
+            return;
+        }
+        a.push(path.to_string());
+    }
+    let (path, tx) = (path.to_string(), tx.clone());
+    std::thread::spawn(move || {
+        let w = measured(&path);
+        if let Ok(mut a) = ASKED.lock() {
+            a.retain(|p| *p != path);
+        }
+        let _ = tx.send(Msg::Data(Box::new(w)));
+    });
 }
 
 /// Measure a picture on a thread; the answer arrives as Msg::Data(WallTop)
@@ -210,9 +236,21 @@ impl Follow {
         self.key.as_ref().map_or("", |k| k.0.as_str())
     }
 
-    /// Whether this measurement is the followed picture's
-    pub fn is(&self, w: &WallTop) -> bool {
-        !w.path.is_empty() && w.path == self.path()
+    /// The followed picture's measurement, once there is one
+    pub fn top(&self) -> Option<WallTop> {
+        cached(self.path()).filter(|w| !w.path.is_empty())
+    }
+
+    /// The same for one screen: its own picture's when it has one
+    /// (wallpaper.displays). None until it's measured: Msg::Data(WallTop)
+    /// says when
+    pub fn top_on(&self, st: &crate::wayland::State, output: &str) -> Option<WallTop> {
+        let Some(p) = crate::wallpaper::own(st, output) else { return self.top() };
+        let w = cached(&p);
+        if w.is_none() {
+            sample_once(&p, &st.tx);
+        }
+        w
     }
 
     /// Look at what's showing; true when it changed (a measurement is on its way)

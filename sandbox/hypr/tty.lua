@@ -19,6 +19,7 @@ TESSERA_USER_DIR = appDir(root .. "/.sandbox/home/.config")
 
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
 pcall(dofile, TESSERA_USER_DIR .. "/monitors.lua") -- per-display settings from Settings → Displays
+pcall(dofile, root .. "/hypr/tessera/displays.lua") -- one display always on; the closed lid
 hl.config({
     input = {
         kb_layout = "us", -- (only until keyboard.lua, below, sets yours)

@@ -222,8 +222,22 @@ if [[ -z $dimmed ]]; then
     rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
     [[ -d $rt && -O $rt && ! -L $rt ]] && dimmed="$rt/tessera-idle-dimmed"
 fi
+# Other displays, through the shell (it has their brightness, over DDC/CI;
+# 24 Dec: only a laptop's own screen dimmed). The Rust shell's own socket, not
+# shell-ipc.sh, which tells you about a command an older shell doesn't know.
+# It puts them back by itself if undim never comes (brightness.rs IdleDim)
+other_screens() {
+    local ui
+    [[ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tessera/ipc.sock" ]] || return 0
+    for ui in "${TESSERA_UI:-}" "${XDG_DATA_HOME:-$HOME/.local/share}/tessera/bin/tessera-ui" "$(command -v tessera-ui 2>/dev/null)"; do
+        [[ -n $ui && -x $ui ]] || continue
+        timeout 5 "$ui" ipc call brightness "$1" >/dev/null 2>&1
+        return 0
+    done
+}
 case "$action" in
     dim)
+        other_screens dim &
         # Down to a tenth (never brighter), remembered so undim puts it back
         if [[ -n $dimmed ]] && command -v brightnessctl >/dev/null; then
             cur=$(brightnessctl get 2>/dev/null) max=$(brightnessctl max 2>/dev/null)
@@ -232,6 +246,7 @@ case "$action" in
             fi
         fi ;;
     undim)
+        other_screens undim &
         # (only after a dim of ours, and not when you changed the brightness
         # meanwhile: yours stays)
         if [[ -n $dimmed && -f $dimmed ]]; then

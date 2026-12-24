@@ -158,6 +158,8 @@ pub fn wallpaper_scale(zoom: bool, desktop: f64) -> f64 {
 
 struct Screen {
     output: String,
+    /// it has a picture of its own: no live wallpaper's video here
+    own: bool,
     /// its pixels (the output's mode, then the window's own size)
     px: (u32, u32),
     /// the picture and size last asked for, and whether it's still on its way
@@ -326,17 +328,21 @@ impl Background {
 
     /// Ask for the picture on every screen that doesn't have it at its size
     fn refresh(&mut self, st: &mut State) {
-        let want = self.wanted(st);
+        let every = self.wanted(st);
         if crate::env::is_set("DEBUG") {
-            eprintln!("debug: wallpaper wanted {want:?} on {:?}", self.screens.iter().map(|s| (&s.output, s.px)).collect::<Vec<_>>());
-        }
-        if want.is_empty() {
-            return;
+            eprintln!("debug: wallpaper wanted {every:?} on {:?}", self.screens.iter().map(|s| (&s.output, s.px)).collect::<Vec<_>>());
         }
         for sc in &mut self.screens {
+            // (24 Dec: a display's own picture, wallpaper.displays)
+            let own = wallpaper::own(st, &sc.output);
+            sc.own = own.is_some();
+            let want = own.unwrap_or_else(|| every.clone());
+            if want.is_empty() {
+                continue;
+            }
             // (a live wallpaper just picked: what's up stays until its poster
             // is made, not the still wallpaper for a moment)
-            if self.poster_due && sc.win.is_some() {
+            if self.poster_due && !sc.own && sc.win.is_some() {
                 continue;
             }
             if sc.asked != (want.clone(), sc.px) {
@@ -543,6 +549,11 @@ impl Background {
         let max_fps = wallpaper::live_max_fps(&st.shell.cfg);
         let windows = st.shell.get::<Windows>().cloned();
         for sc in &mut self.screens {
+            if sc.own {
+                sc.player = None;
+                sc.playing = false;
+                continue;
+            }
             let why = video::Why { covered: windows.as_ref().is_some_and(|w| video::mostly_covered(w, &sc.output)), locked, away, battery, cooling, saver };
             let size = video::decode_size(sc.px);
             if sc.player.as_ref().is_some_and(|p| p.video != live || p.size != size || p.max_fps != max_fps) {
@@ -644,7 +655,7 @@ impl Part for Background {
             return;
         }
         let px = output_pixels(st, output);
-        self.screens.push(Screen { output: name.to_string(), px, asked: (String::new(), (0, 0)), pending: false, win: None, player: None, playing: false, live_fails: 0, live_failed: String::new(), live_started: None, live_gen: 0 });
+        self.screens.push(Screen { output: name.to_string(), own: false, px, asked: (String::new(), (0, 0)), pending: false, win: None, player: None, playing: false, live_fails: 0, live_failed: String::new(), live_started: None, live_gen: 0 });
         self.refresh(st);
         self.live_sync(st);
     }
@@ -708,7 +719,7 @@ impl Part for Background {
             M::LiveEnded(output, gen) => {
                 let live = wallpaper::live(&st.shell.cfg).to_string();
                 let Some(sc) = self.screens.iter_mut().find(|s| s.output == output) else { return };
-                if sc.player.is_none() || sc.live_gen != gen {
+                if sc.own || sc.player.is_none() || sc.live_gen != gen {
                     return;
                 }
                 sc.player = None;

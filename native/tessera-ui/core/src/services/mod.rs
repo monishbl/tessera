@@ -44,6 +44,7 @@ pub mod clients;
 pub mod clipboard;
 pub mod hypr;
 pub mod icons;
+pub mod mimeapps;
 pub mod mpris;
 pub mod pulse;
 pub mod radio;

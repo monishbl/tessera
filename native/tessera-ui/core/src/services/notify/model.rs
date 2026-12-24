@@ -11,6 +11,7 @@
 //!     `History`).
 
 use super::live::{self, Change, Resolve};
+use super::manners;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -373,8 +374,10 @@ pub fn island_on(cfg: &Value) -> bool {
 
 /// Where a new notification goes. `shell`: the QML shell listens (it draws
 /// the island; without it, the island's share comes as banners)
-pub fn route(n: &Note, cfg: &Value, focus: &Value, now_ms: i64, shell: bool) -> Route {
-    if !focus_allows(n, focus, now_ms) {
+/// (`now`: what's going on, manners.rs: an app you turned off, or something you
+/// chose quiet for, waits in the list too)
+pub fn route(n: &Note, cfg: &Value, focus: &Value, now: &manners::Now, now_ms: i64, shell: bool) -> Route {
+    if !focus_allows(n, focus, now_ms) || manners::app_off(n, cfg) || manners::quiet_now(n, cfg, now) {
         return Route::Quiet;
     }
     let island = shell && island_on(cfg);
@@ -393,8 +396,9 @@ pub const CALL_GUESSED_MS: u64 = 60_000;
 /// How long a banner stays, ms (None: until dismissed: critical ones and a
 /// call the app declared ringing). A call guessed from its words stays
 /// CALL_GUESSED_MS; otherwise the app's own timeout, held to 2 s .. 60 s,
-/// when it gives one, else 5 s
-pub fn banner_ms(n: &Note) -> Option<u64> {
+/// when it gives one, else yours (`notifications.bannerSeconds`, 5 s; 0:
+/// until dismissed). With "until dismissed" no app's own time cuts it short
+pub fn banner_ms(n: &Note, cfg: &Value) -> Option<u64> {
     if n.urgency == CRITICAL {
         return None;
     }
@@ -406,7 +410,22 @@ pub fn banner_ms(n: &Note) -> Option<u64> {
     }
     // (an app's own timeout within 2 s .. 60 s: never gone before it's seen,
     // never pinned for days without being critical)
-    Some(if n.expire_timeout > 0 { (n.expire_timeout as u64).clamp(2000, 60_000) } else { 5000 })
+    // (an app that asks for "never", 0, gets your time: many send it without
+    // meaning it, and a banner nobody dismisses would stay for good)
+    let yours = banner_seconds(cfg);
+    if yours == 0 {
+        return None;
+    }
+    Some(if n.expire_timeout > 0 { (n.expire_timeout as u64).clamp(2000, 60_000) } else { yours * 1000 })
+}
+
+/// How long you want banners to stay (0: until dismissed)
+pub fn banner_seconds(cfg: &Value) -> u64 {
+    match cfg["notifications"]["bannerSeconds"].as_f64() {
+        Some(s) if s <= 0.0 => 0,
+        Some(s) => (s as u64).clamp(2, 60),
+        None => 5,
+    }
 }
 
 /// The time on a card (Notifications.qml's timeLabel): "now", "5m ago",
@@ -484,6 +503,12 @@ impl Store {
         let over = self.list.len().saturating_sub(KEEP);
         Added::New(self.list.drain(..over).map(|n| n.id).collect())
     }
+    /// Where it goes now (it popped up again: the shell plays its sound by it)
+    pub fn set_route(&mut self, id: u32, route: Route) {
+        if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
+            n.route = route.name().into();
+        }
+    }
     pub fn remove(&mut self, id: u32) -> Option<Note> {
         let i = self.list.iter().position(|n| n.id == id)?;
         Some(self.list.remove(i))
@@ -522,6 +547,13 @@ pub fn history_read(text: &str, bus: &str) -> Store {
         }
         _ => Store::default(),
     }
+}
+
+/// A list another login left (its bus isn't this one's), or one that can't be
+/// read: its text must not stay on disk (24 Dec: it stayed until the next
+/// change). False for this login's own, and while the bus isn't known
+pub fn history_stale(text: &str, bus: &str) -> bool {
+    !bus.is_empty() && serde_json::from_str::<History>(text).map_or(true, |h| h.version <= 1 && h.bus != bus)
 }
 
 #[cfg(test)]
@@ -654,18 +686,30 @@ mod tests {
 
     #[test]
     fn timeouts_by_urgency() {
-        assert_eq!(banner_ms(&note("a", "")), Some(5000));
-        assert_eq!(banner_ms(&Note { expire_timeout: 0, ..note("a", "") }), Some(5000));
-        assert_eq!(banner_ms(&Note { expire_timeout: 12000, ..note("a", "") }), Some(12000));
-        assert_eq!(banner_ms(&Note { urgency: LOW, ..note("a", "") }), Some(5000));
-        assert_eq!(banner_ms(&Note { urgency: CRITICAL, ..note("a", "") }), None);
+        let d = Value::Null;
+        assert_eq!(banner_ms(&note("a", ""), &d), Some(5000));
+        assert_eq!(banner_ms(&Note { expire_timeout: 0, ..note("a", "") }, &d), Some(5000));
+        assert_eq!(banner_ms(&Note { expire_timeout: 12000, ..note("a", "") }, &d), Some(12000));
+        assert_eq!(banner_ms(&Note { urgency: LOW, ..note("a", "") }, &d), Some(5000));
+        assert_eq!(banner_ms(&Note { urgency: CRITICAL, ..note("a", "") }, &d), None);
         // (a call guessed from its words stays a minute; one the app declared rings on)
-        assert_eq!(banner_ms(&Note { category: "im".into(), ..note("Incoming call", "Ann") }), Some(CALL_GUESSED_MS));
-        assert_eq!(banner_ms(&Note { category: "call.incoming".into(), ..note("Ann", "") }), None);
+        assert_eq!(banner_ms(&Note { category: "im".into(), ..note("Incoming call", "Ann") }, &d), Some(CALL_GUESSED_MS));
+        assert_eq!(banner_ms(&Note { category: "call.incoming".into(), ..note("Ann", "") }, &d), None);
         // (no hint: not a call, an ordinary banner)
-        assert_eq!(banner_ms(&note("Incoming call", "Ann")), Some(5000));
-        assert_eq!(banner_ms(&Note { expire_timeout: 1, ..note("a", "") }), Some(2000));
-        assert_eq!(banner_ms(&Note { expire_timeout: i32::MAX, ..note("a", "") }), Some(60_000));
+        assert_eq!(banner_ms(&note("Incoming call", "Ann"), &d), Some(5000));
+        assert_eq!(banner_ms(&Note { expire_timeout: 1, ..note("a", "") }, &d), Some(2000));
+        assert_eq!(banner_ms(&Note { expire_timeout: i32::MAX, ..note("a", "") }, &d), Some(60_000));
+        // your own time (24 Dec: always 5 s before), an app's own over it
+        let ten = json!({"notifications": {"bannerSeconds": 10}});
+        assert_eq!(banner_ms(&note("a", ""), &ten), Some(10_000));
+        assert_eq!(banner_ms(&Note { expire_timeout: 0, ..note("a", "") }, &ten), Some(10_000));
+        assert_eq!(banner_ms(&Note { expire_timeout: 3000, ..note("a", "") }, &ten), Some(3000));
+        // until dismissed: nothing cuts it short
+        let stay = json!({"notifications": {"bannerSeconds": 0}});
+        assert_eq!(banner_ms(&note("a", ""), &stay), None);
+        assert_eq!(banner_ms(&Note { expire_timeout: 3000, ..note("a", "") }, &stay), None);
+        // (a number that makes no sense is held to 2 s .. 60 s)
+        assert_eq!(banner_ms(&note("a", ""), &json!({"notifications": {"bannerSeconds": 9999}})), Some(60_000));
     }
 
     #[test]
@@ -690,22 +734,23 @@ mod tests {
     #[test]
     fn routes() {
         let now = 0;
+        let calm = manners::Now::default();
         let off = Value::Null;
         let n = note("Ann", "Hi");
         let cfg = json!({});
-        assert_eq!(route(&n, &cfg, &off, now, true), Route::Banner);
+        assert_eq!(route(&n, &cfg, &off, &calm, now, true), Route::Banner);
         let cards = json!({"island": {"enabled": true, "events": ["notifications"]}});
-        assert_eq!(route(&n, &cards, &off, now, true), Route::Island);
+        assert_eq!(route(&n, &cards, &off, &calm, now, true), Route::Island);
         // critical ones are banners even then; without the shell, banners
-        assert_eq!(route(&Note { urgency: CRITICAL, ..n.clone() }, &cards, &off, now, true), Route::Banner);
-        assert_eq!(route(&n, &cards, &off, now, false), Route::Banner);
-        assert_eq!(route(&n, &json!({"island": {"enabled": false, "events": ["notifications"]}}), &off, now, true), Route::Banner);
+        assert_eq!(route(&Note { urgency: CRITICAL, ..n.clone() }, &cards, &off, &calm, now, true), Route::Banner);
+        assert_eq!(route(&n, &cards, &off, &calm, now, false), Route::Banner);
+        assert_eq!(route(&n, &json!({"island": {"enabled": false, "events": ["notifications"]}}), &off, &calm, now, true), Route::Banner);
         // calls: the island's call card by default (a newer kind), a banner when switched off
         let call = Note { category: "im.received".into(), ..note("Incoming call", "Ann") };
-        assert_eq!(route(&call, &cfg, &off, now, true), Route::Call);
-        assert_eq!(route(&call, &json!({"island": {"events": [], "known": ["calls"]}}), &off, now, true), Route::Banner);
+        assert_eq!(route(&call, &cfg, &off, &calm, now, true), Route::Call);
+        assert_eq!(route(&call, &json!({"island": {"events": [], "known": ["calls"]}}), &off, &calm, now, true), Route::Banner);
         // Focus holds it
-        assert_eq!(route(&n, &cfg, &json!({"active": "dnd"}), now, true), Route::Quiet);
+        assert_eq!(route(&n, &cfg, &json!({"active": "dnd"}), &calm, now, true), Route::Quiet);
         assert!(island_wants(&json!({}), "calls") && !island_wants(&json!({}), "notifications"));
         // the privacy alert (an app starting on the microphone or camera): a
         // newer kind, on until switched off
@@ -769,6 +814,9 @@ mod tests {
         assert!(history_read(&text, "bus-2").list.is_empty());
         assert!(history_read("{oops", "bus-1").list.is_empty());
         assert!(history_read(&text, "").list.is_empty());
+        // the last login's text goes from the disk; this one's stays
+        assert!(history_stale(&text, "bus-2") && history_stale("{oops", "bus-1"));
+        assert!(!history_stale(&text, "bus-1") && !history_stale(&text, ""));
         // a file from a later version with more fields still reads
         let more = text.replacen("\"bus\"", "\"extra\":1,\"bus\"", 1);
         assert_eq!(history_read(&more, "bus-1").list.len(), 1);

@@ -158,6 +158,100 @@ pub fn showing_now(cfg: &Value, material: bool) -> String {
     picture(cfg, &Context { material, day: Day::now(sunrise, sunset), bundled: &file, folder: &folder, poster: poster.as_deref() })
 }
 
+// ── A picture of a display's own (24 Dec) ───────────────────────────────────
+
+/// What a display says it is, the same from Hyprland and from Wayland
+/// (Wayland's ends with its connector, " (DP-1)", and has no commas)
+fn bare(description: &str, name: &str) -> String {
+    let d = description.trim();
+    let d = d.strip_suffix(&format!("({name})")).unwrap_or(d);
+    d.replace(',', "").trim().to_string()
+}
+
+/// What `wallpaper.displays` keeps a display's picture by: the monitor, not
+/// the port it's on; the connector for one that says nothing, and for the
+/// second of two the same (as the displays' settings and Spaces). `outs`:
+/// every connected one's (connector, description)
+pub fn display_key(name: &str, outs: &[(String, String)]) -> String {
+    let d = outs.iter().find(|o| o.0 == name).map(|o| bare(&o.1, name)).unwrap_or_default();
+    if d.is_empty() || outs.iter().any(|o| o.0.as_str() < name && bare(&o.1, &o.0) == d) {
+        name.to_string()
+    } else {
+        format!("desc:{d}")
+    }
+}
+
+/// The picture chosen for this display alone (`wallpaper.displays`: a
+/// "key<tab>path" line each); None: the one for every display
+pub fn own_in(cfg: &Value, name: &str, outs: &[(String, String)]) -> Option<String> {
+    let lines = cfg["wallpaper"]["displays"].as_array().filter(|l| !l.is_empty())?;
+    let key = display_key(name, outs);
+    lines.iter().filter_map(|l| l.as_str()?.split_once('\t')).find(|(k, p)| *k == key && !p.is_empty()).map(|(_, p)| p.to_string())
+}
+
+/// `wallpaper.displays` with this display's picture changed ("": none of its own)
+pub fn with_own(lines: &[String], key: &str, path: &str) -> Vec<String> {
+    let mut out: Vec<String> = lines.iter().filter(|l| l.split_once('\t').is_some_and(|(k, _)| k != key)).cloned().collect();
+    if !path.is_empty() {
+        out.push(format!("{key}\t{path}"));
+    }
+    out
+}
+
+/// The connected displays' (connector, description)
+pub fn outputs(st: &crate::wayland::State) -> Vec<(String, String)> {
+    st.outputs_now().into_iter().map(|(o, n)| (n, st.outputs.info(&o).and_then(|i| i.description).unwrap_or_default())).collect()
+}
+
+/// `own_in` for a screen of this session, while the picture is there
+pub fn own(st: &crate::wayland::State, name: &str) -> Option<String> {
+    // (none, as by default: nothing looked up)
+    st.shell.cfg["wallpaper"]["displays"].as_array().filter(|l| !l.is_empty())?;
+    own_in(&st.shell.cfg, name, &outputs(st)).filter(|p| crate::away::is_file(Path::new(p), true))
+}
+
+/// The picture showing on this screen now. The colours (Material's) keep
+/// coming from `showing_now`, the one for every display
+pub fn showing_on(st: &crate::wayland::State, name: &str) -> String {
+    own(st, name).unwrap_or_else(|| showing_now(&st.shell.cfg, st.shell.look.material))
+}
+
+#[cfg(test)]
+mod own_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn outs(l: &[(&str, &str)]) -> Vec<(String, String)> {
+        l.iter().map(|(n, d)| (n.to_string(), d.to_string())).collect()
+    }
+
+    #[test]
+    fn a_picture_follows_its_monitor_not_the_port() {
+        // (Hyprland's words for it, and Wayland's)
+        assert_eq!(display_key("DP-1", &outs(&[("DP-1", "Dell, Inc. U27 A1")])), "desc:Dell Inc. U27 A1");
+        assert_eq!(display_key("DP-3", &outs(&[("DP-3", "Dell Inc. U27 A1 (DP-3)")])), "desc:Dell Inc. U27 A1");
+        // two the same: the second by its connector; one that says nothing too
+        let two = outs(&[("DP-1", "Dell U27 (DP-1)"), ("DP-2", "Dell U27 (DP-2)"), ("DP-4", "")]);
+        assert_eq!([display_key("DP-1", &two), display_key("DP-2", &two), display_key("DP-4", &two)], ["desc:Dell U27", "DP-2", "DP-4"]);
+        let cfg = json!({"wallpaper": {"path": "/all.jpg", "displays": ["desc:Dell U27\t/one.jpg"]}});
+        assert_eq!(own_in(&cfg, "HDMI-A-1", &outs(&[("HDMI-A-1", "Dell U27 (HDMI-A-1)")])).as_deref(), Some("/one.jpg"));
+        assert_eq!(own_in(&cfg, "DP-2", &two), None);
+        // none chosen, the default: one for all
+        assert_eq!(own_in(&json!({"wallpaper": {"path": "/all.jpg"}}), "DP-1", &two), None);
+        // and the colours stay the main picture's
+        assert_eq!(showing_now(&cfg, true), "/all.jpg");
+    }
+
+    #[test]
+    fn choosing_and_going_back() {
+        let one = with_own(&[], "desc:A", "/a.jpg");
+        let two = with_own(&one, "DP-2", "/b.jpg");
+        assert_eq!(two, ["desc:A\t/a.jpg", "DP-2\t/b.jpg"]);
+        assert_eq!(with_own(&two, "desc:A", "/c.jpg"), ["DP-2\t/b.jpg", "desc:A\t/c.jpg"]);
+        assert_eq!(with_own(&two, "desc:A", ""), ["DP-2\t/b.jpg"]);
+    }
+}
+
 fn non_empty(p: &str) -> Option<String> {
     (!p.is_empty()).then(|| p.to_string())
 }

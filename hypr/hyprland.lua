@@ -9,6 +9,7 @@ TESSERA_USER_DIR = cfg .. "/tessera"
 pcall(dofile, dir .. "/tessera/discrete-gpu.lua") -- Settings → Displays → Draw on the NVIDIA GPU (off by default)
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
 pcall(dofile, TESSERA_USER_DIR .. "/monitors.lua") -- per-display settings from Settings → Displays
+pcall(dofile, dir .. "/tessera/displays.lua") -- one display always on; the closed lid
 hl.config({
     input = {
         kb_layout = "us", -- (only until keyboard.lua, below, sets yours)

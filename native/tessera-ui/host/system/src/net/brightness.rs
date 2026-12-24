@@ -13,7 +13,8 @@
 //! time.
 //!
 //! Calls (prefix "brightness"): set(v, quiet), setFor(id, v, quiet), rescan.
-//! IPC `brightness rescan | status`. State on the bus as "brightness": {value,
+//! IPC `brightness rescan | status | dim | undim` (dim/undim: the idle step's,
+//! idle-action.sh, for external monitors; IdleDim). State on the bus as "brightness": {value,
 //! available, external, displayName, displays:[{id,name,value,builtIn}],
 //! ddcDisplays:[{output,bus,model}], ddcValues, ddcInstalled, ddcProblem,
 //! ddcScanned, ddcScanning, backlight}. And in the host's state, for the
@@ -99,7 +100,85 @@ pub fn parse_vcp(text: &str) -> Option<(u32, u32)> {
 
 const DETECT: &str = "set -- /dev/i2c-*; [ -e \"$1\" ] || { echo 'PROBLEM module'; exit 0; }; ok=; for d; do [ -r \"$d\" ] && [ -w \"$d\" ] && ok=1; done; [ -n \"$ok\" ] || { echo 'PROBLEM access'; exit 0; }; exec ddcutil detect --brief 2>&1";
 
+/// External monitors dimmed while you're away (24 Dec: only a laptop's own
+/// screen dimmed). What each was at is kept in a file until it's read back at
+/// that level: a monitor keeps the level it's given through a crash or a
+/// restart, and one just waking from its sleep often misses the first write.
+#[derive(Debug, Default)]
+pub struct IdleDim {
+    /// output -> its level before
+    was: BTreeMap<String, f64>,
+    /// those being put back -> how often it was tried
+    back: BTreeMap<String, u32>,
+}
+
+/// The idle level: a tenth, as the laptop's own screen (idle-action.sh)
+const DIM_TO: f64 = 0.1;
+const TRIES: u32 = 6;
+
+impl IdleDim {
+    pub fn load(text: &str) -> Self {
+        Self { was: serde_json::from_str(text).unwrap_or_default(), back: BTreeMap::new() }
+    }
+    pub fn text(&self) -> String {
+        if self.was.is_empty() { String::new() } else { serde_json::to_string(&self.was).unwrap_or_default() }
+    }
+    /// You're away: what to write (never brighter; one dimmed already keeps
+    /// the level it had first)
+    pub fn dim(&mut self, values: &BTreeMap<String, f64>) -> Vec<(String, f64)> {
+        let mut out = vec![];
+        for (o, v) in values.iter().filter(|(_, v)| **v > DIM_TO) {
+            self.was.entry(o.clone()).or_insert(*v);
+            out.push((o.clone(), DIM_TO));
+        }
+        self.back.clear();
+        out
+    }
+    /// You're back: what to write
+    pub fn undim(&mut self) -> Vec<(String, f64)> {
+        self.back = self.was.keys().map(|o| (o.clone(), 0)).collect();
+        self.was.iter().map(|(o, v)| (o.clone(), *v)).collect()
+    }
+    /// A level read back while putting it back (None: it didn't answer).
+    /// Some: write this again
+    pub fn read(&mut self, output: &str, got: Option<f64>) -> Option<f64> {
+        let tries = self.back.get_mut(output)?;
+        let want = self.was.get(output).copied()?;
+        if got.is_some_and(|g| (g - want).abs() < 0.02) {
+            self.touched(output);
+            return None;
+        }
+        *tries += 1;
+        if *tries >= TRIES {
+            // (off or gone: its level stays in the file, for the next time
+            // it's found)
+            self.back.remove(output);
+            return None;
+        }
+        Some(want)
+    }
+    /// You set it yourself, or it's back: nothing to put back
+    pub fn touched(&mut self, output: &str) -> bool {
+        self.back.remove(output);
+        self.was.remove(output).is_some()
+    }
+    /// What it was at before the dim (a brightness key steps from there: its
+    /// press is also what wakes the screen)
+    pub fn level(&self, output: &str) -> Option<f64> {
+        self.was.get(output).copied()
+    }
+    pub fn restoring(&self) -> Vec<String> {
+        self.back.keys().cloned().collect()
+    }
+}
+
+fn dim_note() -> std::path::PathBuf {
+    crate::util::state_dir().join("idle-dimmed-displays.json")
+}
+
 enum M {
+    /// look whether the displays being put back are
+    CheckBack,
     StartScan,
     Detected(String),
     Read(String, String),
@@ -127,6 +206,10 @@ pub struct Brightness {
     installed: bool,
     /// levels set on an external display (the OSD shows each)
     changes: u64,
+    idle: IdleDim,
+    /// dimmed by this shell, and you aren't back yet
+    dimmed_here: bool,
+    check: slint::Timer,
 }
 
 /// A level stepped by D, kept in LOW..1 on a 0.1 % grid (the keys' step)
@@ -253,6 +336,58 @@ impl Brightness {
         }
     }
 
+    fn keep_note(&self) {
+        let text = self.idle.text();
+        tessera_core::cfgfile::FILES.run(move || {
+            if text.is_empty() {
+                let _ = std::fs::remove_file(dim_note());
+            } else {
+                let _ = crate::util::write_atomic(&dim_note(), &text);
+            }
+        });
+    }
+
+    /// Set by you: what the idle dim remembers for it no longer counts
+    fn set_by_you(&mut self, h: &mut Host, output: &str, v: f64) {
+        if self.idle.touched(output) {
+            self.keep_note();
+        }
+        self.set_ddc(h, output, v);
+    }
+
+    fn idle_dim(&mut self, h: &mut Host) {
+        let here: BTreeMap<String, f64> = self.values.iter().filter(|(o, _)| self.ddc.iter().any(|d| d.output == **o)).map(|(o, v)| (o.clone(), *v)).collect();
+        let set = self.idle.dim(&here);
+        if set.is_empty() {
+            return;
+        }
+        self.dimmed_here = true;
+        self.check.stop();
+        self.keep_note(); // (before the write: a crash between still knows)
+        for (o, v) in set {
+            self.set_ddc(h, &o, v);
+        }
+    }
+
+    fn idle_undim(&mut self, h: &mut Host) {
+        self.dimmed_here = false;
+        for (o, v) in self.idle.undim() {
+            if self.ddc.iter().any(|d| d.output == o) {
+                self.set_ddc(h, &o, v);
+            }
+        }
+        self.check_back(h);
+    }
+
+    /// Read them again in a moment, while any is being put back
+    fn check_back(&mut self, h: &Host) {
+        if self.idle.restoring().is_empty() {
+            return;
+        }
+        let send = h.sender(NAME);
+        self.check.start(slint::TimerMode::SingleShot, Duration::from_millis(2500), move || send(Box::new(M::CheckBack)));
+    }
+
     fn set_backlight(&self, v: f64) {
         brightness::set(v);
     }
@@ -272,6 +407,7 @@ impl Service for Brightness {
         h.st.shell.want("brightness");
         h.st.shell.want("hypr");
         self.installed = has_tool("ddcutil");
+        self.idle = IdleDim::load(&std::fs::read_to_string(dim_note()).unwrap_or_default());
         // A few seconds after start (not in the startup rush)
         self.schedule_scan(h);
         self.publish(h);
@@ -310,7 +446,7 @@ impl Service for Brightness {
                 }
                 if let Some(o) = self.target().map(|d| d.output.clone()) {
                     self.changes += 1;
-                    self.set_ddc(h, &o, f(0));
+                    self.set_by_you(h, &o, f(0));
                 } else if Self::backlight(h).0 {
                     self.set_backlight(f(0));
                 }
@@ -325,9 +461,9 @@ impl Service for Brightness {
                     Self::hush(h);
                 }
                 if let Some(o) = self.target().map(|d| d.output.clone()) {
-                    let now = self.values.get(&o).copied().unwrap_or(0.5);
+                    let now = self.idle.level(&o).or_else(|| self.values.get(&o).copied()).unwrap_or(0.5);
                     self.changes += 1;
-                    self.set_ddc(h, &o, step_level(now, f(0), 0.0));
+                    self.set_by_you(h, &o, step_level(now, f(0), 0.0));
                 } else if let (true, now) = Self::backlight(h) {
                     self.set_backlight(step_level(now, f(0), 0.01));
                 }
@@ -339,7 +475,7 @@ impl Service for Brightness {
                 }
                 if id != "backlight" {
                     self.changes += 1;
-                    self.set_ddc(h, &id, f(1));
+                    self.set_by_you(h, &id, f(1));
                 } else if Self::backlight(h).0 {
                     self.set_backlight(f(1));
                 }
@@ -347,7 +483,7 @@ impl Service for Brightness {
             "hush" => Self::hush(h),
             "rescan" | "rescanDdc" => self.rescan(h),
             // Settings -> Displays' DDC slider: [output, value]
-            "setDdc" => self.set_ddc(h, &str_arg(&a, 0), f(1)),
+            "setDdc" => self.set_by_you(h, &str_arg(&a, 0), f(1)),
             _ => {}
         }
         self.publish(h);
@@ -356,6 +492,11 @@ impl Service for Brightness {
         match func {
             "rescan" => {
                 self.rescan(h);
+                None
+            }
+            "dim" | "undim" => {
+                if func == "dim" { self.idle_dim(h) } else { self.idle_undim(h) }
+                self.publish(h);
                 None
             }
             "status" => {
@@ -372,6 +513,17 @@ impl Service for Brightness {
         let Ok(m) = msg.downcast::<M>() else { return };
         match *m {
             M::StartScan => self.rescan(h),
+            M::CheckBack => {
+                for o in self.idle.restoring() {
+                    if self.ddc.iter().any(|d| d.output == o) {
+                        self.read_ddc(h, &o);
+                    } else {
+                        self.idle.read(&o, None);
+                    }
+                }
+                // (a read that never comes back answers empty after its limit)
+                self.check_back(h);
+            }
             M::Detected(t) => {
                 self.detecting = false;
                 self.scanned = true;
@@ -389,9 +541,22 @@ impl Service for Brightness {
                 for o in self.ddc.iter().map(|d| d.output.clone()).collect::<Vec<_>>() {
                     self.read_ddc(h, &o);
                 }
+                // (dimmed when the shell last ended: put back; but not while
+                // you're still away and this shell dimmed them)
+                if !self.dimmed_here {
+                    self.idle_undim(h);
+                }
             }
             M::Read(output, t) => {
-                if let Some((cur, max)) = parse_vcp(&t) {
+                let read = parse_vcp(&t);
+                let had = self.idle.text();
+                if let Some(v) = self.idle.read(&output, read.map(|(c, m)| c as f64 / m as f64)) {
+                    self.pending.insert(output.clone(), v);
+                }
+                if self.idle.text() != had {
+                    self.keep_note();
+                }
+                if let Some((cur, max)) = read {
                     self.max.insert(output.clone(), max);
                     // (don't undo a change made while this read was running)
                     if !self.pending.contains_key(&output) {
@@ -411,11 +576,38 @@ impl Service for Brightness {
     }
     fn quit(&mut self, _h: &mut Host) {
         self.scan.stop();
+        self.check.stop();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_monitor_dimmed_while_away_gets_its_level_back() {
+        use super::IdleDim;
+        let v = |l: &[(&str, f64)]| l.iter().map(|(o, v)| (o.to_string(), *v)).collect::<std::collections::BTreeMap<_, _>>();
+        let mut d = IdleDim::default();
+        // only what is brighter than a tenth
+        assert_eq!(d.dim(&v(&[("DP-1", 0.8), ("DP-2", 0.05)])), vec![("DP-1".to_string(), 0.1)]);
+        // dimmed again before you're back: still the first level
+        d.dim(&v(&[("DP-1", 0.5)]));
+        assert_eq!(d.level("DP-1"), Some(0.8));
+        // the shell ends and starts again: the file knows
+        let mut d = IdleDim::load(&d.text());
+        assert_eq!(d.undim(), vec![("DP-1".to_string(), 0.8)]);
+        // the first write missed (it was waking): written again, then done
+        assert_eq!(d.read("DP-1", None), Some(0.8));
+        assert_eq!(d.read("DP-1", Some(0.1)), Some(0.8));
+        assert_eq!(d.read("DP-1", Some(0.8)), None);
+        assert!(d.text().is_empty() && d.restoring().is_empty());
+        // one that never answers isn't asked for ever, and is still remembered
+        d.dim(&v(&[("DP-1", 0.8)]));
+        d.undim();
+        assert!((0..20).filter(|_| d.read("DP-1", None).is_some()).count() < 6);
+        assert!(d.restoring().is_empty() && !d.text().is_empty());
+        // set by you meanwhile: yours stays
+        assert!(d.touched("DP-1") && d.undim().is_empty());
+    }
 
     #[test]
     fn a_key_steps_the_level_and_never_goes_past_its_ends() {

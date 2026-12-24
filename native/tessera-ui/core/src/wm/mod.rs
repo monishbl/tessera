@@ -389,10 +389,23 @@ pub struct Wall {
     pub path: String,
     pub image: Option<slint::Image>,
     asked: String,
+    /// the displays with a picture of their own: connector -> its path, and
+    /// those pictures (None: on its way; 24 Dec)
+    own: std::collections::HashMap<String, String>,
+    own_images: std::collections::HashMap<String, Option<slint::Image>>,
 }
 
 impl Wall {
     pub fn want(&mut self, st: &State, part: &'static str, size: (u32, u32)) {
+        self.own = st.outputs_now().into_iter().filter_map(|(_, n)| crate::wallpaper::own(st, &n).map(|p| (n, p))).collect();
+        let own = &self.own;
+        self.own_images.retain(|p, _| own.values().any(|o| o == p));
+        for p in own.values() {
+            if !self.own_images.contains_key(p) {
+                self.own_images.insert(p.clone(), None);
+                Self::load(st, part, p.clone(), size);
+            }
+        }
         let p = crate::wallpaper::showing_now(&st.shell.cfg, st.shell.look.material);
         if p == self.asked {
             return;
@@ -403,6 +416,16 @@ impl Wall {
             self.image = None;
             return;
         }
+        Self::load(st, part, p, size);
+    }
+
+    /// The picture for this screen: its own, else the one for every display
+    /// (also while its own is on its way)
+    pub fn on(&self, output: &str) -> Option<slint::Image> {
+        self.own.get(output).and_then(|p| self.own_images.get(p)).cloned().flatten().or_else(|| self.image.clone())
+    }
+
+    fn load(st: &State, part: &'static str, p: String, size: (u32, u32)) {
         let to = st.shell.sender(part);
         std::thread::spawn(move || {
             let px = image::open(&p).ok().map(|i| {
@@ -416,9 +439,13 @@ impl Wall {
     }
 
     pub fn got(&mut self, w: WallPicture) {
+        let image = w.1.map(slint::Image::from_rgba8);
+        if let Some(i) = self.own_images.get_mut(&w.0) {
+            i.clone_from(&image);
+        }
         if w.0 == self.asked {
             self.path = w.0;
-            self.image = w.1.map(slint::Image::from_rgba8);
+            self.image = image;
         }
     }
 }

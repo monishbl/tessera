@@ -12,6 +12,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -249,7 +250,9 @@ class Collect(unittest.TestCase):
             for pkg in ("linux-6.17.1.arch1-1", "linux-firmware-20261001-1", "hyprland-0.56.2-1"):
                 (r / "var/lib/pacman/local" / pkg).mkdir(parents=True)
             hw = load(d)
-            f = hw.collect(run=lambda *a, **k: (_ for _ in ()).throw(OSError("no commands in tests")))
+            # (not this computer's own monitors.lua)
+            with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(r / "config")}):
+                f = hw.collect(run=lambda *a, **k: (_ for _ in ()).throw(OSError("no commands in tests")))
         self.assertEqual(f["cpu"], "intel")
         self.assertTrue(f["laptop"])
         self.assertEqual(sorted(f["installed"]), ["hyprland", "linux", "linux-firmware"])

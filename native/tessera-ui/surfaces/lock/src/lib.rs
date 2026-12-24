@@ -269,6 +269,17 @@ struct Win {
     cards: Rows<ui::LNote>,
 }
 
+/// Display -> its own picture (None: the one for every display)
+type OwnPictures = std::collections::HashMap<String, Option<String>>;
+
+/// The picture for this display: its own, else `every`
+fn picture_for(own: &mut OwnPictures, st: &State, output: &str, every: &str) -> String {
+    if !own.contains_key(output) {
+        own.insert(output.to_string(), crate::wallpaper::own(st, output));
+    }
+    own[output].clone().unwrap_or_else(|| every.to_string())
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Note {
     key: String,
@@ -398,6 +409,9 @@ pub struct Lock {
     material: bool,
     /// the wallpaper showing now (read with the settings)
     wall_path: String,
+    /// each display's own picture, looked up once, not each frame: again at
+    /// each minute, a settings change, a display that comes or goes (24 Dec)
+    wall_own: OwnPictures,
     /// that wallpaper's measurement for the ink over it (services::wallpaper)
     wall_ink: crate::services::wallpaper::Follow,
     real: bool,
@@ -510,6 +524,7 @@ impl Default for Lock {
             demo,
             material: false,
             wall_path: String::new(),
+            wall_own: Default::default(),
             wall_ink: Default::default(),
             real,
             backend: auth::backend(real),
@@ -1035,8 +1050,6 @@ impl Lock {
             m => m,
         }
         .to_string();
-        // (the wallpaper's measurement, when it's the one showing)
-        let wall = st.shell.get::<crate::services::wallpaper::WallTop>().filter(|t| self.wall_ink.is(t)).cloned();
         let text = s(&c, "text", "auto").to_string();
         let roles: std::collections::HashMap<String, String> = if look.material { crate::theme::look_roles(&look).into_iter().collect() } else { Default::default() };
         let r = |k: &str| roles.get(k).map(|v| hex(v)).unwrap_or(slint::Color::from_rgb_u8(255, 255, 255));
@@ -1049,6 +1062,7 @@ impl Lock {
             // the clock and date (this screen's top 6..44 %, both layouts'
             // clocks), light ink on a dark one; "dark" / "light" as set
             let screen = crate::surfaces::kit::screen_named(st, &w.output).unwrap_or((1920.0, 1080.0));
+            let wall = self.wall_ink.top_on(st, &w.output);
             // (#307: each bare text's ink from the wallpaper where it sits:
             // the clock's, the sign-in block's, the cards' column's)
             let ink_at = |region: (f32, f32, f32, f32)| match text.as_str() {
@@ -1111,6 +1125,7 @@ impl Lock {
             return;
         }
         self.minute = (t.h, t.mi);
+        self.wall_own.clear();
         // (a time-of-day wallpaper steps on: the picture, and the ink over
         // it, follow; each screen decodes the new one in after_frame)
         let path = crate::wallpaper::showing_now(&st.shell.cfg, st.shell.look.material);
@@ -2408,6 +2423,7 @@ impl Part for Lock {
     }
 
     fn output_added(&mut self, st: &mut State, output: &WlOutput, name: &str) {
+        self.wall_own.clear();
         if self.held && (self.lock.is_some() || self.demo) {
             self.window(st, output, name);
         }
@@ -2415,6 +2431,7 @@ impl Part for Lock {
     }
 
     fn output_removed(&mut self, st: &mut State, name: &str) {
+        self.wall_own.clear();
         if let Some(i) = self.wins.iter().position(|w| w.output == name) {
             let w = self.wins.remove(i);
             if let Some(i) = w.inhibitor {
@@ -2946,10 +2963,12 @@ impl Part for Lock {
         if self.wall_path.is_empty() {
             self.wall_path = crate::wallpaper::showing_now(&st.shell.cfg, st.shell.look.material);
         }
-        let path = self.wall_path.clone();
+        let every = self.wall_path.clone();
         let mut sized = false;
         for i in 0..self.wins.len() {
             let w = &mut self.wins[i];
+            // (this display's own picture, when it has one)
+            let path = picture_for(&mut self.wall_own, st, &w.output, &every);
             let f = kbd.as_ref().is_some_and(|k| Rc::ptr_eq(k, &w.surface));
             if let Some(a) = w.a11y.as_mut() {
                 a.update(false, f);
@@ -2985,7 +3004,7 @@ impl Part for Lock {
             self.notes_push(st);
             self.drift(st, true);
         }
-        self.intro.after_frame(st, &path);
+        self.intro.after_frame(st, &every, &mut self.wall_own);
     }
 
     fn command(&mut self, _st: &mut State, _cmd: &crate::shell::Command) {}

@@ -286,7 +286,9 @@ pub fn displays(cx: &mut Ctx, p: &mut Page) {
 
         let n = name.clone();
         let use_it = cx.on(move |cx, _| ask(cx, "displaysSet", json!([n, if on { json!({"enabled": false}) } else { json!({"enabled": true, "mirror": ""}) }])));
-        let mut rows = vec![Row::new("Use this display").detail(if only { "The only display that's on can't be turned off" } else { "" }).switch(on, use_it).enabled(!only)];
+        let shut = m["lidClosed"].as_bool() == Some(true);
+        let why = if shut { "Off while the lid is closed; it comes back when you open it" } else if only { "The only display that's on can't be turned off" } else { "" };
+        let mut rows = vec![Row::new("Use this display").detail(why).switch(on, use_it).enabled(!only && !shut)];
 
         // Mirror
         let others: Vec<&Value> = mons.iter().filter(|o| s(&o["name"]) != name && o["enabled"].as_bool() == Some(true) && s(&o["mirror"]).is_empty()).collect();

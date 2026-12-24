@@ -748,7 +748,7 @@ impl Desktop {
         let items = self.items.clone();
         let px = (104.0 * self.scale() / 2.0).ceil() as u32 * 2;
         // (each name's ink follows the wallpaper under it: dark on a light patch)
-        let wall = st.shell.get::<tessera_core::services::wallpaper::WallTop>().filter(|w| self.wall_ink.is(w)).cloned();
+        let wall = self.win.as_ref().and_then(|w| self.wall_ink.top_on(st, &w.output));
         let screen = self.win.as_ref().map(|w| w.surface.logical_size()).map_or((1920.0, 1080.0), |(w, h)| (w as f32, h as f32));
         items
             .iter()

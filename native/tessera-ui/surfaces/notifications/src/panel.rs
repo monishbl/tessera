@@ -801,7 +801,7 @@ impl Notifications {
         if is_bare {
             // (the title over the wallpaper: its ink follows what's under it)
             self.nc.wall.check(&st.shell.cfg, material, &st.tx, false);
-            let wall = st.shell.get::<crate::services::wallpaper::WallTop>().filter(|w| self.nc.wall.is(w)).cloned();
+            let wall = self.nc.wall.top_on(st, &win.output);
             let screen = crate::surfaces::kit::screen_named(st, &win.output).unwrap_or((1920.0, 1080.0));
             let rect = (ui.get_body_x() + 16.0, ui.get_body_y() + 16.0, (ui.get_body_width() - 32.0).max(1.0), 28.0);
             ui.set_title_dark(title_dark(wall.as_ref(), screen, rect));

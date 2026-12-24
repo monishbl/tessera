@@ -27,11 +27,52 @@ fn db() -> String {
     cb::db_path()
 }
 
-/// The ids cliphist lists, newest first (200 at most, as the QML keeps)
-fn list_ids(db: &str) -> Vec<String> {
+/// What the shell shows and stamps: the newest 200 (as the QML keeps)
+const SHOWN: usize = 200;
+
+/// cliphist's list, newest first: (id, its preview)
+fn list_rows(db: &str) -> Vec<(String, String)> {
     let out = Command::new("cliphist").args(["-db-path", db, "list"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    text.lines().filter_map(|l| l.split_once('\t').map(|(id, _)| id.to_string())).take(200).collect()
+    text.lines().filter_map(|l| l.split_once('\t').map(|(id, t)| (id.to_string(), t.to_string()))).collect()
+}
+
+/// Settings → Privacy & Security → Clipboard history: what was copied longer
+/// ago than this many ms goes (0: kept, the default)
+pub fn keep_ms(cfg: &Value) -> i64 {
+    cfg["clipboard"]["keepHours"].as_f64().unwrap_or(0.0).max(0.0) as i64 * 3_600_000
+}
+
+/// The entries whose time is up. Never a pinned one. One past the 200 stamped
+/// is older than those: gone with the oldest of them.
+pub fn expired(rows: &[(String, String)], stamps: &HashMap<String, i64>, pins: &[cb::Pin], keep: i64, now: i64) -> Vec<String> {
+    if keep <= 0 {
+        return Vec::new();
+    }
+    let mut at = now;
+    rows.iter()
+        .filter(|(id, text)| {
+            at = stamps.get(id).copied().filter(|t| *t > 0).unwrap_or(at);
+            let pinned = pins.iter().any(|p| p.source.as_deref() == Some(id.as_str())) || cb::is_pinned(&cb::Entry { id: id.clone(), text: text.clone(), image: None }, pins);
+            now - at > keep && !pinned
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// Drop these from cliphist, and their decoded pictures
+fn forget(db: &str, ids: &[String]) {
+    use std::io::Write;
+    let Ok(mut c) = Command::new("cliphist").args(["-db-path", db, "delete"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return };
+    if let Some(mut i) = c.stdin.take() {
+        let _ = i.write_all(ids.iter().map(|id| format!("{id}\t\n")).collect::<String>().as_bytes());
+    }
+    let _ = c.wait();
+    for f in std::fs::read_dir(cb::preview_dir()).into_iter().flatten().flatten() {
+        if f.path().file_stem().and_then(|s| s.to_str()).is_some_and(|s| ids.iter().any(|i| i == s)) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
 }
 
 fn stamps_path() -> PathBuf {
@@ -78,6 +119,7 @@ fn watch(ask: mpsc::Receiver<bool>) {
     };
     let mut seen = None;
     let mut first = true;
+    let (mut kept, mut kept_for): (Vec<i64>, i64) = (Vec::new(), 0);
     loop {
         // (the first listing at once)
         let mut asked = false;
@@ -93,17 +135,45 @@ fn watch(ask: mpsc::Receiver<bool>) {
             asked |= a;
         }
         let m = std::fs::metadata(&db).and_then(|m| m.modified()).ok();
-        if !(asked || first || m != seen) {
+        // (with a time limit, looked at by the clock too: something copied
+        // before a long quiet spell goes on time)
+        let keep = keep_ms(&tessera_core::cfgfile::config_value());
+        let due = keep > 0 && {
+            let now = tessera_core::util::now_ms();
+            stamps.values().any(|t| *t > 0 && now - *t > keep && !kept.contains(t)) || (keep != kept_for && !first)
+        };
+        if !(asked || first || m != seen || due) {
             continue;
         }
+        kept_for = keep;
         first = false;
         seen = m;
         if !util::has("cliphist") {
             continue;
         }
         std::thread::sleep(Duration::from_millis(if asked { 0 } else { 300 }));
-        let ids = list_ids(&db);
-        if stamp_rows(&mut stamps, &mut existed, &ids, tessera_core::util::now_ms()) {
+        let mut rows = list_rows(&db);
+        let now = tessera_core::util::now_ms();
+        let ids: Vec<String> = rows.iter().take(SHOWN).map(|(id, _)| id.clone()).collect();
+        let mut changed = stamp_rows(&mut stamps, &mut existed, &ids, now);
+        if keep > 0 {
+            // (copied before the shell kept times: counted from now)
+            for t in stamps.values_mut().filter(|t| **t == 0) {
+                *t = now;
+                changed = true;
+            }
+            let gone = expired(&rows, &stamps, &cb::parse_pins(&json!({"clipPins": pins()}).to_string()), keep, now);
+            if !gone.is_empty() {
+                forget(&db, &gone);
+                rows.retain(|(id, _)| !gone.contains(id));
+                stamps.retain(|id, _| !gone.contains(id));
+                changed = true;
+                seen = std::fs::metadata(&db).and_then(|m| m.modified()).ok();
+            }
+            // (what is past its time and stays is pinned: not a reason to look again)
+            kept = stamps.values().filter(|t| now - **t > keep).copied().collect();
+        }
+        if changed {
             let j: serde_json::Map<String, Value> = stamps.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
             let _ = tessera_core::util::write_atomic(&stamps_path(), Value::Object(j).to_string().as_bytes());
             // (core reads the times: once more, now they're in)
@@ -382,6 +452,20 @@ mod tests {
         assert!(stamp_rows(&mut s, &mut existed, &ids, 2000));
         assert_eq!((s["3"], s.contains_key("1")), (2000, false));
         assert!(!stamp_rows(&mut s, &mut existed, &ids, 3000));
+    }
+
+    #[test]
+    fn old_copies_go_but_never_pinned_ones() {
+        let row = |id: &str, t: &str| (id.to_string(), t.to_string());
+        let rows = [row("5", "new"), row("4", "a password"), row("3", "pinned  text"), row("2", "[[ binary data 12 KiB png 6x4 ]]"), row("1", "past the 200")];
+        let stamps: HashMap<String, i64> = [("5", 9_000), ("4", 1_000), ("3", 1_000), ("2", 900)].map(|(k, v)| (k.to_string(), v)).into();
+        let pin = |text: Option<&str>, source: Option<&str>| cb::Pin { text: text.map(String::from), image: source.map(|_| "/p/1.png".into()), source: source.map(String::from) };
+        assert_eq!(expired(&rows, &stamps, &[], 5_000, 10_000), ["4", "3", "2", "1"]);
+        assert_eq!(expired(&rows, &stamps, &[pin(Some("pinned text"), None), pin(None, Some("2"))], 5_000, 10_000), ["4", "1"]);
+        // off, the default; and nothing old yet
+        assert!(expired(&rows, &stamps, &[], 0, 10_000).is_empty());
+        assert!(expired(&rows, &stamps, &[], 20_000, 10_000).is_empty());
+        assert_eq!((keep_ms(&json!({})), keep_ms(&json!({"clipboard": {"keepHours": 24}}))), (0, 86_400_000));
     }
 
     #[test]

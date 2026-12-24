@@ -384,9 +384,10 @@ impl MissionControl {
         let n = list.len();
         ui.set_expose_count(format!("{n} {}", if n == 1 { "window" } else { "windows" }).into());
         ui.set_expose_icon(expose_icon.unwrap_or_default());
-        ui.set_wallpapers(cfg.wallpapers && self.wall.image.is_some());
-        ui.set_has_wallpaper(self.wall.image.is_some());
-        ui.set_wallpaper(self.wall.image.clone().unwrap_or_default());
+        let wall = self.wall.on(&w.output);
+        ui.set_wallpapers(cfg.wallpapers && wall.is_some());
+        ui.set_has_wallpaper(wall.is_some());
+        ui.set_wallpaper(wall.unwrap_or_default());
     }
 
     fn push(w: &Win, hover: &str) {

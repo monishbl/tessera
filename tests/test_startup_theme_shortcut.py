@@ -19,14 +19,17 @@ TESSERA_HYPR_DIR=root .. '/hypr/tessera'
 TESSERA_USER_DIR='/nonexistent-tessera-test-config'
 TESSERA_RUNTIME_DIR='' -- (the failed-binds file isn't written: never the session's)
 local records={}
-hl={dsp=setmetatable({}, {__index=function(_, key) return function(...) return {kind=key,args={...}} end end}),
+-- (hl.dsp.x(…) and hl.dsp.window.x(…))
+local function dsp(name) return setmetatable({}, {__index=function(_, k) return dsp(name=='' and k or name .. '.' .. k) end, __call=function(_, ...) return {kind=name,args={...}} end}) end
+hl={dsp=dsp(''),
  bind=function(keys,action,opts) table.insert(records,{keys=keys,action=action,opts=opts}) end}
 dofile(root .. '/hypr/tessera/keybinds.lua')
 local press, release, cancel, overview = false,false,false,false
 for _,r in ipairs(records) do
  if type(r.action)=='table' and r.action.kind=='global' then
   local name=r.action.args[1]
-  if name=='tessera:superTap' and r.opts.release then
+  -- (the Rust shell's release has a name of its own)
+  if (name=='tessera:superTap' or name=='tessera:superTapRelease') and r.opts.release then
    assert(r.keys==(mod=='SUPER' and 'Super_L' or 'Alt_L'))
    assert(r.opts.ignore_mods and r.opts.non_consuming)
    release=true

@@ -375,7 +375,7 @@ impl DisplayConnect {
             return;
         }
         w.asked_picture = true;
-        let path = tessera_core::wallpaper::showing_now(&st.shell.cfg, st.shell.look.material);
+        let path = tessera_core::wallpaper::showing_on(st, &w.output);
         let scale = st.output_named(&w.output).and_then(|o| st.outputs.info(&o)).map(|i| i.scale_factor).unwrap_or(1).max(1) as f32;
         let (bw, bh) = ((w.size.0 * scale).ceil() as u32, (w.size.1 * scale).ceil() as u32);
         let to = st.shell.sender(NAME);

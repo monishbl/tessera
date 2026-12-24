@@ -427,6 +427,33 @@ fi
         self.assertEqual(self.screens("open", [("any", "off"), ("any", "on")]), [off, every])
         self.assertEqual(self.screens("open", [("after-sleep",)]), [every])
 
+    def test_the_idle_dim_reaches_other_displays_through_the_shell(self):
+        # (24 Dec: only a laptop's own screen dimmed)
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "bin").mkdir()
+        (d / "tessera").mkdir()
+        for name in ("brightnessctl", "tessera-ui"):
+            (d / "bin" / name).write_text('#!/bin/sh\necho "%s $*" >> "%s/ran"\n' % (name, d))
+            (d / "bin" / name).chmod(0o755)
+        idle = d / "idle"
+        idle.mkdir()
+        env = dict(os.environ, PATH=f"{d}/bin:{os.environ['PATH']}", TESSERA_IDLE_DIR=str(idle),
+                   XDG_RUNTIME_DIR=str(d), XDG_DATA_HOME=str(d / "none"), TESSERA_UI=str(d / "bin/tessera-ui"))
+
+        def step(what):
+            (d / "ran").write_text("")
+            subprocess.run(["bash", str(SCRIPTS / "idle-action.sh"), "any", what], env=env, timeout=10)
+            time.sleep(0.3)
+            return (d / "ran").read_text()
+        # no Rust shell answering: nothing asked
+        self.assertNotIn("tessera-ui", step("dim"))
+        sock = socket.socket(socket.AF_UNIX)
+        self.addCleanup(sock.close)
+        sock.bind(str(d / "tessera/ipc.sock"))
+        self.assertIn("tessera-ui ipc call brightness dim", step("dim"))
+        self.assertIn("tessera-ui ipc call brightness undim", step("undim"))
+
     def test_no_shell_to_lock_still_locks(self):
         # (audit #60: no shell answering meant sleeping unlocked)
         d = Path(tempfile.mkdtemp())

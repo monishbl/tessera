@@ -361,7 +361,14 @@ impl FocusModes {
     pub fn tick(&mut self, h: &mut Host, io: &mut Io) {
         let now = now_ms();
         if self.on() && self.until > 0 && now >= self.until {
-            return self.off(h, io);
+            // (24 Dec: its time ran out, nobody turned it off: a schedule that
+            // holds now carries on; it used to be skipped for the whole night)
+            if self.mode().is_some_and(Self::scheduled_now) {
+                self.until = 0;
+                self.source = "schedule".into();
+                return self.changed(h, io);
+            }
+            return self.end(h, io);
         }
         if let Some(m) = self.mode().cloned() {
             if self.source == "schedule" && !Self::scheduled_now(&m) {

@@ -387,7 +387,16 @@ end
 for _, e in ipairs(shortcuts) do
     if type(e) == "table" and e.keys and not e.disabled then bind(e, true) end
 end
-for _, e in ipairs(later) do bind(e, false) end
+-- (digits, punctuation and letters your layout hasn't got are bound by their
+-- place on the keyboard, 24 Dec: keypos.lua; nil on a US keyboard)
+local okPlaces, places = pcall(function() return loadfile(here .. "/keypos.lua")(here, cfg, userDir) end)
+for _, e in ipairs(later) do
+    if okPlaces and places then
+        local ok, k = pcall(function() return places(keysOf(e.keys), taken) end)
+        if ok and k then e.keys = k end
+    end
+    bind(e, false)
+end
 
 -- Which ones Hyprland refused, for Settings → Keyboard: {"failed": [ids]} in
 -- $XDG_RUNTIME_DIR/tessera-keybinds-failed.json (TESSERA_RUNTIME_DIR: tests), written on every load (an

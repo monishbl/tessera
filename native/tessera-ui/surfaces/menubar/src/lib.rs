@@ -1161,8 +1161,6 @@ impl Menubar {
         let players = st.shell.get::<Players>().cloned().unwrap_or_default();
         let tray_now = st.shell.get::<Tray>().cloned().unwrap_or_default();
         let shell = Self::shell_state(st);
-        // (the wallpaper's measurement, when it's the one showing)
-        let wall = st.shell.get::<WallTop>().filter(|w| self.wall.is(w)).cloned();
         let high_contrast = st.shell.look.contrast > 0;
         let cfg = Self::cfg(st);
         let material = st.shell.look.material;
@@ -1332,6 +1330,7 @@ impl Menubar {
             // light under this bar's strip (its screen's top 32 px, where the
             // picture covers it): dark ink
             let screen = crate::surfaces::kit::screen_named(st, &b.output).unwrap_or((1920.0, 1080.0));
+            let wall = self.wall.top_on(st, &b.output);
             let light = wall.as_ref().is_some_and(|w| w.dark_ink_under(screen, (0.0, 0.0, screen.0, 32.0)).unwrap_or(w.light));
             // Material's pills (no background): pills and all in them take
             // the wallpaper's light or dark (light pills, dark ink on a light
