@@ -150,9 +150,10 @@ pub fn layout(name: &str) -> ([f32; 4], &'static str) {
     }
 }
 
-/// `base`: the focused display's block of spaces (spacemap: each display
-/// owns 100 ids), so "Move to Space 2" means that display's second space
-pub fn window(win: &Client, style: &str, base: i32) -> Vec<Row> {
+/// "Move to Space 2" is the space the bar and Super+2 call 2: the host counts
+/// (spaces sendTo), so gaps, an unplugged display's spaces and one sequence
+/// across displays come out the same (24 Dec; it sent to the display's id 2)
+pub fn window(win: &Client, style: &str) -> Vec<Row> {
     let has = !win.address.is_empty() && !win.class.is_empty();
     let addr = if win.address.starts_with("0x") { win.address.clone() } else { format!("0x{}", win.address) };
     let act = |name: &str, args: &str| Action::Dispatch(format!("hl.dsp.window.{name}({{ {args}{}window = \"address:{addr}\" }})", if args.is_empty() { "" } else { ", " }));
@@ -168,6 +169,7 @@ pub fn window(win: &Client, style: &str, base: i32) -> Vec<Row> {
         ..Default::default()
     };
     let snap = |n: &str| Action::Ipc(vec!["tiling".into(), "snap".into(), n.into()]);
+    let to_space = |n: i32| Action::Ipc(vec!["spaces".into(), "sendTo".into(), addr.clone(), n.to_string()]);
     let en = |r: Row, on: bool| Row { enabled: on, ..r };
     vec![
         en(item("Minimize", act("move", "workspace = \"special:minimized\", follow = false")), has),
@@ -201,9 +203,9 @@ pub fn window(win: &Client, style: &str, base: i32) -> Vec<Row> {
         en(item("Zoom", act("fullscreen", "mode = \"maximized\", action = \"toggle\"")), has),
         en(item("Enter full screen", act("fullscreen", "mode = \"fullscreen\", action = \"toggle\"")), has),
         sep(),
-        en(item("Move to Space 1", act("move", &format!("workspace = {}, follow = false", base + 1))), has),
-        en(item("Move to Space 2", act("move", &format!("workspace = {}, follow = false", base + 2))), has),
-        en(item("Move to Space 3", act("move", &format!("workspace = {}, follow = false", base + 3))), has),
+        en(item("Move to Space 1", to_space(1)), has),
+        en(item("Move to Space 2", to_space(2)), has),
+        en(item("Move to Space 3", to_space(3)), has),
         sep(),
         en(item("Close window", act("close", "")), has),
     ]
@@ -401,23 +403,23 @@ mod tests {
     #[test]
     fn the_window_menu_acts_on_the_focused_window() {
         let w = Client { address: "55aa".into(), class: "kitty".into(), floating: true, pinned: true, ..Default::default() };
-        let v = window(&w, "linux", 0);
+        let v = window(&w, "linux");
         assert_eq!(v[0].action, Action::Dispatch("hl.dsp.window.move({ workspace = \"special:minimized\", follow = false, window = \"address:0x55aa\" })".into()));
         assert_eq!((v[1].checked, v[2].checked, v[2].enabled), (Some(true), Some(true), true));
         assert_eq!(v[3].text, "Merge into tabs");
         assert_eq!(v.last().unwrap().action, Action::Dispatch("hl.dsp.window.close({ window = \"address:0x55aa\" })".into()));
         assert_eq!(v.iter().filter(|r| !r.tiles.is_empty()).map(|r| r.tiles.len()).sum::<usize>(), 12);
         // no window: only Arrange still works
-        let v = window(&Client::default(), "linux", 0);
+        let v = window(&Client::default(), "linux");
         let on: Vec<&str> = v.iter().filter(|r| r.enabled && !r.separator && !r.header && r.tiles.is_empty()).map(|r| r.text.as_str()).collect();
         assert_eq!(on, vec!["Left & right", "Top & bottom", "Quarters", "By app"]);
         // in tabs: take it out
         let g = Client { grouped: vec!["a".into(), "b".into()], ..w.clone() };
-        assert_eq!(window(&g, "linux", 0)[3].text, "Move tab to new window");
-        // a second display's spaces start at its base
-        let v = window(&w, "linux", 100);
+        assert_eq!(window(&g, "linux")[3].text, "Move tab to new window");
+        // the space called 2, on any display
+        let v = window(&w, "linux");
         let m2 = v.iter().find(|r| r.text == "Move to Space 2").unwrap();
-        assert_eq!(m2.action, Action::Dispatch("hl.dsp.window.move({ workspace = 102, follow = false, window = \"address:0x55aa\" })".into()));
+        assert_eq!(m2.action, Action::Ipc(vec!["spaces".into(), "sendTo".into(), "0x55aa".into(), "2".into()]));
         assert!(v.iter().find(|r| r.text == "Picture in Picture").unwrap().checked.is_none());
         // the arrow keys stop on the rows of tiles too (#385): from the
         // header above them, Down lands on the first row of tiles

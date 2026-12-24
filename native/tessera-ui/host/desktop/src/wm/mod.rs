@@ -239,7 +239,7 @@ impl Wm {
         self.tiling.event(&mut self.io, name, data);
         self.layouts.event(h, &mut self.io, name, data);
         self.stage.event(h, &mut self.io, name, data);
-        self.spaces.event(&mut self.io, name);
+        self.spaces.event(&mut self.io, name, data);
         spaceswitch::event(&self.spaces, h, name, data); // (the cue on the display you moved to)
         self.rules.event(h, &mut self.io, name);
         self.apptheme.event(h, &mut self.io, name);
@@ -256,12 +256,17 @@ impl Wm {
         }
     }
 
-    /// Spaces took other numbers: Stage Manager's groups, kept by space, go
-    /// with them (closing up a gap lost the stages waiting there, 24 Dec)
-    fn stages_follow(&mut self, h: &mut Host, io: &mut Io) {
+    /// Spaces took other numbers: everything kept by space goes with them:
+    /// Stage Manager's groups (closing up a gap lost the stages waiting
+    /// there, 24 Dec), the windows Show Desktop put aside, the recently
+    /// closed ones, a restored layout's apps still starting
+    fn spaces_follow(&mut self, h: &mut Host, io: &mut Io) {
         let pairs = std::mem::take(&mut self.spaces.renamed);
         if !pairs.is_empty() {
             self.stage.renumbered(h, io, &pairs);
+            self.desk.renumbered(&pairs);
+            self.reopen.renumbered(&pairs);
+            self.layouts.renumbered(&pairs);
         }
     }
 
@@ -271,6 +276,7 @@ impl Wm {
             "spaces.reconcile" => self.spaces.tick_reconcile(io),
             "spaces.shown" => self.spaces.tick_shown(io),
             "spaces.tidy" => self.spaces.tick_tidy(io),
+            "spaces.adopt" => self.spaces.tick_adopt(io),
             "stage.start" => self.stage.tick_start(h, io),
             "layouts.check" => layouts::Layouts::tick_check(io),
             "layouts.auto" => layouts::Layouts::tick_auto(io),
@@ -358,12 +364,16 @@ impl Wm {
             "spaces.sendWindow" => self.spaces.send_window(h, &s(0), n(1)),
             "spaces.sendWindowToDisplay" => self.spaces.send_window_to_display(h, &s(0), &s(1)),
             // [address, n]: to space n of its own display (automations)
-            "spaces.sendWindowTo" => self.spaces.send_window_to_number(h, &s(0), n(1)),
+            "spaces.sendWindowTo" => {
+                let mut io = self.io.take();
+                self.spaces.send_window_to_number(h, &mut io, &s(0), n(1));
+                self.io.restore(io);
+            }
             "spaces.sendWindowNew" => {
                 let order: Vec<i32> = a.get(2).and_then(|v| v.as_array()).map(|l| l.iter().map(|x| x.as_f64().unwrap_or(0.0) as i32).collect()).unwrap_or_default();
                 let mut io = self.io.take();
                 self.spaces.send_window_new(h, &mut io, &s(0), &s(1), &order, n(3));
-                self.stages_follow(h, &mut io);
+                self.spaces_follow(h, &mut io);
                 self.io.restore(io);
             }
             "spaces.moveSpaceTo" | "spaces.moveSpace" => {
@@ -372,7 +382,7 @@ impl Wm {
                 if exists {
                     self.spaces.move_space_to(h, id, &s(1));
                     let mut io = self.io.take();
-                    self.stages_follow(h, &mut io);
+                    self.spaces_follow(h, &mut io);
                     self.io.restore(io);
                 }
             }
@@ -380,7 +390,7 @@ impl Wm {
                 let order: Vec<i32> = a.first().and_then(|v| v.as_array()).map(|l| l.iter().map(|x| x.as_f64().unwrap_or(0.0) as i32).collect()).unwrap_or_default();
                 self.spaces.reorder(h, &order, n(1), n(2));
                 let mut io = self.io.take();
-                self.stages_follow(h, &mut io);
+                self.spaces_follow(h, &mut io);
                 self.io.restore(io);
             }
             // a display came (back), as its connect effect hands over (DisplayFx)
@@ -594,6 +604,12 @@ impl Service for Wm {
             }
             // tessera-ui ipc call spaces <focus|send|move|new|newmove> <N|next|prev>
             // (keybinds.lua's TESSERA_SPACE past the keys' own names, N > 10)
+            // … spaces sendTo <window address> <N> (the Window menu; you stay)
+            "spaces" if func == "sendTo" => {
+                let n: i32 = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+                self.wm_call(h, "spaces.sendWindowTo", &[json!(args.first().cloned().unwrap_or_default()), json!(n)]);
+                None
+            }
             "spaces" => {
                 let arg = args.first().cloned().unwrap_or_default();
                 tour_space_key(h, func);

@@ -45,6 +45,37 @@ pub fn key_in(m: &Mon, monitors: &[Mon]) -> String {
     key_of(m)
 }
 
+/// Each connected display's identity (connector -> key), for its block of
+/// spaces: a display that was there at the last look (`before`) keeps the one
+/// it had. key_in alone gave the second of two of one model the first's
+/// identity once that one was unplugged, and with it the first's block: its
+/// own spaces, on screen, became another display's (24 Dec). `known` (every
+/// display's block, with the connector it was last on) does the same across a
+/// restart.
+pub fn keys_of(monitors: &[Mon], before: &BTreeMap<String, String>, known: &BTreeMap<String, Disp>) -> BTreeMap<String, String> {
+    let by_name = |m: &Mon| format!("name:{}", m.name);
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    let mut rest: Vec<&Mon> = Vec::new();
+    for m in monitors {
+        match before.get(&m.name).filter(|k| **k == key_of(m) || **k == by_name(m)) {
+            Some(k) if !out.values().any(|o| o == k) => {
+                out.insert(m.name.clone(), k.clone());
+            }
+            _ => rest.push(m),
+        }
+    }
+    rest.sort_by(|a, b| a.name.cmp(&b.name));
+    for m in rest {
+        let (desc, name) = (key_of(m), by_name(m));
+        // (the twin known by its connector, on it again, while the
+        // description is the other one's, on another connector)
+        let twin = known.contains_key(&name) && known.get(&desc).is_some_and(|d| d.name != m.name && known[&name].model_like(m));
+        let k = if twin || out.values().any(|o| *o == desc) { name } else { desc };
+        out.insert(m.name.clone(), k);
+    }
+    out
+}
+
 /// The connected displays as a set: their identities (key_in), sorted. What
 /// a layout is saved for, and what docking or undocking changes.
 pub fn set_of(monitors: &[Mon]) -> Vec<String> {
@@ -108,16 +139,23 @@ pub struct Disp {
     pub name: String,
 }
 
-/// A base for each connected display (the built-in gets 0; with no built-in
+impl Disp {
+    /// It was a display of this one's model when last seen (its label)
+    fn model_like(&self, m: &Mon) -> bool {
+        self.label == label_of(m, false)
+    }
+}
+
+/// A base for each connected display (`keys`: keys_of) (the built-in gets 0; with no built-in
 /// connected and 0 unused, the first display in the arrangement does; others
 /// the next free block), labels and connector names brought up to date
-pub fn assign(displays: &BTreeMap<String, Disp>, monitors: &[Mon], sandbox: bool) -> BTreeMap<String, Disp> {
+pub fn assign(displays: &BTreeMap<String, Disp>, monitors: &[Mon], keys: &BTreeMap<String, String>, sandbox: bool) -> BTreeMap<String, Disp> {
     let mut next = displays.clone();
     let mut list: Vec<&Mon> = monitors.iter().collect();
     list.sort_by_key(|m| (if is_builtin(&m.name, sandbox) { 0 } else { 1 }, m.x, m.y));
     let builtin_here = list.iter().any(|m| is_builtin(&m.name, sandbox));
     for m in list {
-        let k = key_in(m, monitors);
+        let k = keys.get(&m.name).cloned().unwrap_or_else(|| key_in(m, monitors));
         if !next.contains_key(&k) {
             let used = |b: i32, n: &BTreeMap<String, Disp>| n.values().any(|d| d.base == b);
             let base = if !used(0, &next) && (is_builtin(&m.name, sandbox) || !builtin_here) {
@@ -139,8 +177,46 @@ pub fn assign(displays: &BTreeMap<String, Disp>, monitors: &[Mon], sandbox: bool
 }
 
 /// The connected displays' bases by connector
-pub fn bases_by_name(displays: &BTreeMap<String, Disp>, monitors: &[Mon]) -> BTreeMap<String, i32> {
-    monitors.iter().filter_map(|m| displays.get(&key_in(m, monitors)).map(|d| (m.name.clone(), d.base))).collect()
+pub fn bases_by_name(displays: &BTreeMap<String, Disp>, keys: &BTreeMap<String, String>) -> BTreeMap<String, i32> {
+    keys.iter().filter_map(|(n, k)| displays.get(k).map(|d| (n.clone(), d.base))).collect()
+}
+
+/// What Hyprland is told a block belongs to (its workspace rules): the
+/// identity, but the connector when another connected display has the same
+/// description (a "desc:" rule means whichever of the two Hyprland finds first)
+pub fn rule_key(key: &str, d: &Disp, monitors: &[Mon]) -> String {
+    match key.strip_prefix("desc:") {
+        Some(desc) if !d.name.is_empty() && monitors.iter().any(|m| m.description.trim() == desc && m.name != d.name) => format!("name:{}", d.name),
+        _ => key.to_string(),
+    }
+}
+
+/// Where a space came from: the display's identity, and the number it had there
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Home {
+    pub key: String,
+    pub n: i32,
+}
+
+/// The record of where spaces came from, after spaces took other ids
+/// (`pairs`, in order): it goes along with them, and a space taken out of the
+/// block of a display that isn't connected gets that display as its home (the
+/// first one it had stays: undocked twice, it still goes to its own).
+pub fn follow(homes: &mut BTreeMap<i32, Home>, pairs: &[(i32, i32)], displays: &BTreeMap<String, Disp>, connected: &BTreeMap<String, String>) {
+    for (from, to) in pairs {
+        if let Some(h) = homes.remove(from) {
+            homes.insert(*to, h);
+            continue;
+        }
+        homes.remove(to);
+        if *from <= 0 || *to <= 0 || base_of_id(*from) == base_of_id(*to) {
+            continue;
+        }
+        let was = displays.iter().find(|(_, d)| d.base == base_of_id(*from)).map(|(k, _)| k);
+        if let Some(k) = was.filter(|k| !connected.values().any(|c| c == *k)) {
+            homes.insert(*to, Home { key: k.clone(), n: number_of(*from) });
+        }
+    }
 }
 
 /// The first free number on a display (base), given every id in use
@@ -247,8 +323,9 @@ mod tests {
         let mons = vec![m("DP-1", 0), m("DP-2", 2560)];
         assert_eq!(key_in(&mons[0], &mons), "desc:Dell U2720Q");
         assert_eq!(key_in(&mons[1], &mons), "name:DP-2");
-        let d = assign(&BTreeMap::new(), &mons, false);
-        let bases = bases_by_name(&d, &mons);
+        let keys = keys_of(&mons, &BTreeMap::new(), &BTreeMap::new());
+        let d = assign(&BTreeMap::new(), &mons, &keys, false);
+        let bases = bases_by_name(&d, &keys);
         assert_ne!(bases["DP-1"], bases["DP-2"]);
         // alone, it is known by its description again
         assert_eq!(key_in(&mons[1], &mons[1..]), "desc:Dell U2720Q");
@@ -262,12 +339,65 @@ mod tests {
     fn blocks_follow_the_display() {
         assert_eq!((base_of_id(103), number_of(103)), (100, 3));
         assert!(is_builtin("eDP-1", false) && !is_builtin("DP-1", false));
-        let d = assign(&BTreeMap::new(), &[mon("DP-1", "Dell A", 1920), mon("eDP-1", "Panel", 0)], false);
+        let mons = [mon("DP-1", "Dell A", 1920), mon("eDP-1", "Panel", 0)];
+        let none = BTreeMap::new();
+        let d = assign(&BTreeMap::new(), &mons, &keys_of(&mons, &none, &BTreeMap::new()), false);
         assert_eq!(d["desc:Panel"].base, 0);
         assert_eq!(d["desc:Dell A"].base, 100);
         assert_eq!(d["desc:Panel"].label, "Built-in");
-        let b = bases_by_name(&d, &[mon("DP-1", "Dell A", 0)]);
+        let b = bases_by_name(&d, &keys_of(&[mon("DP-1", "Dell A", 0)], &none, &d));
         assert_eq!(b["DP-1"], 100);
+    }
+
+    #[test]
+    fn a_twin_keeps_its_block_when_the_other_is_unplugged() {
+        let (one, two, lap) = (mon("DP-1", "Dell A", 1920), mon("DP-2", "Dell A", 4480), mon("eDP-1", "Panel", 0));
+        let all = [lap.clone(), one.clone(), two.clone()];
+        let none = BTreeMap::new();
+        let keys = keys_of(&all, &none, &BTreeMap::new());
+        let d = assign(&BTreeMap::new(), &all, &keys, false);
+        assert_eq!((bases_by_name(&d, &keys)["DP-1"], bases_by_name(&d, &keys)["DP-2"]), (100, 200));
+        // DP-1 goes: DP-2 stays what it was (it took DP-1's block over)
+        let left = [lap.clone(), two.clone()];
+        let after = keys_of(&left, &keys, &d);
+        assert_eq!(bases_by_name(&d, &after)["DP-2"], 200);
+        // also when the shell starts again with it alone
+        assert_eq!(bases_by_name(&d, &keys_of(&left, &none, &d))["DP-2"], 200);
+        // DP-1 back: its own block again
+        let back = keys_of(&all, &after, &d);
+        assert_eq!(back, keys);
+        // DP-2 gone instead: DP-1 stays; and one display on another
+        // connector is still itself
+        assert_eq!(bases_by_name(&d, &keys_of(&[lap.clone(), one.clone()], &keys, &d))["DP-1"], 100);
+        let single = assign(&BTreeMap::new(), &[one.clone()], &keys_of(&[one], &none, &BTreeMap::new()), false);
+        assert_eq!(keys_of(&[two.clone()], &none, &single)["DP-2"], "desc:Dell A");
+        // Hyprland's rules name the connector while a twin could be meant
+        assert_eq!(rule_key("desc:Dell A", &d["desc:Dell A"], &left), "name:DP-1");
+        assert_eq!(rule_key("desc:Dell A", &d["desc:Dell A"], &[lap]), "desc:Dell A");
+    }
+
+    #[test]
+    fn where_a_space_came_from_goes_along_with_it() {
+        let displays: BTreeMap<String, Disp> = [("desc:Panel", 0), ("desc:A", 100), ("desc:B", 200)].iter().map(|(k, b)| (k.to_string(), Disp { base: *b, ..Default::default() })).collect();
+        let on = |l: &[(&str, &str)]| -> BTreeMap<String, String> { l.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() };
+        let home = |k: &str, n| Home { key: k.into(), n };
+        let mut h = BTreeMap::new();
+        // A gone: 101, 102 taken in by B as 203, 204; then 203 closes up to 202
+        let two = on(&[("eDP-1", "desc:Panel"), ("DP-2", "desc:B")]);
+        follow(&mut h, &[(101, 203), (102, 204)], &displays, &two);
+        follow(&mut h, &[(203, 202), (204, 203)], &displays, &two);
+        assert_eq!(h, BTreeMap::from([(202, home("desc:A", 1)), (203, home("desc:A", 2))]));
+        // B gone too: A's still are A's, B's own are B's
+        let lap = on(&[("eDP-1", "desc:Panel")]);
+        follow(&mut h, &[(201, 4), (202, 5), (203, 6)], &displays, &lap);
+        assert_eq!(h, BTreeMap::from([(4, home("desc:B", 1)), (5, home("desc:A", 1)), (6, home("desc:A", 2))]));
+        // swapped through numbers no space has
+        follow(&mut h, &[(4, -1000), (5, -1001), (-1000, 5), (-1001, 4)], &displays, &lap);
+        assert_eq!((h[&4].key.as_str(), h[&5].key.as_str()), ("desc:A", "desc:B"));
+        // moved from a connected display by hand: no home to go back to
+        let mut none = BTreeMap::new();
+        follow(&mut none, &[(201, 4)], &displays, &two);
+        assert!(none.is_empty());
     }
 
     #[test]
@@ -323,7 +453,8 @@ mod tests {
     }
 
     #[test]
-    fn spaces_of_a_display_that_is_away_stay_as_guests() {
+    fn spaces_of_a_display_that_is_away_arent_moved_here() {
+        // (they join the list of the display they're on: dynspace's adopt)
         let bases: BTreeMap<String, i32> = [("eDP-1".to_string(), 0)].into();
         let list = [ws(1, "eDP-1", 1), ws(101, "eDP-1", 2), ws(201, "eDP-1", 1)];
         let active: BTreeMap<String, i32> = [("eDP-1".to_string(), 1)].into();

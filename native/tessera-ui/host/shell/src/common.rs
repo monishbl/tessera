@@ -150,6 +150,11 @@ pub fn upgrades(cfg: &Value) -> Vec<(&'static str, Value)> {
     // default is off (frozen) and was written into every settings file, so
     // it's turned on once for every install; turned off after, it stays off.
     once(&tessera_core::util::state_dir().join("migrations/overview-wallpapers-on"), || set_config("overview.wallpapers", json!(true)));
+    // 24 Dec: Spaces return to their display is on. Off used to mean only
+    // "leave it to Hyprland's rules", which sent them home all the same, and
+    // Config.qml wrote that off into every settings file; now off keeps them
+    // where they are. Once for every install; turned off after, it stays off.
+    once(&tessera_core::util::state_dir().join("migrations/spaces-return-on"), || cfg_bool(cfg, "workspaces.spacesReturn", true) || set_config("workspaces.spacesReturn", json!(true)));
     // 28 Nov: one model system (core registry.rs). The assistant's own model
     // (`assistant.model`) or the default local model becomes the one choice
     // `ai.model` (local first everywhere), and the cloud model it held is

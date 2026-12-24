@@ -106,6 +106,24 @@ pub(super) fn monitor_of<'a>(f: &'a Fresh, c: &Client) -> Option<&'a Value> {
     f.monitors.iter().find(|m| m["id"].as_i64() == Some(c.monitor as i64)).or_else(|| f.focused_monitor())
 }
 
+/// Where a floating window goes back to: its old place while a connected
+/// display shows it, else the middle of the display it's on (24 Dec: Return
+/// to previous size put it where an unplugged monitor had been, off screen).
+/// (x, y, w, h)
+fn back_to(at: (i32, i32), size: (i32, i32), monitors: &[Value], here: Area) -> R {
+    let (cx, cy) = (at.0 as f64 + size.0 as f64 / 2.0, at.1 as f64 + size.1 as f64 / 2.0);
+    let shows = |m: &Value| {
+        let (x, y) = (m["x"].as_f64().unwrap_or(0.0), m["y"].as_f64().unwrap_or(0.0));
+        let (w, h) = tessera_core::services::clients::logical_of(m);
+        cx >= x && cx < x + w && cy >= y && cy < y + h
+    };
+    if monitors.iter().any(shows) {
+        return R { x: at.0 as i64, y: at.1 as i64, w: size.0 as i64, h: size.1 as i64 };
+    }
+    let (w, h) = ((size.0 as f64).min(here.w), (size.1 as f64).min(here.h));
+    R { x: (here.x + (here.w - w) / 2.0).round() as i64, y: (here.y + (here.h - h) / 2.0).round() as i64, w: w.round() as i64, h: h.round() as i64 }
+}
+
 impl Tiling {
     /// Float a window into a rect (its size and place before kept for Restore)
     pub(super) fn place(&mut self, c: &Client, r: R) {
@@ -161,7 +179,7 @@ impl Tiling {
             let k = hx::key(&c.address);
             if wm.tiling.pipped.remove(&k) {
                 hx::window_action(&c.address, "pin", &[("action", hx::q("disable"))]);
-                wm.tiling.restore_one(&c);
+                wm.tiling.restore_one(&f, &c);
                 return;
             }
             let a = area(monitor_of(&f, &c), g.1);
@@ -174,13 +192,14 @@ impl Tiling {
         });
     }
 
-    fn restore_one(&mut self, c: &Client) {
+    fn restore_one(&mut self, f: &Fresh, c: &Client) {
         let Some(p) = self.previous.remove(&hx::key(&c.address)) else { return };
         if !p.floating {
             hx::window_action(&c.address, "float", &[("action", hx::q("disable"))]);
         } else {
-            hx::window_action(&c.address, "resize", &[("x", p.size.0.to_string()), ("y", p.size.1.to_string())]);
-            hx::window_action(&c.address, "move", &[("x", p.at.0.to_string()), ("y", p.at.1.to_string())]);
+            let r = back_to(p.at, p.size, &f.monitors, area(monitor_of(f, c), 0.0));
+            hx::window_action(&c.address, "resize", &[("x", r.w.to_string()), ("y", r.h.to_string())]);
+            hx::window_action(&c.address, "move", &[("x", r.x.to_string()), ("y", r.y.to_string())]);
         }
     }
 
@@ -188,7 +207,7 @@ impl Tiling {
     pub fn restore(&mut self, io: &mut Io) {
         io.fetch_then(|wm, _h, _io, f| {
             if let Some(c) = f.client(&f.active).cloned() {
-                wm.tiling.restore_one(&c);
+                wm.tiling.restore_one(&f, &c);
             }
         });
     }
@@ -257,6 +276,19 @@ mod tests {
         let c = rect("center", a, 3.0).unwrap();
         assert_eq!((c.x, c.w), (154, 700));
         assert!(rect("nope", a, 3.0).is_none());
+    }
+
+    #[test]
+    fn a_window_comes_back_on_a_display_that_is_there() {
+        let lap = serde_json::json!({"x": 0, "y": 0, "width": 2000, "height": 1000, "scale": 1.0});
+        let ext = serde_json::json!({"x": 2000, "y": 0, "width": 2560, "height": 1440, "scale": 1.0});
+        let here = area(Some(&lap), 0.0);
+        let r = |x, y, w, h| R { x, y, w, h };
+        // it was on the monitor: there while it's connected, else on the laptop
+        assert_eq!(back_to((2500, 100), (800, 600), &[lap.clone(), ext], here), r(2500, 100, 800, 600));
+        assert_eq!(back_to((2500, 100), (800, 600), &[lap.clone()], here), r(600, 200, 800, 600));
+        // larger than the laptop: made to fit
+        assert_eq!(back_to((2100, 0), (2400, 1400), &[lap], here), r(0, 0, 2000, 1000));
     }
 
     #[test]

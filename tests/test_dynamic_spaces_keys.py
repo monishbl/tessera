@@ -124,6 +124,28 @@ d = press('Next space (scroll)')
 assert(d.kind == 'focus' and d.t.workspace == 103)
 ''')
 
+    def test_after_an_unplug_both_paths_count_one_list(self):
+        # The monitor (block 100) was unplugged; tessera-ui gave its spaces the
+        # laptop's next ids (24 Dec): the fixed numbering is base + n on the
+        # laptop, from any of them, and the dynamic keys go to tessera-ui
+        self.run_lua(r'''
+TESSERA_SPACE_BASES = { ['desc:Monitor'] = 100, ['name:eDP-1'] = 0 }
+TESSERA_SPACES = { ['eDP-1'] = 0 }
+ACTIVE = 4 -- the monitor's second, after the laptop's 1 and 2
+assert(press('Go to space 1').t.workspace == 1)
+assert(press('Go to space 4').t.workspace == 4)
+assert(press('Next space').t.workspace == 5)
+assert(press('Previous space').t.workspace == 3)
+assert(press('Send window to space 3').t.workspace == 3)
+-- the lid shut, only the monitor left: 1 is its first, the laptop's follow
+TESSERA_SPACES = { ['eDP-1'] = 100 } -- (the stub's one display)
+ACTIVE = 103
+assert(press('Go to space 1').t.workspace == 101)
+assert(press('Next space').t.workspace == 104)
+TESSERA_SPACES_DYNAMIC = true
+assert(press('Go to space 1').name == 'tessera:space-focus-1')
+''')
+
     def test_a_saved_old_default_is_no_change(self):
         # (Super+Shift+3 saved for ws-move-3: the old default, so the new
         # keys apply and Super+Shift+3 is "New space at 3"; your own keys stay)
