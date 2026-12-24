@@ -142,7 +142,8 @@ pub fn current(cx: &Ctx) -> Option<Problem> {
     let glass = !cx.material && super::super::glass_tier(cx) != "solid";
     let f = feed(cx);
     let loaded = f["glassPlugin"].as_bool().unwrap_or(cx.shell.plugin);
-    let version = f["glassPluginVersion"].as_i64().unwrap_or(0);
+    // (not told yet: nothing is claimed about it, 24 Dec)
+    let version = f["glassPluginVersion"].as_i64().unwrap_or(i64::MAX);
     problem(glass, loaded, version, &f["glassBuild"])
 }
 

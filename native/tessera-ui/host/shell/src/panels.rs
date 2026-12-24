@@ -299,6 +299,9 @@ impl Panels {
             eprintln!("panels-act {func} {} at {now}", str_arg(a, 0));
         }
         match func {
+            // (Settings is a window of its own, not a panel: opened as one it
+            // never heard what only the shell knows; 24 Dec)
+            "show" | "open" if str_arg(a, 0) == "settings" => self.m.open_settings(None, None, now),
             "show" | "open" => {
                 let action = a.get(2).and_then(Value::as_str).filter(|_| str_arg(a, 0) == "session");
                 self.m.show(&panel_of(str_arg(a, 0)), opt(str_arg(a, 1)), a.get(2).and_then(Value::as_f64), action, &f, &first);
