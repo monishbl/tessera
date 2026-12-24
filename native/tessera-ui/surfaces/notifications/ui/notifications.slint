@@ -1101,6 +1101,11 @@ export component Banners inherits Window {
             y: m + content-height + 8px;
             width: self.preferred-width;
             height: pill-h;
+            // (Glass: after the banners have dropped in, not before them; 24 Dec)
+            property <bool> landed;
+            init => { landed = true; }
+            opacity: landed || Theme.material || Theme.reduce-motion ? 1 : 0;
+            animate opacity { duration: 140ms; delay: 240ms; easing: ease-out; }
             spacing: Theme.material ? 8px : 6px;
             for p in pills: Rectangle {
                 width: Theme.material ? mp.width : gp.width;
