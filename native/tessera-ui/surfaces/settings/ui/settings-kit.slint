@@ -417,7 +417,7 @@ export component SSlider {
             reject
         }
     }
-    SFocusRing { shown: fs.has-focus; radius: root.height / 2 + 4px; }
+    SFocusRing { shown: fs.has-focus; radius: root.height / 2; }
     if !Theme.material: Rectangle {
         y: (parent.height - 4px) / 2;
         height: 4px;
