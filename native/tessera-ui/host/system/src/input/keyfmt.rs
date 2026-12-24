@@ -100,6 +100,7 @@ pub const SHELL_ACTIONS: &[(&str, &str)] = &[
     ("mediaNext", "Next track"),
     ("mediaPrev", "Previous track"),
     ("minimize", "Minimise window"),
+    ("keyboardLayoutNext", "Next keyboard layout"),
     ("snap-left", "Tile window left half"),
     ("snap-right", "Tile window right half"),
     ("snap-top", "Tile window top half"),

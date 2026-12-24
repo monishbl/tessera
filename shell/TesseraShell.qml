@@ -232,6 +232,7 @@ ShellRoot {
     Snap { layout: "rightTwoThirds" }
     // (keymap.json's names for the Rust shell, so the keys work in this one too: compat, 24 Dec)
     GlobalShortcut { appid: "tessera"; name: "minimize"; description: "Minimise window"; onPressed: if (Hyprland.activeToplevel) Apps.minimize(Hyprland.activeToplevel) }
+    GlobalShortcut { appid: "tessera"; name: "keyboardLayoutNext"; description: "Next keyboard layout"; onPressed: KeyboardLayout.next() }
     GlobalShortcut { appid: "tessera"; name: "mediaPlay"; description: "Play or pause"; onPressed: Quickshell.execDetached(["playerctl", "play-pause"]) }
     GlobalShortcut { appid: "tessera"; name: "mediaNext"; description: "Next track"; onPressed: Quickshell.execDetached(["playerctl", "next"]) }
     GlobalShortcut { appid: "tessera"; name: "mediaPrev"; description: "Previous track"; onPressed: Quickshell.execDetached(["playerctl", "previous"]) }

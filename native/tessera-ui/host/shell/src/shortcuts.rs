@@ -34,7 +34,7 @@ const OTHERS: &[&str] = &[
     "askScreen", "circleSearch", "circleSearchPointer", "lens", "searchSelection", "darkMode", "caffeine", "replyLatest", "shareSelection", "shelf", "pointerDown", "pointerUp", "dictate",
     "dictateRelease", "dictateEscape", "voice", "voiceRelease", "assistant", "spotlightRelease", "tabs", "pip", "snap-restore", "switcher", "switcherBack", "switcherCommit", "captions", "findPointer", "superTap",
     "superTapCancel", "superTapRelease", "closeFront", "dismiss", "reopenClosed", "volumeUp", "volumeDown", "volumeMute", "micMute", "brightnessUp", "brightnessDown",
-    "minimize", "mediaPlay", "mediaNext", "mediaPrev",
+    "minimize", "mediaPlay", "mediaNext", "mediaPrev", "keyboardLayoutNext",
 ];
 
 /// A name keybinds.lua binds to a key coming up (`release = true`)
@@ -395,6 +395,7 @@ impl Shortcuts {
             "mediaPlay" => h.ask("media", json!(["toggle"])),
             "mediaNext" => h.ask("media", json!(["next"])),
             "mediaPrev" => h.ask("media", json!(["previous"])),
+            "keyboardLayoutNext" => h.ask("keyboardlayout.next", json!([])),
             // the media keys (Osd.qml)
             "volumeUp" | "volumeDown" => {
                 self.set_volume(h, if name == "volumeUp" { 0.05 } else { -0.05 });
@@ -490,7 +491,7 @@ mod tests {
                 }
             }
         }
-        for s in ["minimize", "mediaPlay", "mediaNext", "mediaPrev", "snap-topLeft", "snap-rightTwoThirds"] {
+        for s in ["keyboardLayoutNext", "minimize", "mediaPlay", "mediaNext", "mediaPrev", "snap-topLeft", "snap-rightTwoThirds"] {
             assert!(n.iter().any(|x| x == s), "{s}");
         }
     }

@@ -139,6 +139,7 @@ Singleton {
         { name: "mediaNext", label: "Next track" },
         { name: "mediaPrev", label: "Previous track" },
         { name: "minimize", label: "Minimise window" },
+        { name: "keyboardLayoutNext", label: "Next keyboard layout" },
         { name: "snap-left", label: "Tile window left half" },
         { name: "snap-right", label: "Tile window right half" },
         { name: "snap-top", label: "Tile window top half" },

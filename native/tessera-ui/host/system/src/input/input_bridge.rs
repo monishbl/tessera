@@ -316,6 +316,7 @@ impl Input {
             },
             "tools": {"ready": true, "swappy": has_tool("swappy"), "wtype": has_tool("wtype")},
             "ocr": {"hasTesseract": st["hasTesseract"].as_bool().unwrap_or(false), "installing": if st["installing"].is_array() { st["installing"].clone() } else { json!([]) }, "error": st["error"].as_str().unwrap_or(""), "languages": if st["languages"].is_array() { st["languages"].clone() } else { json!([]) }},
+            "layouts": crate::bus::get("keyboardlayout"),
             "updatesRunning": crate::bus::get("updates")["running"].as_bool().unwrap_or(false),
             "ie": {"keys": self.ie_keys.state(dialog), "gestures": self.ie_gestures.state(dialog)}
         })
@@ -400,6 +401,10 @@ impl Input {
                     }
                 }
             }
+            // ── Keyboard layouts (keyboard_layout.rs) ──
+            "layouts" => h.ask("keyboardlayout.set", json!([args.first().cloned().unwrap_or(Value::Null)])),
+            "layoutsKeep" => h.ask("keyboardlayout.keep", json!([])),
+            "layoutsUndo" => h.ask("keyboardlayout.undo", json!([])),
             // ── Gestures ──
             "gSet" => self.km.set_gesture(&arg_str(args, 0), &args.get(1).cloned().filter(|v| v.is_object()).unwrap_or(json!({}))),
             "gDisable" => {
