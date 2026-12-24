@@ -56,8 +56,12 @@ export component Anchored inherits Rectangle {
         duration: m3 ? (shown ? m3-time-in : m3-time-out) : boxed ? (shown ? Theme.time-morph : Theme.time-morph-back) : shown ? Theme.time-pop : Theme.time-out;
         easing: m3 ? (shown ? m3-ease-in : m3-ease-out) : boxed ? (shown ? Ease.morph : Ease.morph-back) : shown ? Ease.pop : Ease.leave;
     }
-    changed openness => {
-        if !shown && openness <= 0.001 { gone(); }
+    // (not `changed openness`: closed again before it had moved, it has
+    // nothing left to change. Read first, shown or not, or it had nothing to
+    // move from)
+    property <bool> away: openness <= 0.001 && !shown;
+    changed away => {
+        if away { gone(); }
     }
 
     // both ends, moved to when they change while it's open

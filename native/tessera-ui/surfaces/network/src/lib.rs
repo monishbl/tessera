@@ -58,7 +58,7 @@ use tessera_core::wayland::{Spec, State, Surface};
 use model::{Act, Click, Entry, Speed, Wifi};
 use serde_json::{json, Value};
 use slint::platform::Key;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use smithay_client_toolkit::shell::WaylandSurface;
 use std::any::Any;
@@ -130,7 +130,8 @@ pub struct Network {
     kbd: i32,
     /// what the shell was last told about holding the list still
     hold_sent: Option<(bool, bool)>,
-    rows: Rc<VecModel<ui::NetRow>>,
+    /// (changed in place: the row a password is typed in is kept)
+    rows: tessera_core::rows::Rows<ui::NetRow>,
     wave: String,
     timer: slint::Timer,
     /// to itself, from the timer
@@ -210,7 +211,7 @@ impl Network {
         on!(on_dismissed, | | M::Dismissed);
         on!(on_closed, | | M::Closed);
         ui.set_g(glyphs());
-        ui.set_rows(ModelRc::from(self.rows.clone()));
+        ui.set_rows(self.rows.model());
         let menu_items = tessera_core::rows::Rows::new();
         ui.set_menu_items(menu_items.model());
         ui.show().expect("show wifi menu");
@@ -276,6 +277,11 @@ impl Network {
             w.surface.layer.commit();
             // (input passes through while it fades, as the QML's mask)
             st.set_input_region(&w.surface, Some(&[]));
+        }
+        // (closed before its first frame: it never moved, so nothing will say
+        // it's gone, and it stayed, an invisible layer)
+        if self.win.as_ref().is_some_and(|w| w.ui.get_openness() <= 0.001) {
+            self.closed(st);
         }
         self.hold();
         if tell {
@@ -375,15 +381,11 @@ impl Network {
                 }
             })
             .collect();
-        if rows.len() == self.rows.row_count() {
-            for (i, r) in rows.into_iter().enumerate() {
-                if self.rows.row_data(i).as_ref() != Some(&r) {
-                    self.rows.set_row_data(i, r);
-                }
-            }
-        } else {
-            self.rows.set_vec(rows);
-        }
+        let name = |r: &ui::NetRow| r.name.clone();
+        match &self.asking {
+            Some(n) => self.rows.set_keyed_holding(rows, name, &n.as_str().into()),
+            None => self.rows.set_keyed(rows, name),
+        };
         let n = nets.len() as i32;
         // (a sign-in page in the way: its row above the networks)
         ui.set_show_sign_in(wifi.portal && !wifi.unmanaged);
@@ -669,7 +671,8 @@ impl Part for Network {
                     // the new list puts it: audit #386)
                     let old_names: Vec<String> = self.shown_names().into_iter().map(str::to_owned).collect();
                     let old_join = self.show_join();
-                    self.wifi = model::wifi_from(&v["wifi"]);
+                    let was = std::mem::replace(&mut self.wifi, model::wifi_from(&v["wifi"]));
+                    model::keep_asked(&was, &mut self.wifi, self.asking.as_deref());
                     let old_refs: Vec<&str> = old_names.iter().map(String::as_str).collect();
                     let kbd = model::refocus(self.kbd, &old_refs, old_join, &self.shown_names(), self.show_join());
                     self.kbd = kbd;

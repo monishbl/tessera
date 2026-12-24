@@ -3415,6 +3415,9 @@ export component Island inherits Rectangle {
     property <int> fine-ms: card.fine-ms;
     property <duration> fine-t0;
     changed fine-ms => { fine-t0 = animation-tick(); }
+    // (started again after a pause: the same time pushed, but counting from now)
+    property <bool> fine-running: card.fine-running;
+    changed fine-running => { fine-t0 = animation-tick(); }
     property <int> sw-ms: card.fine-running && expanded ? card.fine-ms + floor((animation-tick() - fine-t0) / 1ms) : card.fine-ms;
     property <int> sw-cs: floor(sw-ms / 10);
     property <int> sw-s: Math.mod(floor(sw-cs / 100), 60);

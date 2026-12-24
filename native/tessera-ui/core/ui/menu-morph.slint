@@ -80,8 +80,11 @@ export component MenuMorph inherits Rectangle {
         easing: boxed ? (open ? Ease.morph : Ease.morph-back) : open ? Ease.pop : Ease.leave;
     }
     out property <float> t: Theme.material ? material-t : glass-t;
-    changed t => {
-        if !open && t <= 0.001 { root.gone(); }
+    // (not `changed t`: closed again before it had moved, t has nothing left
+    // to change. t is read first, open or not, or it had nothing to move from)
+    property <bool> away: t <= 0.001 && !open;
+    changed away => {
+        if away { root.gone(); }
     }
     property <float> k: Theme.material ? 1 : bound ? min(1, t) : t;
     // (as drawn: the glass's)

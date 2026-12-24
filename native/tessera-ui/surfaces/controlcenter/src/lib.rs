@@ -126,6 +126,19 @@ enum MenuOf {
     Block(String, String),
 }
 
+/// The keyboard's stop once the modules are `now` (they were `before`): it
+/// stays on the module it was on, or on the stop after them (the footer)
+fn keep_kbd(kbd: i32, before: &[String], now: &[String], extras: i32) -> i32 {
+    let (b, n) = (before.len() as i32, now.len() as i32);
+    if kbd < 0 || before.is_empty() || now.is_empty() {
+        kbd
+    } else if kbd >= b {
+        n + (kbd - b).min(extras - 1)
+    } else {
+        now.iter().position(|id| *id == before[kbd as usize]).map_or(kbd.min(n - 1), |k| k as i32)
+    }
+}
+
 // ── Geometry ─────────────────────────────────────────────────────────────
 
 /// A packed module's place in the grid (x, y, w, h)
@@ -716,6 +729,11 @@ impl ControlCenter {
             w.ui.set_editing(false);
             w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             w.surface.layer.commit();
+            // (closed before its first frame: it never moved, so nothing will
+            // say it's gone, and it stayed, an invisible layer taking every click)
+            if w.ui.get_openness() <= 0.001 {
+                w.surface.hide();
+            }
         }
         if tell {
             shell::closed(NAME);
@@ -752,6 +770,7 @@ impl ControlCenter {
         let rows: Vec<ui::CcMod> = self.packed.iter().enumerate().map(|(i, p)| self.module(st, p, i, material)).collect();
         // keep rows whose id stays; drop the gone; add the new at the end
         let keep: Vec<String> = rows.iter().map(|r| r.id.to_string()).collect();
+        let before = self.ids();
         let mut i = 0;
         while i < self.model.row_count() {
             if keep.contains(&self.model.row_data(i).unwrap().id.to_string()) {
@@ -760,9 +779,12 @@ impl ControlCenter {
                 self.model.remove(i);
             }
         }
-        for r in rows {
+        for mut r in rows {
             match (0..self.model.row_count()).find(|&k| self.model.row_data(k).unwrap().id == r.id) {
                 Some(k) => {
+                    // (a neighbour is pressed: still squeezed)
+                    let old = self.model.row_data(k).unwrap();
+                    (r.sq_dx, r.sq_dw) = (old.sq_dx, old.sq_dw);
                     if self.model.row_data(k).as_ref() != Some(&r) {
                         self.model.set_row_data(k, r);
                     }
@@ -792,6 +814,25 @@ impl ControlCenter {
             .collect();
         self.gallery.set(gal);
         self.push_footer(st);
+        let kbd = keep_kbd(self.kbd, &before, &self.ids(), self.extras(st));
+        if kbd != self.kbd {
+            self.set_kbd(kbd);
+        }
+    }
+
+    /// The modules in the grid, in the keyboard's order
+    fn ids(&self) -> Vec<String> {
+        self.model.iter().map(|r| r.id.to_string()).collect()
+    }
+
+    /// The keyboard's stops after the modules: the footer's (Settings, Power,
+    /// Edit), or editing in Material, Done and the controls to add
+    fn extras(&self, st: &State) -> i32 {
+        if Self::material(st) && self.editing {
+            1 + self.gallery.len() as i32
+        } else {
+            3
+        }
     }
 
     /// One module's row: where it goes and what it says now
@@ -1505,7 +1546,7 @@ impl ControlCenter {
         // or, editing in Material, Done and the controls to add
         // (ControlCenterFooter's and QuickSettings' activeFocusOnTab)
         let m3_editing = Self::material(st) && self.editing;
-        let extras = if m3_editing { 1 + self.gallery.len() as i32 } else { 3 };
+        let extras = self.extras(st);
         if is(Key::Tab) || is(Key::Backtab) {
             let step = if shift || is(Key::Backtab) { -1 } else { 1 };
             self.set_kbd(if cur < 0 { 0 } else { (cur + step).rem_euclid(n + extras) });
@@ -1753,7 +1794,12 @@ impl Part for ControlCenter {
         self.saved = defs::saved(&st.shell.cfg);
         if self.win.is_some() {
             if look {
-                self.model.set_vec(Vec::new());
+                // (Glass and Material place the tiles apart: made again there,
+                // not glided. Any other change of look keeps them)
+                let was = self.win.as_ref().is_some_and(|w| w.ui.global::<ui::Theme>().get_material());
+                if was != Self::material(st) {
+                    self.model.set_vec(Vec::new());
+                }
                 if let Some(w) = &mut self.win {
                     w.glass_sent.clear();
                 }
@@ -1947,10 +1993,11 @@ impl Part for ControlCenter {
             M::BlockSlide(i, v) => self.block_slide(st, i.max(0) as usize, v),
             M::MenuPick(i) => {
                 if let Some((of, items)) = self.menu.take() {
-                    if items.get(i.max(0) as usize).is_some_and(|m| !m.separator) {
+                    // (its words too: the shell's menu may have changed since)
+                    if let Some(m) = items.get(i.max(0) as usize).filter(|m| !m.separator) {
                         match of {
-                            MenuOf::Module(id) => shell::ask("cc.pick", json!(["", id, i])),
-                            MenuOf::Block(page, id) => shell::ask("cc.pick", json!([page, id, i])),
+                            MenuOf::Module(id) => shell::ask("cc.pick", json!(["", id, i, m.text])),
+                            MenuOf::Block(page, id) => shell::ask("cc.pick", json!([page, id, i, m.text])),
                         }
                     }
                 }
@@ -2182,6 +2229,21 @@ fn page_nudge(b: &Block, sub: i32, level: f32, d: i32) -> Option<Nudge> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keyboard_stays_on_its_control_when_others_come_and_go() {
+        let ids = |s: &str| s.chars().map(String::from).collect::<Vec<_>>();
+        // (one above it went, one came at the end)
+        assert_eq!(keep_kbd(2, &ids("abc"), &ids("bc"), 3), 1);
+        assert_eq!(keep_kbd(0, &ids("abc"), &ids("abcd"), 3), 0);
+        // (its own went: the one in its place)
+        assert_eq!(keep_kbd(2, &ids("abc"), &ids("ab"), 3), 1);
+        // (Power, in the footer)
+        assert_eq!(keep_kbd(4, &ids("abc"), &ids("ab"), 3), 3);
+        assert_eq!(keep_kbd(5, &ids("abc"), &ids("abcd"), 1), 4);
+        // (nowhere yet)
+        assert_eq!(keep_kbd(-1, &ids("abc"), &ids("ab"), 3), -1);
+    }
 
     #[test]
     fn a_control_behind_a_page_keeps_its_glass_and_loses_its_sharp_edge() {

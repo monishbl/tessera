@@ -61,7 +61,7 @@ pub mod model;
 use model::BtAct;
 use serde_json::{json, Value};
 use slint::platform::Key;
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use smithay_client_toolkit::shell::WaylandSurface;
 use std::any::{Any, TypeId};
@@ -168,14 +168,19 @@ pub struct StatusMenus {
     pinned: String,
     /// the position (seconds) when read, and when
     position: (String, f64, Option<Instant>),
-    /// the player Now Playing last saw, and whether it played (a resume
-    /// counts on from the resume, not from the reading before the pause)
-    np_playing: Option<(String, bool)>,
+    /// the player Now Playing last saw, whether it played, and its song (a
+    /// resume counts on from the resume, not from the reading before the
+    /// pause; another song starts at 0: mpris::follow_playhead)
+    np_seen: Option<(String, bool, String)>,
     art: (String, Option<slint::Image>),
     /// the art cut into Material's nine-sided cookie (made once per picture)
     cookie: (String, Option<slint::Image>),
     /// Now Playing's other players, changed in place
     others: tessera_core::rows::Rows<SharedString>,
+    /// "In use" and Resources' bars, changed in place: a Stop or Quit under
+    /// the pointer stays, a bar glides to its new level
+    uses: Rows<ui::SmUse>,
+    bars: Rows<ui::SmBar>,
     timer: slint::Timer,
     tick: slint::Timer,
     sender: Option<Rc<dyn Fn(Box<dyn Any + Send>)>>,
@@ -256,7 +261,7 @@ fn block(b: &Block, first: bool, last: bool, material: bool, (caption, small): (
         value: b.value as f32,
         tone: b.tone.code(),
         center: b.center,
-        options: ModelRc::new(VecModel::from(options)),
+        options: tessera_core::rows::shared(options),
         cur: b.current,
         flag: b.flag,
         gap,
@@ -283,8 +288,9 @@ fn hex(c: u32) -> slint::Color {
     slint::Color::from_rgb_u8((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
-fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
-    ModelRc::new(VecModel::from(v))
+/// (the same model for the same contents: the rows stay as they are)
+fn model<T: Clone + PartialEq + 'static>(v: Vec<T>) -> ModelRc<T> {
+    tessera_core::rows::shared(v)
 }
 
 /// Quit asks twice: the first press arms that row, a second press on the
@@ -383,6 +389,8 @@ impl StatusMenus {
         on!(on_menu_close, | | M::MenuClose);
         ui.set_sg(sm_glyphs());
         ui.set_others(self.others.model());
+        ui.set_in_use(self.uses.model());
+        ui.set_bars(self.bars.model());
         ui.show().expect("show status menu");
         let a11y = tessera_core::a11y::A11y::new(&surface, st.tx.clone());
         self.win = Some(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), region: (0, 0) });
@@ -491,6 +499,11 @@ impl StatusMenus {
             w.surface.layer.commit();
             // (input passes through while it fades, as the QML's mask)
             st.set_input_region(&w.surface, Some(&[]));
+        }
+        // (closed before its first frame: it never moved, so nothing will say
+        // it's gone, and it stayed, an invisible layer)
+        if self.win.as_ref().is_some_and(|w| w.ui.get_openness() <= 0.001) {
+            self.closed(st);
         }
         if tell {
             shell::closed(NAME);
@@ -619,7 +632,7 @@ impl StatusMenus {
             })
             .collect();
         let small = self.small();
-        w.ui.set_in_use(model(rows));
+        self.uses.set_keyed(rows, |u| (u.res.clone(), u.app.clone(), u.what.clone()));
         w.ui.set_nothing_h(bridge::text_height("Nothing is using your microphone, camera, location or screen.", small, model::W));
         w.ui.set_sharing(p["screenShared"].as_bool().unwrap_or(false));
         w.ui.set_stopping(p["stopping"].as_bool().unwrap_or(false));
@@ -665,9 +678,8 @@ impl StatusMenus {
     }
 
     fn push_resources(&self) {
-        let Some(w) = &self.win else { return };
         let rows: Vec<ui::SmBar> = model::resource_rows(&self.feed["resources"]).into_iter().map(|(l, v, d)| ui::SmBar { label: l.into(), detail: d.into(), value: v as f32 }).collect();
-        w.ui.set_bars(model(rows));
+        self.bars.set(rows);
     }
 
     fn push_weather(&self, st: &State) {
@@ -729,8 +741,12 @@ impl StatusMenus {
     fn load_art(&mut self, st: &State, p: Option<&Player>) {
         let url = p.map(|p| p.track.art_url.clone()).unwrap_or_default();
         if url != self.art.0 {
-            self.art = (url.clone(), None);
-            if !url.is_empty() {
+            // (another song: the picture before stays until this one's is
+            // here, M::Art; the note blinked between the two)
+            self.art.0 = url.clone();
+            if url.is_empty() {
+                self.art.1 = None;
+            } else {
                 let to = st.shell.sender(NAME);
                 std::thread::spawn(move || {
                     let file = mpris::art_file(&url);
@@ -743,23 +759,8 @@ impl StatusMenus {
     fn push_np(&mut self, st: &State) {
         let (p, others) = self.player(st);
         if let Some(p) = &p {
-            let seen = Some((p.bus.clone(), p.playing));
-            if seen != self.np_playing {
-                let same = self.np_playing.as_ref().is_some_and(|(b, _)| *b == p.bus) && self.position.0 == p.bus;
-                if same {
-                    if p.playing {
-                        // (resumed: on from now)
-                        self.position.2 = Some(Instant::now());
-                    } else if let Some(t) = self.position.2 {
-                        // (paused: where it got to)
-                        self.position.1 += t.elapsed().as_secs_f64();
-                        self.position.2 = Some(Instant::now());
-                    }
-                }
-                self.np_playing = seen;
-                if p.playing {
-                    Self::read_position_for(st, &p.bus);
-                }
+            if mpris::follow_playhead(&mut self.position, &mut self.np_seen, p, Instant::now()) {
+                Self::read_position_for(st, &p.bus);
             }
         }
         self.load_art(st, p.as_ref());
@@ -1146,6 +1147,8 @@ impl Part for StatusMenus {
                     self.push_bt(st);
                 }
             }
+            // (a late answer from the player shown before this one)
+            M::Position(bus, _) if self.np_seen.as_ref().is_some_and(|s| s.0 != bus) => {}
             M::Position(bus, secs) => {
                 self.position = (bus, secs, Some(Instant::now()));
                 if self.open && self.panel == "nowPlaying" {
@@ -1155,6 +1158,8 @@ impl Part for StatusMenus {
             M::Art(url, file) => {
                 if url == self.art.0 {
                     self.art.1 = file.and_then(|f| tessera_controlcenter::picture(&f.to_string_lossy()));
+                    // (its cookie is cut again: it was cut from the picture before)
+                    self.cookie = Default::default();
                     if self.open && self.panel == "nowPlaying" {
                         self.push_np(st);
                     }
