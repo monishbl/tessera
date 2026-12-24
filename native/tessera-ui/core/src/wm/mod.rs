@@ -389,7 +389,7 @@ pub struct Wall {
     pub image: Option<slint::Image>,
     asked: String,
     /// the displays with a picture of their own: connector -> its path, and
-    /// those pictures (None: on its way)
+    /// those pictures (None: on its way; 24 Dec)
     own: std::collections::HashMap<String, String>,
     own_images: std::collections::HashMap<String, Option<slint::Image>>,
 }

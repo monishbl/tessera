@@ -231,12 +231,12 @@ impl Intro {
     }
 
     /// Glass: each screen's wallpaper at its size, decoded once it has one
-    pub fn after_frame(&mut self, st: &mut State, path: &str) {
+    pub fn after_frame(&mut self, st: &mut State, every: &str, own: &mut super::OwnPictures) {
         if self.material || !self.shown {
             return;
         }
         for w in &mut self.wins {
-            let path = crate::wallpaper::own(st, &w.surface.output).unwrap_or_else(|| path.to_string());
+            let path = super::picture_for(own, st, &w.output, every);
             let (lw, lh) = w.surface.logical_size();
             let scale = w.ui.window().scale_factor();
             let size = ((lw as f32 * scale) as u32, (lh as f32 * scale) as u32);

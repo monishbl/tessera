@@ -158,7 +158,7 @@ pub fn showing_now(cfg: &Value, material: bool) -> String {
     picture(cfg, &Context { material, day: Day::now(sunrise, sunset), bundled: &file, folder: &folder, poster: poster.as_deref() })
 }
 
-// ── A picture of a display's own ────────────────────────────────────────────
+// ── A picture of a display's own (24 Dec) ───────────────────────────────────
 
 /// What a display says it is, the same from Hyprland and from Wayland
 /// (Wayland's ends with its connector, " (DP-1)", and has no commas)

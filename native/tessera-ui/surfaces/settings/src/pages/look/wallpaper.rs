@@ -60,7 +60,7 @@ pub fn is_current_set(s: &Value, dynamic: &str, light: &str, dark: &str, folder:
 }
 
 /// A picture for one display alone (`wallpaper.displays`), while there's more
-/// than one, or one that has its own
+/// than one, or one that has its own (24 Dec)
 fn per_display(cx: &mut Ctx, p: &mut Page) {
     let displays: Vec<Value> = feed(cx)["wallDisplays"].as_array().cloned().unwrap_or_default();
     let lines = cx.list("wallpaper.displays");

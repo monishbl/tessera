@@ -333,7 +333,7 @@ impl Background {
             eprintln!("debug: wallpaper wanted {every:?} on {:?}", self.screens.iter().map(|s| (&s.output, s.px)).collect::<Vec<_>>());
         }
         for sc in &mut self.screens {
-            // (a display's own picture: wallpaper.displays)
+            // (24 Dec: a display's own picture, wallpaper.displays)
             let own = wallpaper::own(st, &sc.output);
             sc.own = own.is_some();
             let want = own.unwrap_or_else(|| every.clone());
