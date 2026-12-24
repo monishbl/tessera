@@ -1846,7 +1846,7 @@ impl Overview {
             let mut shapes = Vec::new();
             // the whole screen behind it, blurred: borderless, no lens, no rim
             // (Mission Control's backdrop)
-            let mut back = theme::shadow_margin(theme::glass_shape(&look, 0.0, 0.0, w.w, w.h, 0.0, o, 0.0), 0.0);
+            let mut back = theme::shadow_margin(theme::glass_shape(&look, 0.0, 0.0, w.w, w.h, 0.0, ui.get_veil(), 0.0), 0.0);
             back[11] = 0.0;
             shapes.push(back);
             for z in &w.zones {
