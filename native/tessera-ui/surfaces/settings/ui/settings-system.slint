@@ -412,7 +412,19 @@ export component SystemCtl inherits VerticalLayout {
                 }
             }
         }
-        if r.data.length > 0: VerticalLayout {
+        // (nothing to quit, a part of the system: the button's room is kept,
+        // so the bars stay in one column)
+        if r.data.length > 0 && r.data[0].text == "": Rectangle {
+            width: quit.preferred-width + (Theme.material ? 48px : 24px);
+            quit := Text {
+                visible: false;
+                text: "Quit";
+                font-size: Theme.material ? 14px : Theme.small;
+                font-weight: 500;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+        if r.data.length > 0 && r.data[0].text != "": VerticalLayout {
             alignment: center;
             SButton {
                 text: r.data[0].text;

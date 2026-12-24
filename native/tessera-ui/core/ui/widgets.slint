@@ -588,6 +588,8 @@ export component PillButton inherits Rectangle {
     in property <string> label; // what a screen reader says ("": the text)
     // the widest it grows (a long or translated label is elided)
     in property <length> limit: 320px;
+    // the least width (a row of tall buttons: a short word made a square)
+    in property <length> at-least;
     out property <bool> hovered: touch.has-hover;
     // (the keyboard is on it: a host keeps it in view)
     out property <bool> keyed-focus: keys.has-focus && keys.keyed;
@@ -607,7 +609,7 @@ export component PillButton inherits Rectangle {
         : m3 ? Theme.m3-on-secondary-container : inked ? ink-color : Theme.label;
     // (Material: 24 a side, a text button 12; compact 16 a side, as the island's and a card's small buttons had)
     property <length> pad: m3 ? (kind == 2 || kind == 3 ? 24px : compact ? 32px : 48px) : 24px;
-    width: min(limit, row.preferred-width + pad);
+    width: max(at-least, min(limit, row.preferred-width + pad));
     height: m3 ? 40px : compact ? 28px : 32px;
     opacity: enabled ? 1 : Theme.disabled-alpha;
     border-radius: m3 ? (down ? 12px : self.height / 2) : capsule ? self.height / 2 : Theme.radius-control;
@@ -1299,6 +1301,8 @@ export component SplitButton inherits Rectangle {
     width: lead.width + 2px + (m3 ? 40px : 32px);
     horizontal-stretch: 0;
     lead := FocusScope {
+        // (said: a narrower child is centred, and it slid under the other half)
+        x: 0;
         width: row.preferred-width + (m3 ? 32px : 24px);
         height: parent.height;
         focus-on-click: false;

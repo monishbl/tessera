@@ -296,10 +296,11 @@ export component UpdateScreen inherits Window {
                 border-color: #26262A;
                 clip: true;
                 flick := Flickable {
+                    // (under Copy: the first lines ran behind it)
                     x: 12px;
-                    y: 10px;
+                    y: 44px;
                     width: parent.width - 24px;
-                    height: parent.height - 20px;
+                    height: parent.height - self.y - 10px;
                     content-height: body.preferred-height;
                     // (follows the end, unless scrolled up to read)
                     property <bool> at-end: true;
@@ -325,7 +326,7 @@ export component UpdateScreen inherits Window {
                     y: 8px;
                     width: copy-text.preferred-width + 20px;
                     height: 28px;
-                    border-radius: 10px;
+                    border-radius: 6px; // (8 px inside the box's 14)
                     background: ct.pressed ? #36363C : ct.has-hover ? #333338 : #2C2C31;
                     copy-text := Text {
                         x: (parent.width - self.width) / 2;

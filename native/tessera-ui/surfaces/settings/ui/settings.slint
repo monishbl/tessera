@@ -9,11 +9,11 @@
 
 import { Theme, Ease } from "@tessera/theme.slint";
 import { Busy, PillButton } from "@tessera/widgets.slint";
-import { SIc, SOpt, SetRow, SBlock, SPage, SSection, SResult, SBus, SG, SM, SIcon, SFocusRing, SFocusReport, SKeyStop, SSwitch, SSlider, SWordSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled } from "settings-kit.slint";
+import { SIc, SOpt, SetRow, SBlock, SPage, SSection, SResult, SBus, SG, SM, SIcon, SFocusRing, SFocusReport, SRowHi, SKeyStop, SSwitch, SSlider, SWordSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled } from "settings-kit.slint";
 import { LookBlock, LookCtl } from "settings-look.slint";
 import { NotifyBlock, NotifyCtl } from "settings-notify.slint";
 import { DevicesBlock, DevicesCtl } from "settings-devices.slint";
-import { InputBlock, InputCtl } from "settings-input.slint";
+import { InputBlock, InputCtl, InputInline } from "settings-input.slint";
 import { AccountsBlock, AccountsCtl } from "settings-accounts.slint";
 import { SystemBlock, SystemCtl } from "settings-system.slint";
 import { AboutBlock, AboutCtl } from "settings-about.slint";
@@ -31,7 +31,9 @@ component Control {
         || (r.group == "accounts" && (r.sub == "field" || r.sub == "source"))
         || (r.group == "system" && (r.sub == "pick-add" || r.sub == "energy"))
         // (About's row controls all size themselves: Health's status spilled past the card)
-        || r.group == "about";
+        || r.group == "about"
+        // (Keyboard's, Gestures' and Dictation's too: a mark sat over the card's edge)
+        || r.group == "input";
     // (in a layout, so the row reserves what the control takes: a long
     // label no longer pushes it past the row's edge)
     min-width: body.min-width;
@@ -221,12 +223,12 @@ component Control {
         if r.control == "custom" && inline && r.group == "accounts": AccountsCtl { r: r; }
         if r.control == "custom" && inline && r.group == "system": SystemCtl { r: r; }
         if r.control == "custom" && inline && r.group == "about": AboutCtl { r: r; }
+        if r.control == "custom" && inline && r.group == "input": InputInline { r: r; }
     }
     // (outside the layout: the whole-row ones size themselves from the row,
     // and inside it they would size the row from themselves, a loop)
     if r.control == "custom" && !inline && r.group == "notify": NotifyCtl { r: r; }
     if r.control == "custom" && !inline && r.group == "devices": DevicesCtl { r: r; }
-    if r.control == "custom" && r.group == "input": InputCtl { r: r; }
     if r.control == "custom" && !inline && r.group == "accounts": AccountsCtl { r: r; }
     if r.control == "custom" && !inline && r.group == "system": SystemCtl { r: r; }
 }
@@ -237,6 +239,7 @@ component Control {
 component Flash inherits Rectangle {
     in property <bool> on;
     in property <length> margin: 80px;
+    in property <bool> group; // (round a whole card, not one row)
     property <float> shown: on ? 1 : 0;
     animate shown { duration: Theme.motion(on ? 150ms : 400ms); easing: on ? ease-out : ease-in; }
     function tell() {
@@ -263,7 +266,7 @@ component Flash inherits Rectangle {
     Rectangle {
         x: -4px;
         width: root.width + 8px;
-        border-radius: Theme.material ? 16px : 12px;
+        border-radius: root.group && Theme.material ? 28px : 16px; // (4 px round the card's 24 or 12)
         background: Theme.material ? Theme.m3-primary.with-alpha(0.16 * root.shown) : transparent;
         border-width: 2px;
         border-color: (Theme.material ? Theme.m3-primary : Theme.accent).with-alpha(root.shown);
@@ -400,15 +403,7 @@ component RowView {
         height: 1px;
         background: Theme.separator;
     }
-    if !Theme.material && link: Rectangle {
-        x: 2px;
-        y: 2px;
-        width: parent.width - 4px;
-        height: parent.height - 4px;
-        border-radius: 10px; // (2 px inside the platter's 12: the corners nest)
-        background: hover.pressed ? Theme.fill-hover : hover.has-hover ? Theme.fill : transparent;
-        animate background { duration: SM.hover; }
-    }
+    if !Theme.material && link: SRowHi { hovered: hover.has-hover; pressed: hover.pressed; }
     hover := TouchArea {
         opacity: r.faded ? 0.5 : 1;
         mouse-cursor: link ? MouseCursor.pointer : MouseCursor.default;
@@ -428,11 +423,15 @@ component RowView {
                 padding-right: pad;
                 padding-top: Theme.material ? 14px : 10px;
                 padding-bottom: Theme.material ? 14px : 10px;
-                WrapText {
-                    avail: root.width - 2 * pad;
-                    text: r.label;
-                    color: r.tone == 2 ? Theme.danger : r.tone == 0 ? Theme.label : Theme.secondary;
-                    font-size: Theme.material ? 14px : Theme.small;
+                // (in the middle of a row taller than its line)
+                VerticalLayout {
+                    alignment: center;
+                    WrapText {
+                        avail: root.width - 2 * pad;
+                        text: r.label;
+                        color: r.tone == 2 ? Theme.danger : r.tone == 0 ? Theme.label : Theme.secondary;
+                        font-size: Theme.material ? 14px : Theme.small;
+                    }
                 }
             }
             if r.kind == "row" || r.kind == "link": HorizontalLayout {
@@ -450,11 +449,13 @@ component RowView {
                     // of the spare width and pushed the text right)
                     horizontal-stretch: 0;
                     alignment: center;
-                    padding-right: !has-icon ? 0 : link ? (Theme.material ? 16px : 10px) : (Theme.material ? 16px : 12px);
+                    padding-right: !has-icon ? 0 : Theme.material ? 16px : 12px;
                     if has-icon: SIcon {
                         g: r.icon;
-                        size: link ? (Theme.material ? 24px : 18px) : Theme.material ? 24px : 20px;
-                        color: link ? Theme.secondary : Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
+                        // (one size and gap for every row: the words of a
+                        // link and of a plain row in one card line up)
+                        size: Theme.material ? 24px : 20px;
+                        color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
                     }
                 }
                 textcol := VerticalLayout {
@@ -582,7 +583,7 @@ component RowView {
                 reject
             }
         }
-        SFocusRing { shown: lfs.has-focus; radius: Theme.material ? 4px : 8px; }
+        SRowHi { first: root.first; last: root.last; layer: false; focused: lfs.has-focus; }
     }
     Flash { on: r.flash; }
 }
@@ -644,7 +645,7 @@ component MoreButton {
     height: 44px;
     forward-focus: mb;
     mb := PillButton {
-        x: Theme.material ? 0 : -4px;
+        x: Theme.material ? 0 : -8px; // (12 inside the button: its words where the captions start)
         kind: Theme.material ? 0 : 3;
         text: b.on ? "Fewer options" : "More options";
         icon: b.on ? "\u{e13c}" : "\u{e136}"; // caret-up, caret-down
@@ -670,7 +671,7 @@ component BlockView inherits VerticalLayout {
     // moment, its title just below the header, #293)
     if b.kind == "group": Rectangle {
         GroupView { b: b; menu-open: root.menu-open; fold: root.fold; }
-        Flash { on: b.flash; margin: 12px; }
+        Flash { on: b.flash; margin: 12px; group: true; }
     }
     // A part's heading (PagePart.qml)
     if b.kind == "heading": Rectangle {
@@ -846,10 +847,18 @@ export component SettingsWindow inherits Window {
     // left its row below the fold, and nothing looked selected). Y and H are
     // the row's place in the list, from the layout (audit #176: read from
     // absolute-position before the list was laid out, the pill sat a row high)
+    // Glass: a row of the sidebar fades as it leaves the visible part, whole
+    // by 8 px inside the bottom (no strip over it: on the clear sidebar a
+    // strip was a smudge with the words still in it)
+    pure function side-fade(y: length, h: length) -> float {
+        Theme.material ? 1 : max(0, min(1, min((side-scroll.height - side-scroll.content-y - y - h + 16px) / 24px, (y + side-scroll.content-y + 24px) / 24px)))
+    }
     function show-row(y: length, h: length) {
         root.pill-y = y;
-        if y + h + 8px > -side-scroll.content-y + side-scroll.height {
-            side-scroll.content-y = -max(0px, min(y + h + 8px - side-scroll.height, side-scroll.content-height - side-scroll.height));
+        // (clear of the bottom's fade: Material's strip is 28 px)
+        let below = Theme.material ? 28px : 8px;
+        if y + h + below > -side-scroll.content-y + side-scroll.height {
+            side-scroll.content-y = -max(0px, min(y + h + below - side-scroll.height, side-scroll.content-height - side-scroll.height));
         } else if y < -side-scroll.content-y {
             side-scroll.content-y = -max(0px, y - 8px);
         }
@@ -987,7 +996,7 @@ export component SettingsWindow inherits Window {
         // (any key: the focus rings show again; a click that focuses a
         // control hides them, audit #932)
         capture-key-pressed(e) => {
-            SBus.by-keys = true;
+            if !SBus.bare-modifier(e.text) { SBus.by-keys = true; }
             reject
         }
         key-pressed(e) => {
@@ -1179,12 +1188,13 @@ export component SettingsWindow inherits Window {
                 // (the ring is for focus from the keyboard only: FocusRing.qml)
                 in-out property <bool> by-keys;
                 focus-gained(r) => { self.by-keys = r == FocusReason.tab-navigation; }
+                // (only the keys that move it: any other, Shift or a shortcut's
+                // Super, ringed the page the pointer had just opened)
                 key-pressed(e) => {
-                    self.by-keys = true;
-                    if e.text == Key.UpArrow { root.key-nav(-1); return accept; }
-                    if e.text == Key.DownArrow { root.key-nav(1); return accept; }
-                    if e.text == Key.Home { root.key-nav(-2); return accept; }
-                    if e.text == Key.End { root.key-nav(2); return accept; }
+                    if e.text == Key.UpArrow { self.by-keys = true; root.key-nav(-1); return accept; }
+                    if e.text == Key.DownArrow { self.by-keys = true; root.key-nav(1); return accept; }
+                    if e.text == Key.Home { self.by-keys = true; root.key-nav(-2); return accept; }
+                    if e.text == Key.End { self.by-keys = true; root.key-nav(2); return accept; }
                     reject
                 }
             }
@@ -1217,6 +1227,7 @@ export component SettingsWindow inherits Window {
                                 // (the rail: no headings, a little space between groups)
                                 if s.group != "" && root.rail && i > 0: Rectangle { height: 12px; }
                                 if s.group != "" && !root.rail: HorizontalLayout {
+                                    opacity: root.side-fade(parent.y + self.y, self.height);
                                     padding-left: Theme.material ? 16px : 8px;
                                     padding-top: i == 0 ? (Theme.material ? 4px : 0) : (Theme.material ? 18px : 12px);
                                     padding-bottom: Theme.material ? 8px : 4px;
@@ -1237,6 +1248,7 @@ export component SettingsWindow inherits Window {
                                     property <bool> cur: s.current;
                                     // (its place in the list: the section's in the list, then its own in the section)
                                     property <length> row-y: parent.y + self.y;
+                                    opacity: root.side-fade(self.row-y, self.height);
                                     changed cur => {
                                         if cur {
                                             root.pill-placed = true;
@@ -1318,7 +1330,7 @@ export component SettingsWindow inherits Window {
                                         accessible-role: AccessibleRole.none;
                                     }
                                     // (the list is one Tab stop: the open page, ringed)
-                                    SFocusRing { shown: side-keys.has-focus && side-keys.by-keys && s.current; radius: Theme.material ? 28px : 10px; }
+                                    SFocusRing { shown: side-keys.has-focus && side-keys.by-keys && s.current; radius: parent.border-radius; }
                                     ita := TouchArea {
                                         mouse-cursor: pointer;
                                         clicked => {
@@ -1348,10 +1360,11 @@ export component SettingsWindow inherits Window {
                                         }
                                     }
                                 }
+                                opacity: root.side-fade(self.y, self.height);
                                 min-height: Theme.material ? 56px : 36px;
                                 border-radius: Theme.material ? min(28px, self.height / 2) : 8px;
                                 background: Theme.material ? Theme.m3-on-surface.with-alpha(rta.pressed ? 0.1 : rta.has-hover || self.keyed ? 0.08 : 0) : rta.has-hover || self.keyed ? Theme.fill : transparent;
-                                SFocusRing { shown: parent.keyed; radius: Theme.material ? 32px : 10px; }
+                                SFocusRing { shown: parent.keyed; radius: parent.border-radius; }
                                 animate background { duration: SM.hover; }
                                 accessible-role: AccessibleRole.list-item;
                                 accessible-label: res.text;
@@ -1427,15 +1440,16 @@ export component SettingsWindow inherits Window {
             }
             // (more below: a fade at the bottom, not a row cut through its
             // text; audit #157)
-            if -side-scroll.content-y + side-scroll.height < side-scroll.content-height - 1px: Rectangle {
+            // (Glass: the rows fade themselves, side-fade)
+            if Theme.material && -side-scroll.content-y + side-scroll.height < side-scroll.content-height - 1px: Rectangle {
                 y: parent.height - self.height;
                 height: 28px;
                 background: @linear-gradient(180deg, side.bg.with-alpha(0) 0%, side.bg 100%);
             }
             side-bar := ScrollBar {
-                x: parent.width - 12px - 2px;
+                x: parent.width - 11px; // (its thumb 2 px off the rows' chosen fill)
                 y: side-scroll.y;
-                height: side-scroll.height;
+                height: side-scroll.height - 8px; // (off the window's round corner)
                 content-y <=> side-scroll.content-y;
                 viewport-h: side-scroll.content-height;
                 visible-h: side-scroll.height;
@@ -1525,7 +1539,7 @@ export component SettingsWindow inherits Window {
             page-bar := ScrollBar {
                 x: parent.width - 12px - 2px;
                 y: page-scroll.y;
-                height: page-scroll.height;
+                height: page-scroll.height - 8px; // (off the window's round corner)
                 content-y <=> page-scroll.content-y;
                 viewport-h: page-scroll.content-height;
                 visible-h: page-scroll.height;

@@ -44,12 +44,17 @@ global WTone {
     out property <color> on-accent: Theme.material ? Theme.m3-on-primary : Theme.on-accent;
 }
 
+// Focus came by the keyboard: Tab or a key said so, a click takes it back
+global WKeys {
+    in-out property <bool> on;
+}
+
 // The keyboard focus ring (FocusRing.qml): Glass 2 px in the accent, 2 px
 // out; Material 3 px in the secondary colour
 component Ring inherits Rectangle {
-    in property <length> r;
+    in property <length> r; // (the corner of what it rings)
     out property <length> o: Theme.material ? 5px : 4px;
-    border-radius: r;
+    border-radius: r + o;
     border-width: Theme.material ? 3px : 2px;
     border-color: Theme.material ? Theme.m3-secondary : Theme.accent;
     background: transparent;
@@ -71,6 +76,7 @@ component Choice inherits Rectangle {
     fs := FocusScope {
         // (a click goes to what's under it: keys only; it covered link rows and choices, which then took two clicks or none)
         focus-on-click: false;
+        focus-gained(r) => { if r == FocusReason.tab-navigation { WKeys.on = true; } }
         key-pressed(e) => {
             if (e.text == " " || e.text == Key.Return) && !e.repeat { root.chosen(); return accept; }
             reject
@@ -115,12 +121,12 @@ component Choice inherits Rectangle {
     }
     t := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.chosen(); }
+        clicked => { WKeys.on = false; root.chosen(); }
     }
-    if fs.has-focus: Rectangle {
+    if fs.has-focus && WKeys.on: Rectangle {
         y: 0;
         height: frame-h;
-        Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: frame.border-radius + 4px; }
+        Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: frame.border-radius; }
     }
 }
 
@@ -153,6 +159,7 @@ component LookMini inherits Rectangle {
         // (a click goes to what's under it: keys only; it covered link rows and choices, which then took two clicks or none)
         focus-on-click: false;
         enabled: focusable;
+        focus-gained(r) => { if r == FocusReason.tab-navigation { WKeys.on = true; } }
         key-pressed(e) => {
             if (e.text == " " || e.text == Key.Return) && !e.repeat { root.chosen(); return accept; }
             reject
@@ -516,9 +523,9 @@ component LookMini inherits Rectangle {
     t := TouchArea {
         enabled: focusable;
         mouse-cursor: pointer;
-        clicked => { root.chosen(); }
+        clicked => { WKeys.on = false; root.chosen(); }
     }
-    if fs.has-focus: Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: (mat ? 16px : 12px) + 4px; }
+    if fs.has-focus && WKeys.on: Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: mat ? 16px : 12px; }
 }
 
 // A tip's row: what to try, what you get (tessera_core::tour::Tip)
@@ -550,6 +557,7 @@ component OfferRow inherits Rectangle {
     accessible-action-default => { chosen(); }
     fs := FocusScope {
         focus-on-click: false;
+        focus-gained(r) => { if r == FocusReason.tab-navigation { WKeys.on = true; } }
         key-pressed(e) => {
             if (e.text == " " || e.text == Key.Return) && !e.repeat { root.chosen(); return accept; }
             reject
@@ -578,9 +586,9 @@ component OfferRow inherits Rectangle {
     }
     t := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.chosen(); }
+        clicked => { WKeys.on = false; root.chosen(); }
     }
-    if fs.has-focus: Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: parent.border-radius + 4px; }
+    if fs.has-focus && WKeys.on: Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: parent.border-radius; }
 }
 
 // A choice on the last step: a big card, its glyph, title and line
@@ -604,6 +612,7 @@ component BigChoice inherits Rectangle {
     accessible-action-default => { chosen(); }
     fs := FocusScope {
         focus-on-click: false;
+        focus-gained(r) => { if r == FocusReason.tab-navigation { WKeys.on = true; } }
         key-pressed(e) => {
             if (e.text == " " || e.text == Key.Return) && !e.repeat { root.chosen(); return accept; }
             reject
@@ -638,9 +647,9 @@ component BigChoice inherits Rectangle {
     }
     t := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.chosen(); }
+        clicked => { WKeys.on = false; root.chosen(); }
     }
-    if fs.has-focus: Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: parent.border-radius + 4px; }
+    if fs.has-focus && WKeys.on: Ring { x: -self.o; y: -self.o; width: parent.width + 2 * self.o; height: parent.height + 2 * self.o; r: parent.border-radius; }
 }
 
 // The Badge assembling: four tiles of it fly in from the corners and lock
@@ -1352,7 +1361,7 @@ export component Welcome inherits Window {
                     y: parent.height - 44px;
                     height: 44px;
                     if card-on && step != 4: PillButton {
-                        x: 0;
+                        x: -12px; // (its words, 12 inside it, where the step's start)
                         height: 44px;
                         kind: 3;
                         text: "Set up later";
@@ -1363,12 +1372,14 @@ export component Welcome inherits Window {
                         height: 44px;
                         spacing: 12px;
                         if step > 0: PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 0;
                             text: "Back";
                             clicked => { root.back(); }
                         }
                         if step != 4: PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 1;
                             text: "Continue";
@@ -1378,7 +1389,7 @@ export component Welcome inherits Window {
                     // the tour: Try it, Skip (the extras only), Stop for now; a tip's
                     // Continue; Welcome back's Continue and Later
                     if tour-on && tour-stage != "resume": PillButton {
-                        x: 0;
+                        x: -12px; // (its words, 12 inside it, where the step's start)
                         height: 44px;
                         kind: 3;
                         text: "Stop for now";
@@ -1389,30 +1400,35 @@ export component Welcome inherits Window {
                         height: 44px;
                         spacing: 12px;
                         if tour-stage == "intro" && tour-extra: PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 0;
                             text: "Skip";
                             clicked => { root.tour-act("skip"); }
                         }
                         if tour-stage == "intro": PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 1;
                             text: "Try it";
                             clicked => { root.tour-act("go"); }
                         }
                         if tour-stage == "tip": PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 1;
                             text: "Continue";
                             clicked => { root.tour-act("next"); }
                         }
                         if tour-stage == "resume": PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 0;
                             text: "Later";
                             clicked => { root.tour-act("later"); }
                         }
                         if tour-stage == "resume": PillButton {
+                            at-least: Theme.material ? 0px : 96px;
                             height: 44px;
                             kind: 1;
                             text: "Continue";

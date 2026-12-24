@@ -25,7 +25,7 @@
 //   edithead back (act 0), the app, Remove rule (b.on: shown; act 1)
 
 import { Theme, Ease } from "@tessera/theme.slint";
-import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SSwitch, SSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled, STip } from "settings-kit.slint";
+import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SRowHi, SSwitch, SSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled, STip } from "settings-kit.slint";
 
 // A ghost icon button (IconButton.qml)
 component Ghost inherits Rectangle {
@@ -85,7 +85,7 @@ component SizeField {
         background: ta.has-hover && !input.has-focus ? Theme.fill-hover : Theme.fill;
         animate background { duration: SM.hover; }
         border-width: 1px;
-        border-color: input.has-focus ? Theme.accent : transparent; // (Slint draws it over the fill: a rim the QML hasn't)
+        border-color: input.has-focus ? Theme.accent : Theme.separator; // (the kit's TextField)
     }
     ta := TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -136,7 +136,7 @@ component EntryField {
         background: ta.has-hover && !input.has-focus ? Theme.fill-hover : Theme.fill;
         animate background { duration: SM.hover; }
         border-width: 1px;
-        border-color: input.has-focus ? Theme.accent : transparent; // (Slint draws it over the fill: a rim the QML hasn't)
+        border-color: input.has-focus ? Theme.accent : Theme.separator; // (the kit's TextField)
     }
     ta := TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -194,10 +194,7 @@ component ItemRow {
         animate background { duration: SM.hover; }
     }
     // (the whole row is clickable: every one shows it under the pointer)
-    if !Theme.material: Rectangle {
-        background: ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill : transparent;
-        animate background { duration: SM.hover; }
-    }
+    SRowHi { first: root.first; last: root.last; layer: false; hovered: ta.has-hover; pressed: ta.pressed; focused: fs.has-focus; }
     // Keyboard: a Tab stop; Space or Enter press it (audit #118)
     fs := FocusScope {
         focus-on-click: false;
@@ -206,13 +203,12 @@ component ItemRow {
             reject
         }
     }
-    SFocusRing { shown: fs.has-focus; radius: Theme.material ? 12px : 6px; }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { SBus.act(r.id, 0, 0, ""); }
         HorizontalLayout {
             padding-left: Theme.material ? 20px : 14px;
-            padding-right: Theme.material ? 16px : 14px;
+            padding-right: Theme.material ? (r.icon.p == "" && r.text == "chevron" ? 16px : 20px) : r.icon.p == "" && r.text == "chevron" ? 12px : 14px;
             spacing: 0;
             if pic: VerticalLayout {
                 alignment: center;
@@ -321,7 +317,7 @@ export component NotifyCtl inherits VerticalLayout {
                 if i < 6 && o.on: Rectangle {
                     x: 2px;
                     width: parent.width - 2px;
-                    border-radius: self.height / 2;
+                    border-radius: Theme.material ? self.height / 2 : Theme.radius-control - 2px;
                     background: Theme.material ? Theme.m3-primary-container : Theme.accent.with-alpha(0.2);
                 }
                 if i < 6: Ghost {
@@ -349,7 +345,7 @@ export component NotifyCtl inherits VerticalLayout {
                 if i >= 6 && o.on: Rectangle {
                     x: 2px;
                     width: parent.width - 2px;
-                    border-radius: self.height / 2;
+                    border-radius: Theme.material ? self.height / 2 : Theme.radius-control - 2px;
                     background: Theme.material ? Theme.m3-primary-container : Theme.accent.with-alpha(0.2);
                 }
                 if i >= 6: Ghost {
@@ -439,7 +435,7 @@ component SearchBox {
         background: ta.has-hover && !input.has-focus ? Theme.fill-hover : Theme.fill;
         animate background { duration: SM.hover; }
         border-width: 1px;
-        border-color: input.has-focus ? Theme.accent : transparent; // (Slint draws it over the fill: a rim the QML hasn't)
+        border-color: input.has-focus ? Theme.accent : Theme.separator; // (the kit's TextField)
     }
     ta := TouchArea {
         mouse-cursor: MouseCursor.text;

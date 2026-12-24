@@ -13,7 +13,7 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { BuildArt } from "@tessera/build_art.slint";
-import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SKeyStop, SSwitch, SSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled, STip, SWavy, SWrap, SWrapStyled } from "settings-kit.slint";
+import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SRowHi, SKeyStop, SSwitch, SSlider, SSegmented, SChoice, SButton, SField, SChip, SSwatch, SFilled, STip, SWavy, SWrap, SWrapStyled } from "settings-kit.slint";
 
 // A sheet's head (Software Update's sheets, in the page's place: a log,
 // What's new, the packages, the decisions before Tessera updates): b.title,
@@ -106,8 +106,7 @@ component AField {
         background: ta.has-hover && !input.has-focus ? Theme.fill-hover : Theme.fill;
         animate background { duration: SM.hover; }
         border-width: 1px;
-        // (Slint draws the border over the fill: unfocused, none, as the QML reads)
-        border-color: input.has-focus ? Theme.accent : transparent;
+        border-color: input.has-focus ? Theme.accent : Theme.separator; // (the kit's TextField)
     }
     ta := TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -221,22 +220,22 @@ component TextBox inherits VerticalLayout {
     }
     Rectangle {
         height: 88px;
-        border-radius: Theme.material ? 20px : Theme.radius-control;
+        border-radius: Theme.material ? 20px : Theme.radius-control - 2px; // (a field's)
         background: Theme.material ? (area.has-focus ? Theme.m3-surface-container-highest : box-ta.has-hover ? Theme.m3-surface-container-highest.mix(Theme.m3-on-surface, 0.92) : Theme.m3-surface-container-highest) : Theme.fill;
         border-width: Theme.material ? (area.has-focus ? 2px : 0) : 1px;
-        border-color: Theme.material ? Theme.m3-primary : area.has-focus ? Theme.accent : transparent;
+        border-color: Theme.material ? Theme.m3-primary : area.has-focus ? Theme.accent : Theme.separator;
         clip: true;
         box-ta := TouchArea {
             mouse-cursor: MouseCursor.text;
             clicked => { area.focus(); }
         }
         // (longer than the box: it scrolls, following the caret)
-        // (QQC.TextArea in an 8 px margin: its own padding 10 at the sides, 6 above)
+        // (its words where a field's start)
         scroll := Flickable {
-            x: 18px;
-            y: 14px;
-            width: parent.width - 36px;
-            height: parent.height - 22px;
+            x: Theme.material ? 16px : 10px;
+            y: Theme.material ? 12px : 8px;
+            width: parent.width - 2 * self.x;
+            height: parent.height - 2 * self.y;
             content-height: max(self.height, area.preferred-height);
         area := TextInput {
             width: scroll.width;
@@ -258,8 +257,8 @@ component TextBox inherits VerticalLayout {
         }
         }
         if area.text == "": Text {
-            x: 18px;
-            y: 14px;
+            x: Theme.material ? 16px : 10px;
+            y: Theme.material ? 12px : 8px;
             text: root.hint;
             color: Theme.tertiary;
             font-size: 13px; // (Theme.font.body: 13 in both looks)
@@ -546,7 +545,7 @@ export component AboutCtl {
         // it's doing (r.text) ──
         if whole && r.sub == "part": VerticalLayout {
             padding-left: pad;
-            padding-right: Theme.material ? 16px : 10px;
+            padding-right: pad;
             padding-top: Theme.material ? 12px : 8px;
             padding-bottom: Theme.material ? 14px : 10px;
             spacing: 6px;
@@ -647,8 +646,8 @@ export component AboutCtl {
 
         // ── The bug report's boxes ──
         if whole && r.sub == "boxes": VerticalLayout {
-            padding-left: Theme.material ? 20px : 12px;
-            padding-right: Theme.material ? 20px : 12px;
+            padding-left: Theme.material ? 20px : 14px;
+            padding-right: Theme.material ? 20px : 14px;
             padding-top: Theme.material ? 16px : 12px;
             padding-bottom: Theme.material ? 16px : 12px;
             spacing: 16px;
@@ -662,10 +661,10 @@ export component AboutCtl {
 
         // ── The screenshot ──
         if whole && r.sub == "shot": HorizontalLayout {
-            padding: 12px;
+            padding: Theme.material ? 20px : 14px;
             alignment: start;
             Image {
-                property <length> w: min(SBus.page-width - 24px, 480px);
+                property <length> w: min(SBus.page-width - (Theme.material ? 40px : 28px), 480px);
                 width: w;
                 height: r.image.width > 0 ? w * r.image.height / r.image.width : 0px;
                 source: r.image;
@@ -680,7 +679,7 @@ export component AboutCtl {
             height: Theme.material ? 64px : 52px;
             HorizontalLayout {
                 padding-left: Theme.material ? 20px : 14px;
-                padding-right: Theme.material ? 12px : 8px;
+                padding-right: 14px; // (Glass: the card's own; Material: the dots' ink at its 20)
                 spacing: Theme.material ? 16px : 12px;
                 VerticalLayout {
                     alignment: center;
@@ -759,12 +758,7 @@ export component AboutCtl {
         if whole && r.sub == "hit": Rectangle {
             height: Theme.material ? 56px : 48px;
             // (Material: the 8 % state layer in the row's tile, as Keyboard's app list)
-            border-top-left-radius: Theme.material ? (r.from > 0 ? 24px : 4px) : 0px;
-            border-top-right-radius: self.border-top-left-radius;
-            border-bottom-left-radius: Theme.material ? (r.to > 0 ? 24px : 4px) : 0px;
-            border-bottom-right-radius: self.border-bottom-left-radius;
-            background: Theme.material ? Theme.m3-on-surface.with-alpha(hta.pressed ? 0.1 : hta.has-hover ? 0.08 : 0) : hta.pressed ? Theme.fill-pressed : hta.has-hover ? Theme.fill : transparent;
-            animate background { duration: SM.hover; }
+            SRowHi { first: r.from > 0; last: r.to > 0; hovered: hta.has-hover; pressed: hta.pressed; }
             hta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { SBus.act(r.id, 0, 0, ""); }
