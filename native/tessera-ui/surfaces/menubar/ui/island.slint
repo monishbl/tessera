@@ -3115,8 +3115,9 @@ component LiveInfo inherits HorizontalLayout {
         }
     }
     if live.show-title && live.title != "" && !dots: Marquee {
-        // (what's left after the other pieces, at most 132 for a song, 90 otherwise)
-        max-w: max(0px, min(live.kind == "music" ? 132px : 90px, root.room - (live.show-lead ? (waving ? 28px : Theme.material ? 20px : 18px) + 7px : 0) - (live.show-time && live.time != "" ? root.time-w + 7px : 0) - (live.show-bars && live.kind == "music" && live.playing ? 11.5px + 7px : 0)));
+        // (what's left after the other pieces, at most 132 for a song, 180 for a
+        // build or an activity that says its words, 90 otherwise: "Building the g…", 24 Dec)
+        max-w: max(0px, min(live.kind == "music" ? 132px : live.wordy ? 180px : 90px, root.room - (live.show-lead ? (waving ? 28px : Theme.material ? 20px : 18px) + 7px : 0) - (live.show-time && live.time != "" ? root.time-w + 7px : 0) - (live.show-bars && live.kind == "music" && live.playing ? 11.5px + 7px : 0)));
         text: live.title;
         ink: ink;
         size: Theme.small;
@@ -3131,7 +3132,7 @@ component LiveInfo inherits HorizontalLayout {
         tt := Text {
             width: 100%;
             text: live.time;
-            color: live.kind == "recording" || (live.kind == "dictation" && root.warn) ? (Theme.material ? Theme.m3-error : Theme.danger) : Theme.material || live.kind == "dictation" ? ink : live.tint;
+            color: live.kind == "recording" || (live.kind == "dictation" && root.warn) ? (Theme.material ? Theme.m3-error : Theme.danger) : Theme.material || live.kind == "dictation" || live.wordy ? ink : live.tint; // (words: the bar's ink, its tint was lost on a photo, 24 Dec)
             font-size: Theme.small;
             font-weight: 600;
             vertical-alignment: center;

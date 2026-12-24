@@ -16,6 +16,7 @@ use super::Io;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use tessera_core::host::Host;
 use tessera_core::services::clients::Client;
 
 /// [x, y, w, h] as fractions of the usable area
