@@ -239,7 +239,8 @@ component GRow inherits Rectangle {
     in property <SGlyph> eye;
     callback activate();
     callback look();
-    border-radius: Theme.radius-control;
+    // (the panel's corner, 24, less the 8 the rows sit in)
+    border-radius: 16px;
     background: selected ? Theme.accent : touch.has-hover ? Theme.fill : transparent;
     accessible-role: list-item;
     accessible-label: r.title + (r.sub != "" ? ", " + r.sub : "");
@@ -314,7 +315,7 @@ component GRow inherits Rectangle {
             horizontal-stretch: 1;
             y: 1px;
             text: r.sub;
-            color: selected ? Theme.on-accent.with-alpha(0.75) : Theme.tertiary;
+            color: selected ? Theme.on-accent.with-alpha(0.75) : Theme.secondary;
             font-size: Theme.body;
             overflow: elide;
             vertical-alignment: center;
@@ -351,10 +352,11 @@ component GCard inherits Rectangle {
     callback activate();
     CheerGlow {
         on: r.cheer;
-        r: 14px;
+        r: 16px;
         tint: Theme.accent;
     }
-    border-radius: 14px;
+    // (as the rows under it)
+    border-radius: 16px;
     background: selected ? tint : touch.has-hover ? Theme.fill-hover : Theme.fill;
     animate background { duration: Theme.hover; }
     border-width: selected ? 1px : 0;
@@ -1287,7 +1289,7 @@ component WebResults inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 text: sel >= 0 && sel < cards.length ? "More: " + cards[sel].title : "";
-                color: Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
+                color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
                 font-size: 12px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -1322,7 +1324,7 @@ component WebResults inherits Rectangle {
         alignment: start;
         Text {
             text: "What you type goes to " + name + " after a pause.";
-            color: Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
+            color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary;
             font-size: 12px;
             vertical-alignment: center;
             overflow: elide;
@@ -1340,7 +1342,12 @@ component WebResults inherits Rectangle {
             accessible-role: button;
             accessible-label: "Turn off web results";
             accessible-action-default => { notice-off(); }
+            // (28 px to hit, the words 12)
             TouchArea {
+                x: -6px;
+                y: -3px;
+                width: parent.width + 12px;
+                height: parent.height + 6px;
                 mouse-cursor: pointer;
                 clicked => { notice-off(); }
             }
@@ -1769,7 +1776,7 @@ export component SearchView inherits Rectangle {
                         x: 10px;
                         y: r.head-y;
                         text: r.head;
-                        color: Theme.tertiary;
+                        color: Theme.secondary;
                         font-size: Theme.caption;
                         font-weight: 600;
                         accessible-role: none;
@@ -1854,7 +1861,7 @@ export component SearchView inherits Rectangle {
                     }
                     Text {
                         text: "  " + Theme.key-enter + " continues in chat";
-                        color: Theme.tertiary;
+                        color: Theme.secondary;
                         font-size: Theme.small;
                         vertical-alignment: center;
                     }
