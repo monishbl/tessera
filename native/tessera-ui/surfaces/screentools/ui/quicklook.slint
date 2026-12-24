@@ -345,6 +345,9 @@ export component QuickLook inherits Window {
             width: body-w;
             height: body-h;
             clip: true;
+            // (concentric with the card, 12 px inside it: a picture's square
+            // corners stood in the card's round ones)
+            border-radius: max(4px, card.home-r - 12px);
 
             if (kind == "image" || kind == "pdf" || kind == "video") && picture-ready && !on-found: Image {
                 width: pic-w;

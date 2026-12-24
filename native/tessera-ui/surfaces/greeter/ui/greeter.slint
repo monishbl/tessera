@@ -251,7 +251,8 @@ component Secret inherits Rectangle {
     }
     Rectangle {
         visible: input.has-focus && root.caret && root.blink && !root.ro;
-        x: dots.x + dots.width + 1px;
+        // (nothing typed: at the start, not over the placeholder's first letter)
+        x: input.text == "" ? 0px : dots.x + dots.width + 1px;
         y: (root.height - self.height) / 2;
         width: 1.5px;
         height: root.size * 1.25;
@@ -784,12 +785,15 @@ component GlassStyle inherits Rectangle {
         y: root.height - 32px - self.height;
         prow := HorizontalLayout {
             alignment: center;
-            spacing: 36px;
+            spacing: 24px;
             for p in [
                 { icon: Greet.ic.moon, action: "suspend", label: "Sleep" },
                 { icon: Greet.ic.restart, action: "reboot", label: "Restart" },
                 { icon: Greet.ic.power, action: "poweroff", label: "Shut down" },
             ]: VerticalLayout {
+                // (as wide each, whatever its word: the discs evenly apart, the
+                // middle one under the middle of the screen)
+                width: 64px;
                 spacing: 6px;
                 cross-axis-alignment: center;
                 Rectangle {
@@ -801,7 +805,7 @@ component GlassStyle inherits Rectangle {
                     accessible-action-default => {
                         Greet.power(p.action);
                     }
-                    background: Greet.power-choice == p.action ? rgba(255, 102, 102, 0.5) : rgba(255, 255, 255, pt.has-hover ? 0.3 : 0.18);
+                    background: Greet.power-choice == p.action ? rgba(255, 102, 102, 0.5) : rgba(255, 255, 255, pt.pressed ? 0.4 : pt.has-hover ? 0.3 : 0.18);
                     border-width: 1px;
                     border-color: rgba(255, 255, 255, 0.22);
                     PIcon {
@@ -994,7 +998,7 @@ component GlassStyle inherits Rectangle {
             selection-foreground-color: white;
         }
         if nm.text == "": Text {
-            x: 14px;
+            x: 16px;
             height: parent.height;
             vertical-alignment: center;
             text: "Username";
@@ -1085,10 +1089,10 @@ component GlassStyle inherits Rectangle {
             }
         }
         if pw.text == "": Text {
-            x: 14px;
+            x: 17px; // (the caret before it, clear of its first letter)
             // (inside the input in the QML, which clips: cut at its width;
             // a longer question shows whole under the field, #747)
-            width: pw.width;
+            width: pw.width - 3px;
             overflow: elide;
             height: parent.height;
             vertical-alignment: center;
@@ -1406,11 +1410,11 @@ component PlainStyle inherits Rectangle {
             selection-foreground-color: root.fg;
         }
         if nm.text == "": Text {
-            x: 18px;
+            x: 20px;
             height: parent.height;
             vertical-alignment: center;
             text: "Username";
-            color: #6B6B74;
+            color: #8A8A93; // (4.5:1 and more on the field)
             font-family: "Inter";
             font-size: 15px;
             accessible-role: none;
@@ -1482,15 +1486,15 @@ component PlainStyle inherits Rectangle {
             }
         }
         if pw.text == "": Text {
-            x: 18px;
+            x: 21px; // (the caret before it, clear of its first letter)
             // (inside the input in the QML, which clips: cut at its width;
             // a longer question shows whole under the field, #747)
-            width: pw.width;
+            width: pw.width - 3px;
             overflow: elide;
             height: parent.height;
             vertical-alignment: center;
             text: Greet.placeholder;
-            color: #6B6B74;
+            color: #8A8A93; // (4.5:1 and more on the field)
             font-family: "Inter";
             font-size: 15px;
             accessible-role: none;
@@ -2324,7 +2328,7 @@ component MaterialStyle inherits Rectangle {
             }
         }
         if nm.text == "": Text {
-            x: 24px;
+            x: 26px;
             height: parent.height;
             vertical-alignment: center;
             text: "Username";
@@ -2497,10 +2501,10 @@ component MaterialStyle inherits Rectangle {
             }
         }
         if pw.text == "": Text {
-            x: 60px;
+            x: 63px; // (the caret before it, clear of its first letter)
             // (inside the input in the QML, which clips: cut at its width;
             // a longer question shows whole above the pill, #747)
-            width: pw.width;
+            width: pw.width - 3px;
             overflow: elide;
             y: (parent.height - self.height) / 2;
             height: self.preferred-height;

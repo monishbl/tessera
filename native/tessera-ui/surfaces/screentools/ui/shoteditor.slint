@@ -1175,10 +1175,14 @@ export component ShotEditor inherits Window {
                         font-size: Theme.body;
                         vertical-alignment: center;
                     }
-                    if !pixel-tool: Rectangle {
-                        width: 1px;
-                        height: 20px;
-                        background: Theme.separator;
+                    // (centred on the swatches: a fixed height alone sits at the row's top)
+                    if !pixel-tool: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 1px;
+                            height: 20px;
+                            background: Theme.separator;
+                        }
                     }
                     // (Redact fills its box with one colour: no size to choose)
                     if !pixel-tool: HorizontalLayout {
@@ -1213,7 +1217,10 @@ export component ShotEditor inherits Window {
 
                 // Actions
                 actions := HorizontalLayout {
-                    x: parent.width - self.preferred-width;
+                    // (its own width: left out it's the bar's, which put every
+                    // button past the window's right edge)
+                    x: parent.width - self.width;
+                    width: self.preferred-width;
                     alignment: end;
                     spacing: 8px;
                     EditorButton {
@@ -1417,8 +1424,9 @@ export component ShotEditor inherits Window {
                     }
                 }
                 HorizontalLayout {
-                    x: parent.width - self.preferred-width;
+                    x: parent.width - self.width;
                     y: (parent.height - self.preferred-height) / 2;
+                    width: self.preferred-width;
                     height: self.preferred-height;
                     alignment: end;
                     spacing: 4px;
@@ -1449,7 +1457,7 @@ export component ShotEditor inherits Window {
                 opacity: menu-open ? 1 : 0;
                 animate opacity { duration: menu-open ? Theme.popover : Theme.hover; }
                 width: max(200px, menu-col.preferred-width);
-                height: menu-col.preferred-height + 16px;
+                height: menu-col.preferred-height + 8px;
                 x: parent.width - pad - self.width;
                 // (8 px over the split button, which sits centred in the 48 px bar)
                 y: canvas.y + canvas-h + pad + (bar - 40px) / 2 - self.height - 8px + (menu-open ? 0 : 6px);
@@ -1460,7 +1468,7 @@ export component ShotEditor inherits Window {
                 drop-shadow-color: Theme.m3-shadow.with-alpha(Theme.dark ? 0.4 : 0.16);
                 TouchArea { }
                 menu-col := VerticalLayout {
-                    y: 8px;
+                    y: 4px;
                     height: self.preferred-height;
                     for it[i] in [
                         { text: "Save as a copy", icon: ic-files },
@@ -1468,7 +1476,14 @@ export component ShotEditor inherits Window {
                         { text: "Send to a nearby device", icon: ic-share },
                     ]: Rectangle {
                         height: 44px;
-                        background: mt.has-hover ? Theme.m3-on-surface.with-alpha(mt.pressed ? 0.1 : 0.08) : transparent;
+                        // (the highlight inside the menu, 4 px off its edge, corners concentric with its 16)
+                        Rectangle {
+                            x: 4px;
+                            width: parent.width - 8px;
+                            border-radius: 12px;
+                            background: Theme.m3-on-surface.with-alpha(mt.pressed ? 0.1 : mt.has-hover ? 0.08 : 0);
+                            animate background { duration: Theme.hover; }
+                        }
                         accessible-role: AccessibleRole.list-item;
                         accessible-label: it.text;
                         // (a screen reader can choose it, as the toolbar's twin)

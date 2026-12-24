@@ -342,10 +342,12 @@ export component WidgetOptions inherits Window {
                     Hint { text: "Also how the island, the menu bar's popovers and Quick Settings draw CPU, memory and network."; }
                 }
                 Rectangle {
-                    height: Theme.material ? 40px : 36px;
+                    // (the button's own height: 4 px more under it than beside it)
+                    height: Theme.material ? 40px : 32px;
                     HorizontalLayout {
                         alignment: end;
                         PillButton {
+                            capsule: true; // (as the gallery's Done)
                             kind: 1;
                             text: "Done";
                             clicked => { root.finish(); }
