@@ -453,8 +453,8 @@ export component Center inherits Window {
     changed shown => {
         if shown && opening < 1 {
             opening = 1;
-            cal.replay(widgets-piece * 26ms + 40ms);
-            todo.replay(widgets-piece * 26ms + 40ms);
+            cal.replay(min(widgets-piece, 5) * Theme.cascade-step + 30ms);
+            todo.replay(min(widgets-piece, 5) * Theme.cascade-step + 30ms);
         }
     }
     changed tab => {

@@ -230,7 +230,7 @@ export global Theme {
     out property <duration> time-press-in: reduce-motion ? 0ms : 70ms;
     out property <duration> time-out: reduce-motion ? 0ms : 130ms;
     // how small a popover, a dialog and a control under a finger get
-    out property <float> pop-from: reduce-motion ? 1 : 0.82;
+    out property <float> pop-from: reduce-motion ? 1 : 0.88;
     out property <float> dialog-from: reduce-motion ? 1 : 0.88;
     out property <float> press-to: reduce-motion ? 1 : 0.94;
     // The scale at `o` (0 closed, 1 open, past 1 while Ease.pop overshoots)
@@ -246,20 +246,42 @@ export global Theme {
     // Stagger: the pieces of an opening surface come in one after another,
     // off ONE clock the surface starts as it opens (never a row's own init: a
     // list's model made again would play it again). The clock `c` runs
-    // linearly 0 → 1 over time-cascade; piece n (0-based) gets its own 0..1,
-    // overshooting to 1.05 on the way as a spring does. Pieces past the
-    // eighth come with it. Rest is exactly 1.
-    out property <duration> time-cascade: reduce-motion ? 0ms : 520ms;
+    // linearly 0 → 1 over time-cascade; piece n (0-based, a ROW: things side
+    // by side share one) gets its own 0..1 and simply arrives. Only the
+    // surface itself bounces, and nothing arrives after it has: each piece
+    // had a bounce of its own inside the panel's, 26 ms apart and 200 ms
+    // longer, so tiles of one row stood at different heights over the next,
+    // and it read as a fault (filmed, 24 Dec). Past the sixth they come with
+    // it. Rest is exactly 1.
+    out property <duration> time-cascade: reduce-motion ? 0ms : 330ms;
+    // (one piece after the other: for what starts a clock of its own later)
+    out property <duration> cascade-step: 24ms;
     public pure function cascade(c: float, n: int) -> float {
-        return c >= 1 || reduce-motion ? 1 : _spring((c * 520 - max(0, min(n, 8)) * 26) / 310);
+        return c >= 1 || reduce-motion ? 1 : 1 - pow(1 - max(0, min(1, (c * 330 - max(0, min(n, 5)) * 24) / 210)), 3);
     }
-    // (a spring of damping 0.69 from 0 to 1, settled within 0.2 % at t = 1)
-    pure function _spring(t: float) -> float {
-        return t <= 0 ? 0 : t >= 1 ? 1 : 1 - exp(-7.2 * t) * (cos(t * 7.5 * 57.29578deg) + 0.96 * sin(t * 7.5 * 57.29578deg));
+    // how far a piece rises (px) as it comes, and how small it starts (barely:
+    // cards of a column at different widths looked broken)
+    out property <length> cascade-rise: 14px;
+    out property <float> cascade-from: 0.98;
+
+    // Morph: what's pressed becomes what it opens, as iOS's menus do (24
+    // Dec). One rectangle, its place, size and corners between the control's
+    // and the panel's (`mix`, t 0 → 1 on Ease.morph; the glass takes the same
+    // numbers); what was there fades in the first part (morph-out), what
+    // opens comes in after (morph-in), laid out at its own size and scaled
+    // with the rectangle's width. Back the same way on Ease.morph-back, with
+    // no bounce, into the control.
+    out property <duration> time-morph: reduce-motion ? 0ms : snappy ? 340ms : expressive ? 430ms : 380ms;
+    out property <duration> time-morph-back: reduce-motion ? 0ms : 250ms;
+    public pure function mix(a: length, b: length, t: float) -> length {
+        return a + (b - a) * t;
     }
-    // how far a piece rises (px) as it comes, and how small it starts
-    out property <length> cascade-rise: 22px;
-    out property <float> cascade-from: 0.9;
+    public pure function morph-out(t: float) -> float {
+        return max(0, min(1, 1 - t / 0.4));
+    }
+    public pure function morph-in(t: float) -> float {
+        return max(0, min(1, (t - 0.25) / 0.4));
+    }
 }
 
 // Easing curves by role. (Not in Theme: Slint can't hand an easing to Rust,
@@ -273,6 +295,9 @@ export global Ease {
     out property <easing> pop: Theme.snappy ? spring(0.18) : Theme.expressive ? spring(0.4) : spring(0.28);
     out property <easing> settle: Theme.snappy ? spring(0.12) : Theme.expressive ? spring(0.32) : spring(0.22);
     out property <easing> press: Theme.snappy ? spring(0.35) : spring(0.55);
+    // a control becoming its panel, and back (Theme.time-morph)
+    out property <easing> morph: Theme.snappy ? spring(0.08) : Theme.expressive ? spring(0.24) : spring(0.16);
+    out property <easing> morph-back: cubic-bezier(0.32, 0, 0.16, 1);
     // leaving: quick, no spring
     out property <easing> leave: cubic-bezier(0.4, 0, 1, 1);
     // Material 3's standard and emphasized enter / exit

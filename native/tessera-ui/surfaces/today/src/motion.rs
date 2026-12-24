@@ -167,7 +167,7 @@ impl Timeline {
 /// An entrance: "bloom", "shrink" or "drop"; `still`: Reduce motion (a
 /// 200 ms fade); `ms`: the motion scale (cool-down's shorter animations);
 /// `glass`: quicker, the panel landing on a spring, its rows over the
-/// 520 ms Theme.cascade counts in (24 Dec); Material as the QML
+/// 330 ms Theme.cascade counts in (24 Dec); Material as the QML
 pub fn enter(fx: &str, still: bool, ms: f32, t: &Target, glass: bool) -> Timeline {
     // (each time: Material's, Glass's)
     let d = |m: f32, g: f32| ms * if glass { g } else { m };
@@ -190,7 +190,7 @@ pub fn enter(fx: &str, still: bool, ms: f32, t: &Target, glass: bool) -> Timelin
             tl.to(p, s, d(520.0, 400.0), v, land(Ease::OutCubic));
         }
         tl.to(P::Blur, s, d(520.0, 260.0), 0.0, Ease::OutCubic);
-        tl.to(P::Rows, s + d(120.0, 60.0), d(620.0, 520.0), 1.0, Ease::Linear);
+        tl.to(P::Rows, s + d(120.0, 60.0), d(620.0, 330.0), 1.0, Ease::Linear);
         tl
     } else if fx == "shrink" {
         let mut tl = Timeline::new(Frame { w: t.sw, h: t.sh, opacity: 1.0, ..Default::default() });
@@ -198,7 +198,7 @@ pub fn enter(fx: &str, still: bool, ms: f32, t: &Target, glass: bool) -> Timelin
         for (p, v) in [(P::W, t.w), (P::H, t.h), (P::X, t.x), (P::Y, t.y), (P::R, t.r)] {
             tl.to(p, 0.0, d(640.0, 460.0), v, land(Ease::InOutCubic));
         }
-        tl.to(P::Rows, d(420.0, 180.0), d(620.0, 520.0), 1.0, Ease::Linear);
+        tl.to(P::Rows, d(420.0, 180.0), d(620.0, 330.0), 1.0, Ease::Linear);
         tl
     } else {
         // drop: a 44 px drop falls from above the top, lands mid-screen
@@ -211,7 +211,7 @@ pub fn enter(fx: &str, still: bool, ms: f32, t: &Target, glass: bool) -> Timelin
         for (p, v) in [(P::W, t.w), (P::H, t.h), (P::X, t.x), (P::Y, t.y), (P::R, t.r)] {
             tl.to(p, s, d(560.0, 440.0), v, land(Ease::OutCubic));
         }
-        tl.to(P::Rows, s + d(300.0, 120.0), d(620.0, 520.0), 1.0, Ease::Linear);
+        tl.to(P::Rows, s + d(300.0, 120.0), d(620.0, 330.0), 1.0, Ease::Linear);
         tl
     }
 }

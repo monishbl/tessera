@@ -1,6 +1,6 @@
 // Control Center (src/surfaces/controlcenter): Glass's Control Center
 // (ControlCenterGlass.qml, ModuleView.qml, CapsuleSlider.qml,
-// ControlCenterFooter.qml, detail pages in a second popover beside it) and
+// ControlCenterFooter.qml, detail pages that grow out of their control, over the grid) and
 // Material's Quick Settings (QuickSettings.qml, QSTile.qml, QSSlider.qml,
 // QSMedia.qml, pages sliding in inside the panel), drawn from one model the
 // part fills. Pages are blocks (rows, headings, notes, segmented controls,
@@ -336,7 +336,7 @@ component GlassModule {
     callback dropped(length, length);
     callback slide(float);
     callback media-do(string);
-    // a press on it (any button): a page open beside closes, and the press
+    // a press on it (any button): a page open closes, and the press
     // still acts (ControlCenterGlass' ElasticGrab is passive)
     callback pressed-any();
     CcCheer {
@@ -2363,7 +2363,13 @@ export component ControlCenter inherits Window {
     in property <[CcBlock]> blocks;
     // its menu bar item's left edge (surfaces::anchors): Glass grows out of it
     in property <length> anchor-x: 100000px;
-    in property <length> sub-y; // Glass: where the control that opened the page is
+    // Glass: the control that opened the page (its width 0: opened from
+    // elsewhere), in the window: the page grows out of it (Theme's morph)
+    in property <length> from-x;
+    in property <length> from-y;
+    in property <length> from-w;
+    in property <length> from-h;
+    in property <length> from-r;
     in property <bool> battery;
     in property <float> battery-level;
     in property <bool> charging;
@@ -2420,12 +2426,19 @@ export component ControlCenter inherits Window {
     out property <float> sub-show: paging && !Theme.material ? 1 : 0;
     out property <length> sub-w: 320px + 32px;
     out property <length> sub-h: sub-page.preferred-height + 32px;
-    out property <length> sub-x: panel-x - sub-w - 10px;
-    out property <length> sub-top: max(panel-y, min(sub-y - 16px, self.height - sub-h - 12px));
-    // the page's popover grows out of its panel side, level with the control
-    out property <float> sub-scale: Theme.grow(Theme.pop-from, sub-shown);
-    out property <length> sub-oy: max(24px, min(sub-h - 24px, sub-y + 24px - sub-top));
-    out property <float> sub-opacity: Theme.pop-fade(sub-shown, paging) * panel-opacity;
+    // in place, over the controls, which make room (it opened beside them, a
+    // second panel, 24 Dec)
+    out property <length> sub-x: panel-x;
+    out property <length> sub-top: max(panel-y, min(from-w > 0px ? from-y - 16px : panel-y, self.height - sub-h - 12px));
+    // where it's drawn on its way (lib.rs: its glass too)
+    out property <length> sub-dx: Theme.mix(from-w > 0px ? from-x : sub-x + 0.06 * sub-w, sub-x, sub-shown);
+    out property <length> sub-dy: Theme.mix(from-w > 0px ? from-y : sub-top, sub-top, sub-shown);
+    out property <length> sub-dw: Theme.mix(from-w > 0px ? from-w : 0.88 * sub-w, sub-w, sub-shown);
+    out property <length> sub-dh: Theme.mix(from-w > 0px ? from-h : 0.88 * sub-h, sub-h, sub-shown);
+    out property <length> sub-dr: Theme.mix(from-w > 0px ? from-r : 36px + pad, 36px + pad, sub-shown);
+    out property <float> sub-opacity: (from-w > 0px ? 1 : Theme.pop-fade(sub-shown, paging)) * panel-opacity;
+    // the controls behind it
+    out property <float> body-opacity: panel-opacity * (Theme.material ? 1 : Theme.morph-out(sub-shown));
     out property <length> footer-y: Theme.material ? 0 : g-grid-view + 12px;
     // Glass: the grid as scrolled, and the height of its view (lib.rs: the
     // chips' glass follows; #359)
@@ -2502,7 +2515,7 @@ export component ControlCenter inherits Window {
         if shown { rising = true; }
     }
     // Glass's stagger: one clock for the tiles and the footer, one for the
-    // rows of the page beside it (Theme.cascade; at rest, 1, in Material)
+    // rows of the page (Theme.cascade; at rest, 1, in Material)
     property <float> clock-auto: rising || Theme.material ? 1 : 0;
     // (pulled: the pieces come and go with the finger)
     out property <float> clock: hand.by-hand && !Theme.material ? hand.cascade : clock-auto;
@@ -2525,9 +2538,7 @@ export component ControlCenter inherits Window {
     property <float> page-shown: page-t;
     animate page-shown { duration: Theme.motion(322ms); easing: spring(0.2); }
     out property <float> sub-shown: sub-show;
-    animate sub-shown { duration: paging ? Theme.time-pop : Theme.time-out; easing: paging ? Ease.pop : Ease.leave; }
-    property <float> dim-shown: paging && !Theme.material ? 1 : 0;
-    animate dim-shown { duration: Theme.move-standard; easing: cubic-bezier(0.3333, 1, 0.6667, 1); }
+    animate sub-shown { duration: paging ? Theme.time-morph : Theme.time-morph-back; easing: paging ? Ease.morph : Ease.morph-back; }
 
     animate openness-auto {
         duration: hand.by-hand ? 0ms : Theme.material ? Theme.motion(shown ? 370ms : Theme.popover * 0.7) : shown ? Theme.time-pop : Theme.time-out;
@@ -2562,7 +2573,7 @@ export component ControlCenter inherits Window {
             y: panel-y;
             width: panel-w;
             height: panel-h;
-            opacity: panel-opacity;
+            opacity: body-opacity;
             transform-scale: panel-scale;
             transform-origin: { x: panel-ox, y: 0px };
             border-radius: Theme.material ? 28px : 36px + pad;
@@ -2584,7 +2595,7 @@ export component ControlCenter inherits Window {
                 line-color: Theme.separator;
             }
             // clicks on the panel's empty parts stay here (Glass: a press
-            // there closes the page beside it; on a control the control
+            // there closes the page; on a control the control
             // closes it and still acts: GlassModule.pressed-any)
             ground := TouchArea {
                 pointer-event(e) => {
@@ -2599,16 +2610,6 @@ export component ControlCenter inherits Window {
                 y: pad;
                 width: content-w;
                 height: glass-h;
-                // the dim while a page is open
-                Squircle {
-                    x: -pad;
-                    y: -pad;
-                    width: parent.width + 2 * pad;
-                    height: parent.height + 2 * pad;
-                    radius: body.border-radius;
-                    fill: #000000.with-alpha(0.14 * dim-shown);
-                    visible: !bare && dim-shown > 0.001;
-                }
                 // (without a panel, the gallery gets glass of its own)
                 if bare && editing: Rectangle {
                     x: -pad;
@@ -2796,7 +2797,7 @@ export component ControlCenter inherits Window {
                             unit: (320px - 3 * gap) / 4;
                             chip: bare;
                             editing: editing;
-                            dimmed: paging && !m.focused;
+                            dimmed: false; // (the page is over them)
                             kbd-focus: kbd == i;
                             accent-glyph: accent-glyph;
                             media: media;
@@ -2823,8 +2824,6 @@ export component ControlCenter inherits Window {
                         // (it comes in last, rising less: it stays on the panel)
                         transform-scale: Theme.cascade-from + (1 - Theme.cascade-from) * Theme.cascade(clock, modules.length);
                         transform-origin: { x: self.width / 2, y: self.height / 2 + 0.5 * Theme.cascade-rise / (1 - Theme.cascade-from) };
-                        opacity: paging ? 0.45 : 1;
-                        animate opacity { duration: 220ms; }
                         // (their glass is the plugin's, lib.rs's shapes; without it
                         // the panel's tint stands in, as under the tiles: they were
                         // all but invisible on the wallpaper, 24 Dec)
@@ -3363,23 +3362,40 @@ export component ControlCenter inherits Window {
             }
         }
 
-        // ── Glass: the page, a second popover beside the panel ──
+        // ── Glass: the page, grown out of its control ──
+        // (a click on what's left of the panel: back to the controls, which
+        // are there but not seen)
+        if paging && !Theme.material: TouchArea {
+            x: panel-x;
+            y: panel-y;
+            width: panel-w;
+            height: panel-h;
+            clicked => { back(); }
+        }
         Rectangle {
             visible: !Theme.material && sub-shown > 0.01;
-            x: sub-x;
-            y: sub-top;
-            width: sub-w;
-            height: sub-h;
+            x: sub-dx;
+            y: sub-dy;
+            width: sub-dw;
+            height: sub-dh;
             opacity: sub-opacity;
-            transform-scale: sub-scale;
-            transform-origin: { x: self.width, y: sub-oy };
-            border-radius: 36px + pad;
+            // (only on its way: a rounded clip is a layer)
+            clip: abs(sub-shown - 1) > 0.002;
+            border-radius: sub-dr;
             // (the page's glass is the plugin's, lib.rs: a panel colour over
             // it made the page look solid; without the plugin it stands in)
             background: Theme.plugin ? transparent : Theme.panel;
             border-width: Theme.plugin ? 0 : 0.5px;
             border-color: Theme.separator;
             TouchArea { }
+            Rectangle {
+            x: 0;
+            y: 0;
+            width: sub-w;
+            height: sub-h;
+            opacity: Theme.morph-in(sub-shown);
+            transform-scale: sub-dw / sub-w;
+            transform-origin: { x: 0px, y: 0px };
             sub-page := PageView {
                 x: 16px;
                 y: 16px;
@@ -3403,6 +3419,7 @@ export component ControlCenter inherits Window {
                 block(i, w, t) => { block(i, w, t); }
                 block-menu(i, x, y) => { block-menu(i, x, y); }
                 block-slide(i, v) => { block-slide(i, v); }
+            }
             }
         }
 

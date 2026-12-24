@@ -3,7 +3,7 @@
 //! the module grid (ControlCenterGlass.qml, ModuleView.qml): 1×1 round
 //! buttons, 2×1 pills, 2×2 cards, the capsule sliders, Now Playing, readings,
 //! each its own glass chip unless the panel has a background; detail pages
-//! in a second popover beside it; the footer (you, the battery, Settings,
+//! that grow out of their control, over the grid; the footer (you, the battery, Settings,
 //! Power, Edit controls) and Edit controls with the gallery beside the grid.
 //! Material: Quick Settings (QuickSettings.qml, QSTile.qml): the same layout
 //! in Android 16's tiles, the tall sliders, the media card, the press bounce
@@ -250,7 +250,8 @@ pub struct ControlCenter {
     /// the page open ("" none) and the module that opened it
     page: String,
     from: String,
-    sub_y: f32,
+    /// Glass: the box of the control the page grew out of (x, y, w, h, corners)
+    page_from: [f32; 5],
     /// the open page's content from the shell (pages not drawn here)
     shell_page: Page,
     /// what's drawn now (the shell's, or Sound's / Microphone's from here)
@@ -300,7 +301,7 @@ impl Default for ControlCenter {
             placed_for: Vec::new(),
             page: String::new(),
             from: String::new(),
-            sub_y: 0.0,
+            page_from: [0.0; 5],
             shell_page: Page::default(),
             shown_page: Page::default(),
             editing: false,
@@ -882,7 +883,8 @@ impl ControlCenter {
             value: value as f32,
             title: title.into(),
             sub: sub.into(),
-            order: order as i32,
+            // (Glass: a row's tiles come together, 24 Dec)
+            order: if material { order as i32 } else { p.row as i32 },
             focused: !self.page.is_empty() && self.from == p.id,
             cheer: self.cheers.get(&p.id).copied().unwrap_or(0),
         }
@@ -1062,20 +1064,25 @@ impl ControlCenter {
         ui.set_page_switch_label(p.switch_label.as_str().into());
         ui.set_page_refresh(p.refresh);
         live::set_blocks(&self.blocks, blocks);
-        ui.set_sub_y(self.sub_y);
+        let [x, y, w, h, r] = self.page_from;
+        ui.set_from_x(x);
+        ui.set_from_y(y);
+        ui.set_from_w(w);
+        ui.set_from_h(h);
+        ui.set_from_r(r);
     }
 
-    fn set_page(&mut self, st: &State, page: &str, from: &str, y: f32, tell: bool) {
+    fn set_page(&mut self, st: &State, page: &str, from: &str, tell: bool) {
         if self.page == page {
             return;
         }
         self.page = page.to_string();
         self.set_pkbd(-1);
         self.from = if page.is_empty() { String::new() } else if !from.is_empty() { from.to_string() } else { self.layout.iter().find(|e| defs::def(&e.id).is_some_and(|d| d.page == page)).map(|e| e.id.clone()).unwrap_or_default() };
-        // (level with the module that opened it; opened from elsewhere, the
-        // menu bar or IPC: at the panel's top, as the QML's)
+        // (out of the module that opened it, and back into it; opened from
+        // elsewhere, the menu bar or IPC: at the panel's top)
         if !page.is_empty() {
-            self.sub_y = y.max(0.0);
+            self.page_from = if from.is_empty() { [0.0; 5] } else { self.module_box(st, from) };
         }
         self.menu = None;
         if tell {
@@ -1093,11 +1100,19 @@ impl ControlCenter {
         (px + PAD + x, 34.0 + PAD + y + h)
     }
 
-    /// A module's top on screen (the page's popover opens level with it)
-    fn module_y_of(&self, st: &State, id: &str) -> f32 {
-        let Some(p) = self.packed.iter().find(|p| p.id == id) else { return 0.0 };
-        34.0 + PAD + place(p, Self::material(st)).1
+    /// A module's place on screen and its corners (Glass's page grows out of
+    /// it); all 0 when it isn't there, or scrolled out of sight
+    fn module_box(&self, st: &State, id: &str) -> [f32; 5] {
+        let (Some(p), Some(w)) = (self.packed.iter().find(|p| p.id == id), &self.win) else { return [0.0; 5] };
+        let (x, y, tw, th) = place(p, Self::material(st));
+        let y = y - w.ui.get_grid_scroll();
+        if y + th < 0.0 || y > w.ui.get_grid_view() {
+            return [0.0; 5];
+        }
+        let kind = defs::def(id).map_or(Kind::Action, |d| d.kind);
+        [w.ui.get_panel_x() + PAD + x, 34.0 + PAD + y, tw, th, chip_radius(kind, p.w, p.h, tw, th)]
     }
+
 
     fn set_editing(&mut self, st: &State, on: bool, tell: bool) {
         if self.editing == on {
@@ -1105,7 +1120,7 @@ impl ControlCenter {
         }
         self.editing = on;
         if on {
-            self.set_page(st, "", "", 0.0, tell);
+            self.set_page(st, "", "", tell);
         }
         if tell {
             shell::ask("cc.editing", json!([on]));
@@ -1198,8 +1213,7 @@ impl ControlCenter {
         }
         // (QSTile.act: an info tile's own button opens its page)
         if let Some(d) = defs::def(id).filter(|d| d.kind == Kind::Info && !d.page.is_empty()) {
-            let y = self.module_y_of(st, id);
-            self.set_page(st, d.page, id, y, true);
+            self.set_page(st, d.page, id, true);
             return;
         }
         match id {
@@ -1225,9 +1239,7 @@ impl ControlCenter {
         match defs::secondary(id, !items.is_empty(), detail) {
             defs::Secondary::Menu => self.show_menu(MenuOf::Module(id.into()), items, x, y),
             defs::Secondary::Page(page) => {
-                // (the page beside the module, level with its top, not the pointer)
-                let y = self.module_y_of(st, id);
-                self.set_page(st, page, id, y, true);
+                self.set_page(st, page, id, true);
             }
             defs::Secondary::Act => self.act(st, id),
             defs::Secondary::Nothing => {}
@@ -1417,7 +1429,7 @@ impl ControlCenter {
             if self.menu.is_some() {
                 self.hide_menu();
             } else if !self.page.is_empty() {
-                self.set_page(st, "", "", 0.0, true);
+                self.set_page(st, "", "", true);
             } else if self.editing {
                 self.set_editing(st, false, true);
             } else {
@@ -1562,15 +1574,13 @@ impl ControlCenter {
             if matches!(kind, Some(Kind::Toggle | Kind::Action)) || self.editing {
                 self.act(st, &id);
             } else if !page.is_empty() {
-                let y = self.module_y_of(st, &id);
-                self.set_page(st, page, &id, y, true);
+                self.set_page(st, page, &id, true);
             }
         } else if is(Key::Return) {
             if self.editing {
                 self.act(st, &id);
             } else if !page.is_empty() {
-                let y = self.module_y_of(st, &id);
-                self.set_page(st, page, &id, y, true);
+                self.set_page(st, page, &id, true);
             } else {
                 self.act(st, &id);
             }
@@ -1578,8 +1588,7 @@ impl ControlCenter {
             // (ModuleView: the Menu key opens the module's page, level with it;
             // a module with choices only: its menu at the module)
             if !page.is_empty() && !self.editing {
-                let y = self.module_y_of(st, &id);
-                self.set_page(st, page, &id, y, true);
+                self.set_page(st, page, &id, true);
             } else {
                 let (x, y) = self.module_xy_of(st, &id);
                 self.secondary(st, &id, x, y, false);
@@ -1617,7 +1626,7 @@ impl ControlCenter {
         }
         if let Some(p) = v["ccPage"].as_str() {
             if self.open {
-                self.set_page(st, p, "", 0.0, false);
+                self.set_page(st, p, "", false);
             }
         }
         if let Some(e) = v["editing"].as_bool() {
@@ -1776,10 +1785,10 @@ impl Part for ControlCenter {
                     self.tour_changed(st, &id);
                 }
             }
-            M::OpenPage(i, y) => {
+            M::OpenPage(i, _) => {
                 if let Some(id) = self.id_at(i) {
                     if let Some(p) = defs::def(&id).map(|d| d.page).filter(|p| !p.is_empty()) {
-                        self.set_page(st, p, &id, y, true);
+                        self.set_page(st, p, &id, true);
                     }
                 }
             }
@@ -1852,8 +1861,7 @@ impl Part for ControlCenter {
                     _ => None,
                 };
                 if w == "cast" {
-                    let y = self.module_y_of(st, "nowPlaying");
-                    self.set_page(st, "cast", "nowPlaying", y, true);
+                    self.set_page(st, "cast", "nowPlaying", true);
                 } else if let (Some(bus), Some(m)) = (bus, method) {
                     mpris::control(&bus, m);
                 } else {
@@ -1899,7 +1907,7 @@ impl Part for ControlCenter {
                 let out = self.win.as_ref().map(|w| w.output.clone()).unwrap_or_default();
                 shell::ask("panels.show", json!(["session", out]));
             }
-            M::Back => self.set_page(st, "", "", 0.0, true),
+            M::Back => self.set_page(st, "", "", true),
             M::PageSwitch => shell::ask("cc.block", json!([self.page, "", "switch", ""])),
             M::PageRefresh => shell::ask("cc.block", json!([self.page, "", "refresh", ""])),
             M::Block(i, w, t) => self.block(st, i.max(0) as usize, &w, &t),
@@ -1984,7 +1992,9 @@ impl Part for ControlCenter {
         }
         let ui = &w.ui;
         let look = &st.shell.look;
-        let o = ui.get_panel_opacity();
+        let whole = ui.get_panel_opacity();
+        // (the controls: gone while a page is over them)
+        let o = ui.get_body_opacity();
         let (px, py, pw, ph) = (ui.get_panel_x(), ui.get_panel_y(), ui.get_panel_w(), ui.get_panel_h());
         // (it grows out of its bar item: everything on it scales about that
         // point; first a piece's own part in the stagger (`coming`), about a point
@@ -2052,20 +2062,19 @@ impl Part for ControlCenter {
                     shapes.push(theme::shadow_margin(theme::glass_shape(look, x, y, w, h, (36.0 + PAD) * s, o, 1.0), 16.0));
                 }
             }
-            if ui.get_sub_shown() > 0.01 {
-                let (sw, k) = (ui.get_sub_w(), ui.get_sub_scale());
-                let (x, y, w, h) = theme::grown(ui.get_sub_x(), ui.get_sub_top(), sw, ui.get_sub_h(), k, sw, ui.get_sub_oy());
-                shapes.push(theme::glass_shape(look, x, y, w, h, (36.0 + PAD) * k, ui.get_sub_opacity(), 1.0));
-            }
+        }
+        // (the page, on its way out of its control or back into it)
+        if whole > 0.002 && ui.get_sub_shown() > 0.01 {
+            shapes.push(theme::glass_shape(look, ui.get_sub_dx(), ui.get_sub_dy(), ui.get_sub_dw(), ui.get_sub_dh(), ui.get_sub_dr(), ui.get_sub_opacity(), 1.0));
         }
         // a control's menu (the Sharing tile's, a device's…): glass too
-        if o > 0.002 && ui.get_menu_open() && ui.get_menu_go() > 0.01 && ui.get_menu_gw() > 0.0 {
+        if whole > 0.002 && ui.get_menu_open() && ui.get_menu_go() > 0.01 && ui.get_menu_gw() > 0.0 {
             let (gx, gy, gw, gh, k) = (ui.get_menu_gx(), ui.get_menu_gy(), ui.get_menu_gw(), ui.get_menu_gh(), ui.get_menu_gs());
             // (out of the pointer, as the ui)
             let (mx, my) = ((ui.get_menu_x() - gx).min(gw).max(0.0), (ui.get_menu_y() - gy).min(gh).max(0.0));
             let (x, y, w, h) = theme::grown(gx, gy, gw, gh, k, mx, my);
             let r = (t.get_menu_radius() + 2.0) * k;
-            shapes.push(theme::shadow_margin(theme::glass_shape(look, x, y, w, h, r, o * ui.get_menu_go(), 0.35), 16.0));
+            shapes.push(theme::shadow_margin(theme::glass_shape(look, x, y, w, h, r, whole * ui.get_menu_go(), 0.35), 16.0));
         }
         let key = tessera_core::theme::glass_key(&shapes);
         if key != w.glass_sent {
