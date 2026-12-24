@@ -74,6 +74,7 @@ export struct OvTile {
     minis: [OvMini],
 }
 
+export struct OvAside { x: length, y: length }
 export struct OvPlus {
     x: length,
     y: length,
@@ -149,6 +150,11 @@ export component OverviewPanel inherits Window {
     in property <length> drag-dx;
     in property <length> drag-dy;
     in property <int> drop-on;
+    // the spaces stepping aside for it (by index), gliding while it's held;
+    // let go, it glides into the gap
+    in property <[OvAside]> aside;
+    in property <bool> gliding;
+    in property <bool> landing;
     in property <string> drag-win;
     in property <OvWin> drag-copy;
     in property <bool> dragging-win;
@@ -354,13 +360,16 @@ export component OverviewPanel inherits Window {
                 font-weight: 600;
                 accessible-role: none;
             }
-            for t in tiles: tile := Rectangle {
+            for t[ti] in tiles: tile := Rectangle {
                 property <bool> dragged: drag-space == t.id;
-                property <bool> target: drag-space > 0 && drop-on == t.id && !dragged;
+                property <length> sx: dragged ? drag-dx : aside[ti].x;
+                property <length> sy: dragged ? drag-dy : aside[ti].y;
+                animate sx, sy { duration: landing && dragged ? Theme.time-settle * 0.6 : gliding && !dragged ? Theme.time-settle : 0ms; easing: landing && dragged ? ease-out : Ease.settle; }
+                property <bool> target: false; // (the gap shows where a space goes)
                 property <bool> hot: drop-cell == t.id;
                 property <bool> lit: t.id == picked || target || hot;
-                x: t.x + (dragged ? drag-dx : 0);
-                y: t.y + (dragged ? drag-dy : 0);
+                x: t.x + sx;
+                y: t.y + sy;
                 width: t.w;
                 height: t.title-y - t.y + 16px;
                 opacity: dragged ? 0.85 : space-gone == t.id ? 0 : 1;
@@ -565,13 +574,16 @@ export component OverviewPanel inherits Window {
                     accessible-role: none;
                 }
             }
-            for c in cells: cell := Rectangle {
+            for c[ci] in cells: cell := Rectangle {
                 property <bool> dragged: drag-space == c.id;
-                property <bool> target: drag-space > 0 && drop-on == c.id && !dragged;
+                property <length> sx: dragged ? drag-dx : aside[ci].x;
+                property <length> sy: dragged ? drag-dy : aside[ci].y;
+                animate sx, sy { duration: landing && dragged ? Theme.time-settle * 0.6 : gliding && !dragged ? Theme.time-settle : 0ms; easing: landing && dragged ? ease-out : Ease.settle; }
+                property <bool> target: false; // (the gap shows where a space goes)
                 property <bool> lit: c.id == picked || drop-cell == c.id || target || edge-cell == c.id;
                 property <bool> soft: c.current && rows-mode;
-                x: c.x + (dragged ? drag-dx : 0);
-                y: c.y + (dragged ? drag-dy : 0);
+                x: c.x + sx;
+                y: c.y + sy;
                 width: c.w;
                 height: c.title-y - c.y + 16px;
                 opacity: dragged ? 0.85 : space-gone == c.id ? 0 : 1;

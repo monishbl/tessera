@@ -70,6 +70,8 @@ enum M {
     /// a screen reader's activate (#540): a space's card, a window's tile
     ActivateSpace(i32),
     ActivateWindow(String),
+    /// a dropped space's windows had their time
+    Landed,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -93,6 +95,10 @@ struct Win {
     press: Press,
     drag_space: i32,
     drop_on: i32,
+    /// a dropped space stays where it was let go until its windows are there
+    landing: Option<wm::Landing>,
+    land_timer: slint::Timer,
+    l_aside: Rows<f32>,
     l_cards: Rows<ui::McCard>,
     l_minis: HashMap<i32, Rows<ui::McMini>>,
     l_tiles: Rows<ui::McTile>,
@@ -198,7 +204,9 @@ impl MissionControl {
         ui.set_tiles(l_tiles.model());
         ui.show().expect("show mission control");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
-        self.wins.push(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), size: (1920.0, 1080.0), cards: Vec::new(), tiles: Vec::new(), press: Press::None, drag_space: 0, drop_on: 0, l_cards, l_minis: HashMap::new(), l_tiles, kbd: String::new() });
+        let l_aside: Rows<f32> = Rows::default();
+        ui.set_aside(l_aside.model());
+        self.wins.push(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), size: (1920.0, 1080.0), cards: Vec::new(), tiles: Vec::new(), press: Press::None, drag_space: 0, drop_on: 0, landing: None, land_timer: Default::default(), l_aside, l_cards, l_minis: HashMap::new(), l_tiles, kbd: String::new() });
         let i = self.wins.len() - 1;
         self.look(st, i);
         Some(i)
@@ -229,6 +237,7 @@ impl MissionControl {
         w.press = Press::None;
         w.drag_space = 0;
         w.drop_on = 0;
+        w.landing = None;
         w.kbd.clear();
         w.ui.set_shown(true);
         w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
@@ -286,6 +295,15 @@ impl MissionControl {
         let Some(out) = self.open.clone() else { return };
         let Some(i) = self.wins.iter().position(|w| w.output == out) else { return };
         let (wins, snap) = Self::data(st);
+        // (a space just dropped stands as dropped till its windows are there)
+        if let Some(l) = &self.wins[i].landing {
+            if !l.done(&wins.clients) {
+                return;
+            }
+            let w = &mut self.wins[i];
+            (w.landing, w.drag_space, w.drop_on) = (None, 0, 0);
+            Self::push(w, "");
+        }
         // (workspaces.numbering: the numbers the cards' titles show)
         self.info.renumber(&snap);
         let cfg = OverviewCfg::read(&st.shell.cfg);
@@ -401,8 +419,16 @@ impl MissionControl {
 
     fn push(w: &Win, hover: &str) {
         w.ui.set_hover_win(hover.into());
+        w.ui.set_landing(w.landing.is_some());
+        w.ui.set_gliding(w.drag_space > 0 || !matches!(w.press, Press::None));
         w.ui.set_drag_space(w.drag_space);
-        w.ui.set_drop_on(w.drop_on);
+        // (the others step aside for it: wm::make_way)
+        let at = |id: i32| w.cards.iter().position(|(c, _)| *c == id);
+        let way = match (at(w.drag_space), at(w.drop_on)) {
+            (Some(a), Some(b)) => wm::make_way(w.cards.len(), a, b),
+            _ => (0..w.cards.len()).collect(),
+        };
+        w.l_aside.set(way.iter().enumerate().map(|(i, k)| w.cards[*k].1.x - w.cards[i].1.x).collect());
         w.ui.set_cursor(if w.drag_space > 0 { "grabbing".into() } else if !hover.is_empty() { "pointer".into() } else { "default".into() });
     }
 
@@ -475,6 +501,16 @@ impl MissionControl {
                     if !cancel && w.drop_on > 0 && w.drop_on != id {
                         let order: Vec<i32> = w.cards.iter().map(|(c, _)| *c).collect();
                         wm::ask("spaces.move", serde_json::json!([order, id, w.drop_on]));
+                        let clients = Self::data(st).0;
+                        w.landing = wm::Landing::new(&order, id, w.drop_on, &clients.clients);
+                        let x = |i: i32| w.cards.iter().find(|(c, _)| *c == i).map_or(0.0, |(_, r)| r.x);
+                        if w.landing.is_some() {
+                            w.ui.set_drag_dx(x(w.drop_on) - x(id));
+                            let to = send(st);
+                            w.land_timer.start(slint::TimerMode::SingleShot, wm::Landing::WAIT + std::time::Duration::from_millis(20), move || to(Box::new(M::Landed)));
+                            Self::push(w, "");
+                            return;
+                        }
                     }
                     w.drag_space = 0;
                     w.drop_on = 0;
@@ -692,9 +728,17 @@ impl Part for MissionControl {
         match *m {
             M::Key(t) => self.key(st, &t),
             M::Pointer(o, x, y) => self.pointer(&o, x, y),
-            M::Press(o, x, y, b) => self.press(&o, x, y, b),
+            M::Press(o, x, y, b) => {
+                // (one still landing: done, the pointer has something new)
+                if let Some(l) = self.wins.iter_mut().find(|w| w.output == o).and_then(|w| w.landing.as_mut()) {
+                    l.to.clear();
+                    self.rebuild(st);
+                }
+                self.press(&o, x, y, b)
+            }
             M::Release(o, x, y, b) => self.release(st, &o, x, y, b),
             M::Closed(o) => self.closed(st, &o),
+            M::Landed => self.rebuild(st),
             // (as a click on them does)
             M::ActivateSpace(id) => {
                 if id > 0 {

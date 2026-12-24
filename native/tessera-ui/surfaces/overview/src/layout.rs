@@ -252,29 +252,28 @@ pub fn zones(w: f32, h: f32, top_y: f32, zones: &[Zone], label_w: impl Fn(&str) 
         .collect()
 }
 
-/// The space nearest a point, among a row's (not the one dragged)
-pub fn nearest(cells: &[CellBox], row: usize, skip: i32, px: f32, py: f32) -> i32 {
-    let mut best = (0, f32::MAX);
-    for c in cells.iter().filter(|c| c.row == row && c.id != skip) {
-        let (cx, cy) = c.rect.center();
-        let d = (cx - px).hypot(cy - py);
-        if d < best.1 {
-            best = (c.id, d);
-        }
-    }
-    best.0
+/// Where a dragged space would go: the place its middle, moved by `d`, is
+/// nearest on its row (its own: nothing moves)
+pub fn place_for(cells: &[CellBox], row: usize, id: i32, d: (f32, f32)) -> i32 {
+    let Some(c) = cells.iter().find(|c| c.id == id) else { return 0 };
+    let (px, py) = (c.rect.center().0 + d.0, c.rect.center().1 + d.1);
+    let off = |c: &CellBox| (c.rect.center().0 - px).hypot(c.rect.center().1 - py);
+    cells.iter().filter(|c| c.row == row).min_by(|a, b| off(a).total_cmp(&off(b))).map_or(0, |c| c.id)
 }
 
-/// The macOS strip: the space nearest along x
-pub fn nearest_x(cells: &[CellBox], row: usize, px: f32) -> i32 {
-    let mut best = (0, f32::MAX);
-    for c in cells.iter().filter(|c| c.row == row) {
-        let d = (c.rect.x + c.rect.w / 2.0 - px).abs();
-        if d < best.1 {
-            best = (c.id, d);
-        }
+/// How far each space steps aside for `id` at `drop`'s place (in `cells`'
+/// order; the dragged one's: from its own place to its new one)
+pub fn aside(cells: &[CellBox], id: i32, drop: i32) -> Vec<(f32, f32)> {
+    let mut out = vec![(0.0, 0.0); cells.len()];
+    let Some(row) = cells.iter().find(|c| c.id == id).map(|c| c.row) else { return out };
+    let line: Vec<usize> = (0..cells.len()).filter(|i| cells[*i].row == row).collect();
+    let at = |x: i32| line.iter().position(|i| cells[*i].id == x);
+    let (Some(from), Some(to)) = (at(id), at(drop)) else { return out };
+    for (k, new) in crate::wm::make_way(line.len(), from, to).into_iter().enumerate() {
+        let (a, b) = (&cells[line[k]].rect, &cells[line[new]].rect);
+        out[line[k]] = (b.x - a.x, b.y - a.y);
     }
-    best.0
+    out
 }
 
 /// The + of row `row`, as the keys pick it (the spaces are their ids, above 0)
@@ -472,8 +471,16 @@ mod tests {
         assert!(c[5].rect.y > c[0].rect.y + c[0].rect.h);
         // never above the search
         assert!(c[0].rect.y >= 64.0 + 92.0 + 40.0);
-        assert_eq!(nearest(c, 0, 1, c[2].rect.x + 5.0, c[2].rect.y), 3);
-        assert_eq!(nearest(c, 0, 3, c[2].rect.x + 150.0, c[2].rect.y + 80.0), 2);
+        // (a dragged space: a little is nothing, it can be put back; most of
+        // the way to a place is that place)
+        let far = c[2].rect.x - c[0].rect.x;
+        assert_eq!(place_for(c, 0, 1, (20.0, 5.0)), 1);
+        assert_eq!(place_for(c, 0, 1, (far * 0.9, 0.0)), 3);
+        // 1 goes after 3: 2 and 3 step back one, it takes the third's place
+        let a = aside(c, 1, 3);
+        assert_eq!(a[0], (far, 0.0));
+        assert!((a[1].0 + far / 2.0).abs() < 0.5 && (a[2].0 + far / 2.0).abs() < 0.5);
+        assert!(aside(c, 1, 1).iter().all(|d| *d == (0.0, 0.0)));
     }
 
     #[test]
@@ -496,7 +503,7 @@ mod tests {
         assert_eq!(t[0].rect.x, ((1920.0 - (3.0 * 170.0 + 2.0 * 24.0 + 24.0 + 36.0)) / 2.0f32).round());
         assert_eq!(m.rows[0].plus.w, 36.0);
         assert_eq!(m.bar_h, 20.0 + 120.0 + 26.0 + 20.0);
-        assert_eq!(nearest_x(t, 0, t[2].rect.x), 3);
+        assert_eq!(place_for(t, 0, 1, (t[2].rect.x - t[0].rect.x, 0.0)), 3);
     }
 
     #[test]

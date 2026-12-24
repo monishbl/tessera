@@ -67,7 +67,10 @@ export component MissionControlPanel inherits Window {
     in property <string> hover-win;
     in property <int> drag-space;
     in property <length> drag-dx;
-    in property <int> drop-on;
+    // the cards stepping aside for it (by index, px), and it settling
+    in property <[float]> aside;
+    in property <bool> gliding;
+    in property <bool> landing;
     in property <int> current-ws;
     in property <string> cursor: "default";
 
@@ -174,10 +177,12 @@ export component MissionControlPanel inherits Window {
     if !expose: Rectangle {
         y: card-y + (1 - progress) * -30px - card-y;
         opacity: veil;
-        for c in cards: card := Rectangle {
+        for c[ci] in cards: card := Rectangle {
             property <bool> dragged: drag-space == c.id;
-            property <bool> marked: c.current || (drop-on == c.id && drag-space > 0 && !dragged);
-            x: c.x + (dragged ? drag-dx : 0);
+            property <bool> marked: c.current;
+            property <length> sx: dragged ? drag-dx : aside[ci] * 1px;
+            animate sx { duration: landing && dragged ? Theme.time-settle * 0.6 : gliding && !dragged ? Theme.time-settle : 0ms; easing: landing && dragged ? ease-out : Ease.settle; }
+            x: c.x + sx;
             y: card-y;
             width: c.w;
             height: c.h + 6px + 16px;

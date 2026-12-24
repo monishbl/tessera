@@ -288,6 +288,8 @@ pub struct Thumbs {
     pub images: HashMap<String, slint::Image>,
     pub failed: HashSet<String>,
     asked: HashSet<String>,
+    /// the largest each was asked for in this opening
+    sizes: HashMap<String, (u32, u32)>,
     live: HashMap<String, (u32, u32)>,
     gen: u64,
     timer: Option<slint::Timer>,
@@ -309,6 +311,11 @@ pub struct Thumbs {
     tried: HashMap<String, i64>,
 }
 
+/// Whether `max` asks for clearly more than the `had` it was taken at
+fn larger(had: (u32, u32), max: (u32, u32)) -> bool {
+    max.0 as f32 > had.0 as f32 * 1.25 || max.1 as f32 > had.1 as f32 * 1.25
+}
+
 /// Time for the live pictures (a part's message)
 pub struct LiveTick;
 
@@ -322,15 +329,22 @@ impl Thumbs {
     }
 
     /// A picture of this window, at most `max` device pixels (once per
-    /// clear, unless it's live)
+    /// clear, unless it's live, or it's needed clearly larger now: All
+    /// Windows drew a space's windows from the strip's small pictures, blown
+    /// up, once you went to it; 24 Dec)
     pub fn ask(&mut self, st: &State, part: &'static str, address: &str, max: (u32, u32)) {
         if self.open {
             self.shown.insert(address.to_string(), self.opening);
         }
-        let have = self.images.contains_key(address) && !self.stale.contains(address);
-        if have || self.failed.contains(address) || self.asked.contains(address) || max.0 == 0 || max.1 == 0 {
+        if self.failed.contains(address) || max.0 == 0 || max.1 == 0 {
             return;
         }
+        let small = self.sizes.get(address).is_some_and(|s| larger(*s, max));
+        let have = self.images.contains_key(address) && !self.stale.contains(address);
+        if (have || self.asked.contains(address)) && !small {
+            return;
+        }
+        self.sizes.insert(address.to_string(), max);
         self.asked.insert(address.to_string());
         let gen = self.gen;
         self.capturer(st, part).ask(address, max, gen);
@@ -356,6 +370,7 @@ impl Thumbs {
         let want: Vec<(String, (u32, u32))> = self.live.iter().filter(|(a, _)| !self.asked.contains(*a)).map(|(a, m)| (a.clone(), *m)).collect();
         for (a, m) in want {
             self.asked.insert(a.clone());
+            self.sizes.insert(a.clone(), m);
             let gen = self.gen;
             self.capturer(st, part).ask(&a, m, gen);
         }
@@ -413,6 +428,7 @@ impl Thumbs {
         self.open = true;
         self.failed.clear();
         self.asked.clear();
+        self.sizes.clear();
         self.stale = self.apply(thumbs::When::Opening).into_iter().collect();
     }
 
@@ -457,6 +473,7 @@ impl Thumbs {
         self.images.clear();
         self.failed.clear();
         self.asked.clear();
+        self.sizes.clear();
         self.live.clear();
         self.timer = None;
     }
@@ -466,6 +483,7 @@ impl Thumbs {
         self.gen += 1;
         self.failed.clear();
         self.asked.clear();
+        self.sizes.clear();
         self.images.clear();
     }
 }
@@ -565,6 +583,66 @@ impl OverviewCfg {
             wallpapers: o["wallpapers"].as_bool().unwrap_or(false),
             displays: s("displays", "rows"),
         }
+    }
+}
+
+/// A space dragged from place `from` to place `to` among `n`: each one's new
+/// place. It goes in there, before or after any other; the ones between make
+/// room by one (none is swapped).
+pub fn make_way(n: usize, from: usize, to: usize) -> Vec<usize> {
+    (0..n)
+        .map(|i| match i {
+            _ if i == from => to,
+            _ if from < i && i <= to => i - 1,
+            _ if to <= i && i < from => i + 1,
+            _ => i,
+        })
+        .collect()
+}
+
+/// A dropped space on its way: the windows and the space each will be on
+/// (the spaces keep their numbers, their windows move), and since when
+#[derive(Clone, Debug)]
+pub struct Landing {
+    pub to: Vec<(String, i32)>,
+    pub since: std::time::Instant,
+}
+
+impl Landing {
+    /// How long the spaces stand as dropped, waiting for the windows
+    pub const WAIT: std::time::Duration = std::time::Duration::from_millis(900);
+
+    /// Space `id` dropped at `drop`'s place in `order`
+    pub fn new(order: &[i32], id: i32, drop: i32, clients: &[crate::services::clients::Client]) -> Option<Self> {
+        let at = |x: i32| order.iter().position(|i| *i == x);
+        let way = make_way(order.len(), at(id)?, at(drop)?);
+        let to = clients.iter().filter_map(|c| at(c.workspace.id).map(|i| (c.address.clone(), order[way[i]]))).collect();
+        Some(Landing { to, since: std::time::Instant::now() })
+    }
+
+    /// Every window is there (or gone), or it took too long
+    pub fn done(&self, clients: &[crate::services::clients::Client]) -> bool {
+        self.since.elapsed() >= Self::WAIT || self.to.iter().all(|(a, ws)| clients.iter().find(|c| c.address == *a).is_none_or(|c| c.workspace.id == *ws))
+    }
+}
+
+#[cfg(test)]
+mod way_tests {
+    #[test]
+    fn a_strips_picture_is_taken_again_for_the_stage() {
+        use super::larger;
+        assert!(larger((150, 84), (1500, 816)));
+        assert!(!larger((1500, 816), (150, 84)));
+        assert!(!larger((150, 84), (160, 90)));
+    }
+
+    #[test]
+    fn a_dragged_space_goes_in_and_the_others_make_room() {
+        use super::make_way;
+        assert_eq!(make_way(5, 0, 3), [3, 0, 1, 2, 4]); // 1 after 4
+        assert_eq!(make_way(5, 3, 0), [1, 2, 3, 0, 4]); // 4 before 1
+        assert_eq!(make_way(4, 2, 2), [0, 1, 2, 3]); // put back
+        assert_eq!(make_way(4, 1, 3), [0, 3, 1, 2]); // to the end
     }
 }
 

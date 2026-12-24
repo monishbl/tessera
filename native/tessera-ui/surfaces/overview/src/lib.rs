@@ -121,6 +121,8 @@ enum M {
     Expand(String, String),
     Collapse(String, String),
     Ungone,
+    /// a dropped space's windows had their time (Win::landing)
+    Landed,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -291,6 +293,8 @@ struct Win {
     drag_space: i32,
     drag_d: (f32, f32),
     drop_on: i32,
+    /// a dropped space stays where it was let go until its windows are there
+    landing: Option<wm::Landing>,
     space_zone: String,
     edge_zone: String,
     drag_win: String,
@@ -305,6 +309,8 @@ struct Win {
     menu: Option<Menu>,
     timers: [slint::Timer; 2],
     // The lists, handed to the window once (changed in place)
+    l_aside: Rows<ui::OvAside>,
+    land_timer: slint::Timer,
     l_cells: Rows<ui::OvCell>,
     l_cell_wins: HashMap<i32, Rows<ui::OvWin>>,
     l_tiles: Rows<ui::OvTile>,
@@ -498,6 +504,8 @@ impl Overview {
         }
         setups::wire(&ui);
         let (l_cells, l_tiles, l_labels, l_pluses, l_zones, l_menu) = (Rows::new(), Rows::new(), Rows::new(), Rows::new(), Rows::new(), Rows::new());
+        let l_aside: Rows<ui::OvAside> = Rows::default();
+        ui.set_aside(l_aside.model());
         ui.set_cells(l_cells.model());
         ui.set_tiles(l_tiles.model());
         ui.set_labels(l_labels.model());
@@ -532,6 +540,9 @@ impl Overview {
             drag_space: 0,
             drag_d: (0.0, 0.0),
             drop_on: 0,
+            landing: None,
+            l_aside,
+            land_timer: Default::default(),
             space_zone: String::new(),
             edge_zone: String::new(),
             drag_win: String::new(),
@@ -748,6 +759,7 @@ impl Overview {
         w.drag_space = 0;
         w.drag_d = (0.0, 0.0);
         w.drop_on = 0;
+        w.landing = None;
         w.space_zone.clear();
         w.edge_zone.clear();
         w.drag_win.clear();
@@ -766,6 +778,12 @@ impl Overview {
             return;
         }
         let (wins, snap) = Self::data(st);
+        // (a space just dropped: its windows are on their way, half of them
+        // elsewhere; it stands as dropped till they're there)
+        if self.wins.iter().any(|w| w.landing.as_ref().is_some_and(|l| !l.done(&wins.clients))) {
+            return;
+        }
+        self.wins.iter_mut().filter(|w| w.landing.is_some()).for_each(Self::reset_drag);
         // (workspaces.numbering: the numbers titles and chips show)
         self.info.renumber(&snap);
         let cfg = Self::cfg(st);
@@ -1063,7 +1081,13 @@ impl Overview {
         ui.set_zone_hover(zh.as_str().into());
         ui.set_zone_hot(if w.zone_hot.is_empty() { w.space_zone.as_str().into() } else { w.zone_hot.as_str().into() });
         ui.set_chip_hot(w.chip_hot);
+        // (the others step aside gliding; once the windows have moved, the
+        // spaces are in their places again at once: the picture is the same)
+        ui.set_landing(w.landing.is_some());
+        ui.set_gliding(w.drag_space > 0 || !matches!(w.press, Press::None));
         ui.set_drag_space(w.drag_space);
+        let aside = if w.drag_space > 0 && w.drop_on > 0 { layout::aside(&w.cells, w.drag_space, w.drop_on) } else { vec![(0.0, 0.0); w.cells.len()] };
+        w.l_aside.set(aside.into_iter().map(|(x, y)| ui::OvAside { x, y }).collect());
         ui.set_drag_dx(w.drag_d.0);
         ui.set_drag_dy(w.drag_d.1);
         ui.set_drop_on(w.drop_on);
@@ -1543,7 +1567,11 @@ impl Overview {
                 w.drag_space = id;
                 w.drag_d = (dx, dy);
                 w.space_zone = Self::zone_at(w, px, py).map(|z| z.name.clone()).unwrap_or(edge);
-                w.drop_on = if w.space_zone.is_empty() { layout::nearest(&w.cells, row, id, px, py) } else { 0 };
+                // (over another display's spaces: it goes to that display)
+                if let Some(o) = w.cells.iter().find(|c| c.row != row && c.rect.has(px, py)).map(|c| c.row).filter(|_| w.space_zone.is_empty()) {
+                    w.space_zone = w.rows.get(o).map(|r| r.0.clone()).unwrap_or_default();
+                }
+                w.drop_on = if w.space_zone.is_empty() { layout::place_for(&w.cells, row, id, w.drag_d) } else { 0 };
             }
             Press::Tile { id, row, from, window, moved } => {
                 let (dxp, dyp) = (px - from.0, py - from.1);
@@ -1576,8 +1604,7 @@ impl Overview {
                     w.drag_space = id;
                     w.drag_d = (dx, dy);
                     w.space_zone = Self::zone_at(w, px, py).map(|z| z.name.clone()).unwrap_or(edge);
-                    let cx = w.cells.iter().find(|c| c.id == id).map(|c| c.rect.x + c.rect.w / 2.0).unwrap_or(px);
-                    w.drop_on = if w.space_zone.is_empty() { layout::nearest_x(&w.cells, row, cx + dx) } else { 0 };
+                    w.drop_on = if w.space_zone.is_empty() { layout::place_for(&w.cells, row, id, (dx, 0.0)) } else { 0 };
                 }
             }
             Press::None => {
@@ -1651,6 +1678,11 @@ impl Overview {
                 self.wins[i].press = Press::Background;
             }
             return;
+        }
+        // (a space still landing: it's done, the pointer has something new)
+        if let Some(l) = &mut self.wins[i].landing {
+            l.to.clear();
+            self.rebuild(st);
         }
         let (wins, snap) = Self::data(st);
         let mac = Self::cfg(st).style == "macos";
@@ -1770,6 +1802,8 @@ impl Overview {
                             self.move_space(st, &snap, id, &zone);
                         } else if drop > 0 && drop != id {
                             wm::ask("spaces.move", serde_json::json!([order, id, drop]));
+                            self.land(st, i, &order, id, drop);
+                            return;
                         }
                     }
                     Self::reset_drag(&mut self.wins[i]);
@@ -1799,6 +1833,8 @@ impl Overview {
                             self.move_space(st, &snap, id, &zone);
                         } else if drop > 0 && drop != id {
                             wm::ask("spaces.move", serde_json::json!([order, id, drop]));
+                            self.land(st, i, &order, id, drop);
+                            return;
                         }
                     }
                     Self::reset_drag(&mut self.wins[i]);
@@ -1829,6 +1865,22 @@ impl Overview {
             Self::zones_into(&self.info, &snap, w, zone_defs_mac, m);
             Self::push_state(w, &self.gone_win, self.space_gone, &snap);
         }
+    }
+
+    /// A space let go in its new place: it settles there, and stays till its
+    /// windows are (rebuild)
+    fn land(&mut self, st: &mut State, i: usize, order: &[i32], id: i32, drop: i32) {
+        let (wins, snap) = Self::data(st);
+        let w = &mut self.wins[i];
+        w.landing = wm::Landing::new(order, id, drop, &wins.clients);
+        if w.landing.is_none() {
+            Self::reset_drag(w);
+        } else if let Some(k) = w.cells.iter().position(|c| c.id == id) {
+            w.drag_d = layout::aside(&w.cells, id, drop)[k];
+            let to = send(st);
+            w.land_timer.start(slint::TimerMode::SingleShot, wm::Landing::WAIT + Duration::from_millis(20), move || to(Box::new(M::Landed)));
+        }
+        Self::push_state(&self.wins[i], &self.gone_win, self.space_gone, &snap);
     }
 
     /// A window or space dropped elsewhere stays hidden until it lands (or
@@ -2105,6 +2157,7 @@ impl Part for Overview {
                     }
                 }
             }
+            M::Landed => self.rebuild(st),
             M::Ungone => {
                 self.gone_win.clear();
                 self.space_gone = 0;
