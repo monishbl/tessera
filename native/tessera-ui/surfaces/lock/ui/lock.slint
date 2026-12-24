@@ -1256,7 +1256,7 @@ component GlassLock inherits Rectangle {
         Rectangle {
             x: parent.width - 10px - 112px;
             width: 112px;
-            for b[bi] in [{ g: "\u{e5a4}", a: "prev", s: 36px, i: 18px, l: "Previous track" }, { g: LockData.playing ? "\u{e39e}" : "\u{e3d0}", a: "toggle", s: 40px, i: 22px, l: LockData.playing ? "Pause" : "Play" }, { g: "\u{e5a6}", a: "next", s: 36px, i: 18px, l: "Next track" }]: Rectangle {
+            for b[bi] in [{ g: "\u{e5a4}", a: "prev", s: 36px, i: 18px, l: "Previous track" }, { g: "", a: "toggle", s: 40px, i: 22px, l: "" }, { g: "\u{e5a6}", a: "next", s: 36px, i: 18px, l: "Next track" }]: Rectangle {
                 x: bi == 0 ? 0px : bi == 1 ? 36px : 76px;
                 width: b.s;
                 height: b.s;
@@ -1265,9 +1265,11 @@ component GlassLock inherits Rectangle {
                 // (the plate's ink: dark on a light plate, not white)
                 background: pt.pressed ? root.ink.with-alpha(0.22) : pt.has-hover ? root.ink.with-alpha(0.1) : transparent;
                 accessible-role: button;
-                accessible-label: b.l;
+                // (play or pause here, not in the list above: the three were
+                // made again at each press, their hover gone)
+                accessible-label: b.a == "toggle" ? (LockData.playing ? "Pause" : "Play") : b.l;
                 accessible-action-default => { LockData.player(b.a); }
-                Icon { text: b.g; fill: true; font-size: b.i; color: ink; }
+                Icon { text: b.a == "toggle" ? (LockData.playing ? "\u{e39e}" : "\u{e3d0}") : b.g; fill: true; font-size: b.i; color: ink; }
                 pt := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { LockData.player(b.a); }
