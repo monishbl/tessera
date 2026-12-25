@@ -401,14 +401,13 @@ export component Bar inherits Window {
     // `name-asking`: it's typed there (Super Shift F2, the Window menu)
     in property <string> window-name;
     in property <bool> name-asking;
-    in property <int> name-size; // 0 small, 1, 2 large
     callback name-edit(); // clicked twice
     callback name-menu(length, length); // clicked with the right button, there
     in property <string> name-was;
     callback name-done(string);
     callback name-cancel();
     property <string> name-typed;
-    property <length> name-room: name-asking ? 172px : window-name != "" ? 100px + name-size * 20px : 0px;
+    property <length> name-room: name-asking ? 172px : window-name != "" ? 100px : 0px;
     in property <string> open-menu; // system | app | window | "" (its highlight)
     // centre: the spaces alone, or the island (which shows them)
     in property <bool> spaces-shown;
@@ -777,7 +776,7 @@ export component Bar inherits Window {
                     clicked(x) => { root.menu("app", x); }
                 }
                 if window-name != "" && !name-asking: Rectangle {
-                    width: min(160px + name-size * 20px, name-is.preferred-width + 8px);
+                    width: min(160px, name-is.preferred-width + 8px);
                     accessible-role: button;
                     accessible-label: "Name of this window: " + window-name;
                     accessible-action-default => { root.name-edit(); }
@@ -787,8 +786,7 @@ export component Bar inherits Window {
                         height: 100%;
                         text: window-name;
                         color: root.ink.with-alpha(name-ta.has-hover ? 0.95 : 0.72);
-                        font-size: Theme.body + name-size * 2px;
-                        font-weight: name-size > 0 ? 500 : 400;
+                        font-size: Theme.body;
                         overflow: elide;
                         vertical-alignment: center;
                         accessible-role: none;

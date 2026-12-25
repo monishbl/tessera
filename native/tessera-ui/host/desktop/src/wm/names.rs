@@ -24,7 +24,7 @@ pub struct WinName {
     pub name: String,
     /// whose it is: Hyprland gives a closed window's address to a later one
     pub pid: i64,
-    /// how large its tag is (and the name in the bar): 0 small, 1, 2 large
+    /// how large its tag is (the name in the bar stays as it is): 0 small, 1, 2 large
     #[serde(default)]
     pub size: u8,
 }
@@ -196,6 +196,15 @@ impl Names {
         if ok.is_ok() {
             let _ = std::fs::rename(&tmp, &p);
         }
+    }
+
+    /// A name taken away: its tag goes at once (the plugin keeps the ones
+    /// `send_tags` doesn't say again a moment longer)
+    pub fn drop_tag(&self, address: &str) {
+        let a = address.to_string();
+        tessera_core::work::spawn(move || {
+            hx::glass_command(&format!("tag {a}"));
+        });
     }
 
     /// The glass plugin's tags, all of them (it starts blank each time it loads)

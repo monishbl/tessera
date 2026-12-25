@@ -1530,7 +1530,6 @@ impl Menubar {
                 let a = &snapshot.window.address;
                 let a = if a.is_empty() || a.starts_with("0x") { a.clone() } else { format!("0x{a}") };
                 ui.set_window_name(shell.get("spaces.windows")[a.as_str()].as_str().unwrap_or("").into());
-                ui.set_name_size(shell.get("spaces.windowSizes")[a.as_str()].as_i64().unwrap_or(0) as i32);
             } else if asking && !ui.get_name_asking() {
                 ui.set_name_was(shell.get("spaces.windows")[asked.as_str()].as_str().unwrap_or("").into());
             }

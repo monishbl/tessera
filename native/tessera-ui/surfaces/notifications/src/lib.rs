@@ -1574,6 +1574,19 @@ impl Part for Notifications {
                 let id = *id;
                 self.dismiss(st, id, notify::CLOSED);
             }
+            // (only what its card offers)
+            Event::Press(id, key) => {
+                let (id, key) = (*id, key.clone());
+                if self.store.get(id).is_some_and(|n| n.actions.iter().any(|a| a.key == key)) {
+                    self.invoke(st, id, &key);
+                }
+            }
+            Event::Reply(id, text) => {
+                let (id, text) = (*id, text.clone());
+                if self.store.get(id).is_some_and(|n| n.has_inline_reply) {
+                    self.reply(st, id, &text);
+                }
+            }
         }
     }
 

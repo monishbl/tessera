@@ -307,7 +307,8 @@ impl Wm {
         if !self.names_asked.is_empty() && names::ends_asking(&self.names_asked, name, data) {
             self.names_unask(h);
         }
-        // (its tag, clicked twice or with the right button)
+        // (its tag, clicked twice or with the right button; or its border by the
+        // top left corner, with the right button: no name yet, so it's typed)
         if name == "tessera-tag" {
             if let Some(c) = names::tag_click(data) {
                 self.tag_clicked(h, c);
@@ -337,7 +338,6 @@ impl Wm {
         self.names.save();
         self.spaces.names = self.names.spaces.clone();
         self.spaces.window_names = self.names.windows.iter().map(|(a, w)| (a.clone(), w.name.clone())).collect();
-        self.spaces.name_sizes = self.names.windows.iter().filter(|(_, w)| w.size > 0).map(|(a, w)| (a.clone(), w.size)).collect();
         self.spaces.resend(h);
         self.names.send_tags(h.st.shell.look.dark, h.st.shell.look.material);
     }
@@ -351,7 +351,7 @@ impl Wm {
     fn names_show(&mut self, h: &mut Host, address: &str, output: &str, at: &str, from: &str, r: [f64; 4]) {
         let hidden = names::hides_the_bar(h.state("open").as_str().unwrap_or("")) || h.state("locked").as_bool().unwrap_or(false);
         let named = self.names.windows.get(address).cloned();
-        if hidden || output.is_empty() || (named.is_none() && at != "bar") {
+        if hidden || output.is_empty() || (named.is_none() && at == "menu") {
             self.names_unask(h);
             return;
         }
@@ -390,6 +390,9 @@ impl Wm {
         let a = if address.is_empty() { w.active.clone() } else { address.to_string() };
         let Some(pid) = w.clients.iter().find(|c| c.address == a).map(|c| c.pid) else { return };
         if self.names.set_window(&a, pid, name) {
+            if !self.names.windows.contains_key(&a) {
+                self.names.drop_tag(&a);
+            }
             self.names_changed(h);
         }
     }

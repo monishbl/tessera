@@ -49,6 +49,10 @@ pub enum Event {
     Notify(Note),
     /// An app took one back (CloseNotification)
     CloseRequest(u32),
+    /// Another program pressed one's button ("default" the click) or typed
+    /// its reply (Remote, below): done as if it was done here
+    Press(u32, String),
+    Reply(u32, String),
 }
 
 /// Why one closed (the spec's reasons)
@@ -268,6 +272,7 @@ pub fn hints_from(h: &HashMap<String, OwnedValue>) -> Hints {
 /// action's label's, and its picture's side (px)
 const MAX_SUMMARY: usize = 200;
 const MAX_BODY: usize = 4096;
+const MAX_REPLY: usize = 4000;
 const MAX_ACTION: usize = 64;
 const MAX_PICTURE: u32 = 512;
 
@@ -432,6 +437,37 @@ impl Server {
     }
 }
 
+/// Lets another program of yours press a notification's button or send its
+/// typed reply: Mira, for a tap on the phone. The standard has no way to.
+/// (No more than any program on this bus can do already: it could own the
+/// name itself.) False: that one's gone, or nothing to do
+struct Remote {
+    tx: Sender<Msg>,
+    ids: Arc<Mutex<Ids>>,
+}
+
+impl Remote {
+    /// The entry on screen for an id an app was given
+    fn live(&self, id: u32) -> Option<u32> {
+        let ids = self.ids.lock().ok()?;
+        Some(ids.entry(id)).filter(|e| *e != 0 && ids.live.contains(e))
+    }
+    fn say(&self, e: Event) -> bool {
+        self.tx.send(Msg::Data(Box::new(e))).is_ok()
+    }
+}
+
+#[zbus::interface(name = "org.tessera.Notifications1")]
+impl Remote {
+    fn invoke(&self, id: u32, key: &str) -> bool {
+        self.live(id).is_some_and(|e| self.say(Event::Press(e, key.to_string())))
+    }
+    fn reply(&self, id: u32, text: &str) -> bool {
+        let text = cap(text.trim(), MAX_REPLY);
+        !text.is_empty() && self.live(id).is_some_and(|e| self.say(Event::Reply(e, text.to_string())))
+    }
+}
+
 /// The bus's id (the same for every connection to one bus): the list's file
 /// is kept for it
 fn bus_id(conn: &Connection) -> String {
@@ -496,6 +532,9 @@ pub fn spawn(tx: Sender<Msg>) {
         if let Err(e) = conn.object_server().at(PATH, Server { tx: tx.clone(), ids: ids.clone() }) {
             eprintln!("tessera-ui: notifications: can't serve {PATH}: {e}");
             return;
+        }
+        if let Err(e) = conn.object_server().at(PATH, Remote { tx: tx.clone(), ids: ids.clone() }) {
+            eprintln!("tessera-ui: notifications: other programs can't press buttons: {e}");
         }
         // Signals back to the apps, from the part
         let c2 = conn.clone();
@@ -574,6 +613,30 @@ mod tests {
         s.notify("Tessera", 0, "", "Tessera", "", vec![], HashMap::from([hint("x-tessera-key", "tessera-update"), hint("x-tessera-resolved", "remove")]), -1);
         let Ok(Msg::Data(d)) = rx.try_recv() else { panic!("nothing was closed") };
         assert!(matches!(d.downcast_ref::<Event>(), Some(Event::CloseRequest(7)))); // (the newest)
+    }
+
+    #[test]
+    fn another_program_presses_and_replies() {
+        let (tx, rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
+        let ids = Arc::new(Mutex::new(Ids { next: 1, ..Default::default() }));
+        let s = Server { tx: tx.clone(), ids: ids.clone() };
+        let first = s.notify("Chat", 0, "", "Ann", "Hi", vec![], HashMap::new(), -1);
+        let second = s.notify("Chat", 0, "", "Ann", "Lunch?", vec![], HashMap::new(), -1);
+        while rx.try_recv().is_ok() {}
+        let r = Remote { tx, ids: ids.clone() };
+        let mut heard = |want: &dyn Fn(&Event) -> bool| {
+            let Ok(Msg::Data(d)) = rx.try_recv() else { return false };
+            d.downcast_ref::<Event>().is_some_and(want)
+        };
+        // (by the id the app was given: the entry it joined)
+        assert!(r.invoke(second, "read"));
+        assert!(heard(&|e| matches!(e, Event::Press(i, k) if *i == first && k == "read")));
+        assert!(r.reply(second, "  on my way "));
+        assert!(heard(&|e| matches!(e, Event::Reply(i, t) if *i == first && t == "on my way")));
+        assert!(!r.reply(first, "  ") && !r.invoke(99, "read") && !r.invoke(0, "read"));
+        ids.lock().unwrap().live.clear();
+        assert!(!r.invoke(first, "read") && !r.reply(first, "hi"), "gone");
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
