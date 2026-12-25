@@ -1065,121 +1065,127 @@ export component SettingsWindow inherits Window {
                 y: Theme.material ? 16px : 14px;
                 width: parent.width - (Theme.material ? 32px : 20px);
                 height: Theme.material ? 52px : 28px;
+                // (the field inside it, not beside it: opening under the pointer the
+                // field took the hover from it, so it folded, had it back, opened…;
+                // folded, only the magnifier opens it, not the row's empty part. 25 Dec)
                 fold-hover := TouchArea {
+                    x: 0;
+                    width: side.folded ? 32px : parent.width;
                     mouse-cursor: MouseCursor.text;
                     clicked => {
                         // (the rail: opened full first, then the search)
                         root.rail-open = true;
                         search-input.focus();
                     }
-                }
-                field := Rectangle {
-                    width: side.folded ? 28px : parent.width;
-                    animate width { duration: Theme.motion(SM.hover); easing: ease-out; }
-                    opacity: side.folded ? 0 : 1;
-                    animate opacity { duration: SM.hover; }
-                    border-radius: Theme.material ? self.height / 2 : Theme.radius-control - 2px;
-                    background: Theme.material ? (search-input.has-focus ? Theme.m3-surface-container-highest : fold-hover.has-hover ? Theme.m3-surface-container-high.mix(Theme.m3-on-surface, 0.92) : Theme.m3-surface-container-high) : Theme.fill;
-                    animate background { duration: SM.hover; }
-                    border-width: Theme.material ? 0 : 1px;
-                    border-color: search-input.has-focus ? Theme.accent : transparent;
-                    if Theme.material: SIcon {
-                        x: 16px;
-                        g: SG.search;
-                        size: 22px;
-                        color: Theme.m3-on-surface-variant;
-                    }
-                    Rectangle {
-                        x: Theme.material ? 50px : 10px;
-                        width: max(0px, parent.width - self.x - (clear.visible ? (Theme.material ? 48px : 28px) : Theme.material ? 20px : 10px));
-                        // (the rail: the magnifier alone)
-                        opacity: root.rail ? 0 : 1;
-                        clip: true;
-                        search-input := TextInput {
-                            width: 100%;
-                            height: 100%;
-                            vertical-alignment: center;
-                            single-line: true;
-                            color: Theme.label;
-                            selection-background-color: Theme.material ? Theme.m3-primary.with-alpha(0.3) : Theme.accent.with-alpha(0.4);
-                            font-size: Theme.material ? 16px : Theme.body;
-                            accessible-label: "Search settings";
-                            edited => {
-                                root.res-cur = -1;
-                                root.query(self.text);
-                            }
-                            // (Enter: the result the keys are on, else the first)
-                            accepted => {
-                                if root.res-cur >= 0 && root.res-cur < results.length {
-                                    SBus.act("search:" + results[root.res-cur].page, results[root.res-cur].section ? 1 : 0, 0, results[root.res-cur].text);
-                                } else {
-                                    root.query-commit();
+                    field := Rectangle {
+                        x: 0;
+                        width: side.folded ? 28px : search.width;
+                        animate width { duration: Theme.motion(SM.hover); easing: ease-out; }
+                        opacity: side.folded ? 0 : 1;
+                        animate opacity { duration: SM.hover; }
+                        border-radius: Theme.material ? self.height / 2 : Theme.radius-control - 2px;
+                        background: Theme.material ? (search-input.has-focus ? Theme.m3-surface-container-highest : fold-hover.has-hover ? Theme.m3-surface-container-high.mix(Theme.m3-on-surface, 0.92) : Theme.m3-surface-container-high) : Theme.fill;
+                        animate background { duration: SM.hover; }
+                        border-width: Theme.material ? 0 : 1px;
+                        border-color: search-input.has-focus ? Theme.accent : transparent;
+                        if Theme.material: SIcon {
+                            x: 16px;
+                            g: SG.search;
+                            size: 22px;
+                            color: Theme.m3-on-surface-variant;
+                        }
+                        Rectangle {
+                            x: Theme.material ? 50px : 10px;
+                            width: max(0px, parent.width - self.x - (clear.visible ? (Theme.material ? 48px : 28px) : Theme.material ? 20px : 10px));
+                            // (the rail: the magnifier alone)
+                            opacity: root.rail ? 0 : 1;
+                            clip: true;
+                            search-input := TextInput {
+                                width: 100%;
+                                height: 100%;
+                                vertical-alignment: center;
+                                single-line: true;
+                                color: Theme.label;
+                                selection-background-color: Theme.material ? Theme.m3-primary.with-alpha(0.3) : Theme.accent.with-alpha(0.4);
+                                font-size: Theme.material ? 16px : Theme.body;
+                                accessible-label: "Search settings";
+                                edited => {
+                                    root.res-cur = -1;
+                                    root.query(self.text);
                                 }
-                            }
-                            key-pressed(e) => {
-                                // Down: into the results, or (no query) to the pages
-                                if e.text == Key.DownArrow {
-                                    if searching {
-                                        root.res-cur = min(root.res-cur + 1, results.length - 1);
+                                // (Enter: the result the keys are on, else the first)
+                                accepted => {
+                                    if root.res-cur >= 0 && root.res-cur < results.length {
+                                        SBus.act("search:" + results[root.res-cur].page, results[root.res-cur].section ? 1 : 0, 0, results[root.res-cur].text);
                                     } else {
+                                        root.query-commit();
+                                    }
+                                }
+                                key-pressed(e) => {
+                                    // Down: into the results, or (no query) to the pages
+                                    if e.text == Key.DownArrow {
+                                        if searching {
+                                            root.res-cur = min(root.res-cur + 1, results.length - 1);
+                                        } else {
+                                            self.clear-focus();
+                                            side-keys.focus();
+                                        }
+                                        return accept;
+                                    }
+                                    if e.text == Key.UpArrow && searching && root.res-cur >= 0 {
+                                        root.res-cur -= 1;
+                                        return accept;
+                                    }
+                                    if e.text == Key.Escape {
+                                        self.text = "";
+                                        root.query("");
                                         self.clear-focus();
                                         side-keys.focus();
+                                        return accept;
                                     }
-                                    return accept;
+                                    reject
                                 }
-                                if e.text == Key.UpArrow && searching && root.res-cur >= 0 {
-                                    root.res-cur -= 1;
-                                    return accept;
-                                }
-                                if e.text == Key.Escape {
-                                    self.text = "";
+                            }
+                            if search-input.text == "": Text {
+                                // (2px in: the caret at x 0 stays off the first letter)
+                                x: 2px;
+                                width: parent.width - 2px;
+                                height: 100%;
+                                vertical-alignment: center;
+                                text: Theme.material ? "Search settings" : "Search";
+                                color: Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
+                                font-size: Theme.material ? 16px : Theme.body;
+                                accessible-role: AccessibleRole.none;
+                            }
+                        }
+                        // (both looks, as the shared SearchField's)
+                        clear := Rectangle {
+                            visible: search-input.text != "";
+                            x: parent.width - (Theme.material ? 48px : 24px);
+                            y: (parent.height - self.height) / 2;
+                            width: Theme.material ? 40px : 20px;
+                            height: self.width;
+                            border-radius: self.width / 2;
+                            background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(clear-ta.has-hover ? 0.08 : 0) : clear-ta.has-hover ? Theme.fill-hover : transparent;
+                            accessible-role: AccessibleRole.button;
+                            accessible-label: "Clear search";
+                            accessible-action-default => { search-input.text = ""; root.query(""); }
+                            SIcon { g: SG.x; size: Theme.material ? 20px : 12px; color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary; }
+                            clear-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    search-input.text = "";
                                     root.query("");
-                                    self.clear-focus();
-                                    side-keys.focus();
-                                    return accept;
+                                    search-input.focus();
                                 }
-                                reject
                             }
-                        }
-                        if search-input.text == "": Text {
-                            // (2px in: the caret at x 0 stays off the first letter)
-                            x: 2px;
-                            width: parent.width - 2px;
-                            height: 100%;
-                            vertical-alignment: center;
-                            text: Theme.material ? "Search settings" : "Search";
-                            color: Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
-                            font-size: Theme.material ? 16px : Theme.body;
-                            accessible-role: AccessibleRole.none;
-                        }
-                    }
-                    // (both looks, as the shared SearchField's)
-                    clear := Rectangle {
-                        visible: search-input.text != "";
-                        x: parent.width - (Theme.material ? 48px : 24px);
-                        y: (parent.height - self.height) / 2;
-                        width: Theme.material ? 40px : 20px;
-                        height: self.width;
-                        border-radius: self.width / 2;
-                        background: Theme.material ? Theme.m3-on-surface-variant.with-alpha(clear-ta.has-hover ? 0.08 : 0) : clear-ta.has-hover ? Theme.fill-hover : transparent;
-                        accessible-role: AccessibleRole.button;
-                        accessible-label: "Clear search";
-                        accessible-action-default => { search-input.text = ""; root.query(""); }
-                        SIcon { g: SG.x; size: Theme.material ? 20px : 12px; color: Theme.material ? Theme.m3-on-surface-variant : Theme.secondary; }
-                        clear-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                search-input.text = "";
-                                root.query("");
-                                search-input.focus();
-                            }
-                        }
-                        SKeyStop {
-                            radius: parent.border-radius;
-                            activated => {
-                                search-input.text = "";
-                                root.query("");
-                                search-input.focus();
+                            SKeyStop {
+                                radius: parent.border-radius;
+                                activated => {
+                                    search-input.text = "";
+                                    root.query("");
+                                    search-input.focus();
+                                }
                             }
                         }
                     }

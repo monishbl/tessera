@@ -638,6 +638,7 @@ Removed: the passkeys daemon, its Settings group, its polkit-dialog requests and
 | Settings: rows and groups a change takes away fold up (200 ms; Reduce motion: at once) | 25 Dec | done | (this commit) |
 | The first save in Settings, Displays keeps the scales the installer wrote for the other displays (monitors.lua) | 25 Dec | done | (this commit) |
 | With fixed numbers, + makes the space after those shown (with 1 to 5 shown it went to an empty one already there) | 25 Dec | done | (this commit) |
+| Settings: the sidebar's folded search opens from its magnifier and stays open under the pointer (it opened and folded in a loop) | 25 Dec | done | (this commit) |
 | Mission Control holds still while a space is dragged; what changed meanwhile shows when it's let go | 25 Dec | done | (this commit) |
 | Call and stopwatch cards have no empty strip; the lock's face card has even margins; Glass dialogs' buttons are all capsules | 25 Dec | done | (this commit) |
 | An app that asks to be minimized (its own button, or on closing its window, as Webex does) is: it goes where the dock's minimize puts it, and comes back the same ways; not a full-screen window (glass plugin, minimize.cpp; Hyprland 0.57 on) | 25 Dec | done | (this commit) |
