@@ -491,7 +491,7 @@ impl Region {
             // (whether it may leave the computer goes along: the host sends it)
             let kept = on_screen::word(on_screen::kept_here(&st.shell.cfg, &self.apps, (r.x, r.y, r.w, r.h)));
             std::thread::spawn(move || {
-                let file = crop_to_file(&img, (w, h), r, matches!(mode.as_str(), "ask" | "circle" | "lens"));
+                let file = crop_to_file(&img, (w, h), r, geometry::circles(&mode));
                 let mut a = serde_json::json!([mode, screen, r.x, r.y, r.w, r.h]);
                 if let Some(f) = file {
                     let a = a.as_array_mut().unwrap();

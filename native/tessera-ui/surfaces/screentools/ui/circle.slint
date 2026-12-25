@@ -192,6 +192,8 @@ export component CircleSearch inherits Window {
     in property <string> answer-action; // the error's fix, as a button ("" none)
     in property <string> model-name;
     in property <StIc> ic-send;
+    // Enter with nothing typed searches the web (Settings can hide that)
+    in property <bool> can-search: true;
     in property <StIc> ic-copy;
     in property <StIc> ic-speaker;
     in property <StIc> ic-stop;
@@ -923,7 +925,8 @@ export component CircleSearch inherits Window {
                         Text {
                             x: 14px;
                             width: parent.width - 28px;
-                            text: "Ask about this…";
+                            text: can-search ? "Ask about this, or press Enter to search" : "Ask about this…";
+                            overflow: elide;
                             visible: field.text == "";
                             color: Theme.material ? Theme.m3-on-surface-variant : Theme.tertiary;
                             font-size: Theme.material ? 15px : 14px;
@@ -954,16 +957,18 @@ export component CircleSearch inherits Window {
                         width: 44px;
                         height: 44px;
                         horizontal-stretch: 0;
-                        property <bool> can: question != "" && !busy;
+                        // (one button: what's typed is asked, nothing typed is searched for)
+                        property <bool> search: question == "" && can-search;
+                        property <bool> can: (question != "" || can-search) && !busy;
                         border-radius: Theme.material && send-ta.pressed ? 14px : 22px;
                         background: can ? (Theme.material ? Theme.m3-primary : Theme.accent).mix(#000000, send-ta.pressed ? 0.85 : 1)
                             : Theme.material ? Theme.m3-on-surface.with-alpha(0.1) : Theme.fill;
                         accessible-role: button;
-                        accessible-label: "Send";
+                        accessible-label: send.search ? "Search the web" : "Ask AI";
                         accessible-enabled: send.can;
                         accessible-action-default => { if send.can { root.ask(root.question); } }
                         StIcon {
-                            icon: ic-send;
+                            icon: send.search ? ic-search : ic-send;
                             bold: !Theme.material;
                             size: 18px;
                             color: send.can ? (Theme.material ? Theme.m3-on-primary : Theme.on-accent) : Theme.material ? Theme.m3-on-surface.with-alpha(0.38) : Theme.tertiary;

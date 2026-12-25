@@ -257,7 +257,7 @@ impl ScreenTools {
             let switched = !old.select.is_empty() && !b.select.is_empty();
             let held = if switched && b.select_screen == old.select_screen { self.region.held().or_else(|| self.circle.held()) } else { None };
             let wait = b.select_wait.max(if switched { GONE_MS } else { 0 });
-            if b.select == "circle" && circle::ENABLED {
+            if geometry::circles(&b.select) && circle::ENABLED {
                 let keep = held.is_some();
                 self.circle.open(st, &b, held, wait);
                 self.region.put_away(keep);

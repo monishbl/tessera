@@ -155,8 +155,6 @@ pub fn verb(mode: &str) -> &'static str {
         "ocr" => "copy text",
         "translate" => "translate",
         "record" | "record-window" => "record",
-        "ask" => "ask AI about",
-        "lens" => "search with Google Lens",
         _ => "",
     }
 }
@@ -164,20 +162,30 @@ pub fn verb(mode: &str) -> &'static str {
 /// The bar at the bottom of every capture overlay (the area selector's,
 /// Circle to Search's): what the screen can be captured for, (its mode, icon
 /// and name). Each shortcut opens with its own picked (25 Dec)
-pub const MODES: [(&str, &str, &str); 8] = [
+pub const MODES: [(&str, &str, &str); 6] = [
     ("screenshot", "camera", "Screenshot"),
     ("record", "record", "Record"),
     ("ocr", "text-t", "Copy text"),
     ("translate", "translate", "Translate"),
-    ("ask", "sparkle", "Ask AI"),
-    ("circle", "scribble-loop", "Circle"),
-    ("lens", "google-logo", "Lens"),
+    // (Ask AI, Circle to Search and Lens are one: something is circled, then
+    // it's asked about or searched for; circles() says which shortcut opened it)
+    ("circle", "sparkle", "Ask or search"),
     ("color", "eyedropper", "Colour"),
 ];
 
+/// The modes that are Circle to Search's window: "ask" and "lens" are its
+/// other shortcuts (Lens searches the web as soon as something is circled)
+pub fn circles(mode: &str) -> bool {
+    matches!(mode, "circle" | "ask" | "lens")
+}
+
 /// The mode's place in the bar (-1: none)
 pub fn mode_index(mode: &str) -> i32 {
-    let mode = if mode == "record-window" { "record" } else { mode };
+    let mode = match mode {
+        "record-window" => "record",
+        m if circles(m) => "circle",
+        m => m,
+    };
     MODES.iter().position(|m| m.0 == mode).map_or(-1, |i| i as i32)
 }
 
@@ -191,7 +199,9 @@ pub fn hint(mode: &str) -> String {
     match mode {
         "color" => "Click a colour to copy it. Esc to cancel.".into(),
         "record-window" => "Click a window to record it. Esc to cancel.".into(),
-        "circle" => "Circle or scribble over anything to search it. Esc to cancel.".into(),
+        "circle" => "Circle anything, or click a window, to ask about it or search for it. Esc to cancel.".into(),
+        "ask" => "Circle anything, or click a window, to ask AI about it. Esc to cancel.".into(),
+        "lens" => "Circle anything, or click a window, to search the web for it. Esc to cancel.".into(),
         m => format!("Drag to select an area to {}, or click a window. Esc to cancel.", verb(m)),
     }
 }
@@ -461,7 +471,8 @@ mod tests {
     fn hints_say_what_the_drag_is_for() {
         assert_eq!(hint("ocr"), "Drag to select an area to copy text, or click a window. Esc to cancel.");
         assert_eq!(hint("record-window"), "Click a window to record it. Esc to cancel.");
-        assert!(hint("circle").starts_with("Circle or scribble"));
+        assert!(["circle", "ask", "lens"].iter().all(|m| hint(m).starts_with("Circle anything") && mode_index(m) == mode_index("circle")));
+        assert!(!circles("ocr") && !circles(""));
         // every mode in the bar is one the hint knows, and the keys go round them
         for (m, _, _) in MODES {
             assert!(!hint(m).contains("to ,"), "{m}: {}", hint(m));

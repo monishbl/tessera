@@ -122,7 +122,7 @@ impl ScreenSvc {
         // with a private app in the area, as Circle to Search (24 Dec; neither
         // asked). A frozen picture's windows were looked at with it; the live
         // screen's are around its capture (run_watched)
-        if let (Some(f), Some(k), "translate" | "ask" | "circle" | "lens") = (&frozen, kept, mode) {
+        if let (Some(f), Some(k), "translate" | "ask" | "circle") = (&frozen, kept, mode) {
             let _ = std::fs::remove_file(f);
             if mode == "translate" {
                 self.new_translation(&scr, rect);
@@ -156,17 +156,6 @@ impl ScreenSvc {
             // (the whole screen: the display itself, which costs the recorder less)
             "record" | "record-window" if rect == (0.0, 0.0, scr.w, scr.h) => self.start(h, json!({"output": scr.name})),
             "record" | "record-window" => self.start_recording(h, geo),
-            // (the script opens it in your browser, says what went wrong, and
-            // removes the picture)
-            "lens" => match (&frozen, tessera_core::util::asset("shell/assets/scripts/lens-search.sh")) {
-                (Some(f), Some(s)) => util::detached(&[&s.to_string_lossy(), f]),
-                (f, _) => {
-                    if let Some(f) = f {
-                        let _ = std::fs::remove_file(f);
-                    }
-                    util::notify("Screen search", "Couldn't capture the area", "Try again.");
-                }
-            },
             "ask" | "circle" => match &frozen {
                 Some(f) => self.ask_from(h, f, mode),
                 None => self.ask_about(h, &["-g".into(), geo], mode, scr.name.clone(), area),
@@ -289,7 +278,7 @@ impl ScreenSvc {
         if kind == "translate" {
             self.set_translation(json!({"busy": false, "error": k.why()}));
         } else {
-            util::notify(if kind == "lens" { "Screen search" } else { "Ask AI" }, "Nothing was sent", k.why());
+            util::notify("Ask AI", "Nothing was sent", k.why());
         }
     }
 

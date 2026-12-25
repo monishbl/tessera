@@ -205,6 +205,8 @@ fn kept_here(cfg: &Value, apps: &Apps, r: Rect) -> Option<&'static str> {
 
 /// Messages from the window's callbacks and the threads
 pub enum Cm {
+    /// the windows on the screen as it opened (this opening's)
+    Windows(u64, Vec<Rect>),
     /// the screen's picture (gen, it, the pointer on this screen)
     /// and the apps' windows in it (None: can't tell)
     Captured(u64, Option<Arc<image::RgbaImage>>, Option<(f32, f32)>, Apps),
@@ -264,6 +266,10 @@ struct Drag {
     path: String,
     w: f32,
     h: f32,
+    /// the windows under it: a click takes one whole
+    windows: Vec<Rect>,
+    /// nothing was circled as the press began (else a click only clears it)
+    fresh: bool,
 }
 
 impl Drag {
@@ -367,6 +373,8 @@ pub struct Circle {
     tr_out: Vec<String>,
     tr_route: Option<Route>,
     tr_show: bool,
+    /// opened by the Lens shortcut: what's circled is searched for at once
+    search_first: bool,
     /// "Search the web" hidden by the setting (this opening's)
     no_web: bool,
     /// said yes to Google this session (the settings file may not have caught up)
@@ -562,10 +570,12 @@ impl Circle {
                     to(Cm::Dismiss);
                     return;
                 }
-                if ui.get_chosen() {
+                let fresh = !ui.get_chosen();
+                if !fresh {
                     to(Cm::Restart);
                 }
                 let mut d = d.borrow_mut();
+                d.fresh = fresh;
                 let p = (x.clamp(0.0, d.w), y.clamp(0.0, d.h));
                 d.stroke = vec![p];
                 d.path = format!("M {:.1} {:.1} L {:.1} {:.1}", p.0, p.1, p.0 + 0.01, p.1);
@@ -605,11 +615,14 @@ impl Circle {
                 d.dragging = false;
                 let Some(ui) = weak.upgrade() else { return };
                 ui.set_dragging(false);
-                // (a click alone circles nothing)
-                if stroke_kind(&d.stroke) == Stroke::None {
-                    return;
-                }
-                let r = stroke_box(&d.stroke, 12.0, d.w, d.h);
+                // (a click takes the window under it, as in the other modes)
+                let r = if stroke_kind(&d.stroke) == Stroke::None {
+                    let Some(&(x, y)) = d.stroke.first().filter(|_| d.fresh) else { return };
+                    let Some(r) = d.windows.iter().find(|r| r.contains(x, y)).copied() else { return };
+                    r
+                } else {
+                    stroke_box(&d.stroke, 12.0, d.w, d.h)
+                };
                 if r.w < 8.0 || r.h < 8.0 {
                     return;
                 }
@@ -747,6 +760,10 @@ impl Circle {
     pub fn open(&mut self, st: &mut State, b: &Bridge, held: Option<super::Held>, wait: u64) {
         let output = if b.select_screen.is_empty() { super::focused_output(st, b).unwrap_or_default() } else { b.select_screen.clone() };
         if self.open && output == self.screen {
+            self.search_first = b.select == "lens";
+            if let Some(w) = &self.win {
+                w.ui.set_hint(super::geometry::hint(&b.select).into());
+            }
             return;
         }
         if !self.window(st, &output) {
@@ -778,7 +795,9 @@ impl Circle {
         let pointer = b.select_from == "pointer";
         let reduce = st.shell.look.reduce_motion;
         st.shell.want("ai");
-        self.no_web = !web_search_on(&st.shell.cfg);
+        self.search_first = b.select == "lens";
+        // (its own shortcut searches whatever the setting says)
+        self.no_web = !self.search_first && !web_search_on(&st.shell.cfg);
         self.sync_chips();
         let win = self.win.as_ref().unwrap();
         let ui = &win.ui;
@@ -792,7 +811,8 @@ impl Circle {
         ui.set_fx_soft(slint::Image::default());
         ui.set_fx_dots(slint::Image::default());
         ui.set_busy(false);
-        ui.set_hint(super::geometry::hint("circle").into());
+        ui.set_can_search(!self.no_web);
+        ui.set_hint(super::geometry::hint(&b.select).into());
         ui.set_bar_bottom(super::geometry::toolbar_bottom(&st.shell.cfg, st.shell.look.material));
         ui.set_dragging(false);
         ui.set_stroke("".into());
@@ -810,6 +830,14 @@ impl Circle {
         ui.invoke_focus_keys();
         // the picture first (the window maps empty: nothing of ours in it), then the glow
         let (to, gen) = (to_part(st), self.gen);
+        {
+            // the windows a click takes
+            let (to, output) = (to.clone(), output.clone());
+            std::thread::spawn(move || {
+                let j = |q: &str| crate::services::hypr::request(q).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
+                to(Cm::Windows(gen, super::geometry::windows_on(&j("j/monitors"), &j("j/clients"), &output)));
+            });
+        }
         if let Some(h) = held {
             to(Cm::Captured(gen, Some(h.img), None, h.apps));
             return;
@@ -1424,6 +1452,11 @@ impl Circle {
                 w.ui.set_open(true);
                 self.start_fx(st);
             }
+            Cm::Windows(gen, list) => {
+                if gen == self.gen && self.open {
+                    self.drag.borrow_mut().windows = list;
+                }
+            }
             Cm::Restart => {
                 if !self.open {
                     return;
@@ -1493,6 +1526,8 @@ impl Circle {
                         }
                         if let Some(p) = self.pending.take() {
                             self.message(st, p, b);
+                        } else if self.search_first {
+                            self.lens(st);
                         }
                     }
                     Err(e) => {
@@ -1506,7 +1541,8 @@ impl Circle {
             Cm::Chip(i) => self.chip(st, i, b),
             Cm::Ask(q) => {
                 let q = q.trim().to_string();
-                if q.is_empty() {
+                // (nothing typed: searched for on the web)
+                if q.is_empty() && self.no_web {
                     return;
                 }
                 if self.crop.is_none() {
@@ -1514,6 +1550,9 @@ impl Circle {
                         self.pending = Some(Cm::Ask(q));
                     }
                     return;
+                }
+                if q.is_empty() {
+                    return self.lens(st);
                 }
                 self.ask(st, Asked { shown: q.clone(), prompt: q, translate: false });
             }
