@@ -90,6 +90,14 @@ pub fn lens_accepted(cfg: &Value) -> bool {
     cfg["circle"]["lensAccepted"].as_bool().unwrap_or(false)
 }
 
+/// Whether Enter with nothing typed (and the button beside the field)
+/// searches the web: only while nothing has been done yet with what's
+/// circled. The field empties as a question is sent, so a second Enter
+/// would have sent the picture to Google and put the answer away.
+pub fn enter_searches(no_web: bool, used: bool) -> bool {
+    !no_web && !used
+}
+
 /// What's asked before the first upload
 pub const LENS_NOTICE: &str = "The circled picture will be sent to Google to search with it.";
 
@@ -375,6 +383,8 @@ pub struct Circle {
     tr_show: bool,
     /// opened by the Lens shortcut: what's circled is searched for at once
     search_first: bool,
+    /// something was asked, copied or translated for this circle
+    used: bool,
     /// "Search the web" hidden by the setting (this opening's)
     no_web: bool,
     /// said yes to Google this session (the settings file may not have caught up)
@@ -795,6 +805,7 @@ impl Circle {
         let pointer = b.select_from == "pointer";
         let reduce = st.shell.look.reduce_motion;
         st.shell.want("ai");
+        self.used = false;
         self.search_first = b.select == "lens";
         // (its own shortcut searches whatever the setting says)
         self.no_web = !self.search_first && !web_search_on(&st.shell.cfg);
@@ -811,7 +822,7 @@ impl Circle {
         ui.set_fx_soft(slint::Image::default());
         ui.set_fx_dots(slint::Image::default());
         ui.set_busy(false);
-        ui.set_can_search(!self.no_web);
+        ui.set_can_search(enter_searches(self.no_web, false));
         ui.set_hint(super::geometry::hint(&b.select).into());
         ui.set_bar_bottom(super::geometry::toolbar_bottom(&st.shell.cfg, st.shell.look.material));
         ui.set_dragging(false);
@@ -1024,6 +1035,14 @@ impl Circle {
         true
     }
 
+    /// Something was done with what's circled (true), or it's circled anew
+    fn set_used(&mut self, used: bool) {
+        self.used = used;
+        if let Some(w) = &self.win {
+            w.ui.set_can_search(enter_searches(self.no_web, used));
+        }
+    }
+
     fn chip(&mut self, st: &mut State, i: i32, b: &Bridge) {
         if self.crop.is_none() {
             if self.cropping {
@@ -1033,6 +1052,9 @@ impl Circle {
         }
         // (the chip shown at i: "Search the web" may be hidden)
         let Some(&i) = shown_chips(!self.no_web).get(i.max(0) as usize) else { return };
+        if i != 1 {
+            self.set_used(true);
+        }
         match i {
             0 => self.ask(st, Asked { shown: "What is this?".into(), prompt: CIRCLE_QUESTION.into(), translate: false }),
             1 => self.lens(st),
@@ -1481,6 +1503,7 @@ impl Circle {
                     return;
                 }
                 self.gen += 1;
+                self.set_used(false);
                 self.stop_ai();
                 self.tr_reset();
                 self.sel = r;
@@ -1542,7 +1565,7 @@ impl Circle {
             Cm::Ask(q) => {
                 let q = q.trim().to_string();
                 // (nothing typed: searched for on the web)
-                if q.is_empty() && self.no_web {
+                if q.is_empty() && !enter_searches(self.no_web, self.used) {
                     return;
                 }
                 if self.crop.is_none() {
@@ -1554,6 +1577,7 @@ impl Circle {
                 if q.is_empty() {
                     return self.lens(st);
                 }
+                self.set_used(true);
                 self.ask(st, Asked { shown: q.clone(), prompt: q, translate: false });
             }
             Cm::StatusAct => match self.status_fix {
@@ -2001,6 +2025,13 @@ fn theme_material(ui: &ui::CircleSearch) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_enter_searches_only_before_anything_was_asked() {
+        assert!(enter_searches(false, false));
+        assert!(!enter_searches(false, true)); // (Enter twice after a question)
+        assert!(!enter_searches(true, false)); // (Settings: Search the web off)
+    }
 
     #[test]
     fn the_web_chip_can_be_hidden_and_asks_first() {
