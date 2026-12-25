@@ -122,6 +122,7 @@
  "notificationCenter.background": false,
  "notifications.hideShared": true,
  "overlays.gaming": false,
+ "overview.allSpaces": true,
  "overview.wallpapers": false,
  "phone.mirrorNotifications": true,
  "privacy.screenShareIndicator": "island",

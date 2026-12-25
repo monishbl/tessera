@@ -850,6 +850,8 @@ Singleton {
             property JsonObject overview: JsonObject {
                 // Window previews (Overview, Mission Control, Stage Manager strip): snapshot (captured once each time it opens) | live (keep updating while open, up to 30 fps) | hybrid (live for the current space, snapshots for the rest)
                 property string previews: "snapshot"
+                // Mission Control: every space's windows, by app (else the current space's only; Rust shell)
+                property bool allSpaces: true
                 // grid (the spaces as large previews, search on top) | macos (a strip of spaces on top, only a search in the middle)
                 property string style: "grid"
                 property bool wallpapers: false // space thumbnails (Overview, Mission Control) show the wallpaper behind their windows
