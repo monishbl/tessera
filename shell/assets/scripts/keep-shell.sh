@@ -11,19 +11,44 @@ SIG="${HYPRLAND_INSTANCE_SIGNATURE:-}"
 RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 DIR="$RUN/hypr/$SIG"
 [[ -n "$SIG" && -d "$DIR" ]] || exit 0
+
+# The shell found last time, still there? Asked every 5 s for as long as the
+# session lasts, so nothing is started for it (each look ran eight programs;
+# 25 Dec): the same three things `running` asks, read by bash itself.
+SEEN="$DIR/tessera-shell.pid"
+still_there() {
+    local p c e
+    local -a env=() cmd=()
+    { read -r p <"$SEEN"; } 2>/dev/null
+    [[ ${p:-} =~ ^[0-9]+$ ]] || return 1
+    { read -r c <"/proc/$p/comm" && mapfile -d '' -t env <"/proc/$p/environ" && mapfile -d '' -t cmd <"/proc/$p/cmdline"; } 2>/dev/null || return 1
+    case $c in
+        tessera-ui) [[ " ${cmd[*]} " == *" --standalone "* ]] || return 1 ;;
+        tessera-shell | qs | quickshell) [[ "${cmd[*],,}" == *tessera* ]] || return 1 ;;
+        *) return 1 ;;
+    esac
+    for e in "${env[@]}"; do
+        [[ $e == "HYPRLAND_INSTANCE_SIGNATURE=$SIG" ]] && return 0
+    done
+    return 1
+}
+if still_there; then
+    [[ -e "$DIR/tessera-shell.missing" ]] && rm -f "$DIR/tessera-shell.missing"
+    exit 0
+fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 running() {
     local p
     for p in $(pgrep -x tessera-shell; pgrep -x qs; pgrep -x quickshell); do
         { tr '\0' '\n' <"/proc/$p/environ"; } 2>/dev/null | grep -qx "HYPRLAND_INSTANCE_SIGNATURE=$SIG" || continue
-        tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep -qi -e tessera && return 0
+        tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep -qi -e tessera && { echo "$p" >"$SEEN"; return 0; }
     done
     # Standalone (rust.standalone): tessera-ui is the shell. Only one started
     # with --standalone counts: the one the QML shell starts as its helper ends with it.
     for p in $(pgrep -x tessera-ui); do
         { tr '\0' '\n' <"/proc/$p/environ"; } 2>/dev/null | grep -qx "HYPRLAND_INSTANCE_SIGNATURE=$SIG" || continue
-        tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep -q -e '--standalone' && return 0
+        tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep -q -e '--standalone' && { echo "$p" >"$SEEN"; return 0; }
     done
     # A launcher of this session still getting ready (an update's finish
     # step at login, a wait before trying again) is a shell starting: a

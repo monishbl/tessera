@@ -39,7 +39,9 @@ if command -v gdbus >/dev/null 2>&1; then
         last=$SECONDS
         dirty=0
         while kill -0 "$parent" 2>/dev/null; do
-            if IFS= read -r -t 1 _; then
+            # (quiet for a second after a change; else it only has to notice
+            # the shell gone: it woke every second for that; 25 Dec)
+            if IFS= read -r -t $((dirty ? 1 : 20)) _; then
                 dirty=1 # (something changed: look once it's quiet)
                 continue
             elif [ $? -le 128 ]; then

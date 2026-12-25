@@ -26,6 +26,9 @@ last=""
 xdph=""
 xfds=-1
 checked=-60
+# (waits without starting a `sleep` each time: every 3 s, all day; 25 Dec)
+exec {quiet}<> <(:)
+nap() { read -r -t "$1" -u "$quiet" _ || :; }
 
 # The portal's process: found again only when it's gone (a restart)
 find_xdph() {
@@ -89,7 +92,7 @@ slim() {
 
 while kill -0 "$parent" 2>/dev/null; do
     if [ "$had" = 0 ] && ! changed; then
-        sleep 3
+        nap 3
         continue
     fi
     checked=$SECONDS
@@ -100,13 +103,13 @@ while kill -0 "$parent" 2>/dev/null; do
             last=$out
         fi
         had=1
-        sleep 2
+        nap 2
     else
         if [ "$had" = 1 ]; then
             echo '[]' || exit 0
             had=0
             last=""
         fi
-        sleep 2
+        nap 2
     fi
 done
