@@ -575,18 +575,21 @@ component GlassDay inherits Rectangle {
         buttons := HorizontalLayout {
             spacing: 12px;
             PillButton {
+                capsule: true;
                 height: 36px;
                 text: "Options";
                 icon: "\u{e434}";
                 clicked => { Day.options(); }
             }
             if Day.pin-shown: PillButton {
+                capsule: true;
                 height: 36px;
                 text: "Pin for today";
                 icon: "\u{e3e2}";
                 clicked => { Day.pin(); }
             }
             close := PillButton {
+                capsule: true;
                 height: 36px;
                 text: "Close";
                 kind: 1;
@@ -1065,16 +1068,19 @@ component MaterialDay inherits Rectangle {
         mbuttons := HorizontalLayout {
             spacing: 8px;
             PillButton {
+                capsule: true;
                 text: "Options";
                 symbol: "\u{e429}";
                 clicked => { Day.options(); }
             }
             if Day.pin-shown: PillButton {
+                capsule: true;
                 text: "Pin for today";
                 symbol: "\u{f10d}";
                 clicked => { Day.pin(); }
             }
             close := PillButton {
+                capsule: true;
                 text: "Close";
                 kind: 1;
                 clicked => { Day.close(); }

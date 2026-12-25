@@ -277,7 +277,7 @@ export component QuickNote inherits Window {
                 width: save-label.preferred-width + (Theme.material ? 48px : 28px);
                 height: footer-h;
                 x: parent.width - self.width;
-                border-radius: Theme.material ? (save-ta.pressed ? 8px : self.height / 2) : Theme.radius-control;
+                border-radius: Theme.material ? (save-ta.pressed ? 8px : self.height / 2) : self.height / 2; // (a capsule, as every dialog's)
                 animate border-radius { duration: Theme.move-spatial; easing: spring(0.4); } // (springFast)
                 background: Theme.material
                     ? (!can-save ? Theme.m3-on-surface.with-alpha(0.12) : Theme.m3-primary.mix(Theme.m3-on-primary, save-ta.pressed ? 0.9 : save-ta.has-hover ? 0.92 : 1))

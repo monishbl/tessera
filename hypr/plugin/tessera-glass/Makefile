@@ -27,8 +27,8 @@ $(shell { pkg-config --modversion hyprland; \
 
 # Built beside it, then swapped in: a running Hyprland that has the old one
 # loaded keeps its copy (overwriting a loaded library in place crashes it)
-$(OUT): main.cpp controls.cpp tags.cpp pointer.cpp hold.cpp minimize.cpp travel.cpp pointer-policy.hpp focus-policy.hpp compat.hpp $(AGAINST)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) main.cpp controls.cpp tags.cpp pointer.cpp hold.cpp minimize.cpp travel.cpp -o $@.new $(LIBS)
+$(OUT): main.cpp controls.cpp tags.cpp pointer.cpp hold.cpp minimize.cpp travel.cpp early.cpp pointer-policy.hpp focus-policy.hpp compat.hpp $(AGAINST)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) main.cpp controls.cpp tags.cpp pointer.cpp hold.cpp minimize.cpp travel.cpp early.cpp -o $@.new $(LIBS)
 	mv -f $@.new $@
 
 clean:

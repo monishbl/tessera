@@ -483,7 +483,7 @@ impl Spaces {
     }
     fn after_last_on(&self, h: &Host, name: &str) -> i32 {
         let ids: Vec<i32> = Self::workspaces(h).iter().map(|w| w.0).collect();
-        map::after_last(self.base_of(name), &ids)
+        map::after_shown(self.base_of(name), &ids, if self.open { 0 } else { self.count })
     }
     /// A window dragged off the Overview's spaces: onto a new space on a
     /// display, after its last (`before` 0), or in front of `before` in

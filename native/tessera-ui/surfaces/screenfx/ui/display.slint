@@ -250,11 +250,13 @@ export component ConfirmGlass inherits Window {
             alignment: end;
             spacing: 8px;
             PillButton {
+                capsule: true;
                 text: "Go back";
                 compact: true;
                 clicked => { root.revert(); }
             }
             PillButton {
+                capsule: true;
                 text: "Keep settings";
                 kind: 1;
                 compact: true;
@@ -326,11 +328,13 @@ export component ConfirmMaterial inherits Window {
                     alignment: end;
                     spacing: 8px;
                     PillButton {
+                        capsule: true;
                         text: "Go back";
                         kind: 3;
                         clicked => { root.revert(); }
                     }
                     PillButton {
+                        capsule: true;
                         text: "Keep settings";
                         kind: 1;
                         clicked => { root.keep(); }

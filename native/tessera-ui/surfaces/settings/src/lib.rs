@@ -121,6 +121,8 @@ pub enum M {
     Reveal,
     RevealAgain,
     Unflash,
+    /// what a change took away has folded up: left out now
+    Folded,
     /// the services' data changed meanwhile: the page built again (DATA_MS)
     DataChanged,
     /// a while after the window, its menu or popover lost the keyboard:
@@ -219,6 +221,7 @@ pub struct Settings {
     toast_timer: slint::Timer,
     reveal_timer: slint::Timer,
     flash_timer: slint::Timer,
+    went_timer: slint::Timer,
     /// (a part or row just shown: the page scrolls back to it while it
     /// settles, rows arriving above it, for a few seconds)
     hold_timer: slint::Timer,
@@ -1024,6 +1027,8 @@ impl Settings {
         let mut blocks = model::to_ui(&page, material);
         let by_hand = self.touched.is_some_and(|t| t.elapsed() < Duration::from_millis(TOUCHED_MS));
         let brought = self.pages.mark_came(&page_id, &mut blocks, by_hand);
+        // (Reduce motion: rows go at once)
+        let went = !self.cfg.b("appearance.reduceMotion") && self.pages.mark_went(&page_id, &mut blocks, by_hand);
         let fresh = self.pages.show(&page_id, blocks);
         // (taken by every build: one kept would play on a later one)
         let arrival = self.arrival.take();
@@ -1068,8 +1073,15 @@ impl Settings {
             if fresh {
                 let (dx, dy) = arrival.unwrap_or_default();
                 w.ui.invoke_page_changed(dx, dy, first && arrival.is_some());
-            } else if brought {
-                w.ui.invoke_unfold();
+            } else {
+                if brought {
+                    w.ui.invoke_unfold();
+                }
+                if went {
+                    w.ui.invoke_fold_away();
+                    let s = Self::sender(st);
+                    self.went_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(model::WENT_MS), move || s(M::Folded));
+                }
             }
         }
         self.sync_popover(st, model::popover_ui(&page));
@@ -1437,6 +1449,7 @@ impl Part for Settings {
                     }
                 }
             }
+            M::Folded => self.rebuild(st),
             M::Unflash => {
                 self.flashing.clear();
                 self.rebuild(st);

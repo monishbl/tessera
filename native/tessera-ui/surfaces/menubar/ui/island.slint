@@ -4016,7 +4016,10 @@ export component Island inherits Rectangle {
                         // Timer, stopwatch, recording (a caption over a big number);
                         // transfer, call, sharing, update (the title over the detail)
                         if card.kind != "music" && card.kind != "captions" && card.kind != "dictation" && card.kind != "assistant": Rectangle {
-                            height: 80px;
+                            // (its foot only with something in it: a call and the stopwatch
+                            // had an empty strip there; the island springs to its height)
+                            property <bool> foot: card.progress >= 0 || (card.kind == "recording" && card.mic);
+                            height: foot ? 80px : 52px;
                             property <bool> wordy: card.wordy;
                             property <bool> red: card.tint.red > 204 && card.tint.green < 115 && card.tint.blue < 115;
                             badge := Rectangle {

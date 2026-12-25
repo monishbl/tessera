@@ -65,6 +65,7 @@ export struct SetRow {
     data: [SOpt],
     image: image,
     came: bool, // it just appeared (something changed on the page): it comes in (24 Dec)
+    went: bool, // it's just gone: it folds away, then it's left out (25 Dec)
 }
 
 // One block on a page (Group.qml, a PagePart's heading, MoreOptions'
@@ -86,6 +87,7 @@ export struct SBlock {
     num: float,
     image: image,
     came: bool, // as a row's
+    went: bool,
 }
 
 export struct SSection {

@@ -189,6 +189,7 @@ class CTesseraTag : public IHyprWindowDecoration {
         damageEntire();
     }
     PHLWINDOW window() { return m_window.lock(); }
+    const std::string& name() const { return m_name; }
     int        m_size;
     const bool m_empty; // no name: only while the pointer is by it
     bool       m_stale = false;
@@ -576,6 +577,15 @@ void tagsExit() {
     }
     g_tags.clear();
     g_sizes.clear();
+}
+
+// The windows with a name you gave them, for their tabs (early.cpp)
+std::vector<std::pair<PHLWINDOW, std::string>> namedWindows() {
+    std::vector<std::pair<PHLWINDOW, std::string>> out;
+    for (auto* t : g_tags)
+        if (auto w = t->window(); w && !t->m_empty)
+            out.emplace_back(w, t->name());
+    return out;
 }
 
 std::string tagsCommand(const std::string& look, const std::string& font) {

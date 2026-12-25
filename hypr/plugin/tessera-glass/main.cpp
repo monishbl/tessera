@@ -83,6 +83,9 @@ void        minimizeInit();
 void        minimizeExit();
 void        travelInit(); // (the bar goes with its space: travel.cpp)
 void        travelExit();
+void        earlyInit(HANDLE); // (Search's first letters, names on tabs: early.cpp)
+void        earlyExit();
+std::string earlyStats();
 std::string controlsCommand(const std::string& state, const std::string& theme);
 std::string controlsStyleCommand(const std::string& style, const std::string& bg, const std::string& ink);
 
@@ -1065,7 +1068,7 @@ static std::string onCommand(std::string request) {
         for (auto& [m, n] : g_frames)
             frames += " frames:" + m + " " + std::to_string(n);
         return "calls " + std::to_string(g_calls) + " drawn " + std::to_string(g_drawn) + " blits " + std::to_string(g_blits) + " blitpx " + std::to_string(g_blitPx) + frames +
-            " last " + g_lastNs + " " + g_lastBox + " shapesets " + std::to_string(g_shapes.size()) + " blurskip " + (g_blurHook ? std::to_string(g_blurSkipped) : "off") + " blur " + (g_lastBlur ? "yes" : "no");
+            " last " + g_lastNs + " " + g_lastBox + " shapesets " + std::to_string(g_shapes.size()) + " blurskip " + (g_blurHook ? std::to_string(g_blurSkipped) : "off") + " blur " + (g_lastBlur ? "yes" : "no") + " " + earlyStats();
     }
     if (verb == "clear") {
         std::string mon, ns;
@@ -1179,6 +1182,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     restInit();
     holdInit(); // (trackpad long presses: hold.cpp)
     travelInit();
+    earlyInit(handle);
     minimizeInit(); // (apps that minimize themselves: minimize.cpp)
     g_frameListener = Event::bus()->m_events.render.pre.listen([](PHLMONITOR m) {
         if (!m)
@@ -1235,6 +1239,7 @@ APICALL EXPORT void PLUGIN_EXIT() {
     holdExit();
     minimizeExit();
     travelExit();
+    earlyExit();
     if (g_cmd)
         HyprlandAPI::unregisterHyprCtlCommand(g_handle, g_cmd);
     // Free our GL objects (the plugin can be reloaded many times)

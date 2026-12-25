@@ -931,6 +931,7 @@ impl Row {
             data: opts(&self.data),
             image: self.image.clone().unwrap_or_default(),
             came: false, // (Pages::show says)
+            went: false,
         }
     }
 }
@@ -1180,6 +1181,7 @@ pub fn to_ui(page: &Page, material: bool) -> Vec<(ui::SBlock, Vec<ui::SetRow>)> 
                 num: b.num,
                 image: b.image.clone().unwrap_or_default(),
                 came: false,
+                went: false,
             },
             rows,
         ));
@@ -1411,6 +1413,8 @@ pub struct Pages {
     /// (24 Dec): its keys, and until when they're marked `came`
     came: Vec<CameKey>,
     came_until: Option<std::time::Instant>,
+    /// until when what a change took away is kept, folding up (`went`)
+    went_until: Option<std::time::Instant>,
 }
 
 /// A group (no row), or a row in one
@@ -1423,6 +1427,52 @@ fn block_ids(page: &[(ui::SBlock, Vec<ui::SetRow>)]) -> Vec<(BlockId, usize)> {
 /// Long enough for Ease.settle to come to rest: a build meanwhile (the
 /// feed's answer to the same change) must not cut the motion short
 const CAME_MS: u64 = 900;
+
+/// How long what went takes to fold up (settings.slint `shut`, 200 ms)
+pub const WENT_MS: u64 = 210;
+
+/// `new` with what only `old` has put back where it was, marked `went`.
+/// `fresh`: a change by hand just took it away, so all that's gone; else only
+/// what's folding up already. By key, and only where the number changed, as
+/// `came_keys`. True when there's any.
+fn keep_going(old: &[(ui::SBlock, Vec<ui::SetRow>)], new: &mut Vec<(ui::SBlock, Vec<ui::SetRow>)>, fresh: bool) -> bool {
+    let mut any = false;
+    let had = block_ids(old);
+    let now = block_ids(new);
+    let mut ids = now.clone();
+    let live = old.iter().filter(|(b, _)| !b.went).count();
+    let fewer = live > new.len();
+    let mut after = 0; // where in `new` the next old block would go
+    for (key, (b, rows)) in had.iter().zip(old) {
+        if let Some(i) = ids.iter().position(|k| k == key) {
+            after = i + 1;
+            if b.went {
+                continue; // (back meanwhile)
+            }
+            let keys = numbered(new[i].1.iter().map(row_key));
+            let less = rows.iter().filter(|r| !r.went).count() > keys.len();
+            let mut at = 0;
+            let mut have = keys.clone();
+            for (rk, r) in numbered(rows.iter().map(row_key)).into_iter().zip(rows) {
+                if let Some(j) = have.iter().position(|k| *k == rk) {
+                    at = j + 1;
+                } else if r.went || (fresh && less) {
+                    new[i].1.insert(at, ui::SetRow { went: true, came: false, ..r.clone() });
+                    have.insert(at, rk);
+                    at += 1;
+                    any = true;
+                }
+            }
+        } else if b.went || (fresh && fewer) {
+            let rows = rows.iter().map(|r| ui::SetRow { went: true, came: false, ..r.clone() }).collect();
+            new.insert(after, (ui::SBlock { went: true, came: false, ..b.clone() }, rows));
+            ids.insert(after, key.clone());
+            after += 1;
+            any = true;
+        }
+    }
+    any
+}
 
 /// The groups and rows in `new` that `old` hadn't. By key, and only where
 /// their number changed: a row whose words changed is still that row
@@ -1478,7 +1528,7 @@ pub const KEPT: usize = 8;
 
 impl Default for Pages {
     fn default() -> Self {
-        Self { model: Rc::new(VecModel::default()), kept: Vec::new(), recent: Vec::new(), shown: String::new(), came: Vec::new(), came_until: None }
+        Self { model: Rc::new(VecModel::default()), kept: Vec::new(), recent: Vec::new(), shown: String::new(), came: Vec::new(), came_until: None, went_until: None }
     }
 }
 
@@ -1493,14 +1543,13 @@ impl Pages {
             self.came_until = None;
         }
         let mut brought = false;
-        if let (true, true, Some((_, m))) = (by_hand, self.shown == page, self.kept.iter().find(|(id, _)| id == page)) {
-            let old: Vec<_> = (0..m.blocks.row_count())
-                .filter_map(|i| m.blocks.row_data(i))
-                .map(|b| {
-                    let rows = (0..b.rows.row_count()).filter_map(|i| b.rows.row_data(i)).collect();
-                    (b, rows)
-                })
-                .collect();
+        if by_hand && self.shown == page && self.kept.iter().any(|(id, _)| id == page) {
+            // (without what's folding up)
+            let mut old = self.on_show(page);
+            old.retain(|(b, _)| !b.went);
+            for (_, rows) in &mut old {
+                rows.retain(|r| !r.went);
+            }
             let keys = came_keys(&old, new);
             if !keys.is_empty() {
                 self.came = keys;
@@ -1517,6 +1566,47 @@ impl Pages {
             }
         }
         brought
+    }
+
+    /// What a change by hand on the page on show took away stays for
+    /// `WENT_MS`, folding up (after `mark_came`, which compares the pages as
+    /// they are). True when something just started to: `show` again after it
+    pub fn mark_went(&mut self, page: &str, new: &mut Vec<(ui::SBlock, Vec<ui::SetRow>)>, by_hand: bool) -> bool {
+        let folding = self.went_until.is_some_and(|t| std::time::Instant::now() < t);
+        if self.shown != page || !(by_hand || folding) {
+            self.went_until = None;
+            return false;
+        }
+        let ended = self.went_until.is_some() && !folding;
+        let mut old = self.on_show(page);
+        if ended {
+            // (folded up: they go now, never a second time)
+            old.retain(|(b, _)| !b.went);
+            for (_, rows) in &mut old {
+                rows.retain(|r| !r.went);
+            }
+            self.went_until = None;
+        }
+        let was = old.iter().map(|(b, r)| b.went as usize + r.iter().filter(|r| r.went).count()).sum::<usize>();
+        let any = keep_going(&old, new, by_hand);
+        let is = new.iter().map(|(b, r)| b.went as usize + r.iter().filter(|r| r.went).count()).sum::<usize>();
+        let started = any && is > was;
+        if started {
+            self.went_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(WENT_MS - 10));
+        }
+        started
+    }
+
+    /// The page's blocks and rows as shown
+    fn on_show(&self, page: &str) -> Vec<(ui::SBlock, Vec<ui::SetRow>)> {
+        let Some((_, m)) = self.kept.iter().find(|(id, _)| id == page) else { return Vec::new() };
+        (0..m.blocks.row_count())
+            .filter_map(|i| m.blocks.row_data(i))
+            .map(|b| {
+                let rows = (0..b.rows.row_count()).filter_map(|i| b.rows.row_data(i)).collect();
+                (b, rows)
+            })
+            .collect()
     }
 
     /// `page` built anew: shown, its rows changed in place when it was made
@@ -1701,6 +1791,45 @@ mod tests {
         // (twice the same key: told apart by which one it is)
         sync(&m, vec!["a", "a", "c"], |v| *v, |_, v| v);
         assert_eq!((0..m.row_count()).filter_map(|i| m.row_data(i)).collect::<Vec<_>>(), ["a", "a", "c"]);
+    }
+
+    #[test]
+    fn what_a_change_takes_away_folds_up_then_goes() {
+        let block = |title: &str, rows: &[&str]| {
+            let rows = rows.iter().map(|l| ui::SetRow { label: (*l).into(), ..Default::default() }).collect::<Vec<_>>();
+            (ui::SBlock { kind: "group".into(), title: title.into(), ..Default::default() }, rows)
+        };
+        let say = |v: &[(ui::SBlock, Vec<ui::SetRow>)]| -> Vec<String> { v.iter().flat_map(|(b, r)| r.iter().map(move |r| format!("{}{}{}", b.title, r.label, if r.went { "-" } else { "" }))).collect() };
+        let mut p = Pages::default();
+        p.show("a", vec![block("A", &["on", "level", "end"]), block("B", &["x"])]);
+        // by hand: the row stays in its place, going
+        let mut new = vec![block("A", &["on", "end"]), block("B", &["x"])];
+        assert!(p.mark_went("a", &mut new, true));
+        assert_eq!(say(&new), ["Aon", "Alevel-", "Aend", "Bx"]);
+        p.show("a", new);
+        // a build meanwhile (still by hand, or news) keeps it, and doesn't start it over
+        for by_hand in [true, false] {
+            let mut again = vec![block("A", &["on", "end"]), block("B", &["x"])];
+            assert!(!p.mark_went("a", &mut again, by_hand));
+            assert_eq!(say(&again), ["Aon", "Alevel-", "Aend", "Bx"]);
+            p.show("a", again);
+        }
+        // folded up: gone, though the hand was just there
+        p.went_until = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+        let mut after = vec![block("A", &["on", "end"]), block("B", &["x"])];
+        assert!(!p.mark_went("a", &mut after, true));
+        assert_eq!(say(&after), ["Aon", "Aend", "Bx"]);
+        p.show("a", after);
+        // a whole group too; news takes rows away at once
+        let mut fewer = vec![block("A", &["on", "end"])];
+        assert!(p.mark_went("a", &mut fewer, true));
+        assert_eq!(say(&fewer), ["Aon", "Aend", "Bx-"]);
+        assert!(fewer[1].0.went);
+        let mut q = Pages::default();
+        q.show("a", vec![block("A", &["on", "level"])]);
+        let mut news = vec![block("A", &["on"])];
+        assert!(!q.mark_went("a", &mut news, false));
+        assert_eq!(say(&news), ["Aon"]);
     }
 
     #[test]

@@ -374,6 +374,12 @@ impl Tabs {
         self.push(st);
     }
 
+    /// The name you gave a window, if you did (host wm/names.rs)
+    fn given(st: &State, address: &str) -> Option<String> {
+        let names = st.shell.get::<tessera_core::services::bridge::ShellState>()?.get("spaces.windows").as_object()?;
+        names.iter().find(|(a, _)| norm(a) == norm(address)).and_then(|(_, n)| n.as_str()).filter(|n| !n.is_empty()).map(str::to_string)
+    }
+
     fn push(&mut self, st: &State) {
         for i in 0..self.bars.len() {
             let scale = self.bars[i].ui.window().scale_factor().max(1.0);
@@ -386,7 +392,7 @@ impl Tabs {
                     let front = norm(&c.address) == s.current;
                     let prev_back = k > 0 && norm(&s.windows[k - 1].address) != s.current;
                     let icon = self.icons.get(st, &c.class, 14.0, scale, true);
-                    ui::TbTab { title: if c.title.is_empty() { c.class.as_str().into() } else { c.title.as_str().into() }, has_icon: icon.is_some(), icon: icon.unwrap_or_default(), front, divider: k > 0 && !front && prev_back }
+                    ui::TbTab { title: Self::given(st, &c.address).unwrap_or_else(|| if c.title.is_empty() { c.class.clone() } else { c.title.clone() }).into(), has_icon: icon.is_some(), icon: icon.unwrap_or_default(), front, divider: k > 0 && !front && prev_back }
                 })
                 .collect();
             let b = &self.bars[i];
@@ -429,7 +435,7 @@ impl Part for Tabs {
     }
 
     fn data(&mut self, st: &mut State, what: std::any::TypeId) {
-        if what == std::any::TypeId::of::<Icons>() || what == std::any::TypeId::of::<Apps>() {
+        if what == std::any::TypeId::of::<Icons>() || what == std::any::TypeId::of::<Apps>() || (what == std::any::TypeId::of::<tessera_core::services::bridge::ShellState>() && !self.bars.is_empty()) {
             self.push(st);
         }
     }

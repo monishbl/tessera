@@ -64,6 +64,7 @@ export component CloudAsk inherits Rectangle {
             spacing: 8px;
             alignment: end;
             if never != "": PillButton {
+                capsule: true;
                 kind: 5;
                 compact: true;
                 text: never;
@@ -71,12 +72,14 @@ export component CloudAsk inherits Rectangle {
                 clicked => { answer("never"); }
             }
             PillButton {
+                capsule: true;
                 kind: 0;
                 compact: true;
                 text: not-now;
                 clicked => { answer("no"); }
             }
             PillButton {
+                capsule: true;
                 kind: 1;
                 compact: true;
                 text: send;

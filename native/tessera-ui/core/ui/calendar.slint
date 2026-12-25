@@ -1183,11 +1183,13 @@ export component CalendarTab {
                         alignment: end;
                         // (Material: text buttons; Glass: tonal)
                         PillButton {
+                            capsule: true;
                             kind: Theme.material ? 3 : 0;
                             text: "Cancel";
                             clicked => { asking = 0; }
                         }
                         PillButton {
+                            capsule: true;
                             kind: Theme.material ? 3 : 0;
                             text: "This event";
                             clicked => {
@@ -1197,6 +1199,7 @@ export component CalendarTab {
                             }
                         }
                         PillButton {
+                            capsule: true;
                             kind: Theme.material ? 3 : 0;
                             text: "All events";
                             clicked => {
@@ -1211,6 +1214,7 @@ export component CalendarTab {
                     if asking == 0 && ed-key != "" && ed-item.link != "": HorizontalLayout {
                         alignment: start;
                         PillButton {
+                            capsule: true;
                             kind: ed-readonly ? 1 : 0;
                             text: ed-item.service != "" ? "Join " + ed-item.service : "Join";
                             clicked => { root.join(ed-item.link); }
@@ -1220,6 +1224,7 @@ export component CalendarTab {
                     if asking == 0: HorizontalLayout {
                         spacing: 8px;
                         if ed-key != "" && !ed-readonly: PillButton {
+                            capsule: true;
                             kind: 2;
                             text: "Delete";
                             label: ed-todo ? "Delete to-do" : "Delete event";
@@ -1229,11 +1234,13 @@ export component CalendarTab {
                             horizontal-stretch: 1;
                         }
                         PillButton {
+                            capsule: true;
                             kind: Theme.material ? 3 : 0;
                             text: ed-readonly ? "Close" : "Cancel";
                             clicked => { root.close-editor(); }
                         }
                         if !ed-readonly: PillButton {
+                            capsule: true;
                             kind: 1;
                             text: ed-key != "" ? "Save" : ed-todo ? "Add to-do" : "Add event";
                             clicked => { root.save-now(); }

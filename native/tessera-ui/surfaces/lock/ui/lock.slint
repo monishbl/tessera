@@ -1448,7 +1448,7 @@ component GlassLock inherits Rectangle {
         // The island (the user's "Halo"): only the field while no reader
         // wants you (no glass of its own then: the user, "the container must
         // not be seen at all when not needed"); while the reader or the
-        // camera is on, it grows upward on a soft spring (240×36 → 280×172)
+        // camera is on, it grows upward on a soft spring (240×36 → 280×168)
         // and its glass, rim and shadow fade in round the field, holding the
         // reader's big glyph and one hint line. Typing, or the password
         // being checked, shrinks it back; on the way out it sinks and fades.
@@ -1458,7 +1458,7 @@ component GlassLock inherits Rectangle {
                 property <bool> grown: LockData.island-kind != "";
                 property <bool> instant: LockData.reduce-motion;
                 width: grown ? 280px : 240px;
-                height: grown ? 172px : 36px;
+                height: grown ? 168px : 36px;
                 animate width, height {
                     duration: Theme.motion(instant ? 0ms : grown ? 500ms : 350ms);
                     easing: cubic-bezier(0.2, 0.9, 0.25, 1.12);
@@ -1494,8 +1494,9 @@ component GlassLock inherits Rectangle {
                         bad: LockData.island-phase == "miss";
                         good: LockData.island-phase == "match";
                     }
+                    // (20 px round it all: the glyph's own margin is 12 of the top's)
                     if island.t > 0.01: ReaderStage {
-                        y: 16px;
+                        y: 8px;
                         width: parent.width;
                         height: 64px + 12px + 18px;
                         kind: LockData.island-kind;
@@ -1509,7 +1510,7 @@ component GlassLock inherits Rectangle {
                     }
                     GlassField {
                         x: (parent.width - 240px) / 2;
-                        y: parent.height - 36px - 16px * island.t;
+                        y: parent.height - 36px - 20px * island.t;
                         width: 240px;
                         height: 36px;
                         win-w: W;
@@ -1591,7 +1592,7 @@ component GlassLock inherits Rectangle {
                 // Settings → Accessibility → On-screen keyboard button)
                 if LockData.osk-button: OskButton {
                     x: island.width + 8px;
-                    y: island.height - 38px - 16px * island.t;
+                    y: island.height - 38px - 20px * island.t;
                     ink: root.ink-low;
                     active: LockData.osk-up;
                     opacity: LockData.leaving ? 0 : 1;

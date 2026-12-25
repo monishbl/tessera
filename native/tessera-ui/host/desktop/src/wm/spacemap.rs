@@ -293,6 +293,15 @@ pub fn after_last(base: i32, ids: &[i32]) -> i32 {
     if n < STRIDE - 1 { base + n } else { next_free(base, ids) }
 }
 
+/// …and after those always shown with fixed numbers (`count`; 0: none), where
+/// the + is: with 1 to 5 shown and windows only on 1, it went to the 2 that
+/// was there already (25 Dec)
+pub fn after_shown(base: i32, ids: &[i32], count: i32) -> i32 {
+    let mut all = ids.to_vec();
+    all.extend((1..=count.min(STRIDE - 2)).map(|n| base + n));
+    after_last(base, &all)
+}
+
 /// A window put on a new space in front of `order[pos]`: that space and the
 /// ones after it move one along (the last onto `new_id`), and the window
 /// takes `order[pos]`. `windows`: every window's (address, space); returns
@@ -422,6 +431,17 @@ mod tests {
         assert_eq!(after_last(0, &[]), 1);
         // the block's end: the first free number instead
         assert_eq!(after_last(0, &[1, 98]), 2);
+    }
+
+    #[test]
+    fn a_new_space_goes_after_the_fixed_ones_shown() {
+        // 1 to 5 always shown, only 1 and 2 used: the new one is 6, not 3
+        assert_eq!(after_shown(0, &[1, 2, 101], 5), 6);
+        assert_eq!(after_shown(100, &[1, 101], 5), 106);
+        // more in use than always shown: after the last of them
+        assert_eq!(after_shown(0, &[1, 7], 5), 8);
+        // (only the open ones shown)
+        assert_eq!(after_shown(0, &[1, 2], 0), 3);
     }
 
     #[test]

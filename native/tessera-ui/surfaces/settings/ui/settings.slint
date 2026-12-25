@@ -312,8 +312,12 @@ component WrapText {
 }
 
 // ── A row (Row.qml / SubpageLink.qml), with Material's tile ─────────────
-component RowView {
+component RowView inherits Rectangle {
     in property <SetRow> r;
+    // (folding away: its share of its height, 1 to 0)
+    in property <float> shut: 1;
+    property <length> full-h: max(r.kind == "custom" ? 0 : Theme.material ? 56px : 44px, body.preferred-height);
+    clip: shut < 1;
     in property <bool> first;
     in property <bool> last;
     in property <string> menu-open;
@@ -385,7 +389,8 @@ component RowView {
         font-size: Theme.material ? 14px : Theme.caption;
         accessible-role: none;
     }
-    min-height: max(r.kind == "custom" ? 0 : Theme.material ? 56px : 44px, body.preferred-height);
+    min-height: full-h * shut;
+    max-height: shut < 1 ? full-h * shut : 100000px;
     // Material: the row's tile, the group's outer corners round
     if Theme.material && r.kind != "custom": Rectangle {
         border-top-left-radius: first ? 24px : 4px;
@@ -593,6 +598,7 @@ component GroupView inherits VerticalLayout {
     in property <SBlock> b;
     in property <string> menu-open;
     in property <float> fold: 1; // (the page's clock for rows that just appeared)
+    in property <float> shut: 1; // (and for those that just went)
     spacing: Theme.material ? 8px : 6px;
     opacity: b.dim ? 0.45 : 1;
     if b.title != "": Text {
@@ -617,7 +623,8 @@ component GroupView inherits VerticalLayout {
                 last: i == b.rows.length - 1;
                 menu-open: root.menu-open;
                 // (a row a switch just brought: out from under the one above)
-                opacity: row.came ? Theme.pop-fade(root.fold, true) : 1;
+                shut: row.went ? root.shut : 1;
+                opacity: row.went ? max(0, root.shut * 1.6 - 0.6) : row.came ? Theme.pop-fade(root.fold, true) : 1;
                 transform-scale: row.came && root.fold != 1 ? Theme.grow(0.94, root.fold) : 1;
                 transform-origin: { x: self.width / 2, y: 0px };
             }
@@ -666,11 +673,12 @@ component BlockView inherits VerticalLayout {
     in property <SBlock> b;
     in property <string> menu-open;
     in property <float> fold: 1;
-    padding-top: b.above;
+    in property <float> shut: 1;
+    padding-top: b.above * (b.went ? shut : 1);
     // (a section opened by a link or a search: the whole group marked a
     // moment, its title just below the header, #293)
     if b.kind == "group": Rectangle {
-        GroupView { b: b; menu-open: root.menu-open; fold: root.fold; }
+        GroupView { b: b; menu-open: root.menu-open; fold: root.fold; shut: root.shut; }
         Flash { on: b.flash; margin: 12px; group: true; }
     }
     // A part's heading (PagePart.qml)
@@ -720,6 +728,7 @@ component PageView inherits VerticalLayout {
     // time, and what a change on it just brought
     in property <float> clock: 1;
     in property <float> fold: 1;
+    in property <float> shut: 1;
     alignment: start;
     property <length> h: self.preferred-height;
     changed h => { if shown { SBus.page-h = h; } }
@@ -731,7 +740,8 @@ component PageView inherits VerticalLayout {
         b: b;
         menu-open: root.menu-open;
         fold: root.fold;
-        opacity: b.came ? Theme.pop-fade(root.fold, true) : 1;
+        shut: root.shut;
+        opacity: b.went ? max(0, root.shut * 1.6 - 0.6) : b.came ? Theme.pop-fade(root.fold, true) : 1;
         transform-scale: b.came && root.fold != 1 ? Theme.grow(0.96, root.fold) : root.clock < 1 ? Theme.grow(0.96, Theme.cascade(root.clock, i)) : 1;
         transform-origin: { x: self.width / 2, y: b.came ? 0px : self.height / 2 + 250px };
     }
@@ -913,6 +923,16 @@ export component SettingsWindow inherits Window {
             fold-snap = false;
             fold = 1;
         }
+    }
+    // …and those it took away (`went`) fold up, then Rust leaves them out
+    property <float> shut: 1;
+    property <bool> shut-snap;
+    animate shut { duration: shut-snap ? 0ms : Theme.motion(200ms); easing: ease-in-out; }
+    public function fold-away() {
+        shut-snap = true;
+        shut = 1;
+        shut-snap = false;
+        shut = 0;
     }
     public function focus-search() {
         search-input.focus();
@@ -1532,6 +1552,7 @@ export component SettingsWindow inherits Window {
                             menu-open: root.menu-open ? root.menu-id : "";
                             clock: pg.shown ? root.page-clock : 1;
                             fold: pg.shown ? root.fold : 1;
+                            shut: pg.shown ? root.shut : 1;
                         }
                     }
                 }

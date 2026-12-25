@@ -115,6 +115,8 @@ struct Win {
     /// the window the keys chose (its address; "" none): ringed as the
     /// hovered one is
     kbd: String,
+    /// something changed while a space was dragged: laid out once it's let go
+    waiting: bool,
 }
 
 #[derive(Default)]
@@ -141,6 +143,12 @@ pub fn of_app(apps: Option<&Apps>, class: &str, app: &str) -> bool {
 }
 
 /// Every space's windows, or only the current one's (overview.allSpaces)
+/// A button is down (a space dragged, a window about to be let go on): the
+/// cards and tiles stay where they are
+fn holds(p: &Press) -> bool {
+    !matches!(p, Press::None)
+}
+
 fn all_spaces(cfg: &serde_json::Value) -> bool {
     cfg["overview"]["allSpaces"].as_bool().unwrap_or(true)
 }
@@ -262,7 +270,7 @@ impl MissionControl {
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
         let l_aside: Rows<f32> = Rows::default();
         ui.set_aside(l_aside.model());
-        self.wins.push(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), size: (1920.0, 1080.0), cards: Vec::new(), tiles: Vec::new(), panels: Vec::new(), press: Press::None, drag_space: 0, drop_on: 0, landing: None, land_timer: Default::default(), l_aside, l_cards, l_minis: HashMap::new(), l_tiles, l_groups, kbd: String::new() });
+        self.wins.push(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), size: (1920.0, 1080.0), cards: Vec::new(), tiles: Vec::new(), panels: Vec::new(), press: Press::None, drag_space: 0, drop_on: 0, landing: None, land_timer: Default::default(), l_aside, l_cards, l_minis: HashMap::new(), l_tiles, l_groups, waiting: false, kbd: String::new() });
         let i = self.wins.len() - 1;
         self.look(st, i);
         Some(i)
@@ -356,6 +364,13 @@ impl MissionControl {
     fn rebuild(&mut self, st: &mut State) {
         let Some(out) = self.open.clone() else { return };
         let Some(i) = self.wins.iter().position(|w| w.output == out) else { return };
+        // (a picture arriving, a window closing: nothing moves under the
+        // pointer while a space is dragged; 25 Dec)
+        if holds(&self.wins[i].press) {
+            self.wins[i].waiting = true;
+            return;
+        }
+        self.wins[i].waiting = false;
         let (wins, snap) = Self::data(st);
         // (a space just dropped stands as dropped till its windows are there)
         if let Some(l) = &self.wins[i].landing {
@@ -642,7 +657,16 @@ impl MissionControl {
             return;
         }
         let press = std::mem::take(&mut self.wins[i].press);
-        let cancel = b == 3;
+        self.released(st, i, press, out, x, y, b == 3);
+        // (what waited for the drag; one landing waits for its windows itself)
+        if self.wins.iter().any(|w| w.output == out && w.waiting) {
+            self.rebuild(st);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn released(&mut self, st: &mut State, i: usize, press: Press, out: &str, x: f32, y: f32, cancel: bool) {
+        let _ = out;
         match press {
             Press::Space { id, moved, .. } => {
                 let w = &mut self.wins[i];
@@ -829,8 +853,8 @@ impl Part for MissionControl {
                 self.thumbs.follow(&w.clients);
             }
         }
-        let busy = self.wins.iter().any(|w| !matches!(w.press, Press::None));
-        if self.open.is_some() && !busy && (what == std::any::TypeId::of::<Windows>() || what == std::any::TypeId::of::<Snapshot>() || what == std::any::TypeId::of::<Icons>() || what == std::any::TypeId::of::<Apps>()) {
+        // (a button down: `rebuild` waits for it, and it was never shown before)
+        if self.open.is_some() && (what == std::any::TypeId::of::<Windows>() || what == std::any::TypeId::of::<Snapshot>() || what == std::any::TypeId::of::<Icons>() || what == std::any::TypeId::of::<Apps>()) {
             self.rebuild(st);
         }
     }
@@ -970,6 +994,12 @@ mod tests {
 
     fn c(addr: &str, class: &str, ws: (i32, &str)) -> Client {
         Client { address: addr.into(), class: class.into(), size: (800, 600), workspace: WsRef { id: ws.0, name: ws.1.into() }, ..Default::default() }
+    }
+
+    #[test]
+    fn a_button_down_holds_the_layout() {
+        assert!(holds(&Press::Space { id: 2, from: 10.0, moved: true }));
+        assert!(holds(&Press::Window("0x1".into())) && !holds(&Press::None));
     }
 
     #[test]
