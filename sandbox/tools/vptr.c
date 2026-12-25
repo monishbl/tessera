@@ -4,6 +4,7 @@
 //
 //   vptr [-o OUTPUT] move X Y | click [left|right|middle] | down [btn] | up [btn]
 //        | scroll DY | swipe DY MS | glide X Y MS | sleep MS   (any number of commands in a row)
+//        | rel DX DY MS   (motion as a real mouse sends it, for apps that lock the pointer)
 //
 // Built by sandbox/tools/build.sh inside the container; run via ./dev.sh pointer.
 #define _POSIX_C_SOURCE 200809L
@@ -134,6 +135,15 @@ int main(int argc, char **argv) {
             }
             cx = x;
             cy = y;
+        } else if (!strcmp(c, "rel") && i + 3 < argc) {
+            double x = atof(argv[++i]), y = atof(argv[++i]);
+            int ms = atoi(argv[++i]), steps = ms / 8 > 0 ? ms / 8 : 1;
+            for (int s = 0; s < steps; s++) {
+                zwlr_virtual_pointer_v1_motion(ptr, now_ms(), wl_fixed_from_double(x / steps), wl_fixed_from_double(y / steps));
+                zwlr_virtual_pointer_v1_frame(ptr);
+                wl_display_flush(dpy);
+                sleep_ms(8);
+            }
         } else if (!strcmp(c, "click")) {
             const char *b = (i + 1 < argc && (!strcmp(argv[i + 1], "left") || !strcmp(argv[i + 1], "right") || !strcmp(argv[i + 1], "middle"))) ? argv[++i] : NULL;
             BUTTON(button(b), WL_POINTER_BUTTON_STATE_PRESSED);

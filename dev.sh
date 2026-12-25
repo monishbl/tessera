@@ -52,8 +52,11 @@ nested() {
     # without them and could reach this computer's radios; 24 Dec)
     local path=(PATH="$ROOT/sandbox/shims:$PATH")
     [[ -n "${TESSERA_HYPRLAND:-}" ]] && path=(PATH="$ROOT/sandbox/shims:$(dirname "$TESSERA_HYPRLAND"):/usr/local/sbin:/usr/local/bin:/usr/bin")
-    box env -u TESSERA_USER_DIR -u QT_QPA_PLATFORMTHEME -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u GEMINI_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY \
-        "${path[@]}" XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY="$wl" SHELL=/bin/bash LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+    # (its own Xwayland, or none: with this computer's DISPLAY, an X11 app run
+    # in the sandbox opened on the person's screen and took their mouse; 25 Dec)
+    local x="" sp; sp="$(sandbox_pid)" && x="$(pgrep -P "$(pgrep -d, -P "$sp" -x Hyprland)" -x Xwayland -a 2>/dev/null | grep -oE ' :[0-9]+' | head -1 | tr -d ' ' || true)"
+    box env -u DISPLAY -u TESSERA_USER_DIR -u QT_QPA_PLATFORMTHEME -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u GEMINI_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY \
+        "${path[@]}" ${x:+DISPLAY="$x"} XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY="$wl" SHELL=/bin/bash LANG=C.UTF-8 LC_ALL=C.UTF-8 \
         DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/host/run/dbus/system_bus_socket \
         DBUS_SESSION_BUS_ADDRESS="$(cat "$RT/session-bus" 2>/dev/null)" \
         HYPRLAND_INSTANCE_SIGNATURE="$(ls "$RT/hypr" 2>/dev/null | head -1)" "$@"
