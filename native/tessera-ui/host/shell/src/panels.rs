@@ -242,6 +242,7 @@ pub struct Panels {
     /// the panel itself (a surface that draws several: statusmenus)
     forwarded_panel: String,
     sent_tab: i64,
+    sent_expose: String,
     sent_action: Option<(String, String)>,
     sent_about: bool,
     sent_settings: Option<(bool, String)>,
@@ -529,6 +530,12 @@ impl Panels {
     /// After a change: everything that follows Panels' properties
     fn sync(&mut self, h: &mut Host) {
         self.publish(h);
+        // App Exposé: whose windows, before it opens (it was never told, and
+        // "Show All Windows" showed what Mission Control does)
+        if self.sent_expose != self.m.expose_app && drawing(h, "missioncontrol") {
+            self.sent_expose = self.m.expose_app.clone();
+            h.tell("missioncontrol", json!({"expose": self.sent_expose}));
+        }
         self.follow(h);
         // The sidebar's tab (sent before it opens, and again once it's drawing)
         if self.sent_tab != self.m.sidebar_tab {
