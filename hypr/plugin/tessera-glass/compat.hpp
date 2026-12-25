@@ -38,6 +38,13 @@
 #define TG_LS_MAPPED(ls) (ls)->m_mapped
 #endif
 
+// A window floats (0.57 made it a question)
+#if TG_057
+#define TG_FLOATING(w) (w)->isFloating()
+#else
+#define TG_FLOATING(w) (w)->m_isFloating
+#endif
+
 // A socket2 event (`name>>data`) for the shell
 inline void tgPostEvent(const std::string& name, const std::string& data) {
 #if TG_057

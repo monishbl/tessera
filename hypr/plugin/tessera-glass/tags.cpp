@@ -282,9 +282,9 @@ class CTesseraTag : public IHyprWindowDecoration {
             return true;
         if (at->m_workspace != w->m_workspace || Fullscreen::controller()->isFullscreen(at))
             return false;
-        if (!w->isFloating())
-            return !at->isFloating() && !at->getWindowMainSurfaceBox().containsPoint(p);
-        if (!at->isFloating())
+        if (!TG_FLOATING(w))
+            return !TG_FLOATING(at) && !at->getWindowMainSurfaceBox().containsPoint(p);
+        if (!TG_FLOATING(at))
             return true;
         // (two floating windows: the later one is drawn over the other)
         for (auto& c : Desktop::windowState()->windows()) {
