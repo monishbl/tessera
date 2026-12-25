@@ -64,7 +64,9 @@ shown() {
     out=$(timeout 3 hyprctl -j clients 2>/dev/null) || return 0
     [[ -n "$out" ]] || return 0
     pids=$(IFS=,; echo "${safe[*]}")
-    jq -e --arg p "$pids" '($p | split(",") | map(tonumber)) as $ps | any(.[]; .pid as $x | $ps | index($x))' >/dev/null 2>&1 <<<"$out"
+    # (Webex minimizes itself when its window is closed: that one, out of
+    # sight, asks nothing. Any other minimized window might: left to you)
+    jq -e --arg p "$pids" '($p | split(",") | map(tonumber)) as $ps | any(.[]; .pid as $x | ($ps | index($x)) and ((((.class // "") | ascii_downcase) == "webex" and .workspace.name == "special:minimized") | not))' >/dev/null 2>&1 <<<"$out"
     rc=$?
     (( rc == 1 )) && return 1 # (jq -e: 1 is a clear "no")
     return 0
