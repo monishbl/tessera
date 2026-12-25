@@ -47,7 +47,7 @@ export struct McTile {
     space: string, // where it is, with every space's shown ("" none)
 }
 
-// An app's windows, together (every space's)
+// Windows together under a name: an app's (every space's), or App Exposé's by space
 export struct McGroup {
     app: string,
     x: length,
@@ -103,6 +103,8 @@ export component MissionControlPanel inherits Window {
     property <color> ink: Theme.material && !on-wall ? Theme.m3-on-surface : Theme.material || Theme.dark ? white : Theme.label;
     property <color> ink-2: Theme.material && !on-wall ? Theme.m3-on-surface-variant : Theme.material || Theme.dark ? #ffffff.with-alpha(0.7) : Theme.secondary;
     in property <bool> expose;
+    // (in panels, their names under them: every space's by app, one app's by space)
+    property <bool> panelled: all || expose;
     in property <string> expose-name;
     in property <string> expose-count;
     in property <image> expose-icon;
@@ -439,7 +441,7 @@ export component MissionControlPanel inherits Window {
                 }
             }
             // (every space's: its name, and where it is)
-            if all: VerticalLayout {
+            if panelled: VerticalLayout {
                 y: parent.height + 7px;
                 height: 32px;
                 Text {
@@ -451,7 +453,7 @@ export component MissionControlPanel inherits Window {
                     overflow: elide;
                     accessible-role: none;
                 }
-                Text {
+                if t.space != "": Text {
                     text: t.space;
                     color: ink-2;
                     font-size: Theme.small - 1px;
@@ -460,7 +462,7 @@ export component MissionControlPanel inherits Window {
                     accessible-role: none;
                 }
             }
-            if !all && !Theme.material && t.has-icon: Image {
+            if !panelled && !Theme.material && t.has-icon: Image {
                 x: (parent.width - 40px) / 2;
                 y: parent.height - 40px + 16px;
                 width: 40px;
@@ -468,7 +470,7 @@ export component MissionControlPanel inherits Window {
                 source: t.icon;
                 accessible-role: none;
             }
-            if !all && !Theme.material: Rectangle {
+            if !panelled && !Theme.material: Rectangle {
                 property <length> tw: min(lbl.preferred-width + 20px, parent.width + 40px);
                 x: (parent.width - tw) / 2;
                 y: parent.height + 30px;
@@ -488,7 +490,7 @@ export component MissionControlPanel inherits Window {
                 }
             }
             // Material: Android's recents chip under the card
-            if !all && Theme.material: Rectangle {
+            if !panelled && Theme.material: Rectangle {
                 property <length> cw: min(chip.preferred-width, parent.width + 40px);
                 x: (parent.width - cw) / 2;
                 y: parent.height + 10px;

@@ -7,7 +7,8 @@
 //! (the switch over them, kept as overview.allSpaces); each with its name;
 //! click one to focus it, anywhere else (or Escape) to close. App Exposé (Panels'
 //! exposeApp, the dock's "Show All Windows"): only one app's windows from
-//! every space (and minimized ones), its name on top instead of the spaces.
+//! every space (and minimized ones), each space's together under its name
+//! (25 Dec), the app's name on top instead of the spaces.
 //!
 //! It opens through Panels ("missionControl", its panel name; RustUi.qml
 //! maps it); RustWindows.qml tells it the app for App Exposé before it opens
@@ -160,6 +161,23 @@ pub fn by_app<'a>(list: Vec<&'a Client>, apps: Option<&Apps>) -> Vec<(String, Ve
         // (minimized ones last)
         w.sort_by_key(|c| (c.workspace.id <= 0, c.workspace.id, c.focus_history_id));
     }
+    g
+}
+
+/// App Exposé: one app's windows by space, (its id, 0 the minimized ones;
+/// its windows, the last used first): the spaces in their order (`number`),
+/// the minimized ones last
+pub fn by_space<'a>(list: Vec<&'a Client>, number: impl Fn(i32) -> i32) -> Vec<(i32, Vec<&'a Client>)> {
+    let mut g: Vec<(i32, Vec<&Client>)> = Vec::new();
+    for c in list {
+        let id = if c.aside() { 0 } else { c.workspace.id };
+        match g.iter_mut().find(|(i, _)| *i == id) {
+            Some((_, w)) => w.push(c),
+            None => g.push((id, vec![c])),
+        }
+    }
+    g.sort_by_key(|(id, _)| (*id == 0, number(*id), *id));
+    g.iter_mut().for_each(|(_, w)| w.sort_by_key(|c| c.focus_history_id));
     g
 }
 
@@ -417,6 +435,24 @@ impl MissionControl {
             }
             list = apart.into_iter().flat_map(|(_, w)| w).collect();
             placed.into_iter().flat_map(|(_, t)| t).collect()
+        } else if !self.expose.is_empty() {
+            let apart = by_space(list, |id| self.info.number(id));
+            let placed = layout::grouped(&apart.iter().map(|(_, w)| sizes(w)).collect::<Vec<_>>(), stage);
+            for ((id, w), (r, _)) in apart.iter().zip(&placed) {
+                panels.push(ui::McGroup {
+                    app: format!("space:{id}").into(),
+                    x: r.x,
+                    y: r.y,
+                    w: r.w,
+                    h: r.h,
+                    has_icon: false,
+                    icon: Default::default(),
+                    name: if *id == 0 { "Minimized".into() } else { self.info.title(*id, &out, "Space").into() },
+                    count: if w.len() > 1 { w.len().to_string().into() } else { SharedString::default() },
+                });
+            }
+            list = apart.into_iter().flat_map(|(_, w)| w).collect();
+            placed.into_iter().flat_map(|(_, t)| t).collect()
         } else {
             layout::tiles(&sizes(&list), stage)
         };
@@ -450,7 +486,8 @@ impl MissionControl {
                         "" => c.class.as_str().into(),
                         t => t.into(),
                     },
-                    space: if !all && self.expose.is_empty() {
+                    space: if !all {
+                        // (App Exposé: its panel says it)
                         SharedString::default()
                     } else if c.aside() {
                         "Minimized".into()
@@ -957,5 +994,19 @@ mod tests {
         }
         let g: Vec<(String, Vec<&str>)> = by_app(l.iter().collect(), None).into_iter().map(|(a, w)| (a, w.iter().map(|c| c.address.as_str()).collect())).collect();
         assert_eq!(g, vec![("firefox".to_string(), vec!["2"]), ("foot".to_string(), vec!["4", "1", "3"])]);
+    }
+
+    #[test]
+    fn one_apps_windows_are_together_by_space_minimized_last() {
+        // (as in the user's picture: spaces 5, 2, 4, 4)
+        let mut l = vec![c("1", "kitty", (5, "5")), c("2", "kitty", (2, "2")), c("3", "kitty", (-99, "special:minimized")), c("4", "kitty", (4, "4")), c("5", "kitty", (4, "4"))];
+        for (w, f) in l.iter_mut().zip([1, 2, 0, 4, 3]) {
+            w.focus_history_id = f;
+        }
+        let g: Vec<(i32, Vec<&str>)> = by_space(l.iter().collect(), |i| i).into_iter().map(|(i, w)| (i, w.iter().map(|c| c.address.as_str()).collect())).collect();
+        assert_eq!(g, vec![(2, vec!["2"]), (4, vec!["5", "4"]), (5, vec!["1"]), (0, vec!["3"])]);
+        // in the spaces' own order, when they were moved
+        let g: Vec<i32> = by_space(l.iter().collect(), |i| if i == 5 { 1 } else { i + 1 }).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(g, vec![5, 2, 4, 0]);
     }
 }
