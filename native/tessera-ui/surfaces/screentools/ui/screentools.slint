@@ -315,6 +315,7 @@ component ModeButton inherits Rectangle {
 }
 
 component ModePill inherits Rectangle {
+    in property <bool> live;
     height: 64px;
     border-radius: Theme.material ? 32px : 22px;
     // (Glass: a frosted tint of its own, as Circle to Search's bar: the held
@@ -322,9 +323,11 @@ component ModePill inherits Rectangle {
     background: Theme.material ? Theme.m3-surface-container-high : Theme.dark ? #1c1c21f0 : #f7f7faf0;
     border-width: Theme.material ? 0 : 1px;
     border-color: Theme.separator;
-    drop-shadow-blur: 24px;
-    drop-shadow-offset-y: 6px;
-    drop-shadow-color: Theme.material ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.4 : 0.16) : #00000040;
+    // (none over the live screen, while recording is picked: the shadow and the
+    // dim together pass the 0.4 the compositor blurs from, a smudge around it)
+    drop-shadow-blur: live ? 0 : 24px;
+    drop-shadow-offset-y: live ? 0 : 6px;
+    drop-shadow-color: live ? transparent : Theme.material ? Theme.m3-shadow.with-alpha(Theme.dark ? 0.4 : 0.16) : #00000040;
     // (between its buttons: not the screen under it)
     TouchArea { }
 }
@@ -338,6 +341,7 @@ export component ModeBar inherits Rectangle {
     in property <int> mode: -1;
     in property <bool> settled; // open already: the highlight slides
     in property <bool> away;
+    in property <bool> live; // no held picture under it
     in property <bool> can-whole;
     in property <bool> can-options;
     in property <StIc> ic-whole;
@@ -357,6 +361,7 @@ export component ModeBar inherits Rectangle {
     visible: self.opacity > 0;
 
     pill := ModePill {
+        live: root.live;
         x: (root.width - self.width) / 2;
         width: modes.length * bw + 12px;
         accessible-role: groupbox;
@@ -383,6 +388,7 @@ export component ModeBar inherits Rectangle {
         }
     }
     if can-whole || can-options: ModePill {
+        live: root.live;
         x: pill.x + pill.width + 10px;
         width: (can-whole ? aw : 0px) + (can-options ? aw : 0px) + 12px;
         if can-whole: ModeButton {
@@ -632,6 +638,7 @@ export component RegionSelector inherits Window {
     }
 
     ModeBar {
+        live: frozen.width == 0;
         y: root.height - bar-bottom - self.height;
         width: root.width;
         modes: root.modes;

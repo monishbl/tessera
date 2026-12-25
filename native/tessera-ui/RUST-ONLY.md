@@ -46,6 +46,7 @@ sandbox), **done, unchecked** (committed, not yet seen in a screenshot).
 | Image viewer: redesigned top toolbar (larger icons and buttons, grouping, Copy, Mark up, Move to Trash with undo, tooltips), both looks | 13 Nov | done, unchecked | 1871e37 |
 
 | The screen freezes while you pick: Screenshot area, Text Capture, Translate and Ask take the area from the picture taken as the selector opened; the colour picker freezes every screen (hyprpicker -r); recording stays live | 14 Nov | screenshot from the frozen picture checked (arena 2) | 3320b58 |
+| One bar along the bottom of every capture overlay (the area selector's and Circle to Search's; geometry.rs `MODES`): Screenshot, Record, Copy text, Translate, Ask AI, Circle, Lens, Colour. Each shortcut opens with its own picked; a click, Tab or the arrows switch. The screen's held picture and whose windows are in it go along to the next mode, so the bar is never in a picture. Beside it Entire screen, and recording's Options (the old toolbar, recording only). Lens (was slurp) and the colour picker (was hyprpicker; a loupe, the colour's code copied) are modes of the same overlay. Super+Print, Control Center's and the menu bar's Screenshot and Record open it | 25 Dec | done | (this commit) |
 
 ## Text
 
@@ -634,5 +635,6 @@ Removed: the passkeys daemon, its Settings group, its polkit-dialog requests and
 | An app that asks to be minimized (its own button, or on closing its window, as Webex does) is: it goes where the dock's minimize puts it, and comes back the same ways; not a full-screen window (glass plugin, minimize.cpp; Hyprland 0.57 on) | 25 Dec | done | (this commit) |
 | A window that opens at a fixed size (so it floats) and can be sized later is tiled then, unless a rule or the floating setting floats it (glass plugin, minimize.cpp; seen with X11 apps: Webex) | 25 Dec | done | (this commit) |
 | Mission Control shows every space's windows, each app's together under its name, each with its own name and its space (minimized ones too); a switch to this space's alone (overview.allSpaces, on). Window names always shown, not only under the pointer | 25 Dec | done | (this commit) |
+| App windows (one app's, from every space) are grouped by space, each under its name, in the spaces' order, the minimized ones last | 25 Dec | done | (this commit) |
 | Full screen: the corners' strip and the hot corners step aside, and a hidden overlay no longer counts (glass plugin), so Hyprland draws the app alone; no blur of Hyprland's behind layers whose glass the plugin draws | 25 Dec | sandbox: a full-screen video 17 % to 3 % GPU, a scrolling terminal 34 % to 23 % | 90f3cddd |
 | Island: the last five events, the earlier ones a click away in Notification Center | 25 Dec | sandbox | 90f3cddd |
