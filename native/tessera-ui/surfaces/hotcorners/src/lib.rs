@@ -136,6 +136,26 @@ impl HotCorners {
             corners.push(Corner { corner, action, surface, ui, hovered: false, enters: 0, pressed: false, dwell: slint::Timer::default(), away: false });
         }
         self.screens.push(Screen { output: name.to_string(), corners });
+        // (made while an app is full screen: the shell restarted under it)
+        self.step_aside(st);
+    }
+
+    /// A corner over a fullscreen window goes away, and comes back after
+    fn step_aside(&mut self, st: &State) {
+        let Some(h) = st.shell.get::<Snapshot>() else { return };
+        for s in &mut self.screens {
+            let full = fullscreen(h, &s.output);
+            for c in s.corners.iter_mut().filter(|c| c.away != full) {
+                c.away = full;
+                if full {
+                    c.dwell.stop();
+                    c.hovered = false;
+                    c.surface.hide();
+                } else {
+                    c.surface.show(1, 1);
+                }
+            }
+        }
     }
 
     fn drop_screen(st: &mut State, s: Screen) {
@@ -231,22 +251,8 @@ impl Part for HotCorners {
 
     /// Hyprland's state changed: a corner over a fullscreen window goes away
     fn data(&mut self, st: &mut State, what: TypeId) {
-        if what != TypeId::of::<Snapshot>() {
-            return;
-        }
-        let Some(h) = st.shell.get::<Snapshot>() else { return };
-        for s in &mut self.screens {
-            let full = fullscreen(h, &s.output);
-            for c in s.corners.iter_mut().filter(|c| c.away != full) {
-                c.away = full;
-                if full {
-                    c.dwell.stop();
-                    c.hovered = false;
-                    c.surface.hide();
-                } else {
-                    c.surface.show(1, 1);
-                }
-            }
+        if what == TypeId::of::<Snapshot>() {
+            self.step_aside(st);
         }
     }
 

@@ -890,6 +890,27 @@ static void blurHookInit(HANDLE handle) {
 static void blurHookInit(HANDLE) {}
 #endif
 
+// Hyprland draws a full-screen app alone (nothing under it, or the app straight
+// to the screen) unless an overlay layer is up, and it goes by the layer's fade,
+// which stays at 1 once the layer has been shown, hidden or not: one panel
+// opened and closed ended it for the session (25 Dec). A hidden overlay of ours
+// goes back to 0, as before it was first shown; showing it fades it in anew.
+static constexpr int       OVERLAY = 3; // (zwlr_layer_shell_v1: background, bottom, top, overlay)
+static CHyprSignalListener g_layerClosed;
+static void restFade(const PHLLS& ls) {
+#if TG_057
+    if (ls && (int)ls->m_layer == OVERLAY && ls->m_namespace.starts_with("tessera:"))
+        ls->alpha()[Desktop::View::LS_ALPHA_FADE]->setValueAndWarp(0.f);
+#endif
+}
+static void restInit() {
+    g_layerClosed = Event::bus()->m_events.layer.closed.listen([](PHLLS ls) { restFade(ls); });
+    for (auto& m : State::monitorState()->monitors())
+        for (auto& ref : m->m_layerSurfaceLayers[OVERLAY])
+            if (auto ls = ref.lock(); ls && !TG_LS_MAPPED(ls))
+                restFade(ls);
+}
+
 static CHyprSignalListener g_dragMove, g_dragButton;
 static bool                g_dragging = false;
 static std::string         g_dragZone = "none", g_dragMon, g_dragWin;
@@ -1151,6 +1172,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     controlsInit(handle);
     tagsInit(handle);
     dragInit(handle);
+    restInit();
     holdInit(); // (trackpad long presses: hold.cpp)
     g_frameListener = Event::bus()->m_events.render.pre.listen([](PHLMONITOR m) {
         if (!m)
@@ -1198,6 +1220,7 @@ APICALL EXPORT void PLUGIN_EXIT() {
     clearLoadingMark();
     g_shapes.clear();
     g_frameListener.reset();
+    g_layerClosed.reset();
     g_dragMove.reset();
     g_dragButton.reset();
     pointerExit();
