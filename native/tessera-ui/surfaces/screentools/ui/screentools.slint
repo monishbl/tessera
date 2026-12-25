@@ -467,7 +467,8 @@ export component RegionSelector inherits Window {
     }
 
     // (a colour is looked for on the screen as it is)
-    property <color> dim: picking ? transparent : #00000066;
+    // (0.38: under the 0.4 the compositor blurs from, the live screen too)
+    property <color> dim: picking ? transparent : #00000060;
     Image { width: root.width; height: root.height; source: frozen; image-fit: fill; }
     Rectangle { x: 0; y: 0; width: root.width; height: max(0, sel-y); background: dim; }
     Rectangle { x: 0; y: sel-y + sel-h; width: root.width; height: max(0, root.height - self.y); background: dim; }

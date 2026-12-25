@@ -185,6 +185,7 @@ ShellRoot {
     GlobalShortcut { appid: "tessera"; name: "screenTranslate"; description: "Translate text on the screen"; onPressed: ScreenTools.select("translate") }
     GlobalShortcut { appid: "tessera"; name: "record"; description: "Start or stop recording"; onPressed: ScreenTools.recording ? ScreenTools.stopRecording() : ScreenTools.select("record") }
     GlobalShortcut { appid: "tessera"; name: "lens"; description: "Search an area with Google Lens"; onPressed: Launch.run([decodeURIComponent(Qt.resolvedUrl("assets/scripts/lens-search.sh").toString().replace("file://", ""))]) }
+    GlobalShortcut { appid: "tessera"; name: "pickColor"; description: "Pick a colour"; onPressed: Launch.run(["hyprpicker", "-a", "-r"]) }
     GlobalShortcut { appid: "tessera"; name: "darkMode"; description: "Light or dark appearance"; onPressed: System.toggleDarkMode() }
     GlobalShortcut { appid: "tessera"; name: "caffeine"; description: "Caffeine on or off"; onPressed: System.setKeepAwake(!System.keepAwake, 0) }
     GlobalShortcut {

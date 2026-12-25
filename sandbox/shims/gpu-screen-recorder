@@ -1,0 +1,18 @@
+#!/bin/bash
+# Sandbox shim: the real recorder takes frames from the graphics card, not from
+# the sandbox's compositor, so it sees the laptop's own display. This one
+# records nothing: it notes what it was asked for, writes a few bytes to the
+# file and waits to be stopped, as the real one does.
+out="" info=0; all=("$@")
+while (($#)); do
+    case $1 in
+    -o) out=$2; shift ;;
+    --info | --list-* | --version) info=1 ;;
+    esac
+    shift
+done
+((info)) && exit 0
+echo "$(date +%T) sandbox: recorder ${all[*]}" >>"${XDG_RUNTIME_DIR:-/tmp}/sandbox-recorder.log"
+trap 'echo "$(date +%T) sandbox: recorder stopped" >>"${XDG_RUNTIME_DIR:-/tmp}/sandbox-recorder.log"; exit 0' INT TERM
+[[ -n $out ]] && echo "sandbox recording" >"$out"
+while :; do sleep 0.2 & wait $!; done
