@@ -1,6 +1,6 @@
 //! Your to-dos, as shell/services/Todos.qml keeps them on this computer
 //! (UiState's `todos` in $XDG_STATE_HOME/tessera/state.json). The file is
-//! watched (its time, every second); a change sends new `Todos` (Msg::Data).
+//! watched (inotify); a change of the to-dos sends new `Todos` (Msg::Data).
 //!
 //! Changing one (ticking it off) is the shell's: it owns state.json while it
 //! runs and the accounts' tasks (Google Tasks, Microsoft To Do, iCloud
@@ -10,7 +10,7 @@
 
 use crate::Msg;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Todo {
@@ -55,24 +55,30 @@ pub fn read(text: &str) -> Todos {
     Todos { list }
 }
 
+/// Followed as it's written (looked at every second before, all day; 25 Dec)
 pub fn spawn(tx: Sender<Msg>) {
-    std::thread::spawn(move || {
-        let path = crate::util::state_dir().join("state.json");
-        let mtime = || std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let mut seen: Option<SystemTime> = None;
-        let mut first = true;
-        loop {
-            let t = mtime();
-            if first || t != seen {
-                first = false;
-                seen = t;
-                let todos = std::fs::read_to_string(&path).map(|s| read(&s)).unwrap_or_default();
-                if !super::accounts::todos_read(todos, &tx) {
-                    return;
-                }
-            }
-            std::thread::sleep(Duration::from_secs(1));
+    let path = crate::util::state_dir().join("state.json");
+    let file = path.to_string_lossy().into_owned();
+    let last: std::sync::Mutex<Option<String>> = Default::default();
+    let look = std::sync::Arc::new(move || {
+        // (one at a time: the newest file is always the last one told)
+        let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        // (the state changes for much else: only the to-dos count)
+        let mine = serde_json::from_str::<serde_json::Value>(&text).map(|v| v["todos"].to_string()).unwrap_or_default();
+        if last.as_ref() == Some(&mine) {
+            return true;
         }
+        *last = Some(mine);
+        super::accounts::todos_read(read(&text), &tx)
+    });
+    let l = look.clone();
+    super::clipboard::watch_db(&file, move || l());
+    std::thread::spawn(move || {
+        look();
+        // (changed between the watch starting and that first look: nothing is missed)
+        std::thread::sleep(Duration::from_secs(2));
+        look();
     });
 }
 
