@@ -7,6 +7,8 @@
 #   TESSERA_TEST_QS        Tessera's own Quickshell (default: yours), for the QML load tests
 #   TESSERA_UI_TEST_BINARY a tessera-ui build, for the tests of the real binary
 set -uo pipefail
+# (never on the screen of whoever runs them: tests/conftest.py says why)
+unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
 cd "$(dirname "$0")/.."
 H=$(mktemp -d "${TMPDIR:-/tmp}/tessera-pytests.XXXXXX") || { echo "no temporary home" >&2; exit 2; }
 [[ -n $H && -d $H ]] || { echo "no temporary home" >&2; exit 2; }

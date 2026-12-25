@@ -10,6 +10,10 @@ import tempfile
 _runtime = tempfile.mkdtemp(prefix="tessera-tests-run-")
 os.environ["XDG_RUNTIME_DIR"] = _runtime
 os.environ.pop("TESSERA_QS_DEBUG", None)
+# Nor a screen: a shell a test started again outlived it, found the real display
+# and left an invisible window there, holding a space open (25 Dec)
+for _var in ("DISPLAY", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"):
+    os.environ.pop(_var, None)
 # Nor the session's own markers: a test runs as if outside any Tessera session
 for _var in list(os.environ):
     if _var in ("TESSERA_ROOT", "TESSERA_TTY", "TESSERA_SANDBOX", "TESSERA_USER_DIR", "TESSERA_SHELL"):
