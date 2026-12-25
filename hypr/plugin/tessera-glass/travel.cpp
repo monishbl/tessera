@@ -77,6 +77,12 @@ static void travel(const PHLMONITOR& m) {
         }
         return;
     }
+    // (made over a full-screen app, the shell started again under one: Hyprland
+    // let it stay above every one after, too. Only that one.)
+    if (!full)
+        for (auto& ref : m->m_layerSurfaceLayers[kTop])
+            if (const auto ls = ref.lock(); ls && (ls->m_namespace == "tessera:bar" || ls->m_namespace == "tessera:dock"))
+                ls->m_flags &= ~Desktop::View::LAYER_FLAG_ABOVE_FULLSCREEN;
     if (g_travelling.empty())
         return;
     // arrived: back in place, hidden if a full-screen app is what's here now

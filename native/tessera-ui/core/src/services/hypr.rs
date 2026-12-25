@@ -122,6 +122,12 @@ impl Snapshot {
         let Some(&ws) = self.active.get(monitor) else { return false };
         self.clients.iter().any(|c| c.workspace.id == ws && c.fullscreen > 0 && !c.hidden)
     }
+    /// …and really full screen, over the bar (a maximized one leaves it room,
+    /// and Hyprland doesn't hide the bar for it)
+    pub fn covered_on(&self, monitor: &str) -> bool {
+        let Some(&ws) = self.active.get(monitor) else { return false };
+        self.clients.iter().any(|c| c.workspace.id == ws && c.fullscreen > 1 && !c.hidden)
+    }
     /// The classes of a space's windows, in Hyprland's order
     pub fn classes_on(&self, ws: i32) -> Vec<String> {
         self.clients.iter().filter(|c| c.workspace.id == ws && !c.class.is_empty()).map(|c| c.class.clone()).collect()

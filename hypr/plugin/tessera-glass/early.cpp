@@ -3,7 +3,8 @@
 // From the moment its shortcut runs until its window has the keyboard, a few
 // frames, what's typed still went to the app under it. Those keys wait here
 // and go to Search once it has the keyboard; if it doesn't come (400 ms), to
-// whatever has it, so none is lost. Shortcuts and modifiers pass as always.
+// whatever has it, so none is lost. Shortcuts, modifiers
+// and keys that write nothing pass as always.
 // (Hyprland 0.57 on: before, as it was.)
 //
 // And a window's name on Hyprland's own tabs: they draw its title, so while
@@ -45,6 +46,7 @@ static CHyprSignalListener g_earlyKey, g_earlyFocus;
 static SP<CEventLoopTimer> g_earlyTimer;
 static std::vector<SEarly> g_early;
 static bool                g_waiting = false;
+static std::chrono::steady_clock::time_point g_since; // (when it began: never longer than kWaitMs, whatever the timer does)
 
 static PHLLS searchLayer(const SP<CWLSurfaceResource>& surf = nullptr) {
     for (auto& m : State::monitorState()->monitors())
@@ -78,19 +80,28 @@ static void hkShortcut(void* self, std::string appid, std::string trigger, bool 
     // (an input method takes the keys itself: not held back from it)
     if (pressed && trigger == "spotlight" && !g_waiting && !(ime && ime->hasGrab()) && !searchLayer()) {
         g_waiting = true;
+        g_since   = std::chrono::steady_clock::now();
         g_earlyTimer->updateTimeout(std::chrono::milliseconds(kWaitMs));
     }
     ((origShortcut)g_shortcutHook->m_original)(self, std::move(appid), std::move(trigger), pressed);
 }
 
-static bool isModifier(uint32_t code) {
-    // (Shift, Ctrl, Alt, Super, Caps Lock: evdev's numbers)
-    return code == 42 || code == 54 || code == 29 || code == 97 || code == 56 || code == 100 || code == 125 || code == 126 || code == 58;
+// The keys that write (evdev's numbers: the letters' rows with Backspace, Tab,
+// Return and Space, and the keypad); volume, brightness, Print, the function
+// keys, Escape and the modifiers do what they always do
+static bool writes(uint32_t code) {
+    if (code == 29 || code == 42 || code == 54 || code == 56) // (Ctrl, Shift, Shift, Alt)
+        return false;
+    return (code >= 2 && code <= 57) || (code >= 71 && code <= 83) || code == 86;
 }
 
 static void onEarlyKey(IKeyboard::SKeyEvent e, Event::SCallbackInfo& info) {
-    if (!g_waiting || info.cancelled || isModifier(e.keycode))
+    if (!g_waiting || info.cancelled || !writes(e.keycode))
         return;
+    if (std::chrono::steady_clock::now() - g_since > std::chrono::milliseconds(2 * kWaitMs)) {
+        giveKeys();
+        return;
+    }
     const auto held = std::ranges::any_of(g_early, [&](const SEarly& k) { return k.e.keycode == e.keycode; });
     if (e.state != WL_KEYBOARD_KEY_STATE_PRESSED) {
         // (one that went down here goes up here; the shortcut's own passes)

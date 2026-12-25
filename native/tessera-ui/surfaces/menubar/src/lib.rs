@@ -1513,9 +1513,9 @@ impl Menubar {
             // leaves with its space as that slides out: drawn till then. Gone
             // here at once it left an empty strip on the space going (25 Dec).
             // Lifted over the app, for the island, or always over it
-            // (auto-hide), nothing hides it but this.)
+            // (auto-hide), or by a maximized window, nothing hides it but this.)
             let lifted = cfg.island && over_fs && matches!(view.mode, Mode::Expanded | Mode::Pill);
-            b.raised = over_fs && (b.raised || lifted || cfg.auto_hide);
+            b.raised = over_fs && (b.raised || lifted || cfg.auto_hide || !snapshot.covered_on(&b.output));
             let chrome = seen || !b.raised;
             b.seen = seen;
             ui.set_revealed(revealed);
