@@ -156,12 +156,40 @@ pub fn verb(mode: &str) -> &'static str {
         "translate" => "translate",
         "record" | "record-window" => "record",
         "ask" => "ask AI about",
+        "lens" => "search with Google Lens",
         _ => "",
     }
 }
 
+/// The bar at the bottom of every capture overlay (the area selector's,
+/// Circle to Search's): what the screen can be captured for, (its mode, icon
+/// and name). Each shortcut opens with its own picked (25 Dec)
+pub const MODES: [(&str, &str, &str); 8] = [
+    ("screenshot", "camera", "Screenshot"),
+    ("record", "record", "Record"),
+    ("ocr", "text-t", "Copy text"),
+    ("translate", "translate", "Translate"),
+    ("ask", "sparkle", "Ask AI"),
+    ("circle", "scribble-loop", "Circle"),
+    ("lens", "google-logo", "Lens"),
+    ("color", "eyedropper", "Colour"),
+];
+
+/// The mode's place in the bar (-1: none)
+pub fn mode_index(mode: &str) -> i32 {
+    let mode = if mode == "record-window" { "record" } else { mode };
+    MODES.iter().position(|m| m.0 == mode).map_or(-1, |i| i as i32)
+}
+
+/// The mode `by` places along from this one, round the ends (Tab, the arrows)
+pub fn mode_step(mode: &str, by: i32) -> &'static str {
+    let n = MODES.len() as i32;
+    MODES[(mode_index(mode).max(0) + by).rem_euclid(n) as usize].0
+}
+
 pub fn hint(mode: &str) -> String {
     match mode {
+        "color" => "Click a colour to copy it. Esc to cancel.".into(),
         "record-window" => "Click a window to record it. Esc to cancel.".into(),
         "circle" => "Circle or scribble over anything to search it. Esc to cancel.".into(),
         m => format!("Drag to select an area to {}, or click a window. Esc to cancel.", verb(m)),
@@ -434,6 +462,12 @@ mod tests {
         assert_eq!(hint("ocr"), "Drag to select an area to copy text, or click a window. Esc to cancel.");
         assert_eq!(hint("record-window"), "Click a window to record it. Esc to cancel.");
         assert!(hint("circle").starts_with("Circle or scribble"));
+        // every mode in the bar is one the hint knows, and the keys go round them
+        for (m, _, _) in MODES {
+            assert!(!hint(m).contains("to ,"), "{m}: {}", hint(m));
+        }
+        assert_eq!((mode_index("screenshot"), mode_index("record-window"), mode_index("")), (0, 1, -1));
+        assert_eq!((mode_step("screenshot", 1), mode_step("screenshot", -1), mode_step("color", 1)), ("record", "color", "screenshot"));
     }
 
     #[test]

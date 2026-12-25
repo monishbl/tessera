@@ -2344,9 +2344,9 @@ impl Menubar {
         }
         if let Some(b) = id.strip_prefix("util:") {
             match b {
-                "screenshot" => Self::toggle_at(&output, "screenTools", x),
+                "screenshot" => bridge::call(&["screen", "region", "screenshot"]),
                 "keyboard" => Self::toggle_at(&output, "keyboard", x),
-                "colorPicker" => bridge::run(&["hyprpicker", "-a", "-n", "-r"]), // (-n: the colour it copied is said)
+                "colorPicker" => bridge::call(&["screen", "region", "color"]),
                 "mic" => act("mic", ""),
                 "darkMode" => act("darkMode", ""),
                 "powerProfile" => act("powerProfile", ""),

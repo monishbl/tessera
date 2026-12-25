@@ -105,7 +105,7 @@ b("ocr", "$MOD + SHIFT + X", "Screen", "Copy text from the screen", shell("ocr")
 b("translate", "$MOD + SHIFT + T", "Screen", "Translate text on the screen", shell("screenTranslate"))
 b("ask-screen", "$MOD + ALT + A", "Screen", "Ask AI about part of the screen", shell("askScreen"))
 b("circle-search", "$MOD + SHIFT + Space", "Screen", "Circle to search", shell("circleSearch"))
-b("color-picker", "$MOD + SHIFT + C", "Screen", "Pick a colour", {"exec": "hyprpicker -a -r"})
+b("color-picker", "$MOD + SHIFT + C", "Screen", "Pick a colour", shell("pickColor"))
 # (capture keys are not bound on the lock screen: anyone at a locked laptop
 # could fill ~/Pictures or start a recording that keeps running after unlock)
 b("record", "$MOD + SHIFT + R", "Screen", "Record an area (again to stop)", shell("record"))

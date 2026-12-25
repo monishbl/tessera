@@ -20,7 +20,7 @@
 
 import { Theme } from "@tessera/theme.slint";
 import { ScrollIndicator, Chip, PillButton, IconButton } from "@tessera/widgets.slint";
-import { StIc, StIcon, StSpin } from "screentools.slint";
+import { StIc, StIcon, StSpin, ModeBar, StMode } from "screentools.slint";
 import { AsstCard } from "@tessera/assistant.slint";
 
 // Translate: a paragraph's translation where it was in the circled area
@@ -206,6 +206,11 @@ export component CircleSearch inherits Window {
     callback resized(length, length, length, length); // the circled area, resized by a grip
     callback key(string) -> bool;
     callback dismiss();
+    // the bar along the bottom (geometry::MODES), until something is circled
+    in property <[StMode]> modes;
+    in property <int> mode: -1;
+    in property <length> bar-bottom: 82px;
+    callback mode-pick(int);
     callback chip(int);
     callback ask(string);
     callback status-act();
@@ -799,6 +804,16 @@ export component CircleSearch inherits Window {
             font-size: Theme.material ? Theme.body : 13px;
             font-weight: 500;
         }
+    }
+
+    // ── What else the screen can be captured for ────────────────────────
+    ModeBar {
+        y: root.height - bar-bottom - self.height;
+        width: root.width;
+        modes: root.modes;
+        mode: root.mode;
+        away: chosen || dragging || !open;
+        pick(i) => { root.mode-pick(i); }
     }
 
     // ── The bar and the card ────────────────────────────────────────────

@@ -309,6 +309,7 @@ struct Win {
     /// the buttons, in place (rows.rs): remade as one began to work, the one
     /// under the pointer lost its hover and the next click could be lost
     chips: tessera_core::rows::Rows<ui::CsChip>,
+    modes: tessera_core::rows::Rows<ui::StMode>,
 }
 
 /// The edge light's thread: told to stop, whether the AI works, and whether
@@ -630,10 +631,17 @@ impl Circle {
             });
         }
         {
-            let to = to.clone();
+            let (weak, to) = (ui.as_weak(), to.clone());
             ui.on_key(move |t| {
                 if t == SharedString::from(Key::Escape) {
                     to(Cm::Dismiss);
+                    return true;
+                }
+                // (the bar's modes, until something is circled)
+                let is = |k: Key| t == SharedString::from(k);
+                let by = if is(Key::Tab) || is(Key::RightArrow) { 1 } else if is(Key::Backtab) || is(Key::LeftArrow) { -1 } else { 0 };
+                if by != 0 && weak.upgrade().is_some_and(|ui| !ui.get_chosen() && !ui.get_dragging()) {
+                    super::pick_mode(super::geometry::mode_step("circle", by));
                     return true;
                 }
                 false
@@ -669,7 +677,15 @@ impl Circle {
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
         let chips = tessera_core::rows::Rows::new();
         ui.set_chips(chips.model());
-        self.win = Some(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), chips });
+        let modes = tessera_core::rows::Rows::new();
+        ui.set_modes(modes.model());
+        ui.set_mode(super::geometry::mode_index("circle"));
+        ui.on_mode_pick(|i| {
+            if let Some(m) = usize::try_from(i).ok().and_then(|i| super::geometry::MODES.get(i)) {
+                super::pick_mode(m.0);
+            }
+        });
+        self.win = Some(Win { output: output.into(), surface, ui, a11y, glass_sent: String::new(), chips, modes });
         true
     }
 
@@ -712,8 +728,23 @@ impl Circle {
         }
     }
 
-    /// The shell's select became "circle"
-    pub fn open(&mut self, st: &mut State, b: &Bridge) {
+    /// The picture on show, for the mode picked next
+    pub fn held(&self) -> Option<super::Held> {
+        let img = self.shot.clone().filter(|_| self.open)?;
+        Some(super::Held { img, apps: self.apps.clone() })
+    }
+
+    /// The bar's buttons, while it shows
+    pub fn bar(&mut self, st: &State, recording: bool) {
+        if let Some(w) = self.win.as_ref().filter(|_| self.open) {
+            w.modes.set(super::mode_rows(st.shell.look.material, recording));
+        }
+    }
+
+    /// The shell's select became "circle". `held`: the picture the mode
+    /// before was over; without one it's taken in `wait` ms, once what was
+    /// over the screen has gone
+    pub fn open(&mut self, st: &mut State, b: &Bridge, held: Option<super::Held>, wait: u64) {
         let output = if b.select_screen.is_empty() { super::focused_output(st, b).unwrap_or_default() } else { b.select_screen.clone() };
         if self.open && output == self.screen {
             return;
@@ -762,6 +793,7 @@ impl Circle {
         ui.set_fx_dots(slint::Image::default());
         ui.set_busy(false);
         ui.set_hint(super::geometry::hint("circle").into());
+        ui.set_bar_bottom(super::geometry::toolbar_bottom(&st.shell.cfg, st.shell.look.material));
         ui.set_dragging(false);
         ui.set_stroke("".into());
         ui.set_stroke_mid("".into());
@@ -778,7 +810,12 @@ impl Circle {
         ui.invoke_focus_keys();
         // the picture first (the window maps empty: nothing of ours in it), then the glow
         let (to, gen) = (to_part(st), self.gen);
+        if let Some(h) = held {
+            to(Cm::Captured(gen, Some(h.img), None, h.apps));
+            return;
+        }
         std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(wait));
             // (whose windows are in it: asked before and after, as one can
             // come or go meanwhile)
             let before = on_screen::apps_now(&output);

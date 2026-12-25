@@ -87,13 +87,13 @@ impl ScreenSvc {
         h.cfg()["recorder"][k].as_str().unwrap_or(d).to_string()
     }
 
-    /// Spotlight / Control Center's Record: the toolbar with the recording tools
+    /// Spotlight / Control Center's Record: the area to record, with the mode
+    /// bar (its Entire screen and Options; 25 Dec: a toolbar of its own)
     pub(super) fn open_toolbar(&mut self, h: &mut Host) {
         if self.recording {
             return self.stop(h);
         }
-        self.toolbar_record = true;
-        self.open_toolbar_panel(h);
+        self.select(h, "record");
     }
 
     /// The recording options (frame rate, format, quality, sound, countdown,
@@ -102,6 +102,8 @@ impl ScreenSvc {
         if self.recording {
             return;
         }
+        // (the mode bar's Options: the selection ends)
+        self.selecting.clear();
         self.toolbar_options = true;
         self.toolbar_record = true;
         self.open_toolbar_panel(h);

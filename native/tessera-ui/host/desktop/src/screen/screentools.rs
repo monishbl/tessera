@@ -45,6 +45,11 @@ pub fn tess_data_pkg(family: &str, code: &str) -> String {
     }
 }
 
+/// "#rrggbb", and nothing else
+pub fn is_hex(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub fn geometry(s: &Screen, r: (f64, f64, f64, f64)) -> String {
     let r = integer_clip(r, s.w, s.h);
     format!("{},{} {}x{}", (s.x + r.0).round() as i64, (s.y + r.1).round() as i64, r.2.round() as i64, r.3.round() as i64)
@@ -73,6 +78,8 @@ impl ScreenSvc {
         if (mode == "record" || mode == "record-window") && !self.available() {
             return self.no_recorder(h);
         }
+        // (a panel it was picked from takes a moment to go: not in the picture)
+        self.select_wait = if h.state("open").as_str().is_some_and(|o| !o.is_empty()) { 320 } else { 0 };
         h.ask("panels.closeOpen", json!([]));
         self.selecting_screen = focused(h).map(|s| s.name).unwrap_or_default();
         self.selecting = mode.into();
@@ -85,6 +92,15 @@ impl ScreenSvc {
 
     pub(super) fn cancel_select(&mut self, _h: &mut Host) {
         self.selecting.clear();
+    }
+
+    /// A colour clicked in the Colour mode ("#rrggbb"): copied, and said
+    pub(super) fn color_picked(&mut self, hex: &str) {
+        self.selecting.clear();
+        if is_hex(hex) {
+            util::copy_text(hex);
+            util::notify("Colour picker", &format!("Copied {hex}"), "");
+        }
     }
 
     /// The overlay is hidden and a region was chosen. `frozen`: the area as
@@ -106,7 +122,7 @@ impl ScreenSvc {
         // with a private app in the area, as Circle to Search (24 Dec; neither
         // asked). A frozen picture's windows were looked at with it; the live
         // screen's are around its capture (run_watched)
-        if let (Some(f), Some(k), "translate" | "ask" | "circle") = (&frozen, kept, mode) {
+        if let (Some(f), Some(k), "translate" | "ask" | "circle" | "lens") = (&frozen, kept, mode) {
             let _ = std::fs::remove_file(f);
             if mode == "translate" {
                 self.new_translation(&scr, rect);
@@ -137,7 +153,20 @@ impl ScreenSvc {
                     self.run_watched(h, "translate", c, scr.name.clone(), area);
                 }
             }
+            // (the whole screen: the display itself, which costs the recorder less)
+            "record" | "record-window" if rect == (0.0, 0.0, scr.w, scr.h) => self.start(h, json!({"output": scr.name})),
             "record" | "record-window" => self.start_recording(h, geo),
+            // (the script opens it in your browser, says what went wrong, and
+            // removes the picture)
+            "lens" => match (&frozen, tessera_core::util::asset("shell/assets/scripts/lens-search.sh")) {
+                (Some(f), Some(s)) => util::detached(&[&s.to_string_lossy(), f]),
+                (f, _) => {
+                    if let Some(f) = f {
+                        let _ = std::fs::remove_file(f);
+                    }
+                    util::notify("Screen search", "Couldn't capture the area", "Try again.");
+                }
+            },
             "ask" | "circle" => match &frozen {
                 Some(f) => self.ask_from(h, f, mode),
                 None => self.ask_about(h, &["-g".into(), geo], mode, scr.name.clone(), area),
@@ -260,7 +289,7 @@ impl ScreenSvc {
         if kind == "translate" {
             self.set_translation(json!({"busy": false, "error": k.why()}));
         } else {
-            util::notify("Ask AI", "Nothing was sent", k.why());
+            util::notify(if kind == "lens" { "Screen search" } else { "Ask AI" }, "Nothing was sent", k.why());
         }
     }
 
@@ -498,6 +527,12 @@ impl ScreenSvc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_colour_and_nothing_else_is_copied() {
+        assert!(is_hex("#1a2B3c"));
+        assert!(!is_hex("#1a2b3") && !is_hex("1a2b3c4") && !is_hex("#1a2b3g") && !is_hex("") && !is_hex("#é2b3c"));
+    }
 
     #[test]
     fn tesseract_language_packages_per_distro() {

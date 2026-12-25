@@ -74,6 +74,8 @@ pub struct ScreenSvc {
     pub(super) selecting_screen: String,
     /// what opened the selection: "pointer" (a gesture) or "" (a key, a menu)
     pub(super) select_from: String,
+    /// ms until the panel it was opened from has gone (Control Center was in the picture)
+    pub(super) select_wait: u64,
     pub(super) translation: Option<Value>,
     /// which one: an earlier area's answer never lands on a later one's card
     pub(super) translation_gen: u64,
@@ -195,6 +197,7 @@ impl ScreenSvc {
             "select": self.selecting,
             "selectScreen": if self.selecting.is_empty() { String::new() } else { self.selecting_screen.clone() },
             "selectFrom": if self.selecting.is_empty() { String::new() } else { self.select_from.clone() },
+            "selectWait": if self.selecting.is_empty() { 0 } else { self.select_wait },
             "ocrLangs": self.ocr_lang_arg(),
             "countdown": self.countdown,
             "countdownScreen": if self.countdown > 0 { focused_name.clone() } else { String::new() },
@@ -280,6 +283,14 @@ impl ScreenSvc {
                     self.select_from = "pointer".into();
                 }
             }
+            // Super+Print: the screenshot with the mode bar; again, away
+            "screen.tools" => {
+                if self.selecting.is_empty() {
+                    self.select(h, "screenshot");
+                } else {
+                    self.cancel_select(h);
+                }
+            }
             "screen.screenshotScreen" => self.screenshot_screen(h),
             "screen.stopRecording" => self.stop(h),
             // a screenshot to mark up (Report a Bug's "Edit screenshot")
@@ -316,8 +327,12 @@ impl ScreenSvc {
                 let (k, v) = (a[0].as_str().unwrap_or(""), a[1].as_str().unwrap_or(""));
                 if k == "shot" {
                     self.screenshot_screen(h);
-                } else if k == "select" && ["screenshot", "ocr", "translate", "ask", "circle", "record", "record-window"].contains(&v) {
+                } else if k == "select" && ["screenshot", "ocr", "translate", "ask", "circle", "lens", "color", "record", "record-window"].contains(&v) {
                     self.select(h, v);
+                } else if k == "options" {
+                    self.open_options(h);
+                } else if k == "color" {
+                    self.color_picked(v);
                 } else if k == "record" && ["screen", "window", "region"].contains(&v) {
                     if self.recording {
                         self.stop(h);

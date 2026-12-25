@@ -530,11 +530,7 @@ impl ControlCenter {
                 // (a switch: the keyboard stays up beside Control Center, #763)
                 "keyboard" => def("Keyboard", "keyboard", bs(&st(h, "osk"), "open"), ""),
                 "screenshot" => def("Screenshot", "camera", false, ""),
-                "colorPicker" => {
-                    let mut d = def("Colour picker", "eyedropper", false, "");
-                    d.needs = "hyprpicker";
-                    d
-                }
+                "colorPicker" => def("Colour picker", "eyedropper", false, ""),
                 "musicRecognition" => {
                     let mut d = def("Identify song", "music-notes", false, "");
                     d.needs = "songrec";
@@ -1461,12 +1457,8 @@ impl ControlCenter {
             "easyEffects" => ask(h, "system.setEasyEffects", json!([!on])),
             "warp" => ask(h, "system.setWarp", json!([!on])),
             "keyboard" => ask(h, "panels.toggle", json!(["keyboard"])),
-            "screenshot" => ask(h, "panels.show", json!(["screenTools"])),
-            "colorPicker" => {
-                ask(h, "panels.close", json!([]));
-                // (-n: the colour it copied is said; it went on the clipboard unseen)
-                spawn_cmd(strs(&["sh", "-c", "sleep 0.3; hyprpicker -a -n -r"]));
-            }
+            "screenshot" => ask(h, "screen.select", json!(["screenshot"])),
+            "colorPicker" => ask(h, "screen.select", json!(["color"])),
             "musicRecognition" => {
                 ask(h, "panels.close", json!([]));
                 ask(h, "system.identifySong", json!([]));

@@ -7,7 +7,7 @@
 //! to capture (`screen.captured`).
 
 use super::geometry::{self, box_between, clip, stroke_box, stroke_kind, Rect, Stroke};
-use super::M;
+use super::{Held, M};
 use crate::ui;
 use crate::wayland::{Spec, State, Surface};
 use slint::platform::Key;
@@ -59,9 +59,32 @@ struct Drag {
     windows: Vec<Rect>,
     w: f32,
     h: f32,
+    /// picking a colour: from this picture, and the one under the pointer
+    color: bool,
+    img: Option<std::sync::Arc<image::RgbaImage>>,
+    hex: String,
+}
+
+/// The picture's pixel at a place on the screen (logical px, `w` wide)
+pub(crate) fn pixel_at(img: &image::RgbaImage, w: f32, x: f32, y: f32) -> (u32, u32) {
+    let k = img.width() as f32 / w.max(1.0);
+    (((x * k).max(0.0) as u32).min(img.width().saturating_sub(1)), ((y * k).max(0.0) as u32).min(img.height().saturating_sub(1)))
 }
 
 impl Drag {
+    /// The colour under the pointer, and the loupe round it
+    fn look_at(&mut self, x: f32, y: f32, ui: &ui::RegionSelector) {
+        let Some(img) = &self.img else { return };
+        let (px, py) = pixel_at(img, self.w, x, y);
+        let [r, g, b, _] = img.get_pixel(px, py).0;
+        self.hex = format!("#{r:02x}{g:02x}{b:02x}");
+        ui.set_loupe_x(x);
+        ui.set_loupe_y(y);
+        ui.set_px_x(px as i32);
+        ui.set_px_y(py as i32);
+        ui.set_px_color(slint::Color::from_rgb_u8(r, g, b));
+        ui.set_px_hex(self.hex.as_str().into());
+    }
     fn clamp(&self, x: f32, y: f32) -> (f32, f32) {
         (x.clamp(0.0, self.w), y.clamp(0.0, self.h))
     }
@@ -105,6 +128,7 @@ struct Win {
     surface: Rc<Surface>,
     ui: ui::RegionSelector,
     a11y: Option<crate::a11y::A11y>,
+    modes: tessera_core::rows::Rows<ui::StMode>,
 }
 
 #[derive(Default)]
@@ -120,6 +144,14 @@ pub struct Region {
     /// whose windows that picture shows
     apps: Apps,
     gen: u64,
+    /// on screen now (not while its picture is waited for)
+    up: bool,
+}
+
+/// The look's icons for the bar's own buttons
+fn icons(ui: &ui::RegionSelector, m: bool) {
+    ui.set_ic_whole(super::ic("monitor", m));
+    ui.set_ic_options(super::ic("sliders-horizontal", m));
 }
 
 /// Modes whose result is a still picture: taken from the frozen screen
@@ -159,6 +191,15 @@ impl Region {
                 }
                 let mut d = d.borrow_mut();
                 let p = d.clamp(x, y);
+                if d.color {
+                    if let Some(ui) = weak.upgrade() {
+                        d.look_at(p.0, p.1, &ui);
+                    }
+                    if !d.hex.is_empty() {
+                        to(Box::new(M::RegionColor(d.hex.clone())));
+                    }
+                    return;
+                }
                 d.start = p;
                 d.end = p;
                 d.stroke = vec![p];
@@ -173,6 +214,13 @@ impl Region {
             let (d, weak) = (self.drag.clone(), ui.as_weak());
             ui.on_moved_to(move |x, y| {
                 let mut d = d.borrow_mut();
+                if d.color {
+                    let p = d.clamp(x, y);
+                    if let Some(ui) = weak.upgrade() {
+                        d.look_at(p.0, p.1, &ui);
+                    }
+                    return;
+                }
                 if d.dragging {
                     let p = d.clamp(x, y);
                     d.end = p;
@@ -214,15 +262,30 @@ impl Region {
             });
         }
         {
-            let (d, to) = (self.drag.clone(), to.clone());
+            let (d, weak, to) = (self.drag.clone(), ui.as_weak(), to.clone());
             ui.on_key(move |text| {
                 let is = |k: Key| text == SharedString::from(k);
                 if is(Key::Escape) {
                     to(Box::new(M::RegionCancel));
                     return true;
                 }
+                // (the bar's modes: Tab and the arrows)
+                let by = if is(Key::Tab) || is(Key::RightArrow) { 1 } else if is(Key::Backtab) || is(Key::LeftArrow) { -1 } else { 0 };
+                if by != 0 {
+                    if let Some(ui) = weak.upgrade().filter(|_| !d.borrow().dragging) {
+                        let now = usize::try_from(ui.get_mode()).ok().and_then(|i| geometry::MODES.get(i)).map_or("", |m| m.0);
+                        super::pick_mode(geometry::mode_step(now, by));
+                    }
+                    return true;
+                }
                 if is(Key::Return) {
                     let d = d.borrow();
+                    if d.color {
+                        if !d.hex.is_empty() {
+                            to(Box::new(M::RegionColor(d.hex.clone())));
+                        }
+                        return true;
+                    }
                     let s = d.selection();
                     to(Box::new(M::RegionFinish(if s.w > 0.0 { s } else { Rect::new(0.0, 0.0, d.w, d.h) })));
                     return true;
@@ -230,9 +293,23 @@ impl Region {
                 false
             });
         }
+        ui.on_mode_pick(|i| {
+            if let Some(m) = usize::try_from(i).ok().and_then(|i| geometry::MODES.get(i)) {
+                super::pick_mode(m.0);
+            }
+        });
+        {
+            let to = to.clone();
+            ui.on_whole(move || to(Box::new(M::RegionWhole)));
+        }
+        ui.on_options(move || to(Box::new(M::RegionOptions)));
+        let modes = tessera_core::rows::Rows::new();
+        ui.set_modes(modes.model());
+        icons(&ui, st.shell.look.material);
         ui.show().expect("show region selector");
         let a11y = crate::a11y::A11y::new(&surface, st.tx.clone());
-        self.win = Some(Win { output: output.into(), surface, ui, a11y });
+        self.up = false;
+        self.win = Some(Win { output: output.into(), surface, ui, a11y, modes });
         true
     }
 
@@ -247,43 +324,93 @@ impl Region {
         }
     }
 
+    /// The picture on show, for the mode picked next
+    pub fn held(&self) -> Option<Held> {
+        let img = self.shot.clone().filter(|_| !self.mode.is_empty())?;
+        Some(Held { img, apps: self.apps.clone() })
+    }
+
+    /// The bar's buttons, while it shows
+    pub fn bar(&mut self, st: &State, recording: bool) {
+        if let Some(w) = self.win.as_ref().filter(|_| !self.mode.is_empty()) {
+            w.modes.set(super::mode_rows(st.shell.look.material, recording));
+        }
+    }
+
+    /// Circle to Search takes over (`linger`: it opens over this one's same
+    /// picture, which stays under it until it's drawn), or nothing does
+    pub fn put_away(&mut self, linger: bool) {
+        self.delay.stop();
+        self.gen += 1;
+        self.mode.clear();
+        self.shot = None;
+        self.apps = None;
+        self.drag.borrow_mut().img = None;
+        let Some(w) = &self.win else { return };
+        w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        if linger && self.up {
+            let (s, ui) = (w.surface.clone(), w.ui.as_weak());
+            self.delay.start(slint::TimerMode::SingleShot, Duration::from_millis(140), move || {
+                s.hide();
+                if let Some(ui) = ui.upgrade() {
+                    ui.set_frozen(slint::Image::default());
+                }
+            });
+        } else {
+            w.surface.hide();
+            w.ui.set_frozen(slint::Image::default());
+        }
+        self.up = false;
+    }
+
     /// The shell's ScreenTools.selecting changed: show it for that mode, or
-    /// put it away ("")
-    pub fn select(&mut self, st: &mut State, mode: &str, screen: &str) {
+    /// put it away (""). `held`: the picture the mode before was over;
+    /// without one it's taken in `wait` ms, once what was over the screen has gone
+    pub fn select(&mut self, st: &mut State, mode: &str, screen: &str, held: Option<Held>, wait: u64) {
+        if mode.is_empty() {
+            return self.put_away(false);
+        }
         self.delay.stop();
         self.gen += 1;
         self.shot = None;
         self.apps = None;
-        if let Some(w) = &self.win {
-            w.ui.set_frozen(slint::Image::default());
-        }
+        let was_up = self.up;
         self.mode = mode.to_string();
-        if mode.is_empty() {
-            if let Some(w) = &self.win {
-                w.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-                w.surface.hide();
-            }
-            return;
-        }
         let output = if screen.is_empty() { st.outputs_now().first().map(|o| o.1.clone()).unwrap_or_default() } else { screen.to_string() };
         if !self.window(st, &output) {
             return;
         }
+        let was_up = was_up && self.up;
         self.screen = output.clone();
         let (w, h) = super::output_size(st, &output);
         {
             let mut d = self.drag.borrow_mut();
-            *d = Drag { circling: mode == "circle", w, h, ..Default::default() };
+            // (the same screen: its windows are known, asked again below)
+            let windows = if was_up { std::mem::take(&mut d.windows) } else { Vec::new() };
+            *d = Drag { circling: mode == "circle", color: mode == "color", windows, w, h, ..Default::default() };
         }
         let win = self.win.as_ref().unwrap();
         win.ui.set_hint(geometry::hint(mode).into());
+        // (opening: the bar's highlight is there; another mode: it slides)
+        win.ui.set_settled(was_up);
+        win.ui.set_mode(geometry::mode_index(mode));
+        win.ui.set_picking(mode == "color");
+        win.ui.set_px_hex("".into());
+        win.ui.set_bar_bottom(geometry::toolbar_bottom(&st.shell.cfg, st.shell.look.material));
         win.ui.set_stroke("".into());
         self.drag.borrow().apply(&win.ui);
         win.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        if freezes(mode) {
+        if let Some(h) = held.filter(|_| freezes(mode)) {
+            self.frozen(st, self.gen, Some(h.img), h.apps);
+        } else if freezes(mode) {
+            // (recording's was over the live screen: gone before the picture)
+            win.surface.hide();
+            win.ui.set_frozen(slint::Image::default());
+            self.up = false;
             // the picture first, then the selector over it (nothing of ours in it)
             let (to, gen, out) = (st.shell.sender(super::NAME), self.gen, output.clone());
             std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(wait));
                 // (whose windows are in it: before and after, as in circle.rs)
                 let before = on_screen::apps_now(&out);
                 let img = Command::new("grim").args(["-l", "0", "-o", &out, "-"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()
@@ -293,7 +420,11 @@ impl Region {
                 to(Box::new(M::RegionFrozen(gen, img, on_screen::both(before, on_screen::apps_now(&out)))));
             });
         } else {
-            win.surface.show(0, 0);
+            win.ui.set_frozen(slint::Image::default());
+            if !was_up {
+                win.surface.show(0, 0);
+            }
+            self.up = true;
             win.ui.invoke_focus_keys();
         }
         // the windows to click: Hyprland's, on this monitor's showing workspace
@@ -315,9 +446,16 @@ impl Region {
         if let Some(i) = &img {
             win.ui.set_frozen(slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(i.as_raw(), i.width(), i.height())));
         }
+        if img.is_none() && self.mode == "color" {
+            win.ui.set_hint("Couldn't take a picture of the screen. Make sure grim is installed, then try again.".into());
+        }
+        self.drag.borrow_mut().img = img.clone().filter(|_| self.mode == "color");
         self.shot = img;
         self.apps = apps;
-        win.surface.show(0, 0);
+        if !self.up {
+            win.surface.show(0, 0);
+        }
+        self.up = true;
         win.ui.invoke_focus_keys();
     }
 
@@ -325,6 +463,12 @@ impl Region {
         if screen == self.screen {
             self.drag.borrow_mut().windows = list;
         }
+    }
+
+    /// The bar's Entire screen
+    pub fn whole(&mut self, st: &mut State) {
+        let (w, h) = super::output_size(st, &self.screen);
+        self.finish(st, Rect::new(0.0, 0.0, w, h));
     }
 
     /// Chosen: hide, then (once the compositor dropped the overlay) capture
@@ -338,6 +482,7 @@ impl Region {
             win.surface.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             win.surface.hide();
         }
+        self.up = false;
         let (mode, screen) = (self.mode.clone(), self.screen.clone());
         if let Some(img) = self.shot.take().filter(|_| freezes(&mode)) {
             // cut from the frozen picture (what was on screen as it opened), in a
@@ -346,7 +491,7 @@ impl Region {
             // (whether it may leave the computer goes along: the host sends it)
             let kept = on_screen::word(on_screen::kept_here(&st.shell.cfg, &self.apps, (r.x, r.y, r.w, r.h)));
             std::thread::spawn(move || {
-                let file = crop_to_file(&img, (w, h), r, mode == "ask" || mode == "circle");
+                let file = crop_to_file(&img, (w, h), r, matches!(mode.as_str(), "ask" | "circle" | "lens"));
                 let mut a = serde_json::json!([mode, screen, r.x, r.y, r.w, r.h]);
                 if let Some(f) = file {
                     let a = a.as_array_mut().unwrap();
@@ -357,7 +502,7 @@ impl Region {
             });
             return;
         }
-        self.delay.start(slint::TimerMode::SingleShot, Duration::from_millis(160), move || {
+        self.delay.start(slint::TimerMode::SingleShot, Duration::from_millis(super::GONE_MS), move || {
             crate::shell::ask("screen.captured", serde_json::json!([mode, screen, r.x, r.y, r.w, r.h]));
         });
     }
@@ -365,6 +510,7 @@ impl Region {
     pub fn look(&mut self, st: &mut State) {
         if let Some(w) = &self.win {
             st.shell.apply_theme(&w.ui.global::<ui::Theme>());
+            icons(&w.ui, st.shell.look.material);
         }
     }
 
@@ -372,6 +518,7 @@ impl Region {
         if self.win.as_ref().is_some_and(|w| w.output == name) {
             let w = self.win.take().unwrap();
             st.drop_surface(&w.surface);
+            self.up = false;
             if !self.mode.is_empty() {
                 crate::shell::ask("screen.cancel", serde_json::json!([]));
             }
@@ -390,5 +537,26 @@ impl Region {
 
     pub fn a11y(&mut self) -> Vec<&mut crate::a11y::A11y> {
         self.win.as_mut().and_then(|w| w.a11y.as_mut()).into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pixel_under_the_pointer_at_the_screens_scale() {
+        // 200 px wide for a screen 100 wide: two to one
+        let img = image::RgbaImage::new(200, 100);
+        assert_eq!(pixel_at(&img, 100.0, 10.4, 5.0), (20, 10));
+        assert_eq!(pixel_at(&img, 100.0, 100.0, 50.0), (199, 99));
+        assert_eq!(pixel_at(&img, 100.0, -3.0, 0.0), (0, 0));
+    }
+
+    #[test]
+    fn only_recording_shows_the_live_screen() {
+        for (m, _, _) in geometry::MODES {
+            assert_eq!(freezes(m), m != "record", "{m}");
+        }
     }
 }

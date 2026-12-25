@@ -6,7 +6,9 @@
 # they belonged to another session and showed "image expired"). Nothing is
 # uploaded if the selection is cancelled.
 set -uo pipefail
-for c in grim slurp jq python3; do
+need=(jq python3)
+[[ -n "${1:-}" ]] || need+=(grim slurp)
+for c in "${need[@]}"; do
     command -v "$c" >/dev/null || { notify-send -a "Screen search" "Can't search the screen" "Install $c first." ; exit 1; }
 done
 if [[ -n "${1:-}" ]]; then

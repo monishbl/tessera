@@ -84,6 +84,8 @@ pub struct Bridge {
     pub select_screen: String,
     /// "pointer": a gesture opened the selection (else a key or a menu)
     pub select_from: String,
+    /// ms a panel that was open needs to be gone before the screen is pictured
+    pub select_wait: u64,
     /// tesseract's languages ("eng+deu")
     pub ocr_langs: String,
     pub countdown: i64,
@@ -110,6 +112,7 @@ impl Bridge {
             select: s("select"),
             select_screen: s("selectScreen"),
             select_from: s("selectFrom"),
+            select_wait: v["selectWait"].as_u64().unwrap_or(0).min(1000),
             ocr_langs: s("ocrLangs"),
             countdown: v["countdown"].as_i64().unwrap_or(0),
             countdown_screen: s("countdownScreen"),
@@ -128,10 +131,44 @@ impl Bridge {
     }
 }
 
+/// The screen held still: its picture, and whose windows are in it (what
+/// decides whether it may leave the computer: the two always go together)
+#[derive(Clone)]
+pub struct Held {
+    pub img: std::sync::Arc<image::RgbaImage>,
+    pub apps: tessera_core::services::ai::on_screen::Apps,
+}
+
+/// How long the compositor needs to have dropped an overlay of ours before
+/// the screen is pictured (ms)
+pub(crate) const GONE_MS: u64 = 160;
+
+/// The mode bar's buttons (geometry::MODES), as it is now
+pub(crate) fn mode_rows(m: bool, recording: bool) -> Vec<ui::StMode> {
+    geometry::MODES
+        .iter()
+        .map(|&(id, icon, label)| {
+            let stop = id == "record" && recording;
+            ui::StMode { icon: ic(icon, m), label: if stop { "Stop" } else { label }.into(), red: stop }
+        })
+        .collect()
+}
+
+/// A mode picked in the bar: asked of the shell, which says it back as its
+/// `select` (or doesn't: nothing to record with), so the bar never shows one
+/// that isn't on
+pub(crate) fn pick_mode(mode: &str) {
+    crate::shell::ask("screen.do", serde_json::json!(["select", mode]));
+}
+
 /// Messages from the windows' callbacks and the worker threads
 pub(crate) enum M {
     RegionFinish(geometry::Rect),
     RegionCancel,
+    /// the bar's Entire screen, its recording Options, a colour clicked
+    RegionWhole,
+    RegionOptions,
+    RegionColor(String),
     RegionWindows(String, Vec<geometry::Rect>),
     /// the screen's picture for the selector (gen, it)
     /// (and the apps' windows in it)
@@ -213,14 +250,24 @@ impl ScreenTools {
         let b = self.bridge.clone();
         if b.select != old.select || b.select_screen != old.select_screen {
             // (Circle to Search has its own window; the region selector the rest)
+            // Another mode picked in the bar: the picture taken as it opened
+            // goes along. A new one would have our own overlay in it; where
+            // there's none yet (recording shows the live screen) it's taken
+            // once that has gone.
+            let switched = !old.select.is_empty() && !b.select.is_empty();
+            let held = if switched && b.select_screen == old.select_screen { self.region.held().or_else(|| self.circle.held()) } else { None };
+            let wait = b.select_wait.max(if switched { GONE_MS } else { 0 });
             if b.select == "circle" && circle::ENABLED {
-                self.region.select(st, "", "");
-                self.circle.open(st, &b);
+                let keep = held.is_some();
+                self.circle.open(st, &b, held, wait);
+                self.region.put_away(keep);
             } else {
                 self.circle.close(st);
-                self.region.select(st, &b.select, &b.select_screen);
+                self.region.select(st, &b.select, &b.select_screen, held, wait);
             }
         }
+        self.region.bar(st, b.recording);
+        self.circle.bar(st, b.recording);
         if b.countdown != old.countdown {
             let screen = if b.countdown_screen.is_empty() { focused_output(st, &b).unwrap_or_default() } else { b.countdown_screen.clone() };
             self.countdown.set(st, b.countdown, &screen);
@@ -301,6 +348,9 @@ impl Part for ScreenTools {
         match *m {
             M::RegionFinish(r) => self.region.finish(st, r),
             M::RegionCancel => crate::shell::ask("screen.cancel", serde_json::json!([])),
+            M::RegionWhole => self.region.whole(st),
+            M::RegionOptions => crate::shell::ask("screen.do", serde_json::json!(["options"])),
+            M::RegionColor(c) => crate::shell::ask("screen.do", serde_json::json!(["color", c])),
             M::RegionWindows(screen, w) => self.region.windows(&screen, w),
             M::RegionFrozen(gen, img, apps) => self.region.frozen(st, gen, img, apps),
             M::RegionCaptured(a) => crate::shell::ask("screen.captured", a),

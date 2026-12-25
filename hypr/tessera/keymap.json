@@ -392,7 +392,7 @@
   "group": "Screen",
   "label": "Pick a colour",
   "action": {
-   "exec": "hyprpicker -a -r"
+   "shell": "pickColor"
   }
  },
  {

@@ -240,13 +240,12 @@ pub fn entries(i: &Inputs) -> Vec<Entry> {
 
     // Extra buttons
     for b in &bar.util_buttons {
-        // (the colour picker needs hyprpicker, energy modes power-profiles-daemon)
-        if (b == "colorPicker" && !s.bool("tools.hyprpicker")) || (b == "powerProfile" && !s.get("power.ppd").as_bool().unwrap_or(true)) {
+        // (energy modes need power-profiles-daemon)
+        if b == "powerProfile" && !s.get("power.ppd").as_bool().unwrap_or(true) {
             continue;
         }
         if let Some((icon, tip)) = util(b, s) {
             let panel = match b.as_str() {
-                "screenshot" => "screenTools",
                 "keyboard" => "keyboard",
                 _ => "",
             };
@@ -588,9 +587,9 @@ mod tests {
     fn extra_buttons_need_their_tools() {
         let mut w = world();
         w.bar.util_buttons = vec!["colorPicker".into(), "powerProfile".into(), "mic".into()];
-        w.shell = ShellState(json!({"power": {"ppd": false}, "tools": {"hyprpicker": false}}));
-        assert_eq!(ids(&run(&w, false, false))[0], "util:mic");
-        w.shell = ShellState(json!({"power": {"ppd": true, "profile": "power-saver"}, "tools": {"hyprpicker": true}}));
+        w.shell = ShellState(json!({"power": {"ppd": false}}));
+        assert_eq!(ids(&run(&w, false, false))[..2], ["util:colorPicker", "util:mic"]);
+        w.shell = ShellState(json!({"power": {"ppd": true, "profile": "power-saver"}}));
         let v = run(&w, false, false);
         assert_eq!(ids(&v)[..3], ["util:colorPicker", "util:powerProfile", "util:mic"]);
         assert_eq!(v[1].tip, "Energy mode: Low Power");

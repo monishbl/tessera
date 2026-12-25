@@ -31,7 +31,7 @@ const SNAPS: &[&str] = &[
 /// GlobalShortcut items are (TesseraShell.qml, Osd.qml)
 const OTHERS: &[&str] = &[
     "reset", "lock", "reportBug", "appExpose", "showDesktop", "settings", "screenshotScreen", "screenshotRegion", "ocr", "screenTranslate", "record",
-    "askScreen", "circleSearch", "circleSearchPointer", "lens", "searchSelection", "darkMode", "caffeine", "replyLatest", "shareSelection", "shelf", "pointerDown", "pointerUp", "dictate",
+    "askScreen", "circleSearch", "circleSearchPointer", "lens", "pickColor", "searchSelection", "darkMode", "caffeine", "replyLatest", "shareSelection", "shelf", "pointerDown", "pointerUp", "dictate",
     "dictateRelease", "dictateEscape", "voice", "voiceRelease", "assistant", "spotlightRelease", "tabs", "pip", "snap-restore", "switcher", "switcherBack", "switcherCommit", "captions", "findPointer", "superTap",
     "superTapCancel", "superTapRelease", "closeFront", "dismiss", "reopenClosed", "nameWindow", "volumeUp", "volumeDown", "volumeMute", "micMute", "brightnessUp", "brightnessDown",
     "minimize", "mediaPlay", "mediaNext", "mediaPrev", "keyboardLayoutNext",
@@ -124,46 +124,6 @@ fn search_selection(cfg: &Value) {
     if !tessera_core::selection::search(cfg, &text) {
         tessera_core::util::notify("Tessera", "edit-find", "low", "Nothing to search for", "Select some text, then press Super+Shift+G.");
     }
-}
-
-/// The Lens shortcut: an area picked (slurp), its picture to Google Lens
-/// (lens-search.sh, in your browser); never with a private app in it, as
-/// Circle to Search (core's on_screen, 24 Dec: it asked nothing)
-fn lens(cfg: &Value) {
-    use tessera_core::services::ai::on_screen;
-    let path = script("lens-search.sh").to_string_lossy().into_owned();
-    // (one missing: the script says which, and takes no picture)
-    if !["grim", "slurp", "jq", "python3"].iter().all(|t| on_path(t)) {
-        return launch_run(&[&path], "lens");
-    }
-    let out = |c: &str, a: &[&str]| std::process::Command::new(c).args(a).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success());
-    let Some(picked) = out("slurp", &["-f", "%X %Y %w %h %x,%y %wx%h %o"]) else { return };
-    let Some((area, geo, output)) = picked_area(&String::from_utf8_lossy(&picked.stdout)) else { return };
-    let img = runtime_dir().join(format!("tessera-lens-{}.jpg", now_ms())).to_string_lossy().into_owned();
-    let before = on_screen::apps_now(&output);
-    let taken = out("grim", &["-t", "jpeg", "-q", "90", "-g", &geo, &img]).is_some();
-    let apps = on_screen::both(before, on_screen::apps_now(&output));
-    let say = |title: &str, body: &str| tessera_core::util::notify("Screen search", "", "", title, body);
-    if !taken {
-        let _ = std::fs::remove_file(&img);
-        return say("Couldn't capture the area", "Try again.");
-    }
-    if let Some(k) = on_screen::kept_here(cfg, &apps, area) {
-        let _ = std::fs::remove_file(&img);
-        return say("Nothing was sent", k.why());
-    }
-    // (the script removes the picture)
-    launch_run(&[&path, &img], "lens");
-}
-
-/// slurp's answer in `lens`: the area on its display, the same as grim takes
-/// it, and the display (its name last)
-fn picked_area(s: &str) -> Option<(tessera_core::services::ai::on_screen::Area, String, String)> {
-    let mut f = s.trim().splitn(7, ' ');
-    let mut n = || f.next()?.parse::<f32>().ok();
-    let area = (n()?, n()?, n()?, n()?);
-    let (at, size, output) = (f.next()?, f.next()?, f.next()?);
-    Some((area, format!("{at} {size}"), output.to_string()))
 }
 
 #[derive(Default)]
@@ -281,6 +241,10 @@ impl Shortcuts {
         if name == "spotlightRelease" {
             return h.command("holdUp", "spotlight", None, json!({}));
         }
+        // (the area with its mode bar; 25 Dec: a toolbar that did nothing itself)
+        if name == "screenTools" {
+            return h.ask("screen.tools", json!([]));
+        }
         if PANELS.contains(&name) {
             return h.ask("panels.toggle", json!([name, screen]));
         }
@@ -321,10 +285,8 @@ impl Shortcuts {
             "circleSearch" => h.ask("screen.select", json!(["circle"])),
             // (the trackpad's gesture for it, gestures.lua: it ripples out from the pointer)
             "circleSearchPointer" => h.ask("screen.select", json!(["circle", "pointer"])),
-            "lens" => {
-                let cfg = h.cfg().clone();
-                std::thread::spawn(move || lens(&cfg));
-            }
+            "lens" => h.ask("screen.select", json!(["lens"])),
+            "pickColor" => h.ask("screen.select", json!(["color"])),
             // Super+Shift+G: the text selected anywhere, searched on the web
             "searchSelection" => {
                 let cfg = h.cfg().clone();
@@ -471,13 +433,6 @@ impl Service for Shortcuts {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_area_picked_for_lens() {
-        assert_eq!(picked_area("10 20 300 200 1930,20 300x200 DP-2\n"), Some(((10.0, 20.0, 300.0, 200.0), "1930,20 300x200".to_string(), "DP-2".to_string())));
-        assert_eq!(picked_area(""), None);
-        assert_eq!(picked_area("10 20 300 200 1930,20 300x200"), None);
-    }
 
     /// Every Tessera action the default keys use is one this answers (a key
     /// bound to a name nobody registers does nothing, and says nothing)
