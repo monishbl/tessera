@@ -68,6 +68,8 @@ impl ScreenSvc {
     // ── Selecting ───────────────────────────────────────────────────────
     pub(super) fn select(&mut self, h: &mut Host, mode: &str) {
         if (mode == "record" || mode == "record-window") && self.recording {
+            // (the bar's Stop: the overlay it was pressed in goes too)
+            self.selecting.clear();
             return self.stop(h);
         }
         // (no captures while the screen is locked)
