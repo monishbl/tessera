@@ -361,9 +361,10 @@ const TOUCHED_MS: u64 = 400;
 
 /// Whether something done on the page is a letter typed (a field says 0 and
 /// its text; emptied, only the field's id tells): a list filtered as you
-/// type must not come in again at every key
+/// type must not come in again at every key. (A switch says "toggle": taken for
+/// typing, the rows it shows and hides never moved; 25 Dec)
 fn types(id: &str, arg: &Arg, typed: &str) -> bool {
-    arg.i == 0 && (!arg.s.is_empty() || id == typed)
+    arg.i == 0 && arg.s != "toggle" && (!arg.s.is_empty() || id == typed)
 }
 
 /// Where the middle of the control (`aw` wide) is over its popup's top edge
@@ -1710,6 +1711,7 @@ mod tests {
         // (a switch, More options, Return in a field)
         assert!(!types("4", &say(1, ""), "3"));
         assert!(!types("4", &say(0, ""), "3"));
+        assert!(!types("4", &say(0, "toggle"), "") && !types("4", &say(0, "toggle"), "4"));
         assert!(!types("3", &say(1, "fire"), "3"));
     }
 
