@@ -591,6 +591,8 @@ component RowView inherits Rectangle {
         SRowHi { first: root.first; last: root.last; layer: false; focused: lfs.has-focus; }
     }
     Flash { on: r.flash; }
+    // (folding away: what it did is gone, a click on it does nothing)
+    if r.went: TouchArea {}
 }
 
 // ── A group (Group.qml): its caption, the platter, its footer ───────────
@@ -629,8 +631,8 @@ component GroupView inherits VerticalLayout {
                 transform-origin: { x: self.width / 2, y: 0px };
             }
         }
-        // (dimmed: its rows can't be used now)
-        if b.dim: TouchArea {}
+        // (dimmed: its rows can't be used now; going: it's no longer there)
+        if b.dim || b.went: TouchArea {}
     }
     if b.footer != "": HorizontalLayout {
         padding-left: Theme.material ? 16px : 4px;
