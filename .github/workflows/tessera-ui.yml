@@ -3,19 +3,16 @@
 # version being installed or updated to, checks it and swaps it in
 # (docs/releases.md).
 #
-# NOT THE RELEASE BUILDER TODAY: the GitHub account's Actions are locked
-# (billing), so releases are made by the release builder instead: server1
-# builds (tools/release-builder/tessera-release), the user's laptop signs and
-# publishes (tools/release-builder/publish-release), every few minutes
-# (docs/releases.md, "The release builder"). They make what this workflow
-# made and more since (bundles, patches, the build's commit and date, the
-# local profile for beta): this file is not kept in step with them. So that the two never publish the same tree twice (two
-# builds of one tree differ byte for byte, and a manifest from one with an
-# archive from the other is refused by every install), this workflow only
-# runs by hand now (workflow_dispatch). While Actions are locked even that
-# just fails to start. The push trigger it had is kept below, commented out:
-# turn it back on only after stopping both timers (systemctl --user disable
-# --now tessera-release.timer on server1, tessera-publish.timer on the laptop).
+# Run by hand (gh workflow run tessera-ui --ref beta, or main), after the
+# commit's tests have passed: there are none here. It packs what the release
+# builder does (tools/release-builder/tessera-release: tessera-web too, the
+# commit and date in --version), without its bundles and patches. The release
+# builder (server1's build, the laptop's signing) was put away on 16 Dec; the
+# two must never publish the same tree twice to one release (two builds of a
+# tree differ byte for byte, and a manifest from one with an archive from the
+# other is refused by every install). So the push trigger stays commented out
+# below: turn it on only while both of the builder's timers are off
+# (tessera-release.timer, tessera-publish.timer).
 #
 # When:  a push to main that touches native/ (the Stable channel: the
 #        rolling prerelease tessera-ui-latest), a push to beta that does (the
@@ -78,7 +75,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Tools and libraries
-        run: pacman -Syu --noconfirm --needed git rust zstd jq pkgconf libxkbcommon wayland fontconfig
+        run: pacman -Syu --noconfirm --needed git rust clang lld mold cmake python zstd jq pkgconf libpipewire fontconfig freetype2 libxkbcommon wayland wayland-protocols mesa libglvnd systemd-libs pam openssl dbus libpulse alsa-lib libinput libei seatd webkitgtk-6.0 gtk4 gstreamer gst-plugins-base cairo pango sqlite qrencode
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -113,8 +110,11 @@ jobs:
           TESSERA_BUILD_CHANNEL: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || github.ref == 'refs/heads/beta' && 'beta' || 'stable' }}
           TESSERA_BUILD_VARIANT: ${{ matrix.variant }}
           TESSERA_BUILD_KIND: release
+          TESSERA_BUILD_COMMIT: ${{ github.sha }}
         run: |
+          export TESSERA_BUILD_DATE=$(git log -1 --format=%cs)
           cargo build --release --locked --manifest-path native/tessera-ui/Cargo.toml --bin tessera-ui
+          cargo build --release --locked --manifest-path native/tessera-ui/Cargo.toml -p tessera-web --bin tessera-web
           cargo build --release --locked --manifest-path native/tessera-events/Cargo.toml
       - name: Pack
         env:
@@ -124,19 +124,22 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p stage out
-          cp native/tessera-ui/target/release/tessera-ui native/tessera-events/target/release/tessera-events stage/
+          cp native/tessera-ui/target/release/tessera-ui native/tessera-ui/target/release/tessera-web native/tessera-events/target/release/tessera-events stage/
           # (--version only, and never with a display)
           ui_version=$(env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY stage/tessera-ui --version)
           ev_version=$(env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY stage/tessera-events --version)
+          web_version=$(env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY stage/tessera-web --version)
           file="tessera-ui-$TREE-$VARIANT.tar.zst"
-          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$EPOCH" -C stage -cf - tessera-ui tessera-events \
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$EPOCH" -C stage -cf - tessera-ui tessera-events tessera-web \
             | zstd -q -19 -T0 -o "out/$file"
           jq -n --arg file "$file" --arg sha "$(sha256sum "out/$file" | cut -d' ' -f1)" --argjson size "$(stat -c %s "out/$file")" \
             --arg ui_sha "$(sha256sum stage/tessera-ui | cut -d' ' -f1)" --arg ui_version "$ui_version" \
             --arg ev_sha "$(sha256sum stage/tessera-events | cut -d' ' -f1)" --arg ev_version "$ev_version" \
+            --arg web_sha "$(sha256sum stage/tessera-web | cut -d' ' -f1)" --arg web_version "$web_version" \
             '{file: $file, sha256: $sha, size: $size,
               programs: {"tessera-ui": {sha256: $ui_sha, version: $ui_version},
-                         "tessera-events": {sha256: $ev_sha, version: $ev_version}}}' > "out/variant-$VARIANT.json"
+                         "tessera-events": {sha256: $ev_sha, version: $ev_version},
+                         "tessera-web": {sha256: $web_sha, version: $web_version}}}' > "out/variant-$VARIANT.json"
           cat "out/variant-$VARIANT.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
