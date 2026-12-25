@@ -352,8 +352,8 @@ export component ModeBar inherits Rectangle {
 
     // (the pill stays in the middle whatever is beside it, so a button never
     // moves from under the pointer; the labels go when that wouldn't fit)
-    property <bool> compact: root.width < modes.length * 84px + 12px + 2 * (2 * 92px + 12px + 10px + 16px);
-    property <length> bw: compact ? 48px : 84px;
+    property <bool> compact: root.width < modes.length * 92px + 12px + 2 * (2 * 92px + 12px + 10px + 16px);
+    property <length> bw: compact ? 48px : 92px;
     property <length> aw: compact ? 48px : 92px;
     height: 64px;
     opacity: away ? 0 : 1;
