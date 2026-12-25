@@ -624,7 +624,7 @@ mod tests {
         let second = s.notify("Chat", 0, "", "Ann", "Lunch?", vec![], HashMap::new(), -1);
         while rx.try_recv().is_ok() {}
         let r = Remote { tx, ids: ids.clone() };
-        let mut heard = |want: &dyn Fn(&Event) -> bool| {
+        let heard = |want: &dyn Fn(&Event) -> bool| {
             let Ok(Msg::Data(d)) = rx.try_recv() else { return false };
             d.downcast_ref::<Event>().is_some_and(want)
         };

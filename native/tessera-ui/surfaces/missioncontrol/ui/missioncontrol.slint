@@ -44,6 +44,40 @@ export struct McTile {
     has-icon: bool,
     chip-icon: image,
     title: string,
+    space: string, // where it is, with every space's shown ("" none)
+}
+
+// An app's windows, together (every space's)
+export struct McGroup {
+    app: string,
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    icon: image,
+    has-icon: bool,
+    name: string,
+    count: string,
+}
+
+component Segment inherits Rectangle {
+    in property <string> text;
+    in property <bool> chosen;
+    in property <bool> hovered;
+    in property <color> ink;
+    callback pick();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    accessible-action-default => { root.pick(); }
+    Text {
+        text: root.text;
+        color: root.ink.with-alpha(root.chosen || root.hovered ? 1 : 0.7);
+        font-size: Theme.small;
+        font-weight: root.chosen ? 600 : 500;
+        accessible-role: none;
+    }
 }
 
 export component MissionControlPanel inherits Window {
@@ -55,6 +89,19 @@ export component MissionControlPanel inherits Window {
     in property <length> stage-y;
     in property <length> stage-w;
     in property <length> stage-h;
+    // every space's windows, by app, and the switch to the current space's
+    in property <bool> all;
+    in property <[McGroup]> groups;
+    in property <bool> moving; // switched: the windows glide to their new places
+    in property <length> switch-x;
+    in property <length> switch-y;
+    in property <length> switch-w;
+    in property <length> switch-h;
+    in property <int> switch-hover: -1;
+    callback show-all(bool);
+    // words over the veil
+    property <color> ink: Theme.material && !on-wall ? Theme.m3-on-surface : Theme.material || Theme.dark ? white : Theme.label;
+    property <color> ink-2: Theme.material && !on-wall ? Theme.m3-on-surface-variant : Theme.material || Theme.dark ? #ffffff.with-alpha(0.7) : Theme.secondary;
     in property <bool> expose;
     in property <string> expose-name;
     in property <string> expose-count;
@@ -257,6 +304,43 @@ export component MissionControlPanel inherits Window {
         }
     }
 
+    if !expose: Rectangle {
+        x: switch-x;
+        y: switch-y + (1 - progress) * -30px;
+        width: switch-w;
+        height: switch-h;
+        opacity: veil;
+        border-radius: self.height / 2;
+        background: ink.with-alpha(0.1);
+        Rectangle {
+            x: all ? 2px : parent.width / 2;
+            y: 2px;
+            width: parent.width / 2 - 2px;
+            height: parent.height - 4px;
+            border-radius: self.height / 2;
+            background: ink.with-alpha(0.2);
+            animate x { duration: moving ? Theme.time-settle : 0ms; easing: Ease.settle; }
+        }
+        Segment {
+            x: 0;
+            width: parent.width / 2;
+            text: "All Windows";
+            chosen: all;
+            hovered: switch-hover == 0;
+            ink: root.ink;
+            pick => { root.show-all(true); }
+        }
+        Segment {
+            x: parent.width / 2;
+            width: parent.width / 2;
+            text: "This Space";
+            chosen: !all;
+            hovered: switch-hover == 1;
+            ink: root.ink;
+            pick => { root.show-all(false); }
+        }
+    }
+
     // The windows
     Rectangle {
         x: stage-x;
@@ -271,14 +355,55 @@ export component MissionControlPanel inherits Window {
             color: Theme.material && !on-wall ? Theme.m3-on-surface-variant : Theme.material || Theme.dark ? #ffffff.with-alpha(0.7) : Theme.secondary;
             font-size: Theme.title;
         }
+        for g in groups: Rectangle {
+            x: g.x - stage-x;
+            y: g.y - stage-y;
+            width: g.w;
+            height: g.h;
+            border-radius: Theme.material ? 24px : 20px;
+            background: ink.with-alpha(0.07);
+            HorizontalLayout {
+                x: 14px;
+                y: 8px;
+                width: parent.width - 28px;
+                height: 28px;
+                spacing: 8px;
+                alignment: start;
+                if g.has-icon: Rectangle {
+                    width: 24px;
+                    Image {
+                        width: 24px;
+                        height: 24px;
+                        source: g.icon;
+                        accessible-role: none;
+                    }
+                }
+                Text {
+                    max-width: g.w - 28px - 32px - (g.count == "" ? 0px : 28px);
+                    text: g.name;
+                    color: ink;
+                    font-size: Theme.body;
+                    font-weight: 600;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                if g.count != "": Text {
+                    text: g.count;
+                    color: ink-2;
+                    font-size: Theme.body;
+                    vertical-alignment: center;
+                }
+            }
+        }
         for t in tiles: tile := Rectangle {
             property <bool> hot: hover-win == t.address;
             x: t.x - stage-x;
             y: t.y - stage-y;
             width: t.w;
             height: t.h;
+            animate x, y, width, height { duration: moving ? Theme.time-settle : 0ms; easing: Ease.settle; }
             accessible-role: button;
-            accessible-label: t.title;
+            accessible-label: t.space == "" ? t.title : t.title + ", " + t.space;
             accessible-action-default => { activate-window(t.address); }
             // (Material: a recents card, outlined in primary when hovered)
             Rectangle {
@@ -313,7 +438,29 @@ export component MissionControlPanel inherits Window {
                     border-color: Theme.accent;
                 }
             }
-            if !Theme.material && t.has-icon: Image {
+            // (every space's: its name, and where it is)
+            if all: VerticalLayout {
+                y: parent.height + 7px;
+                height: 32px;
+                Text {
+                    text: t.title;
+                    color: ink;
+                    font-size: Theme.small;
+                    font-weight: tile.hot ? 600 : 500;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                Text {
+                    text: t.space;
+                    color: ink-2;
+                    font-size: Theme.small - 1px;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+            }
+            if !all && !Theme.material && t.has-icon: Image {
                 x: (parent.width - 40px) / 2;
                 y: parent.height - 40px + 16px;
                 width: 40px;
@@ -321,7 +468,7 @@ export component MissionControlPanel inherits Window {
                 source: t.icon;
                 accessible-role: none;
             }
-            if !Theme.material && tile.hot: Rectangle {
+            if !all && !Theme.material: Rectangle {
                 property <length> tw: min(lbl.preferred-width + 20px, parent.width + 40px);
                 x: (parent.width - tw) / 2;
                 y: parent.height + 30px;
@@ -331,7 +478,7 @@ export component MissionControlPanel inherits Window {
                 background: #1f1f24.with-alpha(0.9);
                 lbl := Text {
                     width: min(self.preferred-width, parent.width - 20px);
-                    text: t.title;
+                    text: t.space == "" ? t.title : t.title + "  ·  " + t.space;
                     overflow: elide;
                     color: white;
                     font-size: Theme.small;
@@ -341,7 +488,7 @@ export component MissionControlPanel inherits Window {
                 }
             }
             // Material: Android's recents chip under the card
-            if Theme.material: Rectangle {
+            if !all && Theme.material: Rectangle {
                 property <length> cw: min(chip.preferred-width, parent.width + 40px);
                 x: (parent.width - cw) / 2;
                 y: parent.height + 10px;

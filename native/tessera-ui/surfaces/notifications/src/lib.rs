@@ -1577,7 +1577,7 @@ impl Part for Notifications {
             // (only what its card offers)
             Event::Press(id, key) => {
                 let (id, key) = (*id, key.clone());
-                if self.store.get(id).is_some_and(|n| n.actions.iter().any(|a| a.key == key)) {
+                if self.store.get(id).is_some_and(|n| n.actions.iter().any(|a| a.id == key)) {
                     self.invoke(st, id, &key);
                 }
             }

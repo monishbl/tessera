@@ -76,6 +76,88 @@ pub fn tiles(sizes: &[(f32, f32)], stage: Rect) -> Vec<Rect> {
         .collect()
 }
 
+/// "All Windows | This Space", between the spaces and the windows
+pub fn switch(screen: (f32, f32)) -> Rect {
+    Rect { x: ((screen.0 - SWITCH_W) / 2.0).round(), y: stage(screen).y - 34.0, w: SWITCH_W, h: 28.0 }
+}
+pub const SWITCH_W: f32 = 220.0;
+
+/// All windows, an app's together: its panel's margin, its heading, the two
+/// lines under each window, between windows and between panels
+pub const PAD: f32 = 14.0;
+pub const HEAD: f32 = 44.0;
+pub const LABEL: f32 = 42.0;
+const BETWEEN: f32 = 14.0;
+const APART: f32 = 16.0;
+/// a panel is no narrower: room for its app's name
+const PANEL_MIN: f32 = 170.0;
+
+/// Each app's panel and its windows' places: every window equally high, as
+/// high as lets them all fit; the panels side by side, line by line, centred
+pub fn grouped(groups: &[Vec<(f32, f32)>], stage: Rect) -> Vec<(Rect, Vec<Rect>)> {
+    let tallest = groups.iter().flatten().map(|s| s.1 * 0.9).fold(0.0, f32::max).min(stage.h);
+    let mut h = tallest.max(24.0);
+    loop {
+        let (placed, high) = at_height(groups, stage, h);
+        if high <= stage.h || h <= 24.0 {
+            let down = ((stage.h - high) / 2.0).max(0.0);
+            return placed
+                .into_iter()
+                .map(|(p, t)| (Rect { y: p.y + down, ..p }, t.into_iter().map(|r| Rect { y: r.y + down, ..r }).collect()))
+                .collect();
+        }
+        h = (h - 4.0).max(24.0);
+    }
+}
+
+fn at_height(groups: &[Vec<(f32, f32)>], stage: Rect, h: f32) -> (Vec<(Rect, Vec<Rect>)>, f32) {
+    let inner = stage.w - 2.0 * PAD;
+    // (each panel by itself, at 0, 0)
+    let mut panels: Vec<(Rect, Vec<Rect>)> = groups
+        .iter()
+        .map(|g| {
+            let (mut x, mut y, mut wide) = (0.0f32, 0.0f32, 0.0f32);
+            let mut t: Vec<Rect> = Vec::new();
+            for (sw, sh) in g {
+                let w = (h * (sw / sh.max(1.0)).clamp(0.6, 2.2)).min(inner);
+                if x > 0.0 && x + w > inner {
+                    (x, y) = (0.0, y + h + LABEL + BETWEEN);
+                }
+                t.push(Rect { x: PAD + x, y: HEAD + y, w, h });
+                x += w + BETWEEN;
+                wide = wide.max(x - BETWEEN);
+            }
+            let w = (wide + 2.0 * PAD).max(PANEL_MIN);
+            // (fewer than its heading's room: in the middle)
+            let aside = (w - 2.0 * PAD - wide) / 2.0;
+            t.iter_mut().for_each(|r| r.x += aside);
+            (Rect { x: 0.0, y: 0.0, w, h: HEAD + y + h + LABEL + 4.0 }, t)
+        })
+        .collect();
+    let (mut from, mut y) = (0, 0.0);
+    while from < panels.len() {
+        let (mut to, mut w) = (from, 0.0);
+        while to < panels.len() && (to == from || w + APART + panels[to].0.w <= stage.w) {
+            w += panels[to].0.w + if to > from { APART } else { 0.0 };
+            to += 1;
+        }
+        let mut x = stage.x + (stage.w - w) / 2.0;
+        let high = panels[from..to].iter().map(|p| p.0.h).fold(0.0, f32::max);
+        for (p, t) in &mut panels[from..to] {
+            let (dx, dy) = (x.round(), (stage.y + y).round());
+            (p.x, p.y) = (dx, dy);
+            t.iter_mut().for_each(|r| {
+                r.x += dx;
+                r.y += dy;
+            });
+            x += p.w + APART;
+        }
+        y += high + APART;
+        from = to;
+    }
+    (panels, (y - APART).max(0.0))
+}
+
 /// The arrow keys (#534): the window nearest `from` in direction `d`
 /// ((1, 0) right, (-1, 0) left, (0, 1) down, (0, -1) up), by their centres:
 /// only those that lie that way, the nearest along it first, a step aside
@@ -115,6 +197,28 @@ mod tests {
         assert_eq!(nearest(&t, 3, (0, -1)), Some(0));
         assert_eq!(nearest(&t, 0, (0, -1)), None);
         assert_eq!(nearest(&t, 9, (1, 0)), None);
+    }
+
+    #[test]
+    fn every_apps_windows_stay_together_and_on_screen() {
+        let screen = (1920.0, 1080.0);
+        let s = stage(screen);
+        assert!(switch(screen).y > BAR_Y + card_h(screen) + 6.0 + TITLE_H && switch(screen).y + 28.0 < s.y);
+        let term = (950.0, 1000.0);
+        for g in [vec![vec![(1900.0, 1000.0)]], vec![vec![term; 2], vec![(1900.0, 1000.0)], vec![(400.0, 700.0)]], vec![vec![term; 14], vec![(1900.0, 1000.0); 5], vec![(600.0, 400.0)]]] {
+            let p = grouped(&g, s);
+            assert_eq!(p.iter().map(|p| p.1.len()).collect::<Vec<_>>(), g.iter().map(Vec::len).collect::<Vec<_>>());
+            let high = p[0].1[0].h;
+            for (i, (r, t)) in p.iter().enumerate() {
+                assert!(r.x >= s.x - 1.0 && r.x + r.w <= s.x + s.w + 1.0 && r.y >= s.y - 1.0 && r.y + r.h <= s.y + s.h + 1.0, "{r:?}");
+                assert!(t.iter().all(|t| t.h == high && t.x >= r.x && t.x + t.w <= r.x + r.w && t.y >= r.y && t.y + t.h + LABEL <= r.y + r.h));
+                for (q, _) in &p[i + 1..] {
+                    assert!(r.x + r.w <= q.x || r.y + r.h <= q.y, "{r:?} over {q:?}");
+                }
+            }
+            assert!(high > 80.0, "{high}");
+        }
+        assert!(grouped(&[], s).is_empty());
     }
 
     #[test]
