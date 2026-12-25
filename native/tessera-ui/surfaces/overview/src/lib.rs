@@ -1149,7 +1149,7 @@ impl Overview {
         ui.set_cursor(cursor.into());
         match &w.menu {
             Some(mn) => {
-                let rows: Vec<ui::WMenuRow> = mn.items.iter().map(|i| ui::WMenuRow { text: i.text.as_str().into(), header: i.header, separator: i.separator, enabled: i.enabled }).collect();
+                let rows: Vec<ui::WMenuRow> = mn.items.iter().map(|i| ui::WMenuRow { text: i.text.as_str().into(), header: i.header, separator: i.separator, enabled: i.enabled, checked: false }).collect();
                 w.l_menu.set(rows);
                 // (the last one still going back, and this one's elsewhere: out of
                 // the pointer anew)

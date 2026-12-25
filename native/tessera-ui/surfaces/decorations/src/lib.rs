@@ -16,6 +16,8 @@
 //! The layer surface holds the largest size (the tile grid) and the pill
 //! grows inside it; the input region follows the pill, so the rest passes
 //! clicks through as the QML's resizing window did.
+//!
+//! Also here: a window's name typed over its tag, and its menu (nametag.rs).
 
 pub mod ui {
     slint::include_modules!();
@@ -28,7 +30,9 @@ tessera_core::theme_global!(ui);
 use tessera_core::*;
 
 pub mod layout;
+mod nametag;
 
+use tessera_core::services::bridge::ShellState;
 use tessera_core::services::clients::Windows;
 use tessera_core::shell::{self, Part};
 tessera_core::gl_fn!(ui);
@@ -70,6 +74,7 @@ pub struct Decorations {
     /// plugin mode: the window whose green button was rested on, and where
     tile_target: Option<(String, f32, f32)>,
     following: bool,
+    names: nametag::NameTag,
 }
 
 fn enabled(cfg: &serde_json::Value) -> bool {
@@ -258,10 +263,15 @@ impl Part for Decorations {
         if what == TypeId::of::<Windows>() {
             self.update(st);
         }
+        if what == TypeId::of::<ShellState>() {
+            let names = st.shell.get::<ShellState>().map(|s| s.get("names").clone()).unwrap_or_default();
+            self.names.sync(st, &names);
+        }
     }
 
     fn config_changed(&mut self, st: &mut State, look: bool) {
         if look {
+            self.names.drop_win(st);
             // (the surface's size depends on the look: made again)
             for w in std::mem::take(&mut self.wins) {
                 st.shell.glass.set(&w.output, NS, &[]);
@@ -277,6 +287,10 @@ impl Part for Decorations {
     }
 
     fn message(&mut self, st: &mut State, msg: Box<dyn Any + Send>) {
+        let msg = match msg.downcast::<nametag::Msg>() {
+            Ok(m) => return self.names.message(*m),
+            Err(m) => m,
+        };
         let Ok(m) = msg.downcast::<Msg>() else { return };
         match *m {
             Msg::Tile(a, x, y) => self.tile(st, a, x, y),
@@ -303,6 +317,9 @@ impl Part for Decorations {
     }
 
     fn output_removed(&mut self, st: &mut State, name: &str) {
+        if self.names.on(name) {
+            self.names.drop_win(st);
+        }
         if let Some(i) = self.wins.iter().position(|w| w.output == name) {
             let w = self.wins.remove(i);
             w.surface.hide(); // (unmapped now: dropping the window alone leaves it on screen)
@@ -311,6 +328,9 @@ impl Part for Decorations {
     }
 
     fn surface_closed(&mut self, st: &mut State, s: &Rc<Surface>) {
+        if self.names.is(s) {
+            self.names.drop_win(st);
+        }
         if let Some(w) = self.wins.iter().find(|w| Rc::ptr_eq(&w.surface, s)) {
             let name = w.output.clone();
             self.output_removed(st, &name);
@@ -319,6 +339,7 @@ impl Part for Decorations {
 
     /// The input region and the glass follow the pill as it grows
     fn after_frame(&mut self, st: &mut State) {
+        self.names.gone(st);
         for w in &mut self.wins {
             if !w.shown || !w.surface.mapped.get() {
                 continue;

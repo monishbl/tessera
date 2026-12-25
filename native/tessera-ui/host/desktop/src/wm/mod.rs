@@ -152,7 +152,7 @@ fn follow_events(post: Post) {
     const WANTED: &[&str] = &[
         "openwindow", "closewindow", "movewindow", "movewindowv2", "activewindowv2", "workspace", "workspacev2", "focusedmonv2", "activespecial",
         "monitoraddedv2", "monitorremovedv2", "createworkspacev2", "destroyworkspacev2", "moveworkspacev2", "configreloaded", "changefloatingmode", "fullscreen",
-        "tessera-drag", "openlayer", "closelayer",
+        "tessera-drag", "tessera-tag", "openlayer", "closelayer",
     ];
     std::thread::spawn(move || loop {
         use std::io::{BufRead, BufReader};
@@ -198,6 +198,8 @@ pub struct Wm {
     names: names::Names,
     /// the window whose name is being typed in the bar ("": none)
     names_asked: String,
+    /// the tag last clicked: its box on its display (its menu's Rename… types there)
+    tag_rect: [f64; 4],
     /// the tags' look as last sent (light, dark, material)
     tags_look: Option<(bool, bool)>,
     locked_sent: Option<bool>,
@@ -239,6 +241,7 @@ impl Wm {
             reopen: Default::default(),
             names: Default::default(),
             names_asked: String::new(),
+            tag_rect: [0.0; 4],
             tags_look: None,
             locked_sent: None,
             open_seen: String::new(),
@@ -304,6 +307,13 @@ impl Wm {
         if !self.names_asked.is_empty() && names::ends_asking(&self.names_asked, name, data) {
             self.names_unask(h);
         }
+        // (its tag, clicked twice or with the right button)
+        if name == "tessera-tag" {
+            if let Some(c) = names::tag_click(data) {
+                self.tag_clicked(h, c);
+            }
+            return;
+        }
         let id = || data.split(',').next().and_then(|i| i.trim().parse::<i32>().ok()).unwrap_or(0);
         let changed = match name {
             "closewindow" => self.names.window_closed(data),
@@ -327,8 +337,51 @@ impl Wm {
         self.names.save();
         self.spaces.names = self.names.spaces.clone();
         self.spaces.window_names = self.names.windows.iter().map(|(a, w)| (a.clone(), w.name.clone())).collect();
+        self.spaces.name_sizes = self.names.windows.iter().filter(|(_, w)| w.size > 0).map(|(a, w)| (a.clone(), w.size)).collect();
         self.spaces.resend(h);
         self.names.send_tags(h.st.shell.look.dark, h.st.shell.look.material);
+    }
+
+    /// The name is typed, or its menu open, at `at`: "bar" (typed in the bar,
+    /// as names.ask), "tag" (typed over its tag) or "menu" (the menu; `from`
+    /// is where Rename… types it). x, y, w, h: the tag's box, or the menu's
+    /// point, on that display. Never over the lock or a panel; ends as the
+    /// bar's field does (names_unask: Esc, a click elsewhere, the window
+    /// closed or covered, a minute)
+    fn names_show(&mut self, h: &mut Host, address: &str, output: &str, at: &str, from: &str, r: [f64; 4]) {
+        let hidden = names::hides_the_bar(h.state("open").as_str().unwrap_or("")) || h.state("locked").as_bool().unwrap_or(false);
+        let named = self.names.windows.get(address).cloned();
+        if hidden || output.is_empty() || (named.is_none() && at != "bar") {
+            self.names_unask(h);
+            return;
+        }
+        let w = named.unwrap_or_default();
+        self.names_asked = address.to_string();
+        h.set_state("names", json!({"window": address, "output": output, "at": at, "from": from, "x": r[0], "y": r[1], "w": r[2], "h": r[3], "name": w.name, "size": w.size}));
+        self.io.arm("names.giveup", 60_000);
+    }
+
+    fn tag_clicked(&mut self, h: &mut Host, c: names::TagClick) {
+        let Some(ws) = h.st.shell.get::<tessera_core::services::clients::Windows>() else { return };
+        let (px, py) = c.pointer;
+        let Some((out, mx, my)) = ws
+            .monitors
+            .iter()
+            .find(|m| {
+                let (w, h) = m.logical();
+                px >= m.x as f64 && py >= m.y as f64 && px < m.x as f64 + w as f64 && py < m.y as f64 + h as f64
+            })
+            .map(|m| (m.name.clone(), m.x as f64, m.y as f64))
+        else {
+            return;
+        };
+        let [x, y, w, hh] = c.rect;
+        self.tag_rect = [x - mx, y - my, w, hh];
+        if c.menu {
+            self.names_show(h, &c.address, &out, "menu", "tag", [px - mx, py - my, 0.0, 0.0]);
+        } else {
+            self.names_show(h, &c.address, &out, "tag", "tag", self.tag_rect);
+        }
     }
 
     /// [what, name]: what a window ("0x…", "" the one in front) or a space (its id)
@@ -503,9 +556,32 @@ impl Wm {
                     let c = w.active_client().filter(|c| !hidden && c.fullscreen < 2)?;
                     Some((c.address.clone(), w.focused_monitor()?.name.clone()))
                 });
-                self.names_asked = ask.as_ref().map(|a| a.0.clone()).unwrap_or_default();
-                h.set_state("names", ask.map_or(Value::Null, |(w, o)| json!({"window": w, "output": o})));
-                self.io.arm("names.giveup", 60_000);
+                match ask {
+                    Some((w, o)) => self.names_show(h, &w, &o, "bar", "bar", [0.0; 4]),
+                    None => self.names_unask(h),
+                }
+            }
+            // the bar's name, clicked with the right button: [address, output, x, y]
+            "names.menu" => {
+                let p = |i: usize| a.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                self.names_show(h, &s(0), &s(1), "menu", "bar", [p(2), p(3), 0.0, 0.0]);
+            }
+            // its menu's Rename…: typed where the menu came from
+            "names.rename" => {
+                let was = h.state("names").clone();
+                let t = |k: &str| was[k].as_str().unwrap_or("").to_string();
+                if t("at") == "menu" {
+                    let from = t("from");
+                    self.names_show(h, &t("window"), &t("output"), &from, &from, if from == "tag" { self.tag_rect } else { [0.0; 4] });
+                }
+            }
+            // [address ("" in front), small|medium|large]
+            "names.size" => {
+                let a = if s(0).is_empty() { h.st.shell.get::<tessera_core::services::clients::Windows>().map(|w| w.active.clone()).unwrap_or_default() } else { s(0) };
+                if self.names.set_size(&a, &s(1)) {
+                    self.names_changed(h);
+                }
+                self.names_unask(h);
             }
             "names.cancel" => self.names_unask(h),
             "names.space" => {
@@ -754,12 +830,14 @@ impl Service for Wm {
             // … spaces sendTo <window address> <N> (the Window menu; you stay)
             // tessera-ui ipc call names window <address|active> [name…]
             // … names space <id> [name…] (no name: taken away); names ask (typed in the bar)
+            // … names size <address|active> small|medium|large
             "names" => {
                 let a = args.first().cloned().unwrap_or_default();
                 let name = args.get(1..).unwrap_or_default().join(" ");
                 match func {
                     "window" => self.wm_call(h, "names.window", &[json!(if a == "active" { String::new() } else { a }), json!(name)]),
                     "ask" => self.wm_call(h, "names.ask", &[]),
+                    "size" => self.wm_call(h, "names.size", &[json!(if a == "active" { String::new() } else { a }), json!(name)]),
                     "space" => self.wm_call(h, "names.space", &[json!(a.parse::<i32>().unwrap_or(0)), json!(name)]),
                     _ => {}
                 }

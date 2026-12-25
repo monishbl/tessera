@@ -2004,6 +2004,7 @@ component RecentList inherits VerticalLayout {
     callback run(int);
     callback forget(int);
     callback clear();
+    callback more();
     spacing: 4px;
     // (fades in over 280 ms OutCubic, on its own clock)
     property <duration> t0;
@@ -2248,6 +2249,35 @@ component RecentList inherits VerticalLayout {
             view-height: sb-list1844.height;
         }
     }
+    }
+    // (the island keeps the last few; Notification Center has them all)
+    if n > rows.length: Rectangle {
+        height: 24px;
+        Rectangle {
+            x: -6px;
+            width: more-t.preferred-width + 12px;
+            height: 24px;
+            border-radius: 12px;
+            background: mt.pressed ? ink.with-alpha(0.16) : mt.has-hover ? ink.with-alpha(0.1) : transparent;
+            animate background { duration: Theme.hover; }
+            accessible-role: button;
+            accessible-label: more-t.text;
+            accessible-action-default => { root.more(); }
+            more-t := Text {
+                x: 6px;
+                height: 24px;
+                text: (n - rows.length) + " earlier in Notifications";
+                color: ink2;
+                font-size: Theme.caption;
+                font-weight: 500;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            mt := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.more(); }
+            }
+        }
     }
 }
 
@@ -3268,6 +3298,7 @@ export component Island inherits Rectangle {
     callback level-mute(string);
     callback recent-forget(int);
     callback recent-clear();
+    callback recent-more();
     callback seek(float);
     callback set-volume(float);
     callback mute();
@@ -4155,6 +4186,7 @@ export component Island inherits Rectangle {
                         run(h) => { root.recent-run(h); }
                         forget(h) => { root.recent-forget(h); }
                         clear => { root.recent-clear(); }
+                        more => { root.recent-more(); }
                     }
                 }
 
@@ -4264,7 +4296,7 @@ export component Island inherits Rectangle {
             fill: recent-open;
             icon-size: 14px;
             icon-color: recent-open ? root.ink : root.ink2;
-            label: recent-open ? "Hide recent alerts" : "Recent alerts · " + min(8, recent-n);
+            label: recent-open ? "Hide recent alerts" : "Recent alerts · " + min(5, recent-n);
             clicked => { recent-hold-h = recent-open ? 0 : shape.height; recent-open = !recent-open; }
         }
 

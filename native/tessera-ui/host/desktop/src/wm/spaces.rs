@@ -55,6 +55,8 @@ pub struct Spaces {
     /// names given to spaces and windows (names.rs), told with the rest
     pub names: BTreeMap<i32, String>,
     pub window_names: BTreeMap<String, String>,
+    /// how large each is shown (1 medium, 2 large; small ones aren't here)
+    pub name_sizes: BTreeMap<String, u8>,
     /// menubar.workspaceCount: how many always show with fixed numbers
     count: i32,
     /// every display we know, by identity (state.json's spaces.displays)
@@ -918,7 +920,7 @@ impl Spaces {
     // ── what the views get ───────────────────────────────────────────────────
     pub fn json(&self, count: i64) -> Value {
         let labels: serde_json::Map<String, Value> = self.labels.iter().map(|(b, l)| (b.to_string(), json!(l))).collect();
-        json!({"bases": self.bases, "labels": labels, "count": count, "open": self.open, "order": self.order, "sequential": self.sequential && self.open, "names": self.names, "windows": self.window_names})
+        json!({"bases": self.bases, "labels": labels, "count": count, "open": self.open, "order": self.order, "sequential": self.sequential && self.open, "names": self.names, "windows": self.window_names, "windowSizes": self.name_sizes})
     }
     /// To the views and the menu bar's state, when it changed
     pub fn tell(&mut self, h: &mut Host) {

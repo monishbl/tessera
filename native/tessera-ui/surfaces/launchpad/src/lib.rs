@@ -516,7 +516,7 @@ impl Launchpad {
         ui.set_fab_open(self.fab);
         match &self.menu {
             Some(mn) => {
-                let rows: Vec<ui::WMenuRow> = mn.items.iter().map(|i| ui::WMenuRow { text: i.text.as_str().into(), header: i.header, separator: false, enabled: true }).collect();
+                let rows: Vec<ui::WMenuRow> = mn.items.iter().map(|i| ui::WMenuRow { text: i.text.as_str().into(), header: i.header, separator: false, enabled: true, checked: false }).collect();
                 let wdt = 200f32.max(mn.items.iter().map(|i| i.text.chars().count()).max().unwrap_or(0) as f32 * 7.5 + 40.0);
                 w.menu_rows.set(rows);
                 ui.set_menu_w(wdt);

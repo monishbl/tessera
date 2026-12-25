@@ -117,6 +117,7 @@ export struct WMenuRow {
     header: bool,
     separator: bool,
     enabled: bool,
+    checked: bool,
 }
 
 // A context menu inside the surface (ContextMenu.qml): headers, separators,
@@ -136,6 +137,7 @@ export component WMenu inherits Rectangle {
     // (from Rust: the widest row's width and the rows' height)
     in property <length> menu-w: 200px;
     in property <length> rows-h;
+    in property <bool> ticks; // some row can have a tick (MenuRow)
     // (at most the area's height less 8 px each side: a longer list scrolls
     // inside, the arrows keeping the current row in sight; it ran off the
     // screen, its last rows out of reach; #882)
@@ -211,6 +213,8 @@ export component WMenu inherits Rectangle {
                         header: r.header;
                         separator: r.separator;
                         enabled: r.enabled;
+                        checked: r.checked;
+                        ticks: root.ticks;
                         hot: current == i;
                         hovered => { root.current = i; }
                         activate => { root.activate(i); }

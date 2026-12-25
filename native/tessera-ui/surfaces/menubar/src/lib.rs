@@ -122,6 +122,9 @@ fn opens(id: &str) -> Option<&str> {
 }
 
 /// Its own messages (Msg::Part("menubar", …))
+/// Alerts the open island lists (user, 25 Dec)
+const RECENT_SHOWN: usize = 5;
+
 enum M {
     Tick,
     /// a play/pause's shown state ran out: show what the player says
@@ -134,6 +137,9 @@ enum M {
     Menu(String, String, f32),
     /// the window's name was typed (None: left as it was)
     NameDone(Option<String>),
+    /// the front window's name on this display: clicked twice, or with the right button at (x, y)
+    NameEdit,
+    NameMenu(String, f32, f32),
     Clicked(String, String, bool, f32),
     MenuActivated(i32),
     MenuTile(i32, i32),
@@ -166,6 +172,7 @@ enum M {
     BarClick(String, f32, f32),
     RecentForget(i32),
     RecentClear,
+    RecentMore,
     Seek(f32),
     Volume(f32),
     Mute,
@@ -1515,13 +1522,16 @@ impl Menubar {
             // wm/names.rs; asked for on one display. The bar has the keyboard
             // meanwhile, so no window is in front: the app stays the one named)
             let asked = shell.str("names.window").to_string();
-            let asking = !asked.is_empty() && shell.str("names.output") == b.output;
-            if !asking {
+            let here = !asked.is_empty() && shell.str("names.output") == b.output;
+            // (typed over its tag, or its menu open: tessera-decorations' nametag.rs)
+            let asking = here && shell.str("names.at") == "bar";
+            if !here {
                 ui.set_app_name(app_name.as_str().into());
                 let a = &snapshot.window.address;
                 let a = if a.is_empty() || a.starts_with("0x") { a.clone() } else { format!("0x{a}") };
                 ui.set_window_name(shell.get("spaces.windows")[a.as_str()].as_str().unwrap_or("").into());
-            } else if !ui.get_name_asking() {
+                ui.set_name_size(shell.get("spaces.windowSizes")[a.as_str()].as_i64().unwrap_or(0) as i32);
+            } else if asking && !ui.get_name_asking() {
                 ui.set_name_was(shell.get("spaces.windows")[asked.as_str()].as_str().unwrap_or("").into());
             }
             if !asking && ui.get_name_asking() {
@@ -1860,13 +1870,14 @@ impl Menubar {
         for b in &self.bars {
             b.ui.set_levels_open(self.levels_open);
         }
-        // the Recent list (the host's history, newest first; eight lines)
+        // the Recent list (the host's history, newest first): the last five, the
+        // rest a click away in Notification Center, which has them all
         let list = shell.get("island.list").as_array().cloned().unwrap_or_default();
         let now_s = ms_now();
         let h24 = tessera_core::locale::clock24(&st.shell.cfg);
         let rows: Vec<ui::RecentRow> = list
             .iter()
-            .take(8)
+            .take(RECENT_SHOWN)
             .map(|l| {
                 let s = |k: &str| l[k].as_str().unwrap_or("").to_string();
                 let picture = self.picture(&s("picture"));
@@ -3050,6 +3061,14 @@ impl Menubar {
                     _ => tessera_core::wm::ask("names.cancel", serde_json::json!([])),
                 }
             }
+            M::NameEdit => tessera_core::wm::ask("names.ask", serde_json::json!([])),
+            M::NameMenu(o, x, y) => {
+                let a = st.shell.get::<Snapshot>().map(|s| s.window.address.clone()).unwrap_or_default();
+                let a = if a.is_empty() || a.starts_with("0x") { a } else { format!("0x{a}") };
+                if !a.is_empty() {
+                    tessera_core::wm::ask("names.menu", serde_json::json!([a, o, x, y]));
+                }
+            }
             M::Menu(o, kind, x) => {
                 let k = match kind.as_str() {
                     "app" => MenuKind::App,
@@ -3140,6 +3159,7 @@ impl Menubar {
             }
             M::RecentRun(hid) => tessera_core::shell::ask("island.alertAct", serde_json::json!([hid])),
             M::RecentForget(hid) => tessera_core::shell::ask("island.forget", serde_json::json!([hid])),
+            M::RecentMore => bridge::call(&["panels", "open", "notificationCenter"]),
             M::RecentClear => tessera_core::shell::ask("island.clear", serde_json::json!([])),
             M::Seek(f) => self.seek(st, f),
             M::Volume(v) => self.set_volume(st, v),
@@ -3739,6 +3759,14 @@ impl Part for Menubar {
             let to = to.clone();
             move |t| to(Box::new(M::NameDone(Some(t.to_string()))))
         });
+        ui.on_name_edit({
+            let to = to.clone();
+            move || to(Box::new(M::NameEdit))
+        });
+        ui.on_name_menu({
+            let (to, o) = (to.clone(), out.clone());
+            move |x, y| to(Box::new(M::NameMenu(o.clone(), x, y)))
+        });
         ui.on_name_cancel({
             let to = to.clone();
             move || to(Box::new(M::NameDone(None)))
@@ -3849,6 +3877,8 @@ impl Part for Menubar {
             ui.on_recent_forget(move |h| t(Box::new(M::RecentForget(h))));
             let t = to.clone();
             ui.on_recent_clear(move || t(Box::new(M::RecentClear)));
+            let t = to.clone();
+            ui.on_recent_more(move || t(Box::new(M::RecentMore)));
             let t = to.clone();
             ui.on_music_seek(move |f| t(Box::new(M::Seek(f))));
             let t = to.clone();

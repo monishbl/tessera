@@ -76,6 +76,7 @@ void        tagsInit(HANDLE);
 void        tagsExit();
 std::string tagsCommand(const std::string& look, const std::string& font);
 std::string tagCommand(const std::string& address, const std::string& name);
+std::string tagSizeCommand(const std::string& address, const std::string& size);
 void        holdInit();
 void        holdExit();
 std::string controlsCommand(const std::string& state, const std::string& theme);
@@ -946,12 +947,13 @@ static std::string onCommand(std::string request) {
         in >> style >> bg >> ink;
         return controlsStyleCommand(style, bg, ink);
     }
-    // names given to windows (tags.cpp): "tags <look> [<font>]", "tag <0xaddress> [<name>]"
-    if (verb == "tags" || verb == "tag") {
+    // names given to windows (tags.cpp): "tags <look> [<font>]", "tag <0xaddress> [<name>]",
+    // "tag-size <0xaddress> small|medium|large"
+    if (verb == "tags" || verb == "tag" || verb == "tag-size") {
         std::string first, rest;
         in >> first;
         std::getline(in >> std::ws, rest);
-        return verb == "tags" ? tagsCommand(first, rest) : tagCommand(first, rest);
+        return verb == "tags" ? tagsCommand(first, rest) : verb == "tag" ? tagCommand(first, rest) : tagSizeCommand(first, rest);
     }
     if (verb == "controls") {
         std::string state, theme;
@@ -1059,7 +1061,7 @@ static std::string onCommand(std::string request) {
             g_shapes[key] = std::move(shapes);
         return "ok";
     }
-    return "error: unknown verb (set, clear, ping, stats, controls, controls-style, groups, tags, tag, window-frost, frametimes)";
+    return "error: unknown verb (set, clear, ping, stats, controls, controls-style, groups, tags, tag, tag-size, window-frost, frametimes)";
 }
 
 APICALL EXPORT std::string PLUGIN_API_VERSION() {

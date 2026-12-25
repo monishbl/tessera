@@ -1,0 +1,115 @@
+// A window's name, typed over its tag (clicked twice), and the menu of a name
+// (clicked with the right button: its tag, or the one in the menu bar): how
+// large, Rename…, Remove Name. Over the whole display while it's up, so a
+// click anywhere else ends it: a name being typed is kept, as with Enter
+// (nametag.rs; the plugin draws the tag itself: tags.cpp).
+
+import { Theme } from "@tessera/theme.slint";
+import { WMenu, WMenuRow } from "@tessera/wm.slint";
+
+export component NameTag inherits Window {
+    in property <bool> editing;
+    // the tag's box, and its size (0 small, 1, 2 large)
+    in property <length> tag-x;
+    in property <length> tag-y;
+    in property <length> tag-w;
+    in property <length> tag-h: 24px;
+    in property <int> tag-size;
+    in property <string> name-was;
+    in property <bool> menu-open;
+    in property <[WMenuRow]> rows;
+    in property <length> point-x;
+    in property <length> point-y;
+    in property <length> menu-w: 200px;
+    in property <length> rows-h;
+    in-out property <int> current: -1;
+    out property <float> menu-t: menu.t;
+    callback done(string);
+    callback cancel();
+    callback chosen(int);
+    callback step(int);
+    public function take-keys() { keys.focus(); }
+
+    background: transparent;
+    no-frame: true;
+    title: "Window name";
+    default-font-family: Theme.font;
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { cancel(); return accept; }
+            if e.text == Key.DownArrow { step(1); return accept; }
+            if e.text == Key.UpArrow { step(-1); return accept; }
+            if (e.text == Key.Return || e.text == " ") && current >= 0 { chosen(current); return accept; }
+            accept
+        }
+    }
+    if editing: TouchArea {
+        clicked => { done(name-in.text); }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button != PointerEventButton.left { done(name-in.text); }
+        }
+        Rectangle {
+            property <length> pad: tag-size == 2 ? 18px : tag-size == 1 ? 14px : 11px;
+            property <length> want: max(name-in.preferred-width, hint.preferred-width) + 2 * pad + 4px;
+            x: max(4px, min(root.width - self.width - 4px, tag-x));
+            y: tag-y;
+            width: min(root.width - 8px, max(tag-w, want));
+            height: tag-h;
+            border-radius: self.height / 2;
+            background: Theme.material ? Theme.m3-surface-container-highest : Theme.dark ? #1A1A1D : #FFFFFF;
+            border-width: 1.5px;
+            border-color: Theme.accent;
+            // (a click in the field stays in it)
+            TouchArea { mouse-cursor: text; }
+            hint := Text {
+                x: pad;
+                height: 100%;
+                visible: name-in.text == "";
+                vertical-alignment: center;
+                text: "Name this window";
+                color: Theme.secondary;
+                font-size: name-in.font-size;
+                accessible-role: none;
+            }
+            name-in := TextInput {
+                x: pad;
+                width: parent.width - 2 * pad;
+                height: 100%;
+                single-line: true;
+                vertical-alignment: center;
+                text: name-was;
+                color: Theme.label;
+                selection-background-color: Theme.accent;
+                selection-foreground-color: Theme.on-accent;
+                // (the tag's 9, 11.5 and 15 points)
+                font-size: tag-size == 2 ? 20px : tag-size == 1 ? 15.5px : 12px;
+                font-weight: 600;
+                accessible-label: "Name of this window";
+                accepted => { done(self.text); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape { cancel(); return accept; }
+                    if e.text == Key.Tab || e.text == Key.Backtab { return accept; }
+                    reject
+                }
+                init => { self.focus(); self.select-all(); }
+            }
+        }
+    }
+    menu := WMenu {
+        width: root.width;
+        height: root.height;
+        open: menu-open;
+        rows: root.rows;
+        ticks: true;
+        point-x: root.point-x + menu-w / 2;
+        point-y: root.point-y;
+        area-w: root.width;
+        area-h: root.height;
+        menu-w: root.menu-w;
+        rows-h: root.rows-h;
+        current <=> root.current;
+        activate(i) => { chosen(i); }
+        dismissed => { cancel(); }
+    }
+}

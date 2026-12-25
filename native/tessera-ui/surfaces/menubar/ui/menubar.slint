@@ -401,11 +401,14 @@ export component Bar inherits Window {
     // `name-asking`: it's typed there (Super Shift F2, the Window menu)
     in property <string> window-name;
     in property <bool> name-asking;
+    in property <int> name-size; // 0 small, 1, 2 large
+    callback name-edit(); // clicked twice
+    callback name-menu(length, length); // clicked with the right button, there
     in property <string> name-was;
     callback name-done(string);
     callback name-cancel();
     property <string> name-typed;
-    property <length> name-room: name-asking ? 172px : window-name != "" ? 100px : 0px;
+    property <length> name-room: name-asking ? 172px : window-name != "" ? 100px + name-size * 20px : 0px;
     in property <string> open-menu; // system | app | window | "" (its highlight)
     // centre: the spaces alone, or the island (which shows them)
     in property <bool> spaces-shown;
@@ -537,6 +540,7 @@ export component Bar inherits Window {
     callback recent-run(int);
     callback recent-forget(int);
     callback recent-clear();
+    callback recent-more();
     callback music-seek(float);
     callback music-volume(float);
     callback music-mute();
@@ -772,14 +776,31 @@ export component Bar inherits Window {
                     max-text: root.name-cap - 18px;
                     clicked(x) => { root.menu("app", x); }
                 }
-                if window-name != "" && !name-asking: Text {
-                    max-width: 160px;
-                    text: window-name + "  ";
-                    color: root.ink.with-alpha(0.72);
-                    font-size: Theme.body;
-                    overflow: elide;
-                    vertical-alignment: center;
+                if window-name != "" && !name-asking: Rectangle {
+                    width: min(160px + name-size * 20px, name-is.preferred-width + 8px);
+                    accessible-role: button;
                     accessible-label: "Name of this window: " + window-name;
+                    accessible-action-default => { root.name-edit(); }
+                    name-is := Text {
+                        x: 0;
+                        width: parent.width - 8px;
+                        height: 100%;
+                        text: window-name;
+                        color: root.ink.with-alpha(name-ta.has-hover ? 0.95 : 0.72);
+                        font-size: Theme.body + name-size * 2px;
+                        font-weight: name-size > 0 ? 500 : 400;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    name-ta := TouchArea {
+                        double-clicked => { root.name-edit(); }
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right && self.has-hover {
+                                root.name-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.height + 6px);
+                            }
+                        }
+                    }
                 }
                 if name-asking: VerticalLayout {
                     alignment: center;
@@ -956,6 +977,7 @@ export component Bar inherits Window {
         recent-run(h) => { root.recent-run(h); }
         recent-forget(h) => { root.recent-forget(h); }
         recent-clear => { root.recent-clear(); }
+        recent-more => { root.recent-more(); }
         seek(f) => { root.music-seek(f); }
         set-volume(v) => { root.music-volume(v); }
         mute => { root.music-mute(); }

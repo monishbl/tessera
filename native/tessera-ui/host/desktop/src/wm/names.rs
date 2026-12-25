@@ -24,6 +24,34 @@ pub struct WinName {
     pub name: String,
     /// whose it is: Hyprland gives a closed window's address to a later one
     pub pid: i64,
+    /// how large its tag is (and the name in the bar): 0 small, 1, 2 large
+    #[serde(default)]
+    pub size: u8,
+}
+
+/// The sizes, as the plugin and `names size` call them
+pub const SIZES: [&str; 3] = ["small", "medium", "large"];
+
+/// Where a name's tag is, as the plugin says it when it's clicked twice
+/// (edit) or with the right button (menu): `edit,ADDR,x,y,w,h,px,py`, global
+#[derive(Clone, Debug, PartialEq)]
+pub struct TagClick {
+    pub menu: bool,
+    pub address: String,
+    pub rect: [f64; 4],
+    pub pointer: (f64, f64),
+}
+
+pub fn tag_click(data: &str) -> Option<TagClick> {
+    let f: Vec<&str> = data.trim().split(',').collect();
+    if f.len() < 8 || !matches!(f[0], "edit" | "menu") {
+        return None;
+    }
+    let mut n = [0f64; 6];
+    for (o, s) in n.iter_mut().zip(&f[2..8]) {
+        *o = s.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    }
+    Some(TagClick { menu: f[0] == "menu", address: addr(f[1]), rect: [n[0], n[1], n[2], n[3]], pointer: (n[4], n[5]) })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -80,8 +108,21 @@ impl Names {
         if n.is_empty() {
             return self.windows.remove(&a).is_some();
         }
-        let v = WinName { name: n, pid };
+        // (named again: as large as it was)
+        let size = self.windows.get(&a).filter(|w| w.pid == pid).map_or(0, |w| w.size);
+        let v = WinName { name: n, pid, size };
         self.windows.insert(a, v.clone()) != Some(v)
+    }
+    /// How large a window's name is shown. True when it changed
+    pub fn set_size(&mut self, address: &str, size: &str) -> bool {
+        let Some(i) = SIZES.iter().position(|s| *s == size) else { return false };
+        match self.windows.get_mut(&addr(address)) {
+            Some(w) if w.size != i as u8 => {
+                w.size = i as u8;
+                true
+            }
+            _ => false,
+        }
     }
     pub fn set_space(&mut self, id: i32, name: &str) -> bool {
         let n = clean(name);
@@ -159,13 +200,17 @@ impl Names {
 
     /// The glass plugin's tags, all of them (it starts blank each time it loads)
     pub fn send_tags(&self, dark: bool, material: bool) {
-        let v: Vec<(String, String)> = self.windows.iter().map(|(a, w)| (a.clone(), w.name.clone())).collect();
+        let v: Vec<(String, String, usize)> = self.windows.iter().map(|(a, w)| (a.clone(), w.name.clone(), (w.size as usize).min(SIZES.len() - 1))).collect();
         tessera_core::work::spawn(move || {
             if !hx::glass_available() {
                 return;
             }
             hx::glass_command(&format!("tags {}", if material { "material" } else if dark { "dark" } else { "light" }));
-            for (a, n) in v {
+            for (a, n, size) in v {
+                // (before its tag; a plugin from before sizes says no, and draws it small)
+                if size > 0 {
+                    hx::glass_command(&format!("tag-size {a} {}", SIZES[size]));
+                }
                 hx::glass_command(&format!("tag {a} {n}"));
             }
         });
@@ -182,6 +227,32 @@ mod tests {
         assert_eq!(clean("\u{1b}[1m"), "[1m");
         assert_eq!(clean(&"é".repeat(80)).chars().count(), MAX);
         assert_eq!(clean(" \n "), "");
+    }
+
+    #[test]
+    fn a_tag_says_where_it_was_clicked() {
+        let c = tag_click("menu,0xa1,10.0,28.5,90.0,24.0,40.2,33.0").unwrap();
+        assert!(c.menu && c.address == "0xa1" && c.rect == [10.0, 28.5, 90.0, 24.0] && c.pointer == (40.2, 33.0));
+        assert!(!tag_click("edit,a1,-10,0,1,1,1,1").unwrap().menu);
+        assert_eq!(tag_click("edit,0xa1,10,28"), None);
+        assert_eq!(tag_click("edit,0xa1,NaN,0,1,1,1,1"), None);
+        assert_eq!(tag_click("other,0xa1,0,0,1,1,1,1"), None);
+    }
+
+    #[test]
+    fn a_size_stays_with_its_name() {
+        let mut n = Names::default();
+        assert!(!n.set_size("0xa", "large"), "no name, no size");
+        n.set_window("0xa", 7, "one");
+        assert!(n.set_size("a", "large") && !n.set_size("0xa", "large") && !n.set_size("0xa", "huge"));
+        n.set_window("0xa", 7, "two");
+        assert_eq!(n.windows["0xa"].size, 2);
+        // another window there, and one named again after its name went: small
+        n.set_window("0xa", 8, "three");
+        assert_eq!(n.windows["0xa"].size, 0);
+        // (kept from before there were sizes)
+        let old: Names = serde_json::from_str(r#"{"windows":{"0xb":{"name":"x","pid":3}}}"#).unwrap();
+        assert_eq!(old.windows["0xb"].size, 0);
     }
 
     #[test]
