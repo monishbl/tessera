@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A window's name, given by the person for as long as the window is open: a
-// small tag above its top left corner, in a strip of its own, so nothing of
-// the app is ever under it (a tiled window gives up the strip's height; over
-// a floating one with no room above, it isn't drawn). Drawn as part of the
-// window, so it moves with it on the same frame and lies under the windows
-// above it. A click goes through to the window, as if it weren't there; a
-// second one right after it, and a right click, are the tag's. So is a right
-// click on the window's border by that corner, which is how one with no name
-// gets it. The shell is told where:
+// small tag on its top border, past the top left corner, the border through
+// its middle. Drawn as part of the window, so it moves with it on the same
+// frame and lies under the windows above it. A click goes through to the
+// window, as if it weren't there; a second one right after it, and a right
+// click, are the tag's. A window with no name shows an empty one while the
+// pointer rests on its border by that corner: a click on it (or a right click
+// on the border) names the window. The shell is told where:
 //   tessera-tag>>edit|menu,0xADDR,x,y,w,h,px,py   its box and the pointer, global logical
 //
 // hyprctl tessera-glass tags dark|light|material [<font family>]   the look; the tags not said again right after go
@@ -56,6 +55,7 @@ using namespace Render::GL;
 static bool tgMapped(const PHLWINDOW& w) { return w->mapped(); }
 static bool tgShown(const PHLWORKSPACE& ws) { return ws->visible(); }
 static bool tgNoBorders(const PHLWINDOW& w) { return w->backend().traits().suggestsNoBorder; }
+static float tgRounding(const PHLWINDOW& w) { return w->presentation().rounding(); }
 static bool tgCutCorner(const PHLWINDOW& w, const Vector2D& p) { return w->presentation().isInCurvedCorner(p.x, p.y); }
 static bool tgSuper() { return (bool)(g_pInputManager->getModsFromAllKBs() & Input::HL_MODIFIER_META); }
 #else
@@ -67,6 +67,7 @@ static bool tgMapped(const PHLWINDOW& w) { return w->m_isMapped; }
 static bool tgPinned(const PHLWINDOW& w) { return w->m_pinned; }
 static bool tgShown(const PHLWORKSPACE& ws) { return ws->isVisible(); }
 static bool tgNoBorders(const PHLWINDOW& w) { return w->m_X11DoesntWantBorders; }
+static float tgRounding(const PHLWINDOW& w) { return w->rounding(); }
 static bool tgCutCorner(const PHLWINDOW& w, const Vector2D& p) { return w->isInCurvedCorner(p.x, p.y); }
 static bool tgSuper() { return g_pInputManager->getModsFromAllKBs() & HL_MODIFIER_META; }
 #endif
@@ -75,17 +76,22 @@ static bool tgSuper() { return g_pInputManager->getModsFromAllKBs() & HL_MODIFIE
 void controlsColors(CHyprColor& bg, CHyprColor& ink);
 
 // Logical px, by size (small, medium, large): height, its words' room each
-// side, the widest its words get, their size in points
+// side, the widest its words get, their size in points. (No higher: half of it
+// is over the border, and under a menu bar right above it reached its words)
 struct STagSize {
     float h, pad, maxText, pt;
 };
-constexpr STagSize kSizes[] = {{24, 11, 200, 9}, {30, 14, 260, 11.5}, {38, 18, 340, 15}};
-// (from the window's left edge, and between the tag and the window's border)
-constexpr float    kLeft    = 6;
-constexpr float    kGap     = 4;
+constexpr STagSize kSizes[] = {{22, 11, 200, 9}, {25, 13, 260, 11}, {28, 16, 340, 14}};
+// (from the window's left edge: past its round corner, at least this)
+constexpr float    kLeft    = 12;
 // The border's part that names its window: this far out from the edge, this
 // far along the top and down the side from the corner
-constexpr float    kEdge = 8, kEdgeX = 160, kEdgeY = 48;
+constexpr float    kEdge = 8, kEdgeX = 180, kEdgeY = 48;
+// (resting there: a little inside too; this long until the empty tag shows,
+// and until it goes once left)
+constexpr float    kEdgeIn = 3;
+constexpr int      kShowMs = 120, kHideMs = 200;
+constexpr const char* kEmpty = "Name this window";
 // (a second click this soon, this near, makes a double click)
 constexpr int   kDoubleMs = 400;
 constexpr float kDoublePx = 6;
@@ -121,24 +127,20 @@ class CTagPass : public IPassElement {
 
 class CTesseraTag : public IHyprWindowDecoration {
   public:
-    CTesseraTag(PHLWINDOW w, const std::string& name, int size) : IHyprWindowDecoration(w), m_size(size), m_window(w), m_name(name), m_s(kSizes[size]), m_up(m_s.h + kGap) { g_tags.push_back(this); }
+    CTesseraTag(PHLWINDOW w, const std::string& name, int size, bool empty = false) : IHyprWindowDecoration(w), m_size(size), m_empty(empty), m_window(w), m_name(name), m_s(kSizes[size]) { g_tags.push_back(this); }
     ~CTesseraTag() override { std::erase(g_tags, this); }
 
-    // Its strip: over the border, and over a group's tabs (the lowest
-    // priority is the furthest out)
+    // (half of it is over the window's top edge: said, so that part is
+    // redrawn as the window moves; no room is kept for it)
     SDecorationPositioningInfo getPositioningInfo() override {
         SDecorationPositioningInfo info;
-        info.policy         = DECORATION_POSITION_STICKY;
+        info.policy         = DECORATION_POSITION_ABSOLUTE;
         info.edges          = DECORATION_EDGE_TOP;
-        info.desiredExtents = {Vector2D(0.0, m_s.h + kGap), Vector2D(0.0, 0.0)};
-        info.priority       = 0;
-        info.reserved       = true;
+        info.desiredExtents = {Vector2D(0.0, m_s.h / 2.0 + 2), Vector2D(0.0, 0.0)};
+        info.reserved       = false;
         return info;
     }
-    void             onPositioningReply(const SDecorationPositioningReply& r) override {
-        if (r.assignedGeometry.h > 0)
-            m_up = -r.assignedGeometry.y;
-    }
+    void             onPositioningReply(const SDecorationPositioningReply&) override {}
     eDecorationType  getDecorationType() override { return DECORATION_CUSTOM; }
     // (not OVERLAY: Hyprland 0.57 leaves that layer out for a tiled window that
     // isn't in front)
@@ -182,22 +184,20 @@ class CTesseraTag : public IHyprWindowDecoration {
         m_size = size;
         m_s    = kSizes[size];
         m_text.clear();
-        g_pDecorationPositioner->repositionDeco(this); // (and its window makes room)
+        g_pDecorationPositioner->repositionDeco(this);
         damageEntire();
     }
     PHLWINDOW window() { return m_window.lock(); }
-    int       m_size;
-    bool      m_stale = false;
+    int        m_size;
+    const bool m_empty; // no name: only while the pointer is by it
+    bool       m_stale = false;
 
-    // Global logical box, following the window as drawn. None for a floating
-    // window with no room above it: never over the app, nor half under the bar
+    // Global logical box, following the window as drawn
     CBox box() {
         auto w = m_window.lock();
         if (!w || !tgMapped(w))
             return {};
         CBox b = w->getWindowMainSurfaceBox();
-        if (auto mon = w->m_monitor.lock(); mon && w->isFloating() && b.y - m_up < mon->logicalBoxMinusReserved().y - 1)
-            return {};
 #if TG_057
         const auto pres = w->presentation().renderPresentation();
         b.translate(pres.floatingOffset + pres.workspaceOffset);
@@ -206,8 +206,9 @@ class CTesseraTag : public IHyprWindowDecoration {
         if (w->m_workspace && !tgPinned(w))
             b.translate(w->m_workspace->m_renderOffset->value());
 #endif
-        const double wide = std::min<double>(m_textW + 2 * m_s.pad, std::max(0.0, b.w - 2 * kLeft));
-        return {b.x + kLeft, b.y - m_up, wide, m_s.h};
+        const double left = leftOf(w);
+        const double wide = std::min<double>(m_textW + 2 * m_s.pad, std::max(0.0, b.w - 2 * left));
+        return {b.x + left, b.y - m_s.h / 2, wide, m_s.h};
     }
 
     void renderPass(TG_CTX_ float a, bool blur) {
@@ -232,6 +233,12 @@ class CTesseraTag : public IHyprWindowDecoration {
             controlsColors(bg, ink);
         else if (!dark)
             bg = CHyprColor{0.97, 0.97, 0.98, 0.7};
+        if (m_empty) {
+            const float t = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - m_born).count() / 140.f;
+            if (t < 1)
+                damageEntire(); // (coming in)
+            a *= std::clamp(t, 0.f, 1.f);
+        }
         bg.a *= a;
         const int round = (int)(b.h / 2);
         // (the rim: a hair larger, under it)
@@ -242,7 +249,7 @@ class CTesseraTag : public IHyprWindowDecoration {
         g_pHyprOpenGL->renderRect(TG_C_ b, bg, {.round = round, .roundingPower = 2.f, .blur = blur, .blurA = a});
         const auto& t = it->second;
         CBox        at{b.x + (b.w - t->m_size.x) / 2, b.y + (b.h - t->m_size.y) / 2, t->m_size.x, t->m_size.y};
-        g_pHyprOpenGL->renderTexture(TG_C_ t, at.round(), {.a = a});
+        g_pHyprOpenGL->renderTexture(TG_C_ t, at.round(), {.a = m_empty ? a * 0.75f : a});
     }
 
     // Is the tag what's under the pointer?
@@ -253,8 +260,7 @@ class CTesseraTag : public IHyprWindowDecoration {
         const CBox b = box();
         return b.w >= 2 * m_s.pad && b.containsPoint(p) && clear(w, p);
     }
-    // How far above its window it reaches
-    float up() { return m_up; }
+    static double leftOf(const PHLWINDOW& w) { return std::max(kLeft, tgRounding(w)); }
 
     // On screen, and not the whole of it
     static bool here(const PHLWINDOW& w) {
@@ -293,7 +299,7 @@ class CTesseraTag : public IHyprWindowDecoration {
     PHLWINDOWREF                 m_window;
     std::string                  m_name;
     STagSize                     m_s;
-    float                        m_up; // its top edge, over the window's
+    std::chrono::steady_clock::time_point m_born = std::chrono::steady_clock::now();
     std::map<int, SP<ITexture>>  m_text; // by the display's scale
     float                        m_textW = 0;
 
@@ -363,24 +369,97 @@ static CTesseraTag* tagAt(const Vector2D& p) {
 
 // The window whose border, by its top left corner, is under the pointer:
 // outside the app always, or where its corner is cut round
-static PHLWINDOW edgeAt(const Vector2D& p) {
+// (`in`: or this far inside it)
+static bool hasTabs(const PHLWINDOW& w) { return g_pDecorationPositioner->getWindowDecorationReserved(w).topLeft.y > 6; }
+static PHLWINDOW edgeAt(const Vector2D& p, float in = 0) {
     PHLWINDOW found;
     for (auto& w : Desktop::windowState()->windows()) {
-        if (!CTesseraTag::here(w) || tgNoBorders(w))
+        if (!tgMapped(w))
             continue;
         const CBox b = w->getWindowMainSurfaceBox();
         if (p.x < b.x - kEdge || p.x >= b.x + std::min<double>(kEdgeX, b.w) || p.y >= b.y + std::min<double>(kEdgeY, b.h))
             continue;
-        // (its tag's strip too; a group's tabs aren't the border)
-        auto*       t    = tagOf(w);
-        const bool  tabs = !t && g_pDecorationPositioner->getWindowDecorationReserved(w).topLeft.y > 6;
-        const float up   = t ? std::max(kEdge, t->up()) : tabs ? 2.f : kEdge;
-        if (p.y < b.y - up || (b.containsPoint(p) && !tgCutCorner(w, p)))
+        if (p.y < b.y - kEdge || (p.x >= b.x + in && p.y >= b.y + in && !tgCutCorner(w, p)) || !CTesseraTag::here(w) || tgNoBorders(w))
+            continue;
+        // (a group's tabs aren't the border)
+        if (p.y < b.y - 2 && hasTabs(w))
             continue;
         if (CTesseraTag::clear(w, p))
             found = w;
     }
     return found && clickable(p) ? found : nullptr;
+}
+
+static void dropTag(CTesseraTag* t) {
+    t->damageEntire();
+    HyprlandAPI::removeWindowDecoration(g_tagHandle, t);
+}
+static void addTag(const PHLWINDOW& w, const std::string& name, int size, bool empty = false) {
+#if TG_057
+    HyprlandAPI::addWindowDecoration(g_tagHandle, w, makeShared<CTesseraTag>(w, name, size, empty));
+#else
+    HyprlandAPI::addWindowDecoration(g_tagHandle, w, makeUnique<CTesseraTag>(w, name, size, empty));
+#endif
+}
+
+// The empty tag, by the pointer: which window's it's to be (none: gone), a
+// moment from now, so crossing a border shows none
+static SP<CEventLoopTimer> g_hoverTimer;
+static PHLWINDOWREF        g_hoverFor;
+static int                 g_held = 0; // buttons down: a drag shows none
+static CHyprSignalListener g_tagMove;
+
+static CTesseraTag* emptyTag() {
+    for (auto* t : g_tags)
+        if (t->m_empty)
+            return t;
+    return nullptr;
+}
+static void hoverTo(const PHLWINDOW& w) {
+    if (!g_hoverTimer || g_hoverFor.lock() == w)
+        return;
+    g_hoverFor = w;
+    g_hoverTimer->updateTimeout(std::chrono::milliseconds(w ? kShowMs : kHideMs));
+}
+static void hoverNow() {
+    auto  w = g_hoverFor.lock();
+    auto* t = emptyTag();
+    if (t && t->window() == w)
+        return;
+    if (t)
+        dropTag(t);
+    if (w && CTesseraTag::here(w) && !tagOf(w) && g_held == 0)
+        addTag(w, kEmpty, 0, true);
+}
+static void onTagMove() {
+    if (!g_names || g_held > 0)
+        return;
+    const auto p = g_pInputManager->getMouseCoordsInternal();
+    if (auto* t = emptyTag(); t && t->under(p) && clickable(p)) {
+        hoverTo(t->window());
+        return;
+    }
+    auto w = edgeAt(p, kEdgeIn);
+    if (w) {
+        auto* t = tagOf(w);
+        if (t && !t->m_empty)
+            w = nullptr; // (it has one)
+    }
+    hoverTo(w);
+}
+
+// The shell is told: typed (`edit`), or its menu
+static void tellClick(const PHLWINDOW& w, bool left, const Vector2D& p) {
+    auto* t = tagOf(w);
+    CBox b = t ? t->box() : CBox{};
+    if (b.w <= 0) {
+        // (no tag, or none drawn: where one would be)
+        const CBox  at = w->getWindowMainSurfaceBox();
+        const auto& s  = kSizes[t ? t->m_size : 0];
+        b              = {at.x + CTesseraTag::leftOf(w), at.y - s.h / 2, 0, s.h};
+    }
+    // (no name yet: it's typed at once)
+    tgPostEvent("tessera-tag", std::format("{},0x{:x},{:.1f},{:.1f},{:.1f},{:.1f},{:.1f},{:.1f}", left || !t || t->m_empty ? "edit" : "menu", (uintptr_t)w.get(), b.x, b.y, b.w, b.h, p.x, p.y));
 }
 
 // One listener for all the tags; it's let go before this code is (tagsExit)
@@ -390,13 +469,23 @@ static void onTagButton(IPointer::SButtonEvent e, Event::SCallbackInfo& info) {
     static PHLWINDOWREF      last;
     static clock::time_point lastAt;
     static Vector2D          lastPos;
+    // (pressed on the empty tag over the border: dragged, it sizes the window
+    // as the border does; let go where it was, it names it)
+    static PHLWINDOWREF      pressed;
+    g_held = std::max(0, g_held + (e.state == WL_POINTER_BUTTON_STATE_PRESSED ? 1 : -1));
     if (e.state != WL_POINTER_BUTTON_STATE_PRESSED) {
         if (swallowed && e.button == swallowed) {
             swallowed      = 0;
             info.cancelled = true;
         }
+        auto w = pressed.lock();
+        pressed.reset();
+        const auto p = g_pInputManager->getMouseCoordsInternal();
+        if (w && e.button == 272 && p.distance(lastPos) < 4 && clock::now() - lastAt < std::chrono::milliseconds(500) && tgMapped(w))
+            tellClick(w, true, p);
         return;
     }
+    pressed.reset();
     const bool left = e.button == 272, right = e.button == 273;
     // (Super and a drag moves or sizes the window)
     if ((g_tags.empty() && !(g_names && right)) || (!left && !right) || tgSuper()) {
@@ -406,11 +495,12 @@ static void onTagButton(IPointer::SButtonEvent e, Event::SCallbackInfo& info) {
     const auto p = g_pInputManager->getMouseCoordsInternal();
     auto*      t = tagAt(p);
     auto       w = t ? t->window() : right && g_names ? edgeAt(p) : nullptr;
+    hoverTo(nullptr);
     if (!w) {
         last.reset();
         return;
     }
-    if (left) {
+    if (left && !t->m_empty) {
         const auto now    = clock::now();
         const bool second = last.lock() == w && now - lastAt < std::chrono::milliseconds(kDoubleMs) && p.distance(lastPos) < kDoublePx;
         if (!second) {
@@ -421,27 +511,15 @@ static void onTagButton(IPointer::SButtonEvent e, Event::SCallbackInfo& info) {
         }
     }
     last.reset();
+    if (left && t->m_empty && p.y < w->getWindowMainSurfaceBox().y && !hasTabs(w)) {
+        pressed = w;
+        lastAt  = clock::now();
+        lastPos = p;
+        return; // the border's
+    }
     swallowed      = e.button;
     info.cancelled = true;
-    if (!t)
-        t = tagOf(w);
-    CBox b = t ? t->box() : CBox{};
-    if (b.w <= 0) {
-        // (no tag, or none drawn: where one would be, on the screen)
-        const CBox at = w->getWindowMainSurfaceBox();
-        const auto& s = kSizes[t ? t->m_size : 0];
-        double     y  = at.y - s.h - kGap - 1;
-        if (auto mon = w->m_monitor.lock())
-            y = std::max(y, mon->logicalBoxMinusReserved().y + 2);
-        b = {at.x + kLeft, y, 0, s.h};
-    }
-    // (no name yet: it's typed at once)
-    tgPostEvent("tessera-tag", std::format("{},0x{:x},{:.1f},{:.1f},{:.1f},{:.1f},{:.1f},{:.1f}", left || !t ? "edit" : "menu", (uintptr_t)w.get(), b.x, b.y, b.w, b.h, p.x, p.y));
-}
-
-static void dropTag(CTesseraTag* t) {
-    t->damageEntire();
-    HyprlandAPI::removeWindowDecoration(g_tagHandle, t);
+    tellClick(w, left, p);
 }
 
 void tagsInit(HANDLE handle) {
@@ -452,16 +530,21 @@ void tagsInit(HANDLE handle) {
                 dropTag(t);
     }, nullptr);
     g_pEventLoopManager->addTimer(g_sweep);
+    g_hoverTimer = makeShared<CEventLoopTimer>(std::nullopt, [](SP<CEventLoopTimer>, void*) { hoverNow(); }, nullptr);
+    g_pEventLoopManager->addTimer(g_hoverTimer);
+    g_tagMove = Event::bus()->m_events.input.mouse.move.listen([](Vector2D, Event::SCallbackInfo&) { onTagMove(); });
     g_tagButton = Event::bus()->m_events.input.mouse.button.listen([](IPointer::SButtonEvent e, Event::SCallbackInfo& info) { onTagButton(e, info); });
 }
 
 // On unload: ours go now, while this code is still loaded (as controlsExit)
 void tagsExit() {
     g_tagButton.reset();
-    if (g_sweep) {
-        g_pEventLoopManager->removeTimer(g_sweep);
-        g_sweep.reset();
-    }
+    g_tagMove.reset();
+    for (auto* t : {&g_sweep, &g_hoverTimer})
+        if (*t) {
+            g_pEventLoopManager->removeTimer(*t);
+            t->reset();
+        }
 #if TG_057
     g_pHyprRenderer->context().m_pass.removeAllOfType("CTesseraTagPass");
 #else
@@ -481,7 +564,6 @@ void tagsExit() {
             if (d && d->getDisplayName() == "TesseraTag")
                 g_pDecorationPositioner->uncacheDecoration(d.get());
         std::erase_if(decos, [](const auto& d) { return d && d->getDisplayName() == "TesseraTag"; });
-        g_pDecorationPositioner->onWindowUpdate(w); // (its strip is the window's again)
 #endif
     }
     g_tags.clear();
@@ -496,9 +578,9 @@ std::string tagsCommand(const std::string& look, const std::string& font) {
     g_font           = font;
     g_names          = true;
     g_sizes.clear();
-    // (kept meanwhile: each window would grow into its tag's strip and back)
+    // (kept meanwhile: they'd blink)
     for (auto* t : g_tags) {
-        t->m_stale = true;
+        t->m_stale = !t->m_empty;
         if (other)
             t->restyle();
     }
@@ -517,21 +599,18 @@ std::string tagCommand(const std::string& address, const std::string& name) {
     auto*      t    = tagOf(w);
     const auto it   = g_sizes.find(address);
     const int  size = it == g_sizes.end() ? 0 : it->second;
-    if (name.empty()) {
-        if (t)
-            dropTag(t);
-        return "ok";
+    if (t && (name.empty() || t->m_empty)) {
+        dropTag(t);
+        t = nullptr;
     }
+    if (name.empty())
+        return "ok";
     if (t) {
         t->m_stale = false;
         t->resize(size);
         t->rename(name);
     } else
-#if TG_057
-        HyprlandAPI::addWindowDecoration(g_tagHandle, w, makeShared<CTesseraTag>(w, name, size));
-#else
-        HyprlandAPI::addWindowDecoration(g_tagHandle, w, makeUnique<CTesseraTag>(w, name, size));
-#endif
+        addTag(w, name, size);
     g_pHyprRenderer->damageWindow(w);
     return "ok";
 }
