@@ -928,7 +928,7 @@ impl Spaces {
         let count = tessera_core::wm::workspace_count(h.cfg()) as i64;
         self.read_cfg(h.cfg());
         let v = self.json(count);
-        h.set_state("spaces", json!({"bases": v["bases"], "labels": v["labels"], "order": v["order"], "sequential": v["sequential"], "names": v["names"], "windows": v["windows"]}));
+        h.set_state("spaces", published(&v));
         self.sent = v.to_string();
         for n in ["overview", "missioncontrol", "switcher"] {
             h.tell(n, json!({"spaces": v}));
@@ -942,9 +942,23 @@ impl Spaces {
     }
 }
 
+/// What the shell's state carries of it (the menu bar and the dock read it there)
+fn published(v: &Value) -> Value {
+    json!({"bases": v["bases"], "labels": v["labels"], "order": v["order"], "sequential": v["sequential"], "names": v["names"], "windows": v["windows"], "windowSizes": v["windowSizes"]})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_state_carries_the_names_sizes() {
+        // (the bar's menu ticked Small whatever the size was)
+        let v = json!({"windows": {"0x1": "Notes"}, "windowSizes": {"0x1": 2}, "count": 5});
+        let p = published(&v);
+        assert_eq!((&p["windows"]["0x1"], &p["windowSizes"]["0x1"]), (&json!("Notes"), &json!(2)));
+        assert!(p.get("count").is_none());
+    }
 
     #[test]
     fn hyprlands_stand_in_display_gets_no_spaces() {

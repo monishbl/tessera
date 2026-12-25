@@ -45,6 +45,8 @@ else
     # cage and sway are too old); its socket in a folder of its own, so it's
     # never taken for the nested Hyprland's wayland-N (dev.sh's nested). The
     # nested Hyprland is its only window.
+    # --no-lockscreen: KWin's lock marks the real login session as locked
+    # (logind's LockedHint, over the host's system bus) and can leave it so.
     mkdir -m 700 "$RT/display"
     sock=tessera-display
     # (TESSERA_SANDBOX_RENDER_NODE=/dev/dri/renderD129: the hidden display,
@@ -53,7 +55,7 @@ else
     node=()
     [[ -n "${TESSERA_SANDBOX_RENDER_NODE:-}" ]] && node=(KWIN_RENDER_NODES="$TESSERA_SANDBOX_RENDER_NODE")
     env -u WAYLAND_DISPLAY -u DISPLAY XDG_RUNTIME_DIR="$RT/display" KWIN_COMPOSE=O2ES "${node[@]}" \
-        kwin_wayland --virtual --width 1920 --height 1080 --socket "$sock" >"$RT/display.log" 2>&1 &
+        kwin_wayland --no-lockscreen --virtual --width 1920 --height 1080 --socket "$sock" >"$RT/display.log" 2>&1 &
     helpers+=($!)
     for _ in $(seq 80); do [[ -S "$RT/display/$sock" ]] && break; sleep 0.1; done
     [[ -S "$RT/display/$sock" ]] || { echo "inner.sh: the hidden display didn't start, see $RT/display.log" >&2; exit 1; }

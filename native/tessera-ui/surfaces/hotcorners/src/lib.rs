@@ -90,9 +90,10 @@ struct Corner {
     enters: u32,
     pressed: bool,
     dwell: slint::Timer,
-    /// clicks pass through it (its screen shows a fullscreen window, where
-    /// it does nothing: the app keeps the pointer in that corner)
-    passthrough: bool,
+    /// unmapped (its screen shows a fullscreen window, where it does nothing:
+    /// the app keeps the pointer in that corner, and Hyprland draws the app
+    /// alone, which any overlay layer, even a clear 1 px one, prevents)
+    away: bool,
 }
 
 struct Screen {
@@ -132,7 +133,7 @@ impl HotCorners {
             let n = name.to_string();
             ui.on_press(move || to(Box::new(Msg::Press(n.clone(), corner))));
             ui.show().expect("show hot corner");
-            corners.push(Corner { corner, action, surface, ui, hovered: false, enters: 0, pressed: false, dwell: slint::Timer::default(), passthrough: false });
+            corners.push(Corner { corner, action, surface, ui, hovered: false, enters: 0, pressed: false, dwell: slint::Timer::default(), away: false });
         }
         self.screens.push(Screen { output: name.to_string(), corners });
     }
@@ -228,8 +229,7 @@ impl Part for HotCorners {
         }
     }
 
-    /// Hyprland's state changed: a corner over a fullscreen window lets the
-    /// pointer through
+    /// Hyprland's state changed: a corner over a fullscreen window goes away
     fn data(&mut self, st: &mut State, what: TypeId) {
         if what != TypeId::of::<Snapshot>() {
             return;
@@ -237,9 +237,15 @@ impl Part for HotCorners {
         let Some(h) = st.shell.get::<Snapshot>() else { return };
         for s in &mut self.screens {
             let full = fullscreen(h, &s.output);
-            for c in s.corners.iter_mut().filter(|c| c.passthrough != full) {
-                c.passthrough = full;
-                st.set_input_region(&c.surface, if full { Some(&[]) } else { None });
+            for c in s.corners.iter_mut().filter(|c| c.away != full) {
+                c.away = full;
+                if full {
+                    c.dwell.stop();
+                    c.hovered = false;
+                    c.surface.hide();
+                } else {
+                    c.surface.show(1, 1);
+                }
             }
         }
     }

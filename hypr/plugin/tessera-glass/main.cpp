@@ -833,6 +833,63 @@ static void hkRenderTextureWithBlur(void* thisptr, TG_CTX_PARAM SP<ITexture> tex
 //   tessera-drag>>zone,<monitor>,<zone>,<window>   zone: left right fill topLeft
 //   tessera-drag>>drop,<monitor>,<zone>,<window>         topRight bottomLeft bottomRight none
 // The shell shows the preview and tiles the window on drop.
+// Hyprland blurs everything behind a layer that asks for blur, all of it (the
+// desktop's is the whole screen, the bar's 420 px of it), each time anything
+// under or over it redraws; over a shape of ours that blur was then drawn at
+// strength 0. Half of a scrolling terminal's GPU time went there (25 Dec).
+// Without it (null: Hyprland's own "no blur to draw") the layer is only drawn,
+// over the glass this plugin made. The layer still asks for blur: the damage
+// grown for it is what our own frost reads past its edges. Only 0.57: the
+// surface being drawn is in its render context. Not hooked: as before.
+static CFunctionHook* g_blurHook    = nullptr;
+static unsigned long  g_blurSkipped = 0;
+#if TG_057
+typedef SP<IFramebuffer> (*origBlurMain)(void*, CRenderContext&, float, const CRegion&, const SBlurContext&);
+
+static bool ownGlass(CRenderContext& ctx, float strength) {
+    // (the same test as hkRenderTextureWithBlur's, or a layer would get neither)
+    if (std::clamp(strength, 0.f, 1.f) <= 0.004f || g_shapes.empty())
+        return false;
+    const auto mon  = ctx.m_data.pMonitor.lock();
+    const auto surf = ctx.m_data.surface.lock();
+    if (!mon || !surf)
+        return false;
+    for (auto& level : mon->m_layerSurfaceLayers)
+        for (auto& ref : level) {
+            const auto ls = ref.lock();
+            if (!ls || !ls->wlSurface() || ls->wlSurface()->resource() != surf)
+                continue;
+            const auto it = g_shapes.find(mon->m_name + "\n" + ls->m_namespace);
+            return it != g_shapes.end() && !it->second.empty();
+        }
+    return false;
+}
+
+static SP<IFramebuffer> hkBlurMain(void* thisptr, CRenderContext& ctx, float strength, const CRegion& damage, const SBlurContext& context) {
+    // (Hyprland's shader-blended blur reads the picture: it keeps it)
+    static auto PBLEND = CConfigValue<Config::INTEGER>("render:use_shader_blur_blend");
+    if (!*PBLEND && ownGlass(ctx, strength)) {
+        g_blurSkipped++;
+        return nullptr;
+    }
+    return ((origBlurMain)g_blurHook->m_original)(thisptr, ctx, strength, damage, context);
+}
+
+static void blurHookInit(HANDLE handle) {
+    void* target = nullptr;
+    for (auto& f : HyprlandAPI::findFunctionsByName(handle, "blurMainFramebuffer"))
+        if (f.demangled.find("IHyprRenderer::blurMainFramebuffer(Render::CRenderContext&, float, Hyprutils::Math::CRegion const&, Render::SBlurContext const&)") != std::string::npos)
+            target = f.address;
+    if (!target)
+        return;
+    g_blurHook = HyprlandAPI::createFunctionHook(handle, target, (void*)&hkBlurMain);
+    if (g_blurHook && !g_blurHook->hook())
+        g_blurHook = nullptr;
+}
+#else
+static void blurHookInit(HANDLE) {}
+#endif
+
 static CHyprSignalListener g_dragMove, g_dragButton;
 static bool                g_dragging = false;
 static std::string         g_dragZone = "none", g_dragMon, g_dragWin;
@@ -983,7 +1040,7 @@ static std::string onCommand(std::string request) {
         for (auto& [m, n] : g_frames)
             frames += " frames:" + m + " " + std::to_string(n);
         return "calls " + std::to_string(g_calls) + " drawn " + std::to_string(g_drawn) + " blits " + std::to_string(g_blits) + " blitpx " + std::to_string(g_blitPx) + frames +
-            " last " + g_lastNs + " " + g_lastBox + " shapesets " + std::to_string(g_shapes.size()) + " blur " + (g_lastBlur ? "yes" : "no");
+            " last " + g_lastNs + " " + g_lastBox + " shapesets " + std::to_string(g_shapes.size()) + " blurskip " + (g_blurHook ? std::to_string(g_blurSkipped) : "off") + " blur " + (g_lastBlur ? "yes" : "no");
     }
     if (verb == "clear") {
         std::string mon, ns;
@@ -1089,6 +1146,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     if (!g_hook || !g_hook->hook())
         throw std::runtime_error("[tessera-glass] hook failed");
 
+    blurHookInit(handle); // (an economy: without it the glass is the same)
     pointerInit(handle);
     controlsInit(handle);
     tagsInit(handle);

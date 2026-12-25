@@ -3159,7 +3159,15 @@ impl Menubar {
             }
             M::RecentRun(hid) => tessera_core::shell::ask("island.alertAct", serde_json::json!([hid])),
             M::RecentForget(hid) => tessera_core::shell::ask("island.forget", serde_json::json!([hid])),
-            M::RecentMore => bridge::call(&["panels", "open", "notificationCenter"]),
+            M::RecentMore => {
+                // (the island closes with the click: it stayed, emptied, under
+                // the pointer while Notification Center opened)
+                for b in &mut self.bars {
+                    b.hover_open = false;
+                }
+                self.refresh(st);
+                bridge::call(&["panels", "open", "notificationCenter"]);
+            }
             M::RecentClear => tessera_core::shell::ask("island.clear", serde_json::json!([])),
             M::Seek(f) => self.seek(st, f),
             M::Volume(v) => self.set_volume(st, v),
