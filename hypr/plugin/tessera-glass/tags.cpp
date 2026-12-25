@@ -5,8 +5,9 @@
 // frame and lies under the windows above it. A click goes through to the
 // window, as if it weren't there; a second one right after it, and a right
 // click, are the tag's. A window with no name shows an empty one while the
-// pointer rests on its border by that corner: a click on it (or a right click
-// on the border) names the window. The shell is told where:
+// pointer rests anywhere on its top border: a click on it or on that border
+// (dragged, it still sizes the window), or a right click there, names the
+// window. The shell is told where:
 //   tessera-tag>>edit|menu,0xADDR,x,y,w,h,px,py   its box and the pointer, global logical
 //
 // hyprctl tessera-glass tags dark|light|material [<font family>]   the look; the tags not said again right after go
@@ -86,7 +87,7 @@ constexpr STagSize kSizes[] = {{22, 11, 200, 9}, {25, 13, 260, 11}, {28, 16, 340
 constexpr float    kLeft    = 12;
 // The border's part that names its window: this far out from the edge, this
 // far along the top and down the side from the corner
-constexpr float    kEdge = 8, kEdgeX = 180, kEdgeY = 48;
+constexpr float    kEdge = 8, kEdgeY = 48;
 // (resting there: a little inside too; this long until the empty tag shows,
 // and until it goes once left)
 constexpr float    kEdgeIn = 3;
@@ -367,7 +368,8 @@ static CTesseraTag* tagAt(const Vector2D& p) {
     return found && clickable(p) ? found : nullptr;
 }
 
-// The window whose border, by its top left corner, is under the pointer:
+// The window whose top border (and down its left side a little, by the
+// corner) is under the pointer:
 // outside the app always, or where its corner is cut round
 // (`in`: or this far inside it)
 static bool hasTabs(const PHLWINDOW& w) { return g_pDecorationPositioner->getWindowDecorationReserved(w).topLeft.y > 6; }
@@ -377,7 +379,7 @@ static PHLWINDOW edgeAt(const Vector2D& p, float in = 0) {
         if (!tgMapped(w))
             continue;
         const CBox b = w->getWindowMainSurfaceBox();
-        if (p.x < b.x - kEdge || p.x >= b.x + std::min<double>(kEdgeX, b.w) || p.y >= b.y + std::min<double>(kEdgeY, b.h))
+        if (p.x < b.x - kEdge || p.x >= b.x + b.w || p.y >= b.y + std::min<double>(kEdgeY, b.h))
             continue;
         if (p.y < b.y - kEdge || (p.x >= b.x + in && p.y >= b.y + in && !tgCutCorner(w, p)) || !CTesseraTag::here(w) || tgNoBorders(w))
             continue;
@@ -469,7 +471,7 @@ static void onTagButton(IPointer::SButtonEvent e, Event::SCallbackInfo& info) {
     static PHLWINDOWREF      last;
     static clock::time_point lastAt;
     static Vector2D          lastPos;
-    // (pressed on the empty tag over the border: dragged, it sizes the window
+    // (pressed on the border, or the empty tag over it: dragged, it sizes the window
     // as the border does; let go where it was, it names it)
     static PHLWINDOWREF      pressed;
     g_held = std::max(0, g_held + (e.state == WL_POINTER_BUTTON_STATE_PRESSED ? 1 : -1));
@@ -498,6 +500,12 @@ static void onTagButton(IPointer::SButtonEvent e, Event::SCallbackInfo& info) {
     hoverTo(nullptr);
     if (!w) {
         last.reset();
+        // (its border, anywhere along it, while its empty tag shows)
+        if (auto* shown = left ? emptyTag() : nullptr; shown && shown->window() && edgeAt(p) == shown->window()) {
+            pressed = shown->window();
+            lastAt  = clock::now();
+            lastPos = p;
+        }
         return;
     }
     if (left && !t->m_empty) {
