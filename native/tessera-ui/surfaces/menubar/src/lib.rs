@@ -234,6 +234,10 @@ struct BarEntry {
     /// the current space when the strip was last made (pulled into view
     /// only when it changes: the arrows can page away from it)
     last_active: i32,
+    /// it can be seen and pressed (not under a full-screen app)
+    seen: bool,
+    /// it was put over this full-screen app: it hides its items itself
+    raised: bool,
     /// its lists, changed in place (a new model rebuilt every element: a
     /// press on a button lost when the row was made again under it)
     chips: Rows<ui::Chip>,
@@ -1504,11 +1508,20 @@ impl Menubar {
             ui.set_stats_line(more::stats_in_view(inside, card_kind, !self.island.activities.is_empty(), view.pinned_rest));
             let revealed = !cfg.auto_hide || b.hovered || panel_here || menu_here || (cfg.island && event.is_some()) || (!shell.str("names.window").is_empty() && shell.str("names.output") == b.output);
             // (the scene's blur is up: only the island comes above it, never the bar's items)
-            let chrome = !over_fs || (cfg.auto_hide && (b.hovered || panel_here || menu_here));
+            let seen = !over_fs || (cfg.auto_hide && (b.hovered || panel_here || menu_here));
+            // (over a full-screen app the compositor hides the bar, and it
+            // leaves with its space as that slides out: drawn till then. Gone
+            // here at once it left an empty strip on the space going (25 Dec).
+            // Lifted over the app, for the island, or always over it
+            // (auto-hide), nothing hides it but this.)
+            let lifted = cfg.island && over_fs && matches!(view.mode, Mode::Expanded | Mode::Pill);
+            b.raised = over_fs && (b.raised || lifted || cfg.auto_hide);
+            let chrome = seen || !b.raised;
+            b.seen = seen;
             ui.set_revealed(revealed);
             ui.set_chrome(chrome);
             // (nothing grows out of a bar nobody sees)
-            anchors::seen(&b.output, chrome);
+            anchors::seen(&b.output, seen);
             ui.set_menu_up(panel_here || menu_here);
             // left
             ui.set_logo(logo.into());
@@ -1775,7 +1788,6 @@ impl Menubar {
             }
             b.entries.set_keyed(rows, |r| r.id.clone());
             // the surface: layer, reserved zone, height
-            let lifted = cfg.island && over_fs && matches!(view.mode, Mode::Expanded | Mode::Pill);
             let layer = if cfg.auto_hide || lifted { Layer::Overlay } else { Layer::Top };
             let exclusive = if cfg.auto_hide { 0 } else { BAR_H as i32 };
             let height = Self::bar_height(st, b, &cfg);
@@ -3439,7 +3451,7 @@ impl Menubar {
         let (w, h) = b.surface.logical_size();
         let ui = &b.ui;
         let mut r = Vec::new();
-        let chrome = ui.get_chrome();
+        let chrome = b.seen;
         let revealed = ui.get_revealed();
         // (the assistant open in this island: the whole window, which covers
         // the screen meanwhile, so a press outside the island closes it)
@@ -3961,6 +3973,9 @@ impl Part for Menubar {
             fs_open: false,
             start: 0,
             last_active: 0,
+            seen: true,
+            // (made while a full-screen app is up, it may be over it)
+            raised: true,
             chips,
             entries,
             chips_key: String::new(),

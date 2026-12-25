@@ -81,6 +81,8 @@ void        holdInit();
 void        holdExit();
 void        minimizeInit();
 void        minimizeExit();
+void        travelInit(); // (the bar goes with its space: travel.cpp)
+void        travelExit();
 std::string controlsCommand(const std::string& state, const std::string& theme);
 std::string controlsStyleCommand(const std::string& style, const std::string& bg, const std::string& ink);
 
@@ -1176,6 +1178,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     dragInit(handle);
     restInit();
     holdInit(); // (trackpad long presses: hold.cpp)
+    travelInit();
     minimizeInit(); // (apps that minimize themselves: minimize.cpp)
     g_frameListener = Event::bus()->m_events.render.pre.listen([](PHLMONITOR m) {
         if (!m)
@@ -1231,6 +1234,7 @@ APICALL EXPORT void PLUGIN_EXIT() {
     tagsExit();
     holdExit();
     minimizeExit();
+    travelExit();
     if (g_cmd)
         HyprlandAPI::unregisterHyprCtlCommand(g_handle, g_cmd);
     // Free our GL objects (the plugin can be reloaded many times)
