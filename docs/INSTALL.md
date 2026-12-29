@@ -4,7 +4,9 @@ The short version is in the [README](../README.md#install). This page has the de
 
 ## Requirements
 
-- **Arch Linux**, or an Arch-based system with pacman (CachyOS, EndeavourOS). A fresh install or your current one.
+- **Arch Linux**, or an Arch-based system with pacman (CachyOS, EndeavourOS, Garuda; Manjaro once its Hyprland is new enough). A fresh install or your current one.
+- **systemd** and **sudo**. Artix (OpenRC, runit, s6, dinit), other distributions and systems with a read-only `/usr` (SteamOS) can't run it; the installer says so before it changes anything. doas and run0 don't stand in for sudo.
+- **A 64-bit PC (x86-64)**. 64-bit ARM isn't tested: there are no ready-made programs for it, so everything is built on the computer.
 - **Hyprland 0.56 or 0.57.** The installer installs Hyprland from the official repositories; [compat.json](../compat.json) holds the tested range, and Software Update holds back a Hyprland that hasn't been tested yet.
 - **Quickshell 0.3.2 or newer.** When yours is older or missing, the installer builds its own (`tools/build-quickshell.sh`), so Arch's quickshell updates don't affect it.
 - A GPU render device, sudo, an internet connection and some free disk space. The installer checks each.

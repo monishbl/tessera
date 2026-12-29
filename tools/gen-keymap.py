@@ -132,6 +132,10 @@ b("vol-mute", "XF86AudioMute", "Media", "Mute (key)", shell("volumeMute"), locke
 b("mic-key", "XF86AudioMicMute", "Media", "Mute microphone (key)", shell("micMute"), locked=True)
 b("bright-up", "XF86MonBrightnessUp", "Media", "Brightness up", shell("brightnessUp"), locked=True, repeating=True)
 b("bright-down", "XF86MonBrightnessDown", "Media", "Brightness down", shell("brightnessDown"), locked=True, repeating=True)
+# (the keyboard's own light, on laptops that leave it to the desktop: 29 Dec)
+b("kbdlight-up", "XF86KbdBrightnessUp", "Media", "Keyboard light up", shell("kbdLightUp"), locked=True, repeating=True)
+b("kbdlight-down", "XF86KbdBrightnessDown", "Media", "Keyboard light down", shell("kbdLightDown"), locked=True, repeating=True)
+b("kbdlight-toggle", "XF86KbdLightOnOff", "Media", "Keyboard light on or off", shell("kbdLightToggle"), locked=True)
 # The same on F-keys, for keyboards without media keys
 b("vol-up-f12", "$MOD + F12", "Media", "Volume up (without media keys)", shell("volumeUp"), locked=True, repeating=True)
 b("vol-down-f11", "$MOD + F11", "Media", "Volume down (without media keys)", shell("volumeDown"), locked=True, repeating=True)

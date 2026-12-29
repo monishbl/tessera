@@ -279,15 +279,16 @@ pub fn lid_needs_inhibit(cfg: &Value, caffeine: bool) -> bool {
 
 /// (source, action, timeout seconds): the hypridle listeners for both power
 /// sources, one per distinct (timeout, action). Seconds; 0 = never. Each step
-/// is clamped to come after the one before it on the same source.
-pub fn idle_listeners(cfg: &Value) -> Vec<(String, String, i64)> {
+/// is clamped to come after the one before it on the same source. No sleep
+/// where the computer can't (it was refused, with a notification, each time).
+pub fn idle_listeners(cfg: &Value, can_sleep: bool) -> Vec<(String, String, i64)> {
     let mut out = vec![];
     for (src, suffix) in [("ac", "Ac"), ("battery", "Battery")] {
         let mut last = 0;
         for action in ["dim", "lock", "off", "sleep"] {
             let key = format!("idle{}{}{}", action[..1].to_uppercase(), &action[1..], suffix);
             let mut t = cfg[&key].as_f64().unwrap_or(0.0).round().max(0.0) as i64;
-            if t == 0 {
+            if t == 0 || action == "sleep" && !can_sleep {
                 continue;
             }
             t = t.max(last);
@@ -677,10 +678,12 @@ mod tests {
     #[test]
     fn idle_steps_come_in_order() {
         let cfg = json!({"idleDimAc": 300, "idleLockAc": 100, "idleOffAc": 0, "idleSleepAc": 0, "idleDimBattery": 5, "idleSleepBattery": 900});
-        let l = idle_listeners(&cfg);
+        let l = idle_listeners(&cfg, true);
         assert_eq!(l[0], ("ac".into(), "dim".into(), 300));
         assert_eq!(l[1], ("ac".into(), "lock".into(), 300)); // clamped after dim
         assert_eq!(l[2], ("battery".into(), "dim".into(), 10)); // at least 10 s
         assert_eq!(l[3], ("battery".into(), "sleep".into(), 900));
+        // a computer that can't sleep: the rest stays
+        assert_eq!(idle_listeners(&cfg, false), l[..3]);
     }
 }

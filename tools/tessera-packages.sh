@@ -61,6 +61,17 @@ names() { # array-name file
 }
 mapfile -t PACKAGES < <(names PACKAGES "$list")
 mapfile -t DROPPED < <(names DROPPED "$list")
+# The video driver for the GPUs here (tools/gpu.sh; as install.sh picks them).
+# Intel's newer one isn't added next to the older one, which some newer chips
+# also take: that's a choice of yours
+gpu=()
+if source "$ROOT/tools/gpu.sh" 2>/dev/null; then
+    for v in GPU_INTEL GPU_INTEL_OLD GPU_NVIDIA GPU_INTEL_OLD_IDS GPU_INTEL_NONE_IDS; do mapfile -t "$v" < <(names "$v" "$list"); done
+    while read -r p; do
+        [[ $p == intel-media-driver ]] && pacman -Qq libva-intel-driver >/dev/null 2>&1 && continue
+        [[ -n "$p" ]] && PACKAGES+=("$p") && gpu+=("$p")
+    done < <(gpu_video_packages)
+fi
 
 json() { # name values...
     local out="" p
@@ -73,7 +84,10 @@ mapfile -t notmet < <([[ ${#PACKAGES[@]} -gt 0 ]] && pacman -T -- "${PACKAGES[@]
 missing=() unavailable=()
 for p in "${notmet[@]}"; do
     [[ -z "$p" ]] && continue
-    if pacman -Si -- "$p" >/dev/null 2>&1 || pacman -Sg -- "$p" >/dev/null 2>&1; then missing+=("$p"); else unavailable+=("$p"); fi
+    if pacman -Si -- "$p" >/dev/null 2>&1 || pacman -Sg -- "$p" >/dev/null 2>&1; then missing+=("$p")
+    # (a video driver the repositories don't have never stops an update: it
+    # runs without, as install.sh leaves it out)
+    elif [[ " ${gpu[*]} " != *" $p "* ]]; then unavailable+=("$p"); fi
 done
 # Not power-profiles-daemon next to another power manager (TLP, auto-cpufreq,
 # tuned): they'd fight over the same settings, and TLP's package conflicts
@@ -116,7 +130,8 @@ if [[ ${#missing[@]} -gt 0 ]]; then
         [[ "$want" == *" $p "* ]] && reasons+="${reasons:+,}\"$p\":\"$why\""
     done < <(awk '/^PACKAGES=\(/ { on = 1; next } on && /^\)/ { on = 0 }
         on && /^[[:space:]]*#/ { c = $0; sub(/^[[:space:]]*#[[:space:]]*/, "", c); next }
-        on { for (i = 1; i <= NF; i++) { if ($i ~ /^#/) break; printf "%s\t%s\n", $i, c } }' "$list")
+        on { for (i = 1; i <= NF; i++) { if ($i ~ /^#/) break; printf "%s\t%s\n", $i, c } }' "$list"
+        [[ ${#gpu[@]} -gt 0 ]] && printf '%s\tVideo playback and recording on your graphics card\n' "${gpu[@]}")
 fi
 printf '{%s,%s,%s,%s,%s,"reasons":{%s}}\n' "$(json missing "${missing[@]}")" "$(json unavailable "${unavailable[@]}")" "$(json dropped "${dropped[@]}")" \
     "$(json outdated "${outdated[@]}")" "$(json blocked "${blocked[@]}")" "$reasons"

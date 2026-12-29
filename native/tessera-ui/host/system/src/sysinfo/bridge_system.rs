@@ -24,14 +24,14 @@
 //!   state "backends" {ppd, powerShort, powerReason} (Performance: Power's hasPerformance)
 //!   state "priority" {available, on, busy, error} (host-shell probes)
 //!   state "cooldown" {active, why} (host-shell appearance)
-//!   state "captions" {hasBinary, hasModel, ready, error, languages} (desktop)
+//!   state "captions" {ready, error, languages, canDownload, mb} (desktop)
 //!   state "dictation" {hasBinary, info.models, installing, installError,
 //!        downloadProgress, downloadError, lastDownload, downloading} (desktop)
 //!   asks: fingerprint.{refresh,enroll,cancelEnroll,remove,fix,install,
 //!        setPam}, face.{refresh,install,setUpCamera,addFace,clearFaces},
 //!        quickshare.setTrusted, sharingports.retry, privacy.clearHistory, power.{setMode,
 //!        clearEnergy,energyUsers}, shellpriority.set, apps.quit,
-//!        cooldown.toggle, captions [install|download|refresh], dictation.{refresh,
+//!        cooldown.toggle, captions [download|refresh], dictation.{refresh,
 //!        cancelDownload}.
 //! Fingerprint scans (Fingerprint.scanned) are seen as a new
 //! bus "fingerprint".scanned.seq, and the firewall's ports' busy ending as
@@ -217,9 +217,6 @@ impl SystemBridge {
         let apps = energy("energyApps");
         let privacy = obj("privacy");
         let langs: Vec<Value> = cap["languages"].as_array().map(|a| a.iter().map(|l| json!({"value": l["value"], "label": l["label"]})).collect()).unwrap_or_default();
-        // Captions.hasBinary/hasModel are Dictation's (its reading is the freshest after an install or download)
-        let has_bin = b(&dict["hasBinary"]) || b(&cap["hasBinary"]);
-        let has_model = dict["info"]["models"]["tiny"].as_bool().unwrap_or(false) || b(&cap["hasModel"]);
         let s = |v: &Value| v.as_str().unwrap_or("").to_string();
         json!({
             "fingerprint": {
@@ -230,6 +227,7 @@ impl SystemBridge {
                 "gdm": !fp["info"]["gdm"].is_null() && fp["info"]["gdm"] != false,
                 "installing": b(&fp["installing"]), "installError": s(&fp["installError"]),
                 "fixing": b(&fp["fixing"]), "fixError": s(&fp["fixError"]), "slowStart": b(&fp["slowStart"]),
+                "readerId": s(&fp["reader"]["id"]), "problem": s(&fp["info"]["problem"]),
                 "enrolled": get(&fp, "enrolled", &json!([])), "fingerOrder": order, "fingerNames": finger_names,
                 "enrolling": get(&fp, "enrolling", &json!("")), "enrollStage": get(&fp, "enrollStage", &json!(0)),
                 "enrollCount": get(&fp, "enrollCount", &json!(0)), "enrollStages": get(&fp, "enrollStages", &json!(0)),
@@ -256,7 +254,7 @@ impl SystemBridge {
             "privacyRecent": get(&privacy, "recent", &json!([])),
             "power": {
                 "ppd": get(&be, "ppd", &json!(false)), "powerShort": s(&be["powerShort"]), "powerReason": s(&be["powerReason"]),
-                "hasBattery": b(&pw["hasBattery"]), "why": get(&pw, "why", &json!("")), "mode": get(&pw, "mode", &json!("balanced")),
+                "hasBattery": b(&pw["hasBattery"]), "hasLid": b(&pw["hasLid"]), "canSleep": pw["canSleep"] != false, "why": get(&pw, "why", &json!("")), "mode": get(&pw, "mode", &json!("balanced")),
                 "modeName": get(&pw, "modeName", &json!("")), "hasPerformance": b(&pw["hasPerformance"]) || b(&be["hasPerformanceProfile"]),
                 "guardError": get(&pw, "guardError", &json!("")), "ownHypridle": b(&pw["ownHypridle"]), "userHypridle": b(&pw["userHypridle"]),
                 "energyMinutes": get(&pw, "energyMinutes", &json!(0)), "energyApps": apps,
@@ -270,8 +268,8 @@ impl SystemBridge {
             "nightLight": {"on": b(&sys["nightLight"]), "temp": get(&sys, "nightLightTemp", &json!(4500)), "window": sys["nightLightWindow"].clone()},
             "cooldown": {"active": b(&cd["active"]), "why": get(&cd, "why", &json!(""))},
             "captions": {
-                "hasBinary": has_bin, "hasModel": has_model, "ready": has_bin && has_model, "error": s(&cap["error"]),
-                "downloading": dict["downloading"] == "tiny", "installing": b(&dict["installing"]), "installError": s(&dict["installError"]),
+                "ready": b(&cap["ready"]), "canDownload": get(&cap, "canDownload", &json!(true)), "mb": get(&cap, "mb", &json!(35)), "error": s(&cap["error"]),
+                "downloading": dict["downloading"] == "tinyasr",
                 "downloadProgress": get(&dict, "downloadProgress", &json!(0)), "downloadError": s(&dict["downloadError"]),
                 "lastDownload": get(&dict, "lastDownload", &json!("")), "dictDownloading": dict["downloading"].as_str().is_some_and(|d| !d.is_empty()) || b(&dict["downloading"]), "languages": langs,
             },
@@ -368,6 +366,7 @@ impl SystemBridge {
                 }
             }
             "fpFix" => ask("fingerprint.fix", json!([])),
+            "fpRefresh" => ask("fingerprint.refresh", json!([])),
             "fpInstall" => ask("fingerprint.install", json!([])),
             "fpSetPam" => {
                 if matches!(a0.as_str(), Some("polkit" | "sudo" | "login")) {
@@ -412,7 +411,6 @@ impl SystemBridge {
             // Night Light (Displays): by hand, as Control Center's tile
             "nightLight" => ask("system.setNightLight", json!([a0.as_bool().unwrap_or(false)])),
             // Live captions
-            "captionsInstall" => ask("captions", json!(["install"])),
             "captionsDownload" => ask("captions", json!(["download"])),
             "captionsCancel" => ask("dictation.cancelDownload", json!([])),
             _ => eprintln!("settings (system): no act {what}"),

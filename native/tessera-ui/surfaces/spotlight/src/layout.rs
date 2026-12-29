@@ -19,6 +19,10 @@ pub const HERO: [&str; 6] = ["Top Hit", "Calculator", "Answer", "Conversion", "D
 /// A heading's line (Glass: Inter 11 px; Material: label large, 14 px)
 pub const GLASS_HEAD_LINE: f32 = 14.0;
 pub const MATERIAL_HEAD_LINE: f32 = 18.0;
+/// Glass's rows, and its top hit: a little larger, as the first thing you'd
+/// open (Material's hero is 96)
+pub const GLASS_ROW: f32 = 40.0;
+pub const GLASS_TOP: f32 = 58.0;
 /// The lists' most (then they scroll)
 pub const GLASS_MAX: f32 = 440.0;
 pub const MATERIAL_MAX: f32 = 480.0;
@@ -66,8 +70,8 @@ pub fn glass(rows: &[Row]) -> (Vec<Entry>, f32) {
                 top = pad + GLASS_HEAD_LINE + 4.0;
             }
             e.row_y = top;
-            e.row_h = 40.0;
-            e.h = top + 40.0;
+            e.row_h = if i == 0 && r.section == "Top Hit" { GLASS_TOP } else { GLASS_ROW };
+            e.h = top + e.row_h;
         }
         y += e.h;
         out.push(e);
@@ -146,6 +150,8 @@ mod tests {
         let (e, _) = glass(&rows(&["Top Hit", "Applications"]));
         assert!(!e[0].card);
         assert_eq!((e[0].head.as_str(), e[0].head_y, e[0].row_y), ("Top hit", 2.0, 20.0));
+        // … a little larger than the others, which go on under it
+        assert_eq!((e[0].row_h, e[0].h, e[1].row_h, e[1].y), (GLASS_TOP, 20.0 + GLASS_TOP, GLASS_ROW, 20.0 + GLASS_TOP));
     }
 
     #[test]

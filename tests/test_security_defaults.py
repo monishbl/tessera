@@ -462,6 +462,7 @@ class RootHelper(unittest.TestCase):
         for bad in ('bob"; polkit.Result.YES; //', "Bob", "-x", "", "a" * 40, "bob\n"):
             with self.assertRaises(R.Refused):
                 R.quickshare_trust_rule(bad)
+        self.assertIn('subject.user === "first.last"', R.quickshare_trust_rule("first.last"))
         rule = R.quickshare_trust_rule("bob")
         self.assertIn('subject.user === "bob" && subject.active && subject.local', rule)
         self.assertIn('words.length !== 2', rule)  # (wifi-helper with no arguments, nothing else)

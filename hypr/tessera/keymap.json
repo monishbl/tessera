@@ -625,6 +625,44 @@
   }
  },
  {
+  "id": "kbdlight-up",
+  "keys": "XF86KbdBrightnessUp",
+  "group": "Media",
+  "label": "Keyboard light up",
+  "action": {
+   "shell": "kbdLightUp"
+  },
+  "opts": {
+   "locked": true,
+   "repeating": true
+  }
+ },
+ {
+  "id": "kbdlight-down",
+  "keys": "XF86KbdBrightnessDown",
+  "group": "Media",
+  "label": "Keyboard light down",
+  "action": {
+   "shell": "kbdLightDown"
+  },
+  "opts": {
+   "locked": true,
+   "repeating": true
+  }
+ },
+ {
+  "id": "kbdlight-toggle",
+  "keys": "XF86KbdLightOnOff",
+  "group": "Media",
+  "label": "Keyboard light on or off",
+  "action": {
+   "shell": "kbdLightToggle"
+  },
+  "opts": {
+   "locked": true
+  }
+ },
+ {
   "id": "vol-up-f12",
   "keys": "$MOD + F12",
   "group": "Media",

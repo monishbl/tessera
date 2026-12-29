@@ -379,6 +379,7 @@ pub fn dm_name(unit: &str) -> String {
         "lightdm" => "LightDM".into(),
         "lxdm" => "LXDM".into(),
         "xdm" => "XDM".into(),
+        o if o.starts_with("ly@") => "ly".into(),
         o => o.into(),
     }
 }

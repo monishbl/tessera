@@ -25,6 +25,48 @@ pub fn hw_encode_failure(text: &str) -> bool {
         || t.lines().any(|l| ["h264", "hevc", "av1"].iter().any(|c| l.contains(c)) && (l.contains("not supported") || l.contains("unavailable")))
 }
 
+/// Is this gpu-screen-recorder saying it can't run on these graphics at all,
+/// its CPU encoder included? It refuses software rendering (a virtual machine
+/// without 3D) and nouveau (its gl_get_gpu_info and unsupported_drm_drivers,
+/// src/utils.c): wf-recorder records there (29 Dec)
+pub fn gsr_cant_run(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["software rendering", "no /dev/dri/cardx device found", "failed to get gpu vendor", "opengl environment is not properly setup"].iter().any(|k| t.contains(k))
+}
+
+/// The package that encodes video on this computer's graphics card, from its
+/// PCI vendor and device ids ("0x8086", "0x0166"): Intel's newer driver knows
+/// Broadwell (2014) on; tools/packages.sh has the whole list. None: nothing
+/// to install would help (AMD's is in mesa; a virtual machine)
+pub fn encoder_package(vendor: &str, device: &str) -> Option<&'static str> {
+    match vendor {
+        "0x10de" => Some("libva-nvidia-driver"),
+        "0x8086" => {
+            let id = device.trim_start_matches("0x");
+            let old = ["004", "01", "04", "0a0", "0a1", "0a2", "0c", "0d", "0f3", "22b", "2a", "2e"].iter().any(|p| id.starts_with(p));
+            Some(if old { "libva-intel-driver" } else { "intel-media-driver" })
+        }
+        _ => None,
+    }
+}
+
+/// What to install for this computer's graphics ("": nothing known helps)
+fn encoder_hint() -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for e in std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if !n.starts_with("card") || n.contains('-') {
+            continue;
+        }
+        let read = |f: &str| std::fs::read_to_string(e.path().join("device").join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
+        if let Some(p) = encoder_package(&read("vendor"), &read("device")).filter(|p| !out.contains(p)) {
+            out.push(p);
+        }
+    }
+    out.sort_unstable();
+    if out.is_empty() { String::new() } else { format!("Install {}", out.join(" or ")) }
+}
+
 /// "x,y wxh" → gpu-screen-recorder's -region WxH+X+Y
 pub fn gsr_region(region: &str) -> String {
     let parse = || -> Option<String> {
@@ -79,8 +121,6 @@ fn source_muted(h: &Host, mic: &str) -> bool {
 pub fn written(file: &str) -> bool {
     tessera_core::away::stat(std::path::Path::new(file)).is_none_or(|s| s.file && s.len > 0)
 }
-
-const CPU_NOTE: &str ="Hardware video encoding isn't available (install intel-media-driver for Intel or libva-nvidia-driver for NVIDIA); recorded with the CPU instead";
 
 impl ScreenSvc {
     fn rec_cfg_str(h: &Host, k: &str, d: &str) -> String {
@@ -378,7 +418,7 @@ impl ScreenSvc {
         // computer's sound was missing and nothing said so)
         let lost = lost_sound(self.gsr(), &mic, cfg["systemAudio"].as_bool().unwrap_or(true));
         if self.island_says(h) {
-            let (sub, ms) = if lost { (LOST_SOUND, 7000) } else { ("Stop it here or with Super+Shift+R", 3000) };
+            let (sub, ms) = if lost { (LOST_SOUND.to_string(), 7000) } else { (format!("Stop it here or with {}", tessera_core::mainkey::said("SUPER SHIFT R")), 3000) };
             util::island_post(h, json!({"kind": "recording", "icon": "record", "title": "Recording", "subtitle": sub, "color": "danger"}), ms);
         } else if lost {
             tessera_core::util::notify("Screen Recording", "", "normal", "Recording the microphone only", LOST_SOUND);
@@ -503,9 +543,18 @@ impl ScreenSvc {
                     return self.launch(h, w, true, true);
                 }
             }
+            // it can't run here at all: the other recorder, from now on
+            if self.gsr() && self.tool(2) && !self.locked && tessera_core::util::now_ms() - self.started < 10000 && gsr_cant_run(&err) {
+                eprintln!("Recorder: gpu-screen-recorder can't use these graphics, wf-recorder instead: {}", err.trim().lines().last().unwrap_or(""));
+                self.gsr_no = true;
+                if let Some(w) = self.last_what.clone() {
+                    return self.launch(h, w, false, true);
+                }
+            }
             let e = err.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").to_string();
             if self.cpu_encoding && hw_encode_failure(&err) {
-                self.rec_failed(h, "Hardware video encoding isn't available and the CPU encoder failed too. Install intel-media-driver (Intel) or libva-nvidia-driver (NVIDIA), or install wf-recorder.");
+                let hint = encoder_hint();
+                self.rec_failed(h, &format!("Your graphics card can't encode video now, and the CPU encoder failed too. {}.", if hint.is_empty() { "Install wf-recorder".to_string() } else { format!("{hint}, or wf-recorder") }));
             } else if !e.is_empty() {
                 self.rec_failed(h, &e);
             } else {
@@ -523,11 +572,13 @@ impl ScreenSvc {
             } else {
                 self.saved(h, &f);
             }
-            if self.cpu_encoding {
+            // (said when there's something to install; else it's just how it records here)
+            let hint = if self.cpu_encoding { encoder_hint() } else { String::new() };
+            if !hint.is_empty() {
                 if self.island_says(h) {
-                    util::island_post(h, json!({"kind": "recording", "icon": "info", "title": "Recorded with the CPU", "subtitle": "Install intel-media-driver or libva-nvidia-driver", "color": "orange"}), 8000);
+                    util::island_post(h, json!({"kind": "recording", "icon": "info", "title": "Recorded with the CPU", "subtitle": hint, "color": "orange"}), 8000);
                 } else {
-                    util::notify("Screen Recording", "Recorded with the CPU", CPU_NOTE);
+                    util::notify("Screen Recording", "Recorded with the CPU", &format!("Your graphics card can't encode video now. {hint} to record with it."));
                 }
             }
         }
@@ -659,6 +710,29 @@ mod tests {
         assert!(!written(&d.join("none.mp4").to_string_lossy()));
         assert!(!written(&d.to_string_lossy()));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn graphics_the_gpu_recorder_refuses_go_to_the_other_one() {
+        assert!(gsr_cant_run("gsr error: your opengl environment is not properly setup. It's using llvmpipe (software rendering) for opengl instead of your graphics card. Please make sure your graphics driver is properly installed"));
+        assert!(gsr_cant_run("gsr error: failed to get gpu vendor"));
+        assert!(!gsr_cant_run("gsr error: failed to create vaapi context"));
+        assert!(!gsr_cant_run("Error: unknown monitor DP-9"));
+        // (only a warning: it goes on)
+        assert!(!gsr_cant_run("gsr warning: unknown (unsupported) gpu vendor: Foo, renderer: Bar, recording may not work but continuing anyways"));
+    }
+
+    #[test]
+    fn the_encoder_to_install_follows_the_card() {
+        assert_eq!(encoder_package("0x8086", "0x0166"), Some("libva-intel-driver")); // Ivy Bridge
+        assert_eq!(encoder_package("0x8086", "0x22b1"), Some("libva-intel-driver")); // Braswell
+        assert_eq!(encoder_package("0x8086", "0x1616"), Some("intel-media-driver")); // Broadwell
+        assert_eq!(encoder_package("0x8086", "0x0a84"), Some("intel-media-driver")); // Apollo Lake, beside Haswell's 0a..
+        assert_eq!(encoder_package("0x8086", "0x64a0"), Some("intel-media-driver")); // Lunar Lake (xe)
+        assert_eq!(encoder_package("0x10de", "0x25a2"), Some("libva-nvidia-driver"));
+        for (v, d) in [("0x1002", "0x73df"), ("0x1af4", "0x1050"), ("0x1234", "0x1111"), ("", "")] {
+            assert_eq!(encoder_package(v, d), None);
+        }
     }
 
     #[test]

@@ -273,8 +273,10 @@ impl Island {
         }
         let (uid, quiet) = self.post_here(h, &mut e, ms);
         if uid != 0 {
-            // (a live entry's quiet change: in place, no pop: live.rs)
-            self.forward(h, if quiet { "update" } else { "post" }, uid, &e, ms);
+            // (a live entry's quiet change: in place, no pop: live.rs. The
+            // whole event, not a patch: earbuds that connected kept the
+            // offer's "Connect" beside "Connected")
+            self.forward(h, if quiet { "change" } else { "post" }, uid, &e, ms);
         }
         uid
     }
@@ -351,9 +353,11 @@ impl Island {
                 let kind = s(e, "kind");
                 self.keep_act(h, hid, e, &kind, &a);
                 match up {
-                    // its card is up: changed in place, quietly (its time as it was)
+                    // its card is up: changed in place, quietly (its time as
+                    // it was, or its own when that's sooner)
                     Some(i) => {
                         let al = &mut self.alerts[i];
+                        al.expires = al.expires.min(now + ms);
                         al.event = e.clone();
                         (al.on_action, al.on_action2, al.more, al.hid) = (a, a2, more, hid);
                         return (al.uid, true);
@@ -481,7 +485,8 @@ impl Island {
     /// Island.record: a line for the history (the hid, 0 when it is not kept)
     fn record(&mut self, h: &mut Host, e: &Value, same: i64) -> i64 {
         let kind = s(e, "kind");
-        if UNRECORDED.contains(&kind.as_str()) || e["title"].as_str().map_or(true, str::is_empty) {
+        // (transient: a key's own echo, nothing to look back at)
+        if UNRECORDED.contains(&kind.as_str()) || e["transient"] == true || e["title"].as_str().map_or(true, str::is_empty) {
             return 0;
         }
         let now = now_ms();

@@ -136,6 +136,9 @@ Singleton {
         { name: "micMute", label: "Mute microphone" },
         { name: "brightnessUp", label: "Brightness up" },
         { name: "brightnessDown", label: "Brightness down" },
+        { name: "kbdLightUp", label: "Keyboard light up" }, // (Rust shell)
+        { name: "kbdLightDown", label: "Keyboard light down" }, // (Rust shell)
+        { name: "kbdLightToggle", label: "Keyboard light on or off" }, // (Rust shell)
         { name: "mediaPlay", label: "Play or pause" },
         { name: "mediaNext", label: "Next track" },
         { name: "mediaPrev", label: "Previous track" },

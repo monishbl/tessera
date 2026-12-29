@@ -21,8 +21,9 @@ pub struct Placed {
 }
 
 fn placed_of(m: &Value) -> Placed {
-    let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
-    Placed { name: s(&m["name"]), x: n("x"), y: n("y"), w: n("lw").max(1.0), h: n("lh").max(1.0) }
+    // (the built-in one turned with the computer: as it stands upright)
+    let n = |k: &str, own: &str| m["own"][own].as_f64().or(m[k].as_f64()).unwrap_or(0.0);
+    Placed { name: s(&m["name"]), x: n("x", "x"), y: n("y", "y"), w: n("lw", "w").max(1.0), h: n("lh", "h").max(1.0) }
 }
 
 /// Night Light (host system.rs: hyprsunset, and its schedule): on now (by
@@ -60,6 +61,46 @@ fn night_light(cx: &mut Ctx, p: &mut Page) {
         .row(Row::new("From").choice(&labels, fi, fid).visible(values[at] == "custom"))
         .row(Row::new("To").choice(&labels, ti, tid).visible(values[at] == "custom"))
         .row(Row::new("Colour temperature").detail(format!("{temp} K")).slider(temp as f32, 2500.0, 6000.0, 100.0, set_temp).words("Warmer", "Cooler").width(240.0));
+}
+
+/// The built-in screen turning with the computer (host input/rotation.rs):
+/// only where a sensor tells which way it's held, installed from here when
+/// the package that reads it isn't there
+fn turning(cx: &mut Ctx, p: &mut Page) {
+    let f = feed(cx);
+    let r = &f["rotation"];
+    if r["sensor"].as_bool() != Some(true) {
+        return;
+    }
+    let ready = r["ready"].as_bool().unwrap_or(false);
+    let installing = r["installing"].as_bool().unwrap_or(false);
+    let error = s(&r["installError"]);
+    let on = ready && cx.b("displays.autoRotate");
+    let flip = cx.toggle("displays.autoRotate");
+    let install = cx.on(|cx, _| ask(cx, "rotationInstall", Value::Null));
+    let (locked, lock) = (cx.b("displays.rotationLock"), cx.toggle("displays.rotationLock"));
+    let (always, unfolded) = (cx.b("displays.rotateUnfolded"), cx.toggle("displays.rotateUnfolded"));
+    let switch = r["switch"].as_bool().unwrap_or(false);
+    let label = "Turn the screen by itself";
+    let detail = "When you hold the computer another way up";
+    p.group("Rotation")
+        .footer(if switch && !always {
+            "Only the built-in screen turns, with touch and pens, while the computer is folded into a tablet. Opened as a laptop, it goes back. The login screen never turns."
+        } else {
+            "Only the built-in screen turns, with touch and pens. The login screen never turns."
+        })
+        .row(if ready {
+            Row::new(label).detail(detail).switch(on, flip)
+        } else {
+            Row::new(label)
+                .detail(if error.is_empty() { format!("{detail}. Needs iio-sensor-proxy; it asks for your password once.") } else { error.clone() })
+                .tone(if error.is_empty() { 0 } else { 2 })
+                .button(if installing { "Installing…" } else { "Install" }, install)
+                .busy(installing)
+                .enabled(!f["updatesRunning"].as_bool().unwrap_or(false))
+        })
+        .row(Row::new("Rotation lock").visible(on).detail("Keeps the screen the way it is now; also a tile in Quick Settings").switch(locked, lock))
+        .row(Row::new("Also when it isn't folded").visible(on && switch).detail("If the screen doesn't turn when you fold it, turn this on").switch(always, unfolded));
 }
 
 /// The box around every display (canvas.box)
@@ -119,7 +160,9 @@ pub fn drop_at(ps: &[Placed], name: &str, lx: f64, ly: f64) -> Vec<(String, f64,
         .collect()
 }
 
-/// A display's resolutions, largest first, the first marked Native: (value, label)
+/// A display's resolutions, largest first, its own marked Native: (value,
+/// label). Its own is the first it lists (the kernel puts the preferred mode
+/// first), not the largest: many 4K TVs also take 4096 × 2160
 pub fn resolutions(m: &Value) -> Vec<(String, String)> {
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<(String, String, f64)> = Vec::new();
@@ -131,10 +174,10 @@ pub fn resolutions(m: &Value) -> Vec<(String, String)> {
         }
         out.push((key, format!("{w} × {h}"), w * h));
     }
-    out.sort_by(|a, b| b.2.total_cmp(&a.2));
     if let Some(f) = out.first_mut() {
         f.1.push_str("  (Native)");
     }
+    out.sort_by(|a, b| b.2.total_cmp(&a.2));
     out.into_iter().map(|x| (x.0, x.1)).collect()
 }
 
@@ -346,10 +389,11 @@ pub fn displays(cx: &mut Ctx, p: &mut Page) {
         });
         rows.push(Row::new("Scale").visible(shown).detail("Larger makes text and controls bigger; smaller fits more on screen").choice(&sc.iter().map(|x| x.1.clone()).collect::<Vec<_>>(), at, pick).width(260.0));
         // Rotation
-        let t = m["transform"].as_i64().unwrap_or(0);
+        let t = m["own"]["transform"].as_i64().or(m["transform"].as_i64()).unwrap_or(0);
+        let turns = m["builtIn"].as_bool() == Some(true) && f["rotation"]["ready"].as_bool() == Some(true) && cx.b("displays.autoRotate");
         let n = name.clone();
         let pick = cx.on(move |cx, a| ask(cx, "displaysSet", json!([n, {"transform": (a.i as i64).clamp(0, 3) + if t >= 4 { 4 } else { 0 }}])));
-        rows.push(Row::new("Rotation").visible(shown).segmented(&["Standard", "90°", "180°", "270°"], (t % 4) as i32, pick).width(260.0));
+        rows.push(Row::new("Rotation").visible(shown).detail(if turns { "How the screen stands with the computer upright" } else { "" }).segmented(&["Standard", "90°", "180°", "270°"], (t % 4) as i32, pick).width(260.0));
         // Brightness over DDC/CI
         let ddc = &f["ddc"];
         let built_in = ["eDP", "LVDS", "DSI"].iter().any(|p| name.starts_with(p));
@@ -368,6 +412,7 @@ pub fn displays(cx: &mut Ctx, p: &mut Page) {
             .tone(if problem.is_empty() { 0 } else { 2 })
             .detail(match problem.as_str() {
                 "module" => "ddcutil can't reach displays because the i2c-dev module isn't loaded. Run sudo modprobe i2c-dev (to load it at every start: echo i2c-dev | sudo tee /etc/modules-load.d/i2c-dev.conf), then check again.",
+                "none" => "This computer's graphics has no control line to its displays (a virtual machine, a USB display adapter): use the display's own buttons.",
                 "access" => "ddcutil isn't allowed to open /dev/i2c-*. Add yourself to the i2c group (sudo usermod -aG i2c $USER), log out and back in, then check again.",
                 _ if !ddc["scanned"].as_bool().unwrap_or(false) || scanning => "Looking for DDC/CI support…",
                 _ => "This display doesn't answer DDC/CI. Turn on DDC/CI in the display's own menu, then check again.",
@@ -385,6 +430,8 @@ pub fn displays(cx: &mut Ctx, p: &mut Page) {
             g.row(r);
         }
     }
+
+    turning(cx, p);
 
     // ── Wireless displays ──
     let mi = &f["mirroring"];
@@ -488,11 +535,11 @@ pub fn displays(cx: &mut Ctx, p: &mut Page) {
         let fixed = cx.s("menubar.spacesShown") == "fixed";
         let np = cx.pick("workspaces.numbering", &["perDisplay", "sequential"]);
         p.group("Switching displays")
-            .footer(if sequential && !fixed {
+            .footer(tessera_core::mainkey::worded(if sequential && !fixed {
                 "Spaces are numbered 1, 2, 3 … across all displays, left to right: Super+number goes to that space wherever it is."
             } else {
                 "Each display has its own spaces, numbered from 1: Super+number goes to that space on the display you're on."
-            })
+            }))
             .row(Row::new("Number spaces")
                 .detail(if fixed { "With Spaces shown set to Fixed number (Menu Bar), each display numbers its own" } else if sequential { "One sequence across all displays" } else { "Each display from 1" })
                 .segmented(&["On each display", "Across all displays"], if sequential { 1 } else { 0 }, np)
@@ -561,6 +608,10 @@ mod tests {
         let r = resolutions(&m);
         assert_eq!(r[0], ("1920x1080".to_string(), "1920 × 1080  (Native)".to_string()));
         assert_eq!(r.len(), 2);
+        // a 4K TV that also takes the cinema size: 4K is its own
+        let tv = json!({"modes": [{"w": 3840, "h": 2160, "r": 60.0, "text": "a"}, {"w": 4096, "h": 2160, "r": 60.0, "text": "b"}, {"w": 1920, "h": 1080, "r": 60.0, "text": "c"}]});
+        let r = resolutions(&tv);
+        assert_eq!(r.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["4096 × 2160", "3840 × 2160  (Native)", "1920 × 1080"]);
         assert_eq!(rates(&m)[0], ("1920x1080@144.00".to_string(), "144 Hz".to_string()));
         assert_eq!(rate(&m), "1920x1080@60.00");
         assert_eq!(fastest(&m, "1920x1080").as_deref(), Some("1920x1080@144.00"));

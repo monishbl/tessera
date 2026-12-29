@@ -133,6 +133,12 @@ pub fn spawn(tx: Sender<Msg>) {
     start(tx, dir);
 }
 
+/// The backlight to go on with once `dir` is gone: only a different one
+/// (the same one coming back is waited for)
+fn another(dir: &Path, found: Option<PathBuf>) -> Option<PathBuf> {
+    found.filter(|d| d != dir)
+}
+
 fn start(tx: Sender<Msg>, dir: PathBuf) {
     let first = reading(&dir);
     if let Ok(mut s) = SHARED.lock() {
@@ -150,8 +156,16 @@ fn start(tx: Sender<Msg>, dir: PathBuf) {
                 // (the device went, a GPU driver unloaded or a panel switched
                 // off with its output: no backlight until it's back, and no
                 // busy loop on a file that's gone)
-                if !dir.join("max_brightness").exists() && !gone(&dir) {
-                    return;
+                if !dir.join("max_brightness").exists() {
+                    if !gone(&dir) {
+                        return;
+                    }
+                    // (the panel is another card's now, or its driver came
+                    // back under another name: amdgpu_bl0, amdgpu_bl1; 29 Dec)
+                    if let Some(d) = another(&dir, find()) {
+                        start(tx, d);
+                        return;
+                    }
                 }
                 std::thread::sleep(Duration::from_secs(5));
                 continue;
@@ -234,7 +248,7 @@ pub fn set(v: f64) {
                     "/org/freedesktop/login1/session/auto",
                     Some("org.freedesktop.login1.Session"),
                     "SetBrightness",
-                    &("backlight", name.as_str(), raw),
+                    &logind_args(&name, raw),
                 );
                 if let Err(e) = r {
                     // (logind finds the session by the caller: a shell started
@@ -267,6 +281,13 @@ pub fn set(v: f64) {
     }
 }
 
+/// SetBrightness's arguments: "ssu" (org.freedesktop.login1(5)). The level
+/// went as a 64-bit number, which logind refuses, so every change took
+/// brightnessctl, and without it the keys did nothing (30 Dec)
+fn logind_args(name: &str, raw: u64) -> (&'static str, &str, u32) {
+    ("backlight", name, raw.min(u32::MAX as u64) as u32)
+}
+
 /// A level (0..1) as the device's raw value: never 0 (on a backlight of a
 /// few steps 1 % would round to off, a black screen) unless it has no steps
 fn raw_level(v: f64, max: u64) -> u64 {
@@ -286,6 +307,13 @@ mod tests {
         assert_eq!(raw_level(0.5, 24), 12);
         assert_eq!(raw_level(1.0, 96000), 96000);
         assert_eq!(raw_level(0.01, 0), 0);
+    }
+
+    #[test]
+    fn logind_takes_the_level() {
+        let m = zbus::message::Message::method_call("/", "SetBrightness").unwrap().build(&logind_args("intel_backlight", 96000)).unwrap();
+        // (written with the tuple's brackets; the message has them off)
+        assert_eq!(m.body().signature().to_string().trim_matches(['(', ')']), "ssu");
     }
 
     #[test]
@@ -309,6 +337,18 @@ mod tests {
         std::fs::write(d.join("max_brightness"), "0\n").unwrap();
         assert!(!reading(&d).present);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_backlight_that_comes_back_under_another_name() {
+        let base = class("again", &[("amdgpu_bl0", "255", false)]);
+        let old = find_in(&base).unwrap();
+        assert_eq!(another(&old, find_in(&base)), None);
+        std::fs::remove_dir_all(&old).unwrap();
+        assert_eq!(another(&old, find_in(&base)), None);
+        let _ = class("again", &[("amdgpu_bl1", "255", false)]);
+        assert_eq!(another(&old, find_in(&base)), Some(base.join("amdgpu_bl1")));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A fake /sys/class/backlight: (name, max, its connector disabled)

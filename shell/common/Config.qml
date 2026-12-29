@@ -608,6 +608,8 @@ Singleton {
             property JsonObject search: JsonObject {
                 property string engine: "google" // (Rust shell) where every web search of Tessera's goes: google | duckduckgo | bing | brave | startpage
                 property bool webResults: true // (Rust shell) Search shows the engine's results page under yours, a moment after you stop typing
+                property bool pins: true // (Rust shell) your pinned apps and saved spaces in Search before you type, and in the Overview
+                property var pinned: null // (Rust shell) the apps pinned there (desktop ids); null: the Dock's
                 property bool extensions: true // (Rust shell) Search runs your programs in ~/.config/tessera/spotlight.d (docs/search-extensions.md); none there: nothing runs
                 property bool index: true // (Rust shell) Search finds words inside your files and screenshots, from an index kept on this computer alone; off deletes it
                 property list<string> indexFolders: ["xdg:documents", "xdg:downloads", "xdg:desktop", "xdg:screenshots"] // the folders it looks in: these names (right in every language) or whole paths
@@ -720,6 +722,10 @@ Singleton {
             }
             property JsonObject keyboard: JsonObject {
                 property string superTap: "overview" // tapping Super alone: overview | spotlight | none
+                // the main key and Alt and Super swapped (Rust shell and
+                // hypr/tessera/main-key.lua): super | alt | caps
+                property string mainKey: "super"
+                property bool swapAltSuper: false
                 // the on-screen keyboard's button beside password fields (lock,
                 // login, the admin password dialog; Rust shell): always | touch | off
                 property string oskButton: "touch"
@@ -734,7 +740,7 @@ Singleton {
                 property bool menubar: true // an icon in the menu bar while it holds something
             }
             property JsonObject dictation: JsonObject {
-                property string model: "base" // tiny | base | small | medium | large-v3-turbo (assets/scripts/dictate.py)
+                property string model: "tinyasr" // tinyasr | tiny | base | small | medium | large-v3-turbo (assets/scripts/dictate.py)
                 property string language: "" // a code ("en"), "auto", or "" for the system's language
                 property bool sounds: true // a tick as it starts and stops listening
             }
@@ -809,6 +815,12 @@ Singleton {
                 property int cornerSize: 24 // logical pixels at each end of a monitor edge
                 property string focus: "hover" // window focus: hover (follows the pointer; Hyprland's default) | click
             }
+            property JsonObject tablet: JsonObject {
+                // (Rust shell) drawing tablets without a screen, by name:
+                // { display: all | focused | a display's description, area: 20 .. 100,
+                //   keepProportions, leftHanded, relative }
+                property var devices: null
+            }
             property JsonObject trackpad: JsonObject {
                 // Trackpads (Settings → Trackpad); gestures live in keybinds.json
                 property real speed: 0 // -1 .. 1
@@ -830,6 +842,12 @@ Singleton {
                 property bool directionalSound: true
                 // (Rust Settings → Displays → Graphics; kept here so the fallback keeps it)
                 property bool discreteGpu: false
+                // The built-in screen turns with the computer (Rust only, 30 Dec;
+                // with an accelerometer and iio-sensor-proxy): on, staying as it is
+                // now, and turning on a 2-in-1 that isn't folded too
+                property bool autoRotate: false
+                property bool rotationLock: false
+                property bool rotateUnfolded: false
             }
             property JsonObject switcher: JsonObject {
                 property bool enabled: true // Alt+Tab window switcher with previews

@@ -477,7 +477,7 @@ impl System {
 
     fn power_now(&mut self, h: &mut Host, action: &str, anyway: bool) {
         if action == "logout" {
-            tessera_core::services::bridge::run(&["hyprctl", "dispatch", "hl.dsp.exit()"]);
+            tessera_core::services::bridge::run(logout_command(&compositor_cgroup()));
             return;
         }
         if action == "lock" {
@@ -497,6 +497,11 @@ impl System {
         if sandboxed() {
             // (systemctl would reach the real machine through the shared bus)
             helpers::notify_send(&["-a", "Tessera sandbox", &format!("Skipped {action}"), &cmd.join(" ")]);
+        } else if action == "sleep" && crate::bus::field("Power", "canSleep") == false {
+            // (from the menus, a key, the lid: locked is the most it can do;
+            // it used to be refused in logind's own words; 29 Dec)
+            self.set_locked(h, true);
+            helpers::notify_send(&["-a", "Tessera", "-i", "system-shutdown", "This computer can't sleep", "It's locked instead. Shut it down to save power."]);
         } else if action == "sleep" {
             self.sleep_pending = true;
             self.sleep_asked = helpers::now_ms();
@@ -915,7 +920,7 @@ impl Service for System {
                         // Sleep only once the compositor confirms the lock: never sleep
                         // with the desktop open
                         if std::mem::take(&mut self.sleep_pending) && !sleep_stale(self.sleep_asked, helpers::now_ms()) {
-                            helpers::notify_send(&["-a", "Tessera", "-i", "system-lock-screen", "Didn't sleep", "The screen couldn't be locked, so the computer stayed awake. Lock it first (Super+L), then choose Sleep."]);
+                            helpers::notify_send(&["-a", "Tessera", "-i", "system-lock-screen", "Didn't sleep", &format!("The screen couldn't be locked, so the computer stayed awake. Lock it first ({}), then choose Sleep.", tessera_core::mainkey::said("SUPER L"))]);
                         }
                     }
                     "gestureReload" => Self::reload_config(),
@@ -1054,6 +1059,32 @@ pub(crate) fn run_power(cmd: &[&str], action: &str) {
     });
 }
 
+/// The systemd unit this session's Hyprland runs in (/proc/<pid>/cgroup; the
+/// pid is the first line of its lock file), "" when it can't be read
+fn compositor_cgroup() -> String {
+    let sig = tessera_core::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
+    if sig.is_empty() {
+        return String::new();
+    }
+    let lock = std::fs::read_to_string(util::runtime_dir().join("hypr").join(sig).join("hyprland.lock")).unwrap_or_default();
+    let Some(pid) = lock.lines().next().and_then(|l| l.trim().parse::<u32>().ok()) else { return String::new() };
+    std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default()
+}
+
+/// How this session ends. One that uwsm started ("Hyprland (uwsm-managed)"
+/// at the login screen: Hyprland is wayland-wm@….service then) by `uwsm
+/// stop`: ended by Hyprland itself, it's taken from under its apps, which
+/// are then killed instead of closed (wiki.hypr.land, uwsm; uwsm(1): "Do not
+/// use compositor's native exit mechanism"). By this Hyprland's own unit,
+/// not by whether uwsm is there: another session of yours may be uwsm's.
+fn logout_command(cgroup: &str) -> &'static [&'static str] {
+    if cgroup.contains("/wayland-wm@") {
+        &["sh", "-c", "uwsm stop || exec hyprctl dispatch 'hl.dsp.exit()'"]
+    } else {
+        &["hyprctl", "dispatch", "hl.dsp.exit()"]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1140,6 +1171,15 @@ mod tests {
         assert_eq!(refused("shutdown", "").1, "systemctl stopped with an error.");
         let (t, b) = refused("sleep", "Operation inhibited by \"mpv\".");
         assert!(t == "Didn't sleep" && b.starts_with("An app is keeping"), "{b}");
+    }
+    #[test]
+    fn a_uwsm_session_is_ended_by_uwsm() {
+        let uwsm = "0::/user.slice/user-1000.slice/user@1000.service/session.slice/wayland-wm@hyprland.desktop.service\n";
+        assert_eq!(logout_command(uwsm)[..2], ["sh", "-c"]);
+        assert!(logout_command(uwsm)[2].starts_with("uwsm stop || "));
+        for plain in ["0::/user.slice/user-1000.slice/session-2.scope\n", ""] {
+            assert_eq!(logout_command(plain), ["hyprctl", "dispatch", "hl.dsp.exit()"]);
+        }
     }
     #[test]
     fn an_ended_child_is_told_from_a_running_one() {

@@ -72,6 +72,21 @@ elif a[:1] == ["get-default-sink"]:
     def set_cards(self, *cards):
         self.state.write_text(json.dumps({"cards": list(cards)}))
 
+    def test_a_usb_headset_is_not_built_in(self):
+        usb = dict(card("off"), name="alsa_card.usb-Acme_Headset-00", properties={"device.bus": "usb", "device.description": "Acme Headset"})
+        self.set_cards(usb)
+        rows = self.run_script("list")[1]
+        self.assertIn("Acme Headset", [r["name"] for r in rows])
+        self.assertFalse([r for r in rows if r["name"].startswith("Built-in")])
+
+    def test_pro_audio_is_left_alone(self):
+        self.set_cards(card("pro-audio"))
+        self.assertEqual(self.run_script("list"), (0, []))
+
+    def test_no_sound_card(self):
+        self.set_cards()
+        self.assertEqual(self.run_script("list"), (0, []))
+
     def test_monitor_speakers_offered_keeping_the_microphone(self):
         self.set_cards(card("output:analog-stereo+input:analog-stereo"))
         code, rows = self.run_script("list")

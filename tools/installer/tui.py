@@ -190,7 +190,7 @@ class Installer:
         self.dry = "--dry-run" in passthrough
         have = set(facts.get("installed", ()))
         sysinfo = system or {}
-        dm = facts.get("display_manager", "")
+        dm = facts.get("display_manager", "").split("@")[0]  # (ly@tty2: ly)
         self.look = Radio([("glass", "Glass", "Translucent glass, like macOS. App icons start Clear."),
                            ("material", "Material", "Android's Material You. App icons start Themed.")], "glass")
         self.mode = Radio([("auto", "Automatic", "Light by day, dark at night"),
@@ -516,7 +516,8 @@ class Installer:
         if gpus:
             rows.add_row(Text("Graphics", style="dim"), Text("; ".join(gpus)))
         for s in f.get("screens", []):
-            rows.add_row(Text("Screen", style="dim"), Text("{} {}×{}, {:.1f}\"".format(s["name"], s["width"], s["height"], s["inches"])))
+            rows.add_row(Text("Screen", style="dim"), Text("{} {}×{}".format(s["name"], s["width"], s["height"])
+                                                            + (", {:.1f}\"".format(s["inches"]) if s["inches"] else "")))
         if f.get("fingerprint"):
             rows.add_row(Text("Fingerprint", style="dim"), Text(f["fingerprint"]["name"]))
         if f.get("ir_camera"):

@@ -91,6 +91,65 @@ class Unsupported(Root):
         self.assertNotIn("unsupported", fp.find_reader())
 
 
+class HwdbUnsupported(Root):
+    """systemd's list ends with readers known not to work: "Found… Restart"
+    showed for them for ever (29 Dec)"""
+    HW = ("# Supported by libfprint driver elan\nusb:v04F3p0903*\nusb:v04F3p0907*\n ID_AUTOSUSPEND=1\n"
+          "# Known unsupported devices\nusb:v04F3p036B*\nusb:v27C6p5110*\nusb:v04F3p0903*\n ID_AUTOSUSPEND=1\n")
+
+    def test_the_two_lists(self):
+        self.write(fp.HWDB, self.HW)
+        # (one in both is driven)
+        self.assertEqual(fp.hwdb_readers(), ({"04f3:0903", "04f3:0907"}, {"04f3:036b", "27c6:5110"}))
+
+    def test_a_reader_without_a_driver_says_so(self):
+        self.write(fp.HWDB, self.HW)
+        self.usb("1-1", "04f3", "036b")
+        r = fp.find_reader()
+        self.assertEqual(r, {"id": "04f3:036b", "name": "Fingerprint reader", "unsupported": True})
+        self.assertEqual(fp.needs(r), ([], []))
+
+    def test_its_maker_is_named(self):
+        self.write(fp.HWDB, self.HW)
+        self.usb("1-1", "27c6", "5110")
+        self.assertEqual(fp.find_reader()["name"], "Goodix fingerprint reader")
+
+    def test_a_driven_one_wins(self):
+        self.write(fp.HWDB, self.HW)
+        self.usb("1-1", "27c6", "5110")
+        self.usb("1-2", "04f3", "0907")
+        self.assertNotIn("unsupported", fp.find_reader())
+
+
+    def test_one_that_works_is_never_called_undriven(self):
+        # (python-validity, a TOD driver: fprintd has it, whatever the lists say)
+        self.write(fp.HWDB, self.HW)
+        self.usb("1-1", "04f3", "036b")
+        r = fp.find_reader()
+        self.assertNotIn("unsupported", fp.seen(r, True))
+        self.assertTrue(fp.seen(r, False)["unsupported"])
+        self.assertIsNone(fp.seen(None, True))
+
+
+class Problem(unittest.TestCase):
+    def why(self, message):
+        class F:
+            def device(self):
+                raise RuntimeError(message)
+        old, fp.Fprint = fp.Fprint, F
+        try:
+            return fp.enrolled()
+        finally:
+            fp.Fprint = old
+
+    def test_what_fprintd_says(self):
+        e = "GDBus.Error:net.reactivated.Fprint.Error."
+        self.assertEqual(self.why(e + "NoSuchDevice: No devices available"), (False, [], "noDevice"))
+        self.assertEqual(self.why(e + "PermissionDenied: Not Authorized"), (False, [], "notAllowed"))
+        self.assertEqual(self.why(e + "NoEnrolledPrints: none"), (True, [], ""))
+        self.assertEqual(self.why("Timeout was reached"), (False, [], "noAnswer"))
+
+
 class Needs(Root):
     cv3 = {"id": "0a5c:5843", "name": "Broadcom ControlVault 3"}
 

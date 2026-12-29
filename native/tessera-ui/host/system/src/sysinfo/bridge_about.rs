@@ -89,6 +89,9 @@ pub struct About {
     feat: Value,
     feat_running: bool,
     feat_result: Value,
+    /// one feature set up from its own page (Printers, Phone & Sharing): its
+    /// id while it runs; how it goes is bus "featureRun" {id, state, error}
+    feat_one: String,
     feat_checking: bool,
     /// each import/export section's latest apply or undo (its Undo expires 8 s after that one)
     ie_gen: std::collections::HashMap<String, u64>,
@@ -422,6 +425,12 @@ impl About {
     /// A run of them ended (sysupdate.py's status, `features` per id): what
     /// was set up and what wasn't, with how to finish it. Never offered again.
     fn features_finished(&mut self, job: &Value) {
+        if !self.feat_one.is_empty() {
+            let id = std::mem::take(&mut self.feat_one);
+            let (state, error) = one_result(&id, job);
+            crate::bus::put("featureRun", json!({"id": id, "state": state, "error": error}));
+            return; // (not the offer: that one is as it was)
+        }
         if job["state"] == "cancelled" {
             return;
         }
@@ -718,6 +727,24 @@ impl About {
                         t(Box::new(FeatPlan(serde_json::from_str(out.trim()).unwrap_or(Value::Null))));
                     });
                 }
+            }
+            // One feature from its own page, whether the offer listed it or not
+            "features.setUpOne" => {
+                if !PAGE_FEATURES.contains(&a0s.as_str()) || self.feat_running {
+                    return;
+                }
+                if SoftwareUpdate::running(&self.up, &self.tu) {
+                    crate::bus::put("featureRun", json!({"id": a0s, "state": "failed", "error": "An update is running. Try again when it has finished."}));
+                    return;
+                }
+                self.feat_running = true;
+                self.feat_one = a0s.clone();
+                crate::bus::put("featureRun", json!({"id": a0s, "state": "running", "error": ""}));
+                let (t, script) = (tx.clone(), util::script("features.py"));
+                std::thread::spawn(move || {
+                    let out = util::capture(&["python3", "-I", &script, "plan", &a0s], Duration::from_secs(120)).map(|(_, o)| o).unwrap_or_default();
+                    t(Box::new(FeatPlan(serde_json::from_str(out.trim()).unwrap_or(Value::Null))));
+                });
             }
             // (not now, and never again: each feature's own page sets it up)
             "features.skip" | "features.done" => {
@@ -1063,6 +1090,20 @@ impl Service for About {
         };
         let msg = match msg.downcast::<FeatPlan>() {
             Ok(m) => {
+                // (one from its own page: its answers go there)
+                if !self.feat_one.is_empty() {
+                    let args = features_args(&m.0);
+                    if SoftwareUpdate::running(&self.up, &self.tu) || args.is_none() {
+                        self.feat_running = false;
+                        let id = std::mem::take(&mut self.feat_one);
+                        // (a plan with nothing in it: set up meanwhile)
+                        let (state, error) = if args.is_some() { ("failed", "An update started meanwhile. Try again when it has finished.") } else if m.0["ids"].is_array() { ("done", "") } else { ("failed", "It couldn't be planned. Try again.") };
+                        crate::bus::put("featureRun", json!({"id": id, "state": state, "error": error}));
+                    } else if let Some(a) = args {
+                        self.up.update(&tx, &a);
+                    }
+                    return self.after(h);
+                }
                 match features_args(&m.0) {
                     // (another update began while this planned: it isn't ours to take as the result)
                     Some(_) if SoftwareUpdate::running(&self.up, &self.tu) => {
@@ -1183,6 +1224,22 @@ pub fn features_args(plan: &Value) -> Option<Vec<String>> {
     Some(a)
 }
 
+/// The features with a Set up button on a page of their own
+pub const PAGE_FEATURES: [&str; 2] = ["printers", "phonefiles"];
+
+/// How one feature's run ended: (done | cancelled | failed, why)
+pub fn one_result(id: &str, job: &Value) -> (&'static str, String) {
+    if job["state"] == "cancelled" {
+        return ("cancelled", String::new());
+    }
+    let r = &job["features"][id];
+    if r["ok"] == true && job["state"] == "done" {
+        return ("done", String::new());
+    }
+    let why = [&r["error"], &job["error"], &job["text"]].iter().find_map(|v| v.as_str().filter(|s| !s.is_empty())).unwrap_or("It stopped.").to_string();
+    ("failed", why)
+}
+
 /// What a run of features did: {"ok": [{id, title}], "failed": [{id, title,
 /// error, fix}], "error"}. A run that stopped before its features (the
 /// packages didn't install) fails all of them with its error.
@@ -1206,6 +1263,13 @@ pub fn features_result(items: &[Value], job: &Value) -> Value {
 mod features_tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn one_from_its_own_page_says_how_it_went() {
+        assert_eq!(one_result("printers", &json!({"state": "done", "features": {"printers": {"ok": true, "error": ""}}})), ("done", String::new()));
+        assert_eq!(one_result("printers", &json!({"state": "done", "text": "Set up, 1 didn't finish", "features": {"printers": {"ok": false, "error": "CUPS didn't start"}}})), ("failed", "CUPS didn't start".to_string()));
+        assert_eq!(one_result("printers", &json!({"state": "error", "error": "The packages didn't install", "features": {}})).1, "The packages didn't install");
+        assert_eq!(one_result("printers", &json!({"state": "cancelled"})).0, "cancelled");
+    }
     #[test]
     fn the_offer_names_a_few() {
         let items = vec![json!({"title": "Fingerprint"}), json!({"title": "Quick Share"}), json!({"title": "Boot animation"}), json!({"title": "Cloud drives"})];

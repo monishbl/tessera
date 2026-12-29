@@ -71,7 +71,9 @@ pub fn parse_list(text: &str) -> Vec<Ap> {
             name: f[1].clone(),
             signal: f[2].parse::<f64>().unwrap_or(0.0) / 100.0,
             connected: f[0] == "*",
-            open: sec.trim().is_empty() || sec.trim() == "--",
+            // (OWE: Enhanced Open, encrypted without a password; every open
+            // 6 GHz network is one, and it asked for a password; 29 Dec)
+            open: sec.trim() == "--" || sec.split_whitespace().all(|w| w == "OWE" || w == "OWE-TM"),
             enterprise: sec.contains("802.1X") || sec.contains("EAP"),
             wep: sec.contains("WEP"),
         };
@@ -673,6 +675,9 @@ mod tests {
         assert_eq!(nm_fields(r"*:Cafe\\Bar:80:WPA2"), vec!["*", r"Cafe\Bar", "80", "WPA2"]);
         assert_eq!(nm_fields(r" :a\:b:50:"), vec![" ", "a:b", "50", ""]);
         assert_eq!(parse_list("*:Cafe\\\\Bar:80:WPA2\n")[0].name, r"Cafe\Bar");
+        for (sec, open) in [("", true), ("--", true), ("OWE", true), ("OWE-TM", true), ("WPA2", false), ("WPA3", false), ("WPA2 802.1X", false)] {
+            assert_eq!(parse_list(&format!(":Cafe:80:{sec}\n"))[0].open, open, "{sec}");
+        }
     }
 
     #[test]

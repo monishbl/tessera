@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Live captions (services/Captions.qml): subtitles for the sound this
 computer plays (videos, calls, podcasts; never the microphone), made here
-with whisper.cpp's Tiny model (dictate.py's models and binary).
+with TinyASR (`tessera-ui --listen`, kept running while captions are on),
+or whisper.cpp's Tiny model where there's no TinyASR pack for the language
+(dictate.py's models and programs).
 
     captions.py run [LANG]   JSON lines on stdout until stopped (SIGTERM):
                              {"partial": text}  the sentence being heard
@@ -14,7 +16,7 @@ PipeWire's recorder, else PulseAudio's) at 16 kHz mono, in segments. Every
 1.2 s while someone speaks, the segment so far is turned into text (shown
 as it grows); a pause, or 8 s of speech, finishes it. The sentence before
 goes along as context, so a sentence split in two still reads right. Silence costs nothing:
-it isn't sent to whisper. Nothing is saved: each piece is a file in the
+it isn't sent on. Nothing is saved: each piece is a file in the
 runtime folder, removed straight away.
 """
 import importlib.util
@@ -39,7 +41,7 @@ BEHIND = 10                 # seconds of sound kept waiting at most (a slow comp
 STEP = 1.2                  # s between looks at the sentence being heard
 LONGEST = 8.0               # s: a sentence is finished at this length…
 PAUSE = 0.7                 # …or after this much quiet, once it's this long:
-SHORTEST = 2.5              # (shorter ones are too little for whisper to hear right)
+SHORTEST = 2.5              # (shorter ones are too little to hear right)
 QUIET = 350                 # RMS below which a chunk is silence
 MODEL = "tiny"
 
@@ -123,15 +125,69 @@ class Segmenter:
         return audio
 
 
-def transcribe(exe, model, audio, lang, threads, dictate, folder, before=""):
+def write_wav(audio, folder):
     fd, path = tempfile.mkstemp(prefix="caption-", suffix=".wav", dir=folder)
     os.close(fd)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(audio)
+    return path
+
+
+class Tiny:
+    """TinyASR, kept running: its models are read once, each piece takes a
+    moment. Started again (once in a row) if it ends."""
+
+    def __init__(self, dictate, lang, folder):
+        self.dictate, self.lang, self.folder = dictate, lang, folder
+        self.proc = None
+
+    def start(self):
+        self.proc = subprocess.Popen([self.dictate.engine(), "--listen", self.dictate.speech_dir()], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+
+    def hear(self, audio, _before=""):
+        path = write_wav(audio, self.folder)
+        try:
+            for _ in range(2):
+                if self.proc is None or self.proc.poll() is not None:
+                    self.start()
+                try:
+                    self.proc.stdin.write(json.dumps(self.dictate.listen_request(path, self.lang)) + "\n")
+                    self.proc.stdin.flush()
+                    said = self.proc.stdout.readline()
+                except OSError:
+                    said = ""
+                if said:
+                    return " ".join((json.loads(said).get("text") or "").split())
+                self.stop()
+            return ""
+        except (OSError, ValueError):
+            return ""
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def stop(self):
+        if self.proc is None:
+            return
+        self.proc.kill()
+        self.proc.wait()
+        for f in (self.proc.stdin, self.proc.stdout):
+            try:
+                f.close()
+            except OSError:
+                pass
+        self.proc = None
+
+
+def transcribe(exe, model, audio, lang, threads, dictate, folder, before=""):
+    path = write_wav(audio, folder)
     try:
-        with wave.open(path, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(RATE)
-            w.writeframes(audio)
         # (-ac 768: whisper looks at 15 s rather than 30, quicker, and still
         # more than the longest piece; the sentence before as its context)
         cmd = [exe, "-m", model, "-f", path, "-l", lang or "auto", "-t", str(threads), "-nt", "-np", "-ac", "768"]
@@ -158,13 +214,10 @@ def stopped(*_):
 
 def run(lang):
     dictate = load_dictate()
-    exe = dictate.binary()
-    if not exe:
-        emit({"error": "Live captions need speech recognition (whisper.cpp). Install it in Settings → Accessibility.", "need": "binary"})
-        return 1
-    model = dictate.model_path(MODEL)
-    if not os.path.isfile(model):
-        emit({"error": "Live captions need the Tiny speech model. Download it in Settings → Accessibility.", "need": "model"})
+    tiny = bool(dictate.engine() and dictate.listen_request("", lang)["langs"])
+    exe, model = dictate.binary(), dictate.model_path(MODEL)
+    if not tiny and not (exe and os.path.isfile(model)):
+        emit({"error": "Live captions need their speech model. Download it in Settings → Accessibility.", "need": "model"})
         return 1
     cmd = recorder()
     if not cmd:
@@ -173,13 +226,21 @@ def run(lang):
     folder = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), "tessera")
     os.makedirs(folder, mode=0o700, exist_ok=True)
     threads = max(1, min(4, (os.cpu_count() or 4) - 1))
+    if tiny:
+        ears = Tiny(dictate, lang, folder)
+        hear = ears.hear
+    else:
+        ears = None
+
+        def hear(audio, before):
+            return transcribe(exe, model, audio, lang, threads, dictate, folder, before)
     rec = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     chunks = queue.Queue()
 
     behind = max(1, int(BEHIND * RATE * 2 / CHUNK))  # (chunks in BEHIND seconds)
 
     def read():
-        # (its own thread: whisper takes a moment, the sound keeps coming).
+        # (its own thread: hearing takes a moment, the sound keeps coming).
         # On a computer too slow to keep up, the oldest sound is dropped
         # past BEHIND seconds: captions that far behind don't help, and the
         # queue grew by 32 KB a second for as long as they were on.
@@ -209,14 +270,16 @@ def run(lang):
             elif what == "partial":
                 # (only when it can keep up: behind, it waits for the end of the sentence)
                 if chunks.qsize() < 5:
-                    text = transcribe(exe, model, bytes(seg.audio), lang, threads, dictate, folder, before)
+                    text = hear(bytes(seg.audio), before)
                     if text:
                         emit({"partial": text})
             elif what == "final":
-                text = transcribe(exe, model, seg.take(), lang, threads, dictate, folder, before)
+                text = hear(seg.take(), before)
                 before = text or before
                 emit({"final": text})
     finally:
+        if ears:
+            ears.stop()
         rec.terminate()
         try:
             rec.wait(timeout=2)

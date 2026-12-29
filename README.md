@@ -73,7 +73,7 @@ The full list, with keys and gestures: **[docs/FEATURES.md](docs/FEATURES.md)**.
 
 ## Install
 
-**Requirements:** Arch Linux or an Arch-based system (CachyOS, EndeavourOS), Hyprland 0.56–0.57 (the installer sets it up), and a GPU with 3D acceleration (in a VM too).
+**Requirements:** Arch Linux or an Arch-based system (CachyOS, EndeavourOS), Hyprland 0.56–0.57 (the installer sets it up), and a GPU with 3D acceleration (in a VM too). [What it runs on](docs/HARDWARE.md) lists systems and hardware, and how each was checked.
 
 **Try it** next to your desktop:
 

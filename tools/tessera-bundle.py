@@ -1044,7 +1044,34 @@ def activate(vid, data=None, config=None, hypr=True):
     out = {"current": vid, "previous": read_link(previous_link(data)), "changed": changed}
     if hypr:
         out["config"] = sync_hypr(vdir)
+        said = console_keys(vdir, config)
+        if said:
+            out["config"].setdefault("notes", []).append(said)
     return out
+
+
+def console_keys(vdir, config=None):
+    """An install from before 29 Dec whose computer has only a console keymap
+    (KEYMAP=) typed US: it takes the console's layout now, as install.sh gives
+    a new one (tools/keyboard-lua.sh). With Tessera's login screen, only once
+    that one has: a password is typed the same in both. Returns what to say,
+    or "" (never fatal)."""
+    config = config or os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    out = os.path.join(config, "hypr", "tessera", "keyboard.lua")
+    login = (os.environ.get("TESSERA_SYSTEM_ROOT") or "").rstrip("/") + "/usr/share/tessera"
+    if not os.path.isdir(os.path.dirname(out)) or os.path.lexists(out) \
+            or os.path.isdir(login + "/shell") and not os.path.exists(login + "/keyboard.lua"):
+        return ""
+    try:
+        subprocess.run(["bash", os.path.join(vdir, "tools", "keyboard-lua.sh"), out], capture_output=True, timeout=20,
+                       env=dict(os.environ, XDG_CONFIG_HOME=config))
+        with open(out, encoding="utf-8") as f:
+            m = re.search(r'kb_layout = "([^"]*)"', f.read())
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return ""
+    if not m or m.group(1) == "us":
+        return ""
+    return f"Your keyboard now types “{m.group(1)}”, as the console does, on the lock screen too. Settings → Keyboard changes it"
 
 
 def undo(data=None, config=None, hypr=True):

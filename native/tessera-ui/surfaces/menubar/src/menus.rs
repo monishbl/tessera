@@ -73,14 +73,16 @@ pub fn key_style(cfg: &serde_json::Value) -> &'static str {
 pub fn combo(spec: &str, style: &str) -> String {
     let name = |k: &str| -> String {
         let up = k.to_uppercase();
+        let up = tessera_core::mainkey::now().marked(&up).to_string();
         let t: &[(&str, &str)] = match style {
-            "mac" => &[("SUPER", "⌘"), ("CTRL", "⌃"), ("ALT", "⌥"), ("SHIFT", "⇧"), ("ESCAPE", "⎋"), ("RETURN", "↩"), ("TAB", "⇥"), ("SPACE", "Space")],
-            "windows" => &[("SUPER", "Win"), ("CTRL", "Ctrl"), ("ALT", "Alt"), ("SHIFT", "Shift"), ("ESCAPE", "Esc"), ("RETURN", "Enter"), ("TAB", "Tab"), ("SPACE", "Space")],
-            _ => &[("SUPER", "Super"), ("CTRL", "Ctrl"), ("ALT", "Alt"), ("SHIFT", "Shift"), ("ESCAPE", "Esc"), ("RETURN", "Enter"), ("TAB", "Tab"), ("SPACE", "Space")],
+            "mac" => &[("SUPER", "⌘"), ("CAPS", "⇪"), ("CTRL", "⌃"), ("ALT", "⌥"), ("SHIFT", "⇧"), ("ESCAPE", "⎋"), ("RETURN", "↩"), ("TAB", "⇥"), ("SPACE", "Space")],
+            "windows" => &[("SUPER", "Win"), ("CAPS", "Caps Lock"), ("CTRL", "Ctrl"), ("ALT", "Alt"), ("SHIFT", "Shift"), ("ESCAPE", "Esc"), ("RETURN", "Enter"), ("TAB", "Tab"), ("SPACE", "Space")],
+            _ => &[("SUPER", "Super"), ("CAPS", "Caps Lock"), ("CTRL", "Ctrl"), ("ALT", "Alt"), ("SHIFT", "Shift"), ("ESCAPE", "Esc"), ("RETURN", "Enter"), ("TAB", "Tab"), ("SPACE", "Space")],
         };
         t.iter().find(|(a, _)| *a == up).map(|(_, b)| b.to_string()).unwrap_or_else(|| if k.chars().count() == 1 { up } else { k.to_string() })
     };
-    let keys: Vec<&str> = spec.split_whitespace().collect();
+    let keys = tessera_core::mainkey::pressed(spec);
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
     let mods = ["CTRL", "ALT", "SHIFT", "SUPER"];
     let order: &[&str] = if style == "mac" { &mods } else { &["SUPER", "CTRL", "ALT", "SHIFT"] };
     let mut out: Vec<String> = order.iter().filter(|m| keys.iter().any(|k| k.eq_ignore_ascii_case(m))).map(|m| name(m)).collect();

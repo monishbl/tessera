@@ -12,7 +12,9 @@ YES=0
 [[ "${1:-}" == "--yes" ]] && YES=1
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 
-command -v pacman >/dev/null || { echo "Tessera needs Arch Linux (or an Arch-based system such as CachyOS or EndeavourOS)."; exit 1; }
+# (Arch-based, systemd, somewhere to install to: said before anything is asked)
+source "$ROOT/tools/system-check.sh"
+system_check || exit 1
 
 source "$ROOT/tools/packages.sh"   # the same list as install.sh
 missing=()

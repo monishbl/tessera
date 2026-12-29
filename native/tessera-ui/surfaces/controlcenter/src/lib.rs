@@ -471,6 +471,8 @@ impl ControlCenter {
                 backlight || (!external_displays(st).is_empty() && self.said.modules.get(id).is_none_or(|m| m.usable))
             }
             "micLevel" => st.shell.get::<Sound>().map_or_else(|| self.said.usable(id), |s| !s.sources.is_empty()),
+            // (no output at all: the slider had nothing to set; 29 Dec)
+            "sound" => self.said.usable(id) && st.shell.get::<Sound>().is_none_or(|s| !s.up || !s.sinks.is_empty()),
             _ => self.said.usable(id),
         }
     }
@@ -483,7 +485,7 @@ impl ControlCenter {
         }
         let read = |id: &str| match id {
             "display" => st.shell.get::<Backlight>().is_some(),
-            "micLevel" => st.shell.get::<Sound>().is_some(),
+            "micLevel" | "sound" => st.shell.get::<Sound>().is_some(),
             _ => true,
         };
         let now: Vec<(String, bool)> = defs::DEFS.iter().filter(|d| read(d.id)).map(|d| (d.id.to_string(), self.usable(d.id, st))).collect();

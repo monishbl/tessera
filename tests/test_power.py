@@ -225,6 +225,37 @@ class BatteryGuard(unittest.TestCase):
             self.assertNotIn("lug in", said)
             self.assertEqual("leeping" in said, left > 0)
 
+    def test_a_ups_doesnt_hide_the_battery_nor_stand_for_one(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+
+        def supply(name, **files):
+            (d / name).mkdir()
+            for k, v in files.items():
+                (d / name / k).write_text(v + "\n")
+        own = lambda: guard.own_battery(d)
+        ups, bat = 3, 2
+        supply("hidpp_battery_0", type="Battery", scope="Device", status="Discharging", capacity="2")
+        supply("ups0", type="UPS", status="Discharging", capacity="3")
+        # a desktop on its UPS, at 3%: no battery, no sleep
+        self.assertIsNone(guard.reading(ups, 3.0, 2, True, own))
+        self.assertIsNone(guard.reading(0, 0.0, 0, False, own))
+        # a laptop on a UPS: its own battery, by the kernel (an empty bay left out)
+        supply("BAT0", type="Battery", status="Discharging", capacity="4", charge_now="100000", charge_full="4000000", present="1")
+        supply("BAT1", type="Battery", status="Unknown", capacity="0", present="0")
+        self.assertEqual(guard.reading(ups, 100.0, 4, True, own), (2.5, 2))
+        (d / "BAT0/status").write_text("Charging\n")
+        self.assertEqual(guard.reading(ups, 100.0, 4, True, own)[1], 1)
+        # as before: UPower's own word on its battery
+        self.assertEqual(guard.reading(bat, 41.0, 2, True, own), (41.0, 2))
+        self.assertIsNone(guard.reading(bat, 41.0, 2, False, own))
+        self.assertIsNone(guard.reading(bat, None, 2, True, own))
+
+    def test_no_countdown_to_a_sleep_that_cant_come(self):
+        said = guard.cant_sleep(3)
+        self.assertIn("can't sleep", said)
+        self.assertNotIn("leeping in", said)
+
     def test_who_blocks_sleep(self):
         rows = [("sleep", "NetworkManager", "x", "delay", 0, 1), ("idle", "Tessera", "Caffeine", "block", 1000, 2),
                 ("shutdown:sleep", "Backup", "x", "block", 1000, 3), ("sleep", "Backup", "y", "block", 1000, 3)]
@@ -586,7 +617,12 @@ fi
         self.assertTrue(self.on_ac({"BAT0": {"type": "Battery", "status": "Charging"}}))
         self.assertFalse(self.on_ac({"AC": {"type": "Mains", "online": "0"}, "BAT0": bat}))
         self.assertTrue(self.on_ac({"AC": {"type": "Mains", "online": "1"}, "BAT0": bat}))
+        # (both a plug and USB-C, charging over USB-C)
+        self.assertTrue(self.on_ac({"ADP1": {"type": "Mains", "online": "0"}, "ucsi-source-psy-1": {"type": "USB", "online": "1"}, "CMB0": bat}))
+        # (a phone's or a mouse's own charger isn't the computer's)
+        self.assertFalse(self.on_ac({"AC": {"type": "Mains", "online": "0"}, "mouse": {"type": "USB", "scope": "Device", "online": "1"}, "BAT0": bat}))
         self.assertTrue(self.on_ac({}))  # (a desktop)
+        self.assertTrue(self.on_ac({"ups0": {"type": "UPS", "status": "Discharging"}}))
         # (a mouse's battery isn't the computer's)
         self.assertTrue(self.on_ac({"hidpp_battery_0": {"type": "Battery", "scope": "Device", "status": "Discharging"}}))
 

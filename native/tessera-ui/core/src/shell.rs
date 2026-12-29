@@ -66,7 +66,9 @@ pub struct Shell {
 impl Shell {
     pub fn new(tx: Sender<Msg>, glass: Glass, surfaces: crate::surfaces::Surfaces) -> Self {
         set_loop_sender(tx.clone());
-        Self { look: theme::read(), cfg: crate::saver::overlay(theme::read_json()), glass, plugin: false, tx, surfaces, data: HashMap::new(), started: HashSet::new(), defer_data: false, deferred: Default::default() }
+        let cfg = crate::saver::overlay(theme::read_json());
+        crate::mainkey::set_config(&cfg);
+        Self { look: theme::read(), cfg, glass, plugin: false, tx, surfaces, data: HashMap::new(), started: HashSet::new(), defer_data: false, deferred: Default::default() }
     }
 
     /// The newest reading of a service's type, if one came yet
@@ -394,6 +396,7 @@ impl State {
     /// settings shown with Reduce motion on): read it, tell every part
     pub fn config_changed(&mut self) {
         self.shell.cfg = crate::saver::overlay(theme::read_json());
+        crate::mainkey::set_config(&self.shell.cfg);
         let look = theme::read();
         let changed = look != self.shell.look;
         // (Material draws no glass: what Glass left on screen goes first)

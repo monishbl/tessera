@@ -172,9 +172,11 @@ pub fn style(cfg: &serde_json::Value) -> &'static str {
 /// One key of a hint in a style: modifiers and the named keys, else as given
 fn hint_key(style: &str, k: &str) -> String {
     let up = k.to_uppercase();
+    let up = crate::mainkey::now().marked(&up).to_string();
     let mac = style == "mac";
     let t = match up.as_str() {
         "SUPER" => if mac { "⌘" } else if style == "windows" { "Win" } else { "Super" },
+        "CAPS" => if mac { "⇪" } else { "Caps Lock" },
         "CTRL" => if mac { "⌃" } else { "Ctrl" },
         "ALT" => if mac { "⌥" } else { "Alt" },
         "SHIFT" => if mac { "⇧" } else { "Shift" },
@@ -193,7 +195,8 @@ fn hint_key(style: &str, k: &str) -> String {
 /// "CTRL SHIFT Z" → "⌃⇧Z" (mac) | "Ctrl+Shift+Z"; "ESCAPE" → "⎋" | "Esc"
 /// (tooltips, buttons and footers: one way everywhere; audit #1047)
 pub fn combo(style: &str, spec: &str) -> String {
-    let keys: Vec<&str> = spec.split_whitespace().collect();
+    let keys = crate::mainkey::pressed(spec);
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
     let mods = ["CTRL", "ALT", "SHIFT", "SUPER"];
     let order: &[&str] = if style == "mac" { &mods } else { &["SUPER", "CTRL", "ALT", "SHIFT"] };
     let mut out: Vec<String> = order.iter().filter(|m| keys.iter().any(|k| k.eq_ignore_ascii_case(m))).map(|m| hint_key(style, m)).collect();

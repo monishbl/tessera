@@ -1,5 +1,33 @@
 # Tessera changelog
 
+## More computers and setups · 2026-12-30
+
+Most of this is tested on imitations of the hardware, not on the hardware itself. [docs/HARDWARE.md](docs/HARDWARE.md) says which is which.
+
+- **Displays:** projectors, screens that don't report their size and small sharp screens come up at a usable size, at the login screen too. Without a graphics card the effects are lighter.
+- **Graphics:** the installer and updates pick the video driver that fits each GPU, older Intel included. With NVIDIA, the login screen is no longer black beside a DisplayLink dock, and "Draw on the NVIDIA GPU" works.
+- **Network:** NetworkManager is never started beside ConnMan, netctl, wicked, dhcpcd or wpa_supplicant. Wi-Fi chips on USB and SDIO are recognised and their firmware offered. Connection details are right under a VPN, and a modem is no longer called Ethernet.
+- **Keyboard:** when your console's layout is the only one set, Tessera, its lock screen and its login screen now type in it. **They typed US before, so letters of your password may be on other keys after this update.** A layout you chose in Settings or `custom.lua` stays. A keyboard plugged in later takes the layout in use. The keyboard light keys work.
+- **Touch and pens** stay on the built-in screen and turn with it.
+- **The screen can turn by itself** on 2-in-1s and tablets: Settings → Displays → Rotation, with a rotation lock there and in Quick Settings. It's off until you turn it on.
+- **Another main key than Super:** Settings → Keyboard → Main key has Alt and Caps Lock, and swaps Alt and Super for Mac keyboards. You try it first: the old key comes back after 20 seconds unless you keep the new one. The shortcuts shown everywhere follow it. With Alt, some shortcuts of your apps stop reaching them.
+- **Drawing tablets** without a screen have their own settings under Mouse & Trackpad when one is connected: the display it draws on, the area used, proportions, left hand, and moving the pointer like a mouse.
+- **Power:** a laptop on a USB UPS keeps its battery. A computer that can't sleep locks instead, and lid settings are hidden without a lid. Changing the brightness works without brightnessctl.
+- **Sound and Bluetooth:** with no sound output, Tessera says so. A device known to two Bluetooth adapters is listed once.
+- **Printers:** the new Settings → Printers finds printers on your network and USB, adds most without a driver, prints a test page and shows what's waiting. A notification says when a document doesn't print or the printer needs you. It's an optional part: Settings → Printers sets it up. If you use CUPS already, your setup stays as it is.
+- **Files on your phone:** connect an Android phone or iPhone by cable and choose Open files on the alert. Settings → Phone & Sharing sets up what your file manager needs.
+- **SD cards** in a built-in reader get the same alert as USB drives, with Open.
+- **The installer** checks first whether Tessera can run here and changes nothing if it can't. It finds the ly login manager and suggests settings from an old Lua config too. Hyprland files that are links into your dotfiles are no longer written through.
+- **Logging out** of a session started by uwsm closes your apps properly.
+- **The login screen on computers that build Tessera themselves** stayed at an old version, because the program had grown past a size limit. It's updated again.
+
+## Pinned apps, faster dictation · 2026-12-29
+
+- **Your pinned apps and saved spaces, with their logos,** show in Search before you type and in a line under the Overview's search field. They start as your Dock's apps. Ctrl+P, or the pin on a result, pins an app; the × takes it off. Settings → Default Apps → Search turns this off.
+- **Dictation, live captions and "Hey Tessera" use TinyASR,** a small speech model that runs on this computer. In our test it was quicker than Whisper Base and made fewer mistakes. Each group of languages is one download of 30–40 MB; if you used Whisper Tiny or Base, it's fetched the next time you dictate. The larger Whisper models are still there to choose.
+- **Search's top result in Glass** is a little larger.
+- **Fixed:** the earbuds card kept saying Connect after they had connected, and Settings asked for a restart whenever a fingerprint reader had any problem. It now says what's wrong and offers what helps.
+
 ## Tessera 2026.12 · the first major release
 
 - **A new welcome.** It opens with a short intro on black: coloured tiles pour out of the island, or drift in from the edges, and fill the Tessera badge, which closes up, flashes, and sends a ripple of dots out to the edges. Then one card takes you through your look, a wallpaper and What Tessera offers. Reduce motion shows the badge and the words fading in. On battery saver the intro is shorter.

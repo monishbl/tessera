@@ -295,6 +295,19 @@ impl Island {
         }
     }
 
+    /// An alert's thing changed quietly (the QML uid): all of it is the new
+    /// event (nothing of the old one stays: its buttons, its battery), no
+    /// pop, and no longer up than it was
+    pub fn change(&mut self, qml_uid: i64, e: Value, ms: f64, now: f64) {
+        if let Some(a) = self.alerts.iter_mut().find(|a| a.qml_uid == qml_uid) {
+            a.event = e;
+            a.at = now;
+            if !a.leaving {
+                a.expires = a.expires.min(now + ms);
+            }
+        }
+    }
+
     pub fn remove(&mut self, uid: u64) {
         self.alerts.retain(|a| a.uid != uid);
     }
@@ -654,6 +667,20 @@ mod tests {
         assert_eq!(j.alerts[0].event["subtitle"], "80%");
         j.remove_qml(1);
         assert!(j.alerts.is_empty());
+    }
+
+    #[test]
+    fn a_quiet_change_keeps_nothing_of_the_old_card() {
+        // earbuds: the offer, then connected by themselves: no "Connect" left
+        let mut i = Island::default();
+        i.post(json!({"kind": "custom", "key": "bt:x", "title": "Buds", "subtitle": "Not connected", "action": "Connect"}), 15000.0, 1, 0.0);
+        i.change(1, json!({"kind": "device", "key": "bt:x", "title": "Buds", "subtitle": "Connected", "battery": 0.8}), 3500.0, 1000.0);
+        assert_eq!(i.alerts.len(), 1);
+        assert!(i.alerts[0].event["action"].is_null());
+        assert_eq!((i.alerts[0].kind(), i.alerts[0].expires), ("device", 4500.0));
+        // one that would stay longer: as long as it had
+        i.change(1, json!({"kind": "device", "key": "bt:x", "title": "Buds", "subtitle": "80%"}), 60000.0, 2000.0);
+        assert_eq!((i.alerts[0].expires, i.alerts[0].event["battery"].is_null()), (4500.0, true));
     }
 
     #[test]

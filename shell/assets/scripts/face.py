@@ -107,7 +107,35 @@ def formats(dev):
     return out
 
 
-def cameras(fmts=formats):
+VIDIOC_QUERYCAP = 0x80685600  # _IOR('V', 0, struct v4l2_capability), 104 bytes
+CAP_IO_MC = 0x20000000  # the picture has to be put together through the media controller
+
+
+def raw_node(dev, name=""):
+    """A part of a camera's pipeline, not a camera (Intel's IPU3, IPU6 and
+    IPU7 laptops: dozens of them, each giving an app nothing until libcamera
+    has set the pipeline up). The driver says so (V4L2_CAP_IO_MC,
+    docs.kernel.org/userspace-api/media/v4l/vidioc-querycap.html); by its
+    name when it can't be opened."""
+    import fcntl
+    import struct
+    if re.search(r"\bIPU\d+ (?:ISYS|CSI)|^ipu3-", name, re.I):
+        return True
+    try:
+        fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        buf = bytearray(104)
+        fcntl.ioctl(fd, VIDIOC_QUERYCAP, buf)
+        return bool(struct.unpack_from("I", buf, 88)[0] & CAP_IO_MC)  # device_caps
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def cameras(fmts=formats, raw=raw_node):
     """Every camera, infrared first, by its stable path. Infrared: a
     capture node whose name says IR, or one that only gives greyscale (many
     don't say IR in their name; laptops' Windows Hello cameras). Virtual
@@ -123,6 +151,8 @@ def cameras(fmts=formats):
         if idx not in ("", "0"):
             continue
         if "/devices/virtual/" in os.path.realpath(node) or not os.path.exists(os.path.join(node, "device")):
+            continue
+        if raw(path("/dev/" + dev), name):
             continue
         named = re.search(r"\bIR\b|infrared", label, re.I)
         f = [] if named else fmts(path("/dev/" + dev))

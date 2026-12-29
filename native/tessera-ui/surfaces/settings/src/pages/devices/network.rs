@@ -741,6 +741,7 @@ pub fn network(cx: &mut Ctx, p: &mut Page) {
             r.value = format!("{} dBm · {}", num("signal").unwrap_or(0.0), s(&stt["signalWords"]));
             g.row(r);
         }
+        g.row(Row::new("Mobile broadband").visible(kind == "mobile").shows("Connected"));
         g.row(Row::new("Ethernet").visible(kind == "wired").shows(ethernet_speed(link["speed"].as_f64().or_else(|| s(&link["speed"]).parse().ok()).unwrap_or(0.0))));
     }
 

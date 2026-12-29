@@ -13,6 +13,7 @@
 pub mod displays;
 pub mod network;
 pub mod phone;
+pub mod printers;
 pub mod sound;
 
 use super::super::model::{Ctx, Page};
@@ -25,6 +26,7 @@ pub fn build(page: &str, cx: &mut Ctx, p: &mut Page) -> bool {
         "sound" => sound::sound(cx, p),
         "network" => network::network(cx, p),
         "phone" => phone::phone(cx, p),
+        "printers" => printers::printers(cx, p),
         _ => return false,
     }
     true

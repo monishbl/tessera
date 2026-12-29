@@ -39,9 +39,17 @@ ROOT = os.environ.get("TESSERA_SYSTEM_ROOT", "/")
 GROUPS = ["Firmware & drivers", "Build for this machine", "Tuning"]
 # PCI vendors
 INTEL, AMD, NVIDIA, BROADCOM = "8086", "1002", "10de", "14e4"
+# The cards Broadcom's own driver (wl) takes (wiki.debian.org/wl, version
+# 6.30.223.271), without the BCM4313, 43224 and 43225: brcmsmac, in the
+# kernel, drives those
+BROADCOM_WL = {"4311", "4312", "4315", "4328", "4329", "432a", "432b", "432c", "432d", "4331", "4358", "4359", "4360", "4365",
+               "43a0", "43b1"}
 VENDOR_NAMES = {INTEL: "Intel", AMD: "AMD", NVIDIA: "NVIDIA", BROADCOM: "Broadcom"}
 # Other power managers: power-profiles-daemon would fight them
 POWER_MANAGERS = ("tlp", "auto-cpufreq", "tuned-ppd", "tuned")
+# What else runs a network (install.sh's NET_UNITS)
+NETWORK_UNITS = ("systemd-networkd", "dhcpcd", "dhcpcd@*", "iwd", "connman", "netctl@*", "netctl-auto@*", "netctl-ifplugd@*",
+                 "wicked", "wpa_supplicant@*", "wpa_supplicant-nl80211@*", "wpa_supplicant-wired@*")
 
 
 def path(p):
@@ -100,17 +108,65 @@ def edid_size(blob):
     return (w * 10, h * 10) if w and h else None
 
 
+# The shape of the screen given as its size, in mm: TVs and projectors do (the
+# pairs GNOME's mutter knows, meta_monitor_has_aspect_as_size)
+SHAPES = {(1600, 900), (1600, 1000), (160, 90), (160, 100)}
 SCALES = (1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
 
 
-def suggest_scale(px_w, mm_w, internal):
+def clean_scale(w, h, scale):
+    """The nearest scale Hyprland takes for this mode: a 120th that leaves
+    whole pixels both ways, looked for as it does (CMonitor::applyMonitorRule,
+    src/output/Monitor.cpp; the shell's displays.rs clean_scale)."""
+    whole = lambda s: s > 0 and (w / s).is_integer() and (h / s).is_integer()
+    n = round(scale * 120)
+    for i in range(90):
+        for s in ((n + i) / 120, (n - i) / 120):
+            if whole(s):
+                return s
+    return 1.0
+
+
+def suggest_scale(px_w, mm_w, internal, px_h=0, mm_h=0):
     """A scale for a screen this sharp: a laptop's own screen is nearer the
-    eyes (about 120 dpi feels like 1x) than a monitor on a desk (about 130)."""
+    eyes (about 120 dpi feels like 1x) than a monitor on a desk (about 130).
+    With both heights, by the diagonal (a panel mounted on its side may give
+    its size the other way round), rounded to one Hyprland takes, and never
+    so large that a window has no room (a handheld's 7" screen)."""
     if not px_w or not mm_w:
         return 1.0
-    dpi = px_w / (mm_w / 25.4)
+    both = px_h and mm_h
+    dpi = ((px_w ** 2 + px_h ** 2) / (mm_w ** 2 + mm_h ** 2)) ** 0.5 * 25.4 if both else px_w / (mm_w / 25.4)
     want = dpi / (120 if internal else 130)
-    return min(SCALES, key=lambda s: abs(s - want)) if want > 1.12 else 1.0
+    if want <= 1.12:
+        return 1.0
+    if not both:
+        return min(SCALES, key=lambda s: abs(s - want))
+    room = lambda s: max(px_w, px_h) / s >= 1024 and min(px_w, px_h) / s >= 576
+    fit = [s for s in (clean_scale(px_w, px_h, s) for s in SCALES) if s == 1.0 or room(s)]
+    return min(fit, key=lambda s: abs(s - want))
+
+
+def packages_list(name):
+    """An array of tools/packages.sh, read as text (one list for both)"""
+    m = re.search(r"^" + name + r"=\(([^)]*)\)", read(os.path.join(os.path.dirname(HERE), "packages.sh")), re.M)
+    return re.sub(r"#.*", "", m[1]).split() if m else []
+
+
+def intel_packages(gpus):
+    """The video driver and Vulkan for these Intel GPUs. intel-media-driver
+    drives Broadwell (2014) and newer; the ones before have
+    libva-intel-driver, and Vulkan from Ivy Bridge (2012) on"""
+    old, none = set(packages_list("GPU_INTEL_OLD_IDS")), set(packages_list("GPU_INTEL_NONE_IDS"))
+    out = []
+    for d in gpus:
+        if d["device"] in none:
+            continue
+        out.append("libva-intel-driver" if d["device"] in old else "intel-media-driver")
+        # (Mesa's hasvk: Gen7 and 8. Not the 4500, Ironlake, Sandy Bridge)
+        if d["device"] not in old or not d["device"].startswith(("2a", "2e", "00", "010", "011", "012")):
+            out.append("vulkan-intel")
+    return sorted(set(out))
 
 
 def nvidia_open_drives(d):
@@ -176,42 +232,71 @@ def plan(f):
     G = GROUPS
 
     # Firmware
-    if not any(p == "linux-firmware" or p.startswith("linux-firmware-") for p in have):
+    whole = not any(p == "linux-firmware" or p.startswith("linux-firmware-") and p != "linux-firmware-whence" for p in have)
+    if whole:
         out.append(item("firmware", G[0], "Linux firmware", "Wi-Fi, Bluetooth and graphics chips load their firmware from it",
                         ["linux-firmware"]))
+    # (Arch split it by maker in 2025: some can be left out, and Marvell's is
+    # never brought by linux-firmware itself)
+    for c in f.get("wifi", []):
+        if c.get("firmwareMissing") and not (whole and c["firmware"] != "linux-firmware-marvell") \
+                and "firmware-wifi" not in {i["id"] for i in out}:
+            out.append(item("firmware-wifi", G[0], "Wi-Fi firmware", "The Wi-Fi chip (" + c["id"] + ") can't start without it", [c["firmware"]]))
+    if f.get("wifi_cd") and miss(["usb_modeswitch"]):
+        out.append(item("usb-modeswitch", G[0], "USB Wi-Fi stick",
+                        "It shows up as a disc with its Windows driver on it; usb_modeswitch turns it into a Wi-Fi adapter when it's plugged in",
+                        miss(["usb_modeswitch"])))
+    if f.get("wwan") and miss(["modemmanager"]):
+        out.append(item("modem", G[0], "Mobile broadband", "This computer has a mobile modem; NetworkManager connects it through ModemManager. "
+                        "Only if you use a SIM card in it", ["modemmanager"], services=["ModemManager"], ticked=False))
     audio = [d for d in pci if d["cls"] in ("0401", "0403", "0480") and d["vendor"] == INTEL]
-    sof = [d for d in audio if d["driver"].startswith("sof") or any(m.startswith("snd_sof") for m in d["modules"])]
+    # (the kernel gives the card to snd_hda_intel when it has no need of SOF:
+    # sound/hda/intel-dsp-config.c)
+    sof = [d for d in audio if d["driver"].startswith("sof") or not d["driver"] and any(m.startswith("snd_sof") for m in d["modules"])]
     if sof and miss(["sof-firmware", "alsa-ucm-conf"]):
         out.append(item("sof", G[0], "Sound firmware (SOF)",
                         "This laptop's sound (" + sof[0]["name"] + ") needs Sound Open Firmware, or the speakers and mic stay silent",
                         miss(["sof-firmware", "alsa-ucm-conf"])))
+    # AMD's sound coprocessor (ACP) with SOF: its firmware is in linux-firmware's AMD part
+    if any(d["driver"].startswith("snd_sof_amd") for d in pci) and "linux-firmware-amd" not in have \
+            and any(p.startswith("linux-firmware-") and p != "linux-firmware-whence" for p in have):
+        out.append(item("firmware-sound", G[0], "Sound firmware (AMD)",
+                        "This laptop's sound chip needs it, or the speakers and mic stay silent", ["linux-firmware-amd"]))
     headers = kernel_headers(have, f.get("kernels"))
     wifi = [d for d in pci if d["cls"] == "0280"]
     for d in wifi:
         # (no driver of its own in the kernel, bcma being only its bus: the
         # usual BCM43xx laptop shows bcma-pci-bridge bound and no Wi-Fi;
-        # audit #185)
-        if d["vendor"] == BROADCOM and d["driver"] in ("", "bcma-pci-bridge") \
-                and not any(m in ("brcmfmac", "brcmsmac", "b43", "wl") for m in d["modules"] + [d["driver"]]):
+        # audit #185. But so does one that works: brcmsmac and b43 hang off
+        # that bus, and wl turns them off; 29 Dec: "radio", one that works)
+        if d["vendor"] == BROADCOM and d["device"] in BROADCOM_WL and not d.get("radio") \
+                and d["driver"] in ("", "bcma-pci-bridge", "b43-pci-bridge") and not have & {"broadcom-wl", "broadcom-wl-dkms"}:
+            # Asked, never by default: it changes which driver has the card
             out.append(item("broadcom-wl", G[0], "Broadcom Wi-Fi driver",
-                            d["name"] + " has no driver loaded; Broadcom's own (wl) drives it",
-                            miss(["broadcom-wl-dkms"] + headers)))
+                            d["name"] + " isn't working with the drivers here; Broadcom's own (wl) can drive it. "
+                            "It replaces the ones that come with Linux", miss(["broadcom-wl-dkms"] + headers), ticked=False, ask=True))
             break
 
     # Graphics: video decoding and Vulkan for each GPU
-    gpus = [d for d in pci if d["cls"] in ("0300", "0302", "0380")]
-    vendors = {d["vendor"] for d in gpus}
-    if INTEL in vendors and miss(["intel-media-driver", "vulkan-intel"]):
-        out.append(item("gpu-intel", G[0], "Intel graphics: video decoding and Vulkan",
-                        "Smooth video playback and recording on the GPU (VA-API), Vulkan for apps and games",
-                        miss(["intel-media-driver", "vulkan-intel"])))
-    if AMD in vendors and miss(["vulkan-radeon"]):
+    # (one handed to a virtual machine isn't this desktop's)
+    gpus = [d for d in pci if d["cls"] in ("0300", "0302", "0380") and d["driver"] not in ("vfio-pci", "pci-stub")]
+    intel = miss(intel_packages([d for d in gpus if d["vendor"] == INTEL]))
+    if intel:
+        vulkan = "vulkan-intel" in intel
+        video = any(p != "vulkan-intel" for p in intel)
+        out.append(item("gpu-intel", G[0], "Intel graphics: " + " and ".join((["video decoding"] if video else []) + (["Vulkan"] if vulkan else [])),
+                        ", ".join((["Smooth video playback and recording on the GPU (VA-API)"] if video else [])
+                                  + (["Vulkan for apps and games"] if vulkan else [])), intel))
+    # (not for a card on the older radeon driver: Mesa's Vulkan needs amdgpu)
+    if any(d["vendor"] == AMD and d["driver"] != "radeon" for d in gpus) and miss(["vulkan-radeon"]):
         out.append(item("gpu-amd", G[0], "AMD graphics: Vulkan", "Vulkan for apps and games (video decoding is in mesa)",
                         miss(["vulkan-radeon"])))
     nv = [d for d in gpus if d["vendor"] == NVIDIA]
+    # (libva-vdpau-driver can't be installed next to it: pacman would stop)
+    nvva = [] if "libva-vdpau-driver" in have else ["libva-nvidia-driver"]
     if nv:
         if any(d["driver"] == "nvidia" for d in nv):
-            if miss(["libva-nvidia-driver"]):
+            if miss(nvva) and miss(["libva-nvidia-driver"]):
                 out.append(item("gpu-nvidia-video", G[0], "NVIDIA: video decoding",
                                 "Video playback on the GPU through NVIDIA's driver (VA-API)", miss(["libva-nvidia-driver"])))
         elif nvidia_open_drives(nv[0]):
@@ -220,7 +305,7 @@ def plan(f):
             now = " runs on nouveau now" if nv[0]["driver"] == "nouveau" else " has no driver loaded now"
             out.append(item("gpu-nvidia", G[0], "NVIDIA driver (open kernel modules)",
                             nv[0]["name"] + now + "; NVIDIA's driver is faster and needed for many games. Changes how the screen is driven: only if you want it",
-                            miss(["nvidia-open-dkms", "nvidia-utils", "libva-nvidia-driver"] + headers), ticked=False, ask=True))
+                            miss(["nvidia-open-dkms", "nvidia-utils"] + nvva + headers), ticked=False, ask=True))
         # (an older card: NVIDIA's open modules refuse it, and nvidia-utils
         # turns nouveau off: no picture. Nothing offered; audit #76)
 
@@ -241,7 +326,7 @@ def plan(f):
     # (only before Settings → Displays has its own: that's yours to change)
     for s in [] if f.get("monitors_set") else f.get("screens", []):
         if s.get("scale", 1.0) > 1.0:
-            i = item("scale-" + s["name"], G[2], "Display scale {:g} for {}".format(s["scale"], s["name"]),
+            i = item("scale-" + s["name"], G[2], "Display scale {:g} for {}".format(round(s["scale"], 2), s["name"]),
                      "{}×{} on a {:.1f}\" screen: text and controls at a comfortable size (Settings → Displays changes it)".format(
                          s["width"], s["height"], s["inches"]))
             i["scale"] = s["scale"]
@@ -280,6 +365,7 @@ def installed_packages():
 def sysfs_pci():
     """The PCI devices, from /sys: the same fields as parse_lspci (no names)."""
     out = []
+    radios = [os.path.realpath(r) for r in glob.glob(path("/sys/class/ieee80211/*/device"))]
     for d in sorted(glob.glob(path("/sys/bus/pci/devices/*"))):
         cls = read(os.path.join(d, "class")).strip()
         vendor = read(os.path.join(d, "vendor")).strip().lower().removeprefix("0x")
@@ -291,6 +377,9 @@ def sysfs_pci():
                     "vendor": vendor, "device": device,
                     "name": "{} device {}:{}".format(VENDOR_NAMES.get(vendor, "PCI"), vendor, device),
                     "driver": os.path.basename(os.readlink(drv)) if os.path.islink(drv) else "", "modules": []})
+        real = os.path.realpath(d)
+        if any(r == real or r.startswith(real + "/") for r in radios):
+            out[-1]["radio"] = True  # (Wi-Fi works through it, whatever drives it)
     return out
 
 
@@ -300,15 +389,20 @@ def screens():
         if read(os.path.join(d, "status")).strip() != "connected":
             continue
         name = os.path.basename(d).split("-", 1)[1]
+        # (none, or a made-up one: listed with no scale suggested. Hyprland's
+        # own pick is put right by the shell's display-scale.lua)
         size = edid_size(read(os.path.join(d, "edid"), binary=True))
+        if size in SHAPES:
+            size = None
         mode = read(os.path.join(d, "modes")).split("\n", 1)[0]
         m = re.match(r"(\d+)x(\d+)", mode)
-        if not size or not m:
+        if not m:
             continue
         w, h = int(m[1]), int(m[2])
         internal = name.startswith(("eDP", "LVDS", "DSI"))
         out.append({"name": name, "width": w, "height": h, "mm": size, "internal": internal,
-                    "inches": (size[0] ** 2 + size[1] ** 2) ** 0.5 / 25.4, "scale": suggest_scale(w, size[0], internal)})
+                    "inches": (size[0] ** 2 + size[1] ** 2) ** 0.5 / 25.4 if size else 0,
+                    "scale": suggest_scale(w, size[0], internal, h, size[1]) if size else 1.0})
     return out
 
 
@@ -340,6 +434,11 @@ def collect(run=subprocess.run):
     except Exception:  # (an older shell's script: no reader shown, nothing breaks)
         fp = None
     try:
+        wh = load("wifi-hardware")
+        net = {"wifi": wh.chips(set(have)), "wwan": wh.modem(), "wifi_cd": wh.cd_mode()}
+    except Exception:  # (an older shell's scripts, as above)
+        net = {}
+    try:
         cam = load("face").ir_camera()
     except Exception:
         cam = None
@@ -352,11 +451,13 @@ def collect(run=subprocess.run):
             return False
     network = ""
     if ROOT == "/" and not active("NetworkManager"):
-        network = next((u for u in ("systemd-networkd", "dhcpcd", "iwd") if active(u)), "")
+        network = next((u.split("@")[0] for u in NETWORK_UNITS if active(u)), "")
     try:
         dm = os.path.basename(os.readlink(path("/etc/systemd/system/display-manager.service"))).removesuffix(".service")
     except OSError:
-        dm = ""
+        # (ly has no such link: ly@tty2.service, turned on for a console)
+        on = sorted(glob.glob(path("/etc/systemd/system/*.wants/ly@*.service")))
+        dm = os.path.basename(on[0]).removesuffix(".service") if on else ""
     hv = ""
     m = re.search(r"/hyprland-([0-9.]+)", " ".join(glob.glob(path("/var/lib/pacman/local/hyprland-[0-9]*"))))
     if m:
@@ -376,6 +477,7 @@ def collect(run=subprocess.run):
         "hyprland": hv,
         "pulseaudio": "pulseaudio" in have,
         "network": network,
+        **net,
         "display_manager": "" if dm == "greetd" else dm,
     }
 

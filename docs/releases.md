@@ -776,8 +776,11 @@ The key pair was made once (16 November 2026) with minisign:
 
 ```sh
 mkdir -p <key folder>
-minisign -G -p tools/tessera-ui.pub -s <key file> -c "Tessera tessera-ui release key"
+minisign -G -E -p tools/tessera-ui.pub -s <key file> -c "Tessera tessera-ui release key"
 ```
+
+(`-E`, from minisign 2 on: an Ed25519 key, the kind every install checks;
+older ones make no other kind and don't know the option.)
 
 The public half is committed as `tools/tessera-ui.pub`. The secret key and its
 password live only on the user's laptop (`<key folder>`), where releases are

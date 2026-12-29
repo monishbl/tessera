@@ -18,6 +18,7 @@
 # It ends when the shell that started it is gone.
 parent=$PPID
 prev=x
+R=${TESSERA_SYSTEM_ROOT:-} # (tests: a stand-in /dev and /sys)
 devs=()
 pm=() # each camera's USB device, for its power state
 
@@ -25,10 +26,10 @@ find_cameras() {
     devs=()
     pm=()
     local v d
-    for v in /dev/video*; do
+    for v in "$R"/dev/video*; do
         [ -e "$v" ] || continue
         devs+=("$v")
-        d=$(readlink -f "/sys/class/video4linux/${v##*/}/device" 2>/dev/null)
+        d=$(readlink -f "$R/sys/class/video4linux/${v##*/}/device" 2>/dev/null)
         # up from the interface to the USB device that carries power/
         while [ -n "$d" ] && [ "$d" != / ] && [ ! -r "$d/power/runtime_status" ]; do d=${d%/*}; done
         [ -n "$d" ] && [ "$d" != / ] && pm+=("$d/power") || pm+=("")
@@ -48,15 +49,17 @@ maybe_busy() {
 }
 # The apps streaming from a PipeWire camera: browsers and portal apps never
 # open /dev/video* themselves, PipeWire does, so its name alone says nothing.
-# (pw-dump: the nodes linked from a Video/Source node, by app name)
+# (pw-dump: the nodes linked from a Video/Source node, by app name). Fails
+# when PipeWire didn't answer
 pw_apps() {
-    command -v pw-dump >/dev/null 2>&1 || return
+    command -v pw-dump >/dev/null 2>&1 || return 1
+    set -o pipefail # (scan's own subshell)
     timeout 3 pw-dump 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     objs = json.load(sys.stdin)
 except ValueError:
-    sys.exit()
+    sys.exit(1)
 def num(v):
     try:
         return int(v)
@@ -85,8 +88,10 @@ scan() {
         while read -r p; do cat "/proc/$p/comm" 2>/dev/null; done | sort -u |
         while read -r c; do
             if [ "$c" = pipewire ] || [ "$c" = wireplumber ]; then
-                apps=$(pw_apps)
-                if [ -n "$apps" ]; then printf '%s\n' "$apps"; else echo "$c"; fi
+                # (PipeWire says nobody is watching: it isn't in use. It keeps
+                # a built-in MIPI camera's nodes open all the time, through
+                # libcamera, and the green dot never went; 29 Dec)
+                if apps=$(pw_apps); then [ -n "$apps" ] && printf '%s\n' "$apps"; else echo "$c"; fi
             else
                 echo "$c"
             fi

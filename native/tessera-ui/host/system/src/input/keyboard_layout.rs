@@ -51,6 +51,31 @@ pub fn active_index(devices: &Value) -> Option<usize> {
     main["active_layout_index"].as_u64().map(|i| i as usize)
 }
 
+/// Every keyboard as Hyprland has it now: (its name, its address: the same
+/// keyboard plugged in again is a new one)
+pub fn keyboards(devices: &Value) -> std::collections::HashSet<(String, String)> {
+    let s = |k: &Value, f: &str| k[f].as_str().unwrap_or("").to_string();
+    devices["keyboards"].as_array().map(|a| a.iter().map(|k| (s(k, "name"), s(k, "address"))).collect()).unwrap_or_default()
+}
+
+/// The keyboards plugged in since `before`, whose layout isn't the one in use:
+/// Hyprland starts each on the first of the list (29 Dec: a second keyboard
+/// typed Russian while the first typed English, on the lock screen too, which
+/// shows no layout). Not a program's own (it brings its keymap with it).
+pub fn catch_up(before: &std::collections::HashSet<(String, String)>, active: usize, devices: &Value) -> Vec<String> {
+    devices["keyboards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|k| {
+            let id = (k["name"].as_str().unwrap_or("").to_string(), k["address"].as_str().unwrap_or("").to_string());
+            !before.contains(&id) && !id.0.is_empty() && !id.0.contains("virtual")
+        })
+        .filter(|k| k["active_layout_index"].as_u64().is_some_and(|i| i as usize != active) && k["layout"].as_str().unwrap_or("").split(',').filter(|l| !l.is_empty()).count() > active)
+        .filter_map(|k| k["name"].as_str().map(String::from))
+        .collect()
+}
+
 /// The main keyboard's (active keymap, layouts, variants) from `hyprctl -j devices`
 pub fn parse(devices: &Value) -> Option<(String, Vec<String>, Vec<String>)> {
     let kbs = devices["keyboards"].as_array()?;
@@ -144,6 +169,8 @@ pub struct KeyboardLayout {
     trying: Option<(Vec<String>, i64)>,
     try_gen: u64,
     locked: bool,
+    /// the keyboards at the last look
+    boards: std::collections::HashSet<(String, String)>,
     /// the layout in use before the lock took the login screen's
     before_lock: Option<usize>,
     error: String,
@@ -316,7 +343,18 @@ impl Service for KeyboardLayout {
             };
             (self.login, self.custom) = (login, custom);
             if let Some((name, layouts, variants)) = parse(&d) {
-                self.active = active_index(&d);
+                // (one just plugged in may be the main one by now: the layout
+                // in use is the one read before it came)
+                let late = self.active.filter(|_| !self.boards.is_empty()).map(|a| (a, catch_up(&self.boards, a, &d))).filter(|(_, l)| !l.is_empty());
+                self.boards = keyboards(&d);
+                if let Some((active, names)) = late {
+                    for n in names {
+                        hyprctl(&["switchxkblayout", &n, &active.to_string()]);
+                    }
+                    // (each switch says so: read again then)
+                } else {
+                    self.active = active_index(&d);
+                }
                 self.name = name;
                 self.layouts = layouts;
                 self.variants = variants;
@@ -339,6 +377,24 @@ mod tests {
         assert_eq!(for_lock(&v(&["ru", "us"]), &v(&["us"]), 1), None);
         assert_eq!(for_lock(&v(&["us"]), &v(&["us"]), 0), None);
         assert_eq!(for_lock(&v(&["de"]), &v(&["us"]), 0), None);
+    }
+
+    #[test]
+    fn a_keyboard_plugged_in_gets_the_layout_in_use() {
+        let kb = |n: &str, a: &str, l: &str, i: u64| json!({"name": n, "address": a, "layout": l, "active_layout_index": i, "main": false});
+        let before = json!({"keyboards": [kb("laptop", "0x1", "ru,us", 1), kb("power-button", "0x2", "ru,us", 1)]});
+        let seen = keyboards(&before);
+        assert!(catch_up(&seen, 1, &before).is_empty());
+        // one that shows as three devices, as gaming and split ones do
+        let now = json!({"keyboards": [kb("laptop", "0x1", "ru,us", 1), kb("split", "0x3", "ru,us", 0), kb("split-system-control", "0x4", "ru,us", 0), kb("split-1", "0x5", "ru,us", 0),
+            kb("hl-virtual-keyboard", "0x6", "us", 0)]});
+        assert_eq!(catch_up(&seen, 1, &now), ["split", "split-system-control", "split-1"]);
+        // the same one again, unplugged and back; and nothing twice
+        assert_eq!(catch_up(&keyboards(&now), 1, &json!({"keyboards": [kb("split", "0x9", "ru,us", 0)]})), ["split"]);
+        assert!(catch_up(&keyboards(&now), 1, &now).is_empty());
+        // (one with a layout of its own in custom.lua has no second one to take)
+        assert!(catch_up(&seen, 1, &json!({"keyboards": [kb("mine", "0x7", "de", 0)]})).is_empty());
+        assert!(catch_up(&seen, 0, &json!({"keyboards": [kb("split", "0x3", "ru,us", 0)]})).is_empty());
     }
 
     #[test]

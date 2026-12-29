@@ -114,6 +114,23 @@ pub struct Kinds {
     pub touchpads: std::collections::HashSet<String>,
     /// every device udev said something about (a name not in it: the name decides)
     pub known: std::collections::HashSet<String>,
+    /// the mice (trackpoints and trackballs too)
+    pub mice: std::collections::HashSet<String>,
+    /// touch screens and pens you use on a screen (touch.rs)
+    pub touch: super::touch::Kinds,
+    /// drawing tablets without a screen (tablet.rs)
+    pub tablets: super::tablet::Tablets,
+}
+
+impl Kinds {
+    /// `name` as udev has it: Hyprland calls the second device of one name
+    /// "…-1" (getNameForNewDevice), the third "…-2"
+    fn base<'a>(&self, name: &'a str) -> &'a str {
+        if self.known.contains(name) {
+            return name;
+        }
+        super::touch::unnumbered(name).filter(|b| self.known.contains(*b)).unwrap_or(name)
+    }
 }
 
 /// Hyprland's name for a device (deviceNameToInternalString: spaces and
@@ -143,6 +160,7 @@ pub fn read_kinds(sys_input: &std::path::Path, udev_data: &std::path::Path) -> O
         return None;
     }
     let mut k = Kinds::default();
+    let mut wacom: Option<Vec<String>> = None;
     for e in std::fs::read_dir(sys_input).ok()?.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
         if !n.starts_with("event") {
@@ -151,10 +169,18 @@ pub fn read_kinds(sys_input: &std::path::Path, udev_data: &std::path::Path) -> O
         let dir = e.path();
         let (Ok(name), Ok(dev)) = (std::fs::read_to_string(dir.join("device/name")), std::fs::read_to_string(dir.join("dev"))) else { continue };
         let Ok(record) = std::fs::read_to_string(udev_data.join(format!("c{}", dev.trim()))) else { continue };
-        let Some(pad) = udev_kind(&record) else { continue };
+        let read = |f: &str| std::fs::read_to_string(dir.join("device").join(f)).unwrap_or_default().trim().to_string();
+        let id = super::tablet::Id { name: name.trim_end_matches('\n').into(), bus: read("id/bustype"), vendor: read("id/vendor"), product: read("id/product"), uniq: read("uniq") };
+        k.tablets.add(&id, &record, &mut || wacom.get_or_insert_with(|| super::tablet::database(std::path::Path::new("/usr/share/libwacom"))).clone());
         let name = hypr_name(name.trim_end());
+        let bus = std::fs::read_to_string(dir.join("device/id/bustype")).unwrap_or_default();
+        k.touch.add(&name, &record, bus.trim());
+        let Some(pad) = udev_kind(&record) else { continue };
         if pad {
             k.touchpads.insert(name.clone());
+        }
+        if record.lines().any(|l| matches!(l.trim(), "E:ID_INPUT_MOUSE=1" | "E:ID_INPUT_POINTINGSTICK=1")) && !pad {
+            k.mice.insert(name.clone());
         }
         k.known.insert(name);
     }
@@ -164,15 +190,18 @@ pub fn read_kinds(sys_input: &std::path::Path, udev_data: &std::path::Path) -> O
 /// A trackpad: as the system says, else by its name
 pub fn pad_by(name: &str, kinds: Option<&Kinds>) -> bool {
     match kinds {
-        Some(k) if k.touchpads.contains(name) => true,
-        Some(k) if k.known.contains(name) => false,
+        Some(k) if k.touchpads.contains(k.base(name)) => true,
+        Some(k) if k.known.contains(k.base(name)) => false,
         _ => is_pad(name),
     }
 }
 
-/// A mouse: a pointer that isn't a trackpad (nor a pen or a virtual device)
+/// A mouse: a pointer that isn't a trackpad (nor a pen or a virtual device).
+/// As the system says, else by its name (29 Dec: "pen" alone turned away a
+/// mouse called "OpenMouse" or "Penta", and its settings did nothing)
 pub fn mouse_by(name: &str, kinds: Option<&Kinds>) -> bool {
-    !pad_by(name, kinds) && is_mouse(name)
+    let virt = ["ydotool", "virtual"].iter().any(|k| name.to_lowercase().contains(k));
+    !pad_by(name, kinds) && (is_mouse(name) || !virt && kinds.is_some_and(|k| k.mice.contains(k.base(name))))
 }
 
 fn num(v: &Value, k: &str, d: f64) -> f64 {
@@ -276,13 +305,15 @@ pub struct Mouse {
     opened_class: BTreeMap<String, (String, u64)>,
     boundary_sig: String,
     lease_gen: u64,
+    touch: super::touch::Touch,
+    tablet: super::tablet::Tablet,
 }
 
 impl Default for Mouse {
     fn default() -> Self {
         Self {
             mice: vec![], touchpads: vec![], sig: String::new(), apply_gen: 0, look_gen: 0, plugin_name: "tessera-glass".into(), plugin_version: 0, plugin_hooked: true,
-            pending: vec![], focus_gen: 0, urgent_window: String::new(), urgent_gen: 0, opened_class: BTreeMap::new(), boundary_sig: String::new(), lease_gen: 0,
+            pending: vec![], focus_gen: 0, urgent_window: String::new(), urgent_gen: 0, opened_class: BTreeMap::new(), boundary_sig: String::new(), lease_gen: 0, touch: Default::default(), tablet: Default::default(),
         }
     }
 }
@@ -308,7 +339,7 @@ impl Mouse {
         h.state("screentools")["selecting"].as_str().unwrap_or("").to_string()
     }
     fn publish(&self) {
-        crate::bus::put("mouse", json!({"mice": self.mice, "touchpads": self.touchpads, "boundaryAvailable": self.boundary_available()}));
+        crate::bus::put("mouse", json!({"mice": self.mice, "touchpads": self.touchpads, "boundaryAvailable": self.boundary_available(), "tablets": self.tablet.list()}));
     }
 
     fn apply(&mut self, h: &mut Host) {
@@ -332,6 +363,11 @@ impl Mouse {
             lua.push('\n');
         }
         hyprctl_eval(&lua);
+        // (after a config reload the touch screens' part is gone too)
+        self.touch.apply(true);
+        self.tablet.apply(true);
+        // (custom.lua may say something else of them now)
+        self.publish();
         self.apply_boundaries(h);
     }
 
@@ -380,8 +416,20 @@ impl Mouse {
     fn look(&mut self, h: &mut Host) {
         let send = h.sender("Mouse");
         std::thread::spawn(move || {
-            let kinds = read_kinds(std::path::Path::new("/sys/class/input"), std::path::Path::new("/run/udev/data"));
-            send(Box::new(M::Devices(hyprctl_json(&["devices"]), kinds)))
+            let mut kinds = read_kinds(std::path::Path::new("/sys/class/input"), std::path::Path::new("/run/udev/data"));
+            let mut devices = hyprctl_json(&["devices"]);
+            if kinds.as_ref().is_some_and(|k| !k.tablets.0.is_empty()) {
+                devices["focused"] = hyprctl_json(&["activeworkspace"])["monitor"].clone();
+            }
+            // (a tablet to look at in the sandbox: TESSERA_FAKE_TABLET=1)
+            if tessera_core::env::sandboxed() && tessera_core::env::var("FAKE_TABLET").is_some() {
+                let info = super::tablet::Info { label: "Drawing Tablet M".into(), size: (224.0, 140.0), turns: true };
+                kinds.get_or_insert_with(Kinds::default).tablets.0.insert("drawing-tablet-m-pen".into(), info);
+                if let Some(l) = devices["tablets"].as_array_mut() {
+                    l.push(json!({"name": "drawing-tablet-m-pen"}));
+                }
+            }
+            send(Box::new(M::Devices(devices, kinds)))
         });
     }
 
@@ -462,8 +510,9 @@ impl Service for Mouse {
     }
     fn start(&mut self, h: &mut Host) {
         self.sig = signature(h.cfg());
+        self.tablet.settings(h.cfg());
         // (only the events it acts on: every title change of a busy terminal woke it)
-        spawn_hypr_events(&["configreloaded", "openwindow", "urgent", "workspace", "workspacev2", "activespecial", "activespecialv2", "closewindow", "movewindowv2", "changefloatingmode"], h.sender("Mouse"));
+        spawn_hypr_events(&["configreloaded", "openwindow", "urgent", "workspace", "workspacev2", "activespecial", "activespecialv2", "closewindow", "movewindowv2", "changefloatingmode", "focusedmon"], h.sender("Mouse"));
         Self::ping_plugin(h);
         // udev says when a mouse comes or goes; without udevadm, every 60 s
         // (asked on the thread: `udevadm --version` on the loop held up the start)
@@ -500,7 +549,13 @@ impl Service for Mouse {
         self.apply_gen += 1;
         after(h.sender("Mouse"), 150, M::ApplyLater(self.apply_gen));
     }
+    /// (a display came, went or was turned: its touch screen follows)
+    fn settled(&mut self, _h: &mut Host) {
+        self.touch.displays_changed();
+        self.tablet.displays_changed();
+    }
     fn config_changed(&mut self, h: &mut Host) {
+        self.tablet.settings(h.cfg());
         let sig = signature(h.cfg());
         if sig != self.sig {
             self.sig = sig;
@@ -532,6 +587,10 @@ impl Service for Mouse {
                 if e.name == "configreloaded" {
                     self.apply_gen += 1;
                     after(h.sender("Mouse"), 150, M::ApplyLater(self.apply_gen));
+                }
+                if e.name == "focusedmon" {
+                    self.tablet.focus(e.data.split(',').next().unwrap_or(""));
+                    return;
                 }
                 if e.name == "openwindow" {
                     let f: Vec<&str> = e.data.split(',').collect();
@@ -569,6 +628,14 @@ impl Service for Mouse {
         match *m {
             M::Raw(_) => {}
             M::Devices(d, kinds) => {
+                if d.is_object() {
+                    self.touch.devices(&d, kinds.as_ref().map(|k| k.touch.clone()).unwrap_or_default());
+                    let before = self.tablet.list();
+                    self.tablet.devices(&d, &kinds.as_ref().map(|k| k.tablets.clone()).unwrap_or_default());
+                    if self.tablet.list() != before {
+                        self.publish();
+                    }
+                }
                 let mice = d["mice"].as_array().cloned().unwrap_or_default();
                 let names: Vec<String> = mice.iter().filter_map(|m| m["name"].as_str()).filter(|n| mouse_by(n, kinds.as_ref())).map(String::from).collect();
                 let pads: Vec<String> = mice.iter().filter_map(|m| m["name"].as_str()).filter(|n| pad_by(n, kinds.as_ref())).map(String::from).collect();
@@ -715,6 +782,28 @@ mod tests {
         assert!(!pad_by("bcm5974", None) && mouse_by("bcm5974", None));
         assert!(read_kinds(&sys, &d.join("none")).is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mice_whatever_they_are_called() {
+        let mut k = Kinds::default();
+        for n in ["openmouse-pro", "wacom-pen", "tpps/2-elan-trackpoint", "usb-trackball"] {
+            k.known.insert(n.into());
+        }
+        for n in ["openmouse-pro", "tpps/2-elan-trackpoint", "usb-trackball"] {
+            k.mice.insert(n.into());
+        }
+        assert!(mouse_by("openmouse-pro", Some(&k)) && mouse_by("openmouse-pro-1", Some(&k)));
+        assert!(mouse_by("tpps/2-elan-trackpoint", Some(&k)) && mouse_by("usb-trackball", Some(&k)));
+        assert!(!mouse_by("wacom-pen", Some(&k)) && !mouse_by("ydotoold-virtual-device", Some(&k)));
+        // the second trackpad of one name is one too
+        k.known.insert("bcm5974".into());
+        k.touchpads.insert("bcm5974".into());
+        assert!(pad_by("bcm5974-1", Some(&k)) && !mouse_by("bcm5974-1", Some(&k)));
+        // (a number that belongs to the name stays)
+        k.known.insert("mx-master-3".into());
+        k.mice.insert("mx-master-3".into());
+        assert!(mouse_by("mx-master-3", Some(&k)));
     }
 
     #[test]

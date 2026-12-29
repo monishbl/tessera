@@ -49,8 +49,10 @@ class System:
             unit = rest[0] if rest else ""
             name = unit[:-len(".service")] if unit.endswith(".service") else unit
             dm = self.link()
+            if name.startswith("ly@"):  # (no display-manager.service: ly@.service's [Install])
+                dm = self.root / f"etc/systemd/system/multi-user.target.wants/{unit}"
             if verb == "disable" and unit.endswith(".service"):
-                if dm.is_symlink() and os.path.basename(os.readlink(dm)) == unit:
+                if dm.is_symlink() and (dm.name == unit or os.path.basename(os.readlink(dm)) == unit):
                     dm.unlink()
             elif verb == "enable" and unit.endswith(".service"):
                 if name in self.refuse_enable:
@@ -153,6 +155,104 @@ class LoginSwitch(unittest.TestCase):
         # (and the real greeter.lua loads it)
         self.assertIn('pcall(dofile, "/usr/share/tessera/keyboard.lua")', (ROOT / "hypr/greeter.lua").read_text())
 
+    KBD = ("# consolelayout\txlayout\txmodel\txvariant\txoptions\n"
+           "de-latin1\t\tde\tpc105\t-\tterminate:ctrl_alt_bksp\t-\n"
+           "br-abnt2\t\tbr\tabnt2\t-\tterminate:ctrl_alt_bksp\tpt-BR\n"
+           "jp106\t\tjp\tjp106\t-\tterminate:ctrl_alt_bksp\tja-JP\n"
+           "sg\t\tch\tpc105\tde_nodeadkeys\tterminate:ctrl_alt_bksp\tde-CH\n"
+           "ru\t\tru,us\tpc105\t-\tterminate:ctrl_alt_bksp,grp:shifts_toggle,grp_led:scroll\tru\n"
+           "bg_pho-utf8\t\tbg,us\tpc105\t,phonetic\tterminate:ctrl_alt_bksp,grp:shifts_toggle,grp_led:scroll\tbg\n"
+           "khmer\t\tkh,us\tpc105\t-\tterminate:ctrl_alt_bksp\tkm\n"
+           "sr-cy\t\trs\tpc105\t-\tterminate:ctrl_alt_bksp\tsr\n"
+           "sr-latin\t\trs\tpc105\tlatin\tterminate:ctrl_alt_bksp\tsr-Latn\n")
+
+    def test_a_console_keymap_alone_gives_the_login_screen_its_layout(self):
+        # (29 Dec: only KEYMAP= set by hand, as Arch's installation guide has it: a new login screen was US)
+        self.put("usr/share/systemd/kbd-model-map", self.KBD)
+        self.put("etc/vconsole.conf", "KEYMAP=de-latin1\nFONT=ter-v18n\n")
+        self.switch()
+        kb = self.root / "usr/share/tessera/keyboard.lua"
+        self.assertIn('kb_layout = "de", kb_model = "pc105" }', kb.read_text())
+        # (an update keeps it)
+        self.r.refresh_login(str(self.repo / "shell"), os.getuid(), prefix=str(self.root))
+        self.assertIn('"de"', kb.read_text())
+        # A login screen in use that types US takes it with an update (30 Dec)…
+        kb.unlink()
+        self.r.refresh_login(str(self.repo / "shell"), os.getuid(), prefix=str(self.root))
+        self.assertIn('"de"', kb.read_text())
+        # …not where a layout was chosen in Settings or custom.lua
+        for f, text in (("tessera/keyboard-layouts.lua", "\n"), ("hypr/custom.lua", 'hl.config({ input = { kb_layout = "us" } })\n')):
+            kb.unlink(missing_ok=True)
+            c = self.home / ".config" / f
+            c.parent.mkdir(parents=True, exist_ok=True)
+            c.write_text(text)
+            self.r.refresh_login(str(self.repo / "shell"), os.getuid(), prefix=str(self.root))
+            self.assertFalse(kb.exists(), f)
+            c.unlink()
+        # A layout set for the system comes first: vconsole.conf's XKB*, before Xorg's file
+        self.put("etc/X11/xorg.conf.d/00-keyboard.conf", 'Option "XkbLayout" "fr"\n')
+        self.put("etc/vconsole.conf", 'KEYMAP=de-latin1\nXKBLAYOUT="ch"\nXKBVARIANT=de_nodeadkeys\n')
+        self.r.refresh_login(str(self.repo / "shell"), os.getuid(), prefix=str(self.root))
+        self.assertIn('kb_layout = "ch", kb_variant = "de_nodeadkeys"', kb.read_text())
+
+    def test_the_installer_gives_both_the_same_keys(self):
+        # (install.sh's own lines for the desktop, and the login screen's switch: a password is typed the same in both)
+        text = (ROOT / "install.sh").read_text()
+        call = next(l for l in text.splitlines() if 'keyboard-lua.sh" "$CONFIG' in l)
+        self.put("usr/share/systemd/kbd-model-map", self.KBD)
+        self.put("etc/vconsole.conf", "KEYMAP=de-latin1\n")
+        bin = self.root / "fakebin"
+        bin.mkdir()
+        (bin / "localectl").write_text("#!/bin/sh\nexit 1\n")
+        (bin / "localectl").chmod(0o755)
+        desktop, login = self.home / ".config/hypr/tessera", self.root / "usr/share/tessera/keyboard.lua"
+
+        def install():
+            subprocess.run(["bash", "-c", f'f() {{ local old_hypr=()\nmkdir -p "$CONFIG/hypr/tessera"\n{call}\n}}; note() {{ :; }}; f'], check=True, timeout=10,
+                           env=dict(os.environ, PATH=f"{bin}:{os.environ['PATH']}", TESSERA_SYSTEM_ROOT=str(self.root), ROOT=str(ROOT), CONFIG=str(self.home / ".config"), HOME=str(self.home), XDG_CONFIG_HOME=""))
+            self.switch()
+            return (desktop / "keyboard.lua").exists(), login.exists()
+        # a new one: the console's, in both; and the same again
+        self.assertEqual(install(), (True, True))
+        self.assertEqual(install(), (True, True))
+        # one in use that types US: both change
+        (desktop / "keyboard.lua").unlink()
+        login.unlink()
+        self.assertEqual(install(), (True, True))
+        # one with a layout chosen in Settings: neither
+        (desktop / "keyboard.lua").unlink()
+        login.unlink()
+        (self.home / ".config/tessera").mkdir(parents=True, exist_ok=True)
+        (self.home / ".config/tessera/keyboard-layouts.lua").write_text("\n")
+        self.assertEqual(install(), (False, False))
+
+    def test_the_session_and_the_login_screen_agree_on_a_keymap(self):
+        want = {"de-latin1": ("de", None, "pc105", None), "br-abnt2": ("br", None, "abnt2", None), "jp106": ("jp", None, "jp106", None),
+                "sg": ("ch", "de_nodeadkeys", "pc105", None), "sr-latin": ("rs", "latin", "pc105", None),
+                # a password can always be typed: "us" first
+                "ru": ("us,ru", None, "pc105", "grp:shifts_toggle,grp_led:scroll"),
+                "bg_pho-utf8": ("us,bg", "phonetic,", "pc105", "grp:shifts_toggle,grp_led:scroll"),
+                "khmer": ("us,kh", None, "pc105", "grp:shifts_toggle"), "sr-cy": ("us,rs", None, "pc105", "grp:shifts_toggle"),
+                "no-such-map": None, "": None}
+        self.put("usr/share/systemd/kbd-model-map", self.KBD)
+        bin = self.root / "fakebin"
+        bin.mkdir()
+        (bin / "localectl").write_text("#!/bin/sh\nexit 1\n")
+        (bin / "localectl").chmod(0o755)
+        out = self.root / "session.lua"
+        for keymap, w in want.items():
+            self.put("etc/vconsole.conf", f"KEYMAP={keymap}\n")
+            subprocess.run([str(ROOT / "tools/keyboard-lua.sh"), str(out)], check=True, capture_output=True, timeout=10,
+                           env=dict(os.environ, PATH=f"{bin}:{os.environ['PATH']}", TESSERA_SYSTEM_ROOT=str(self.root), HOME=str(self.home), XDG_CONFIG_HOME=""))
+            login = self.r.greeter_keyboard_lua(str(self.root))
+            if w is None:
+                self.assertIsNone(login, keymap)
+                self.assertFalse(out.exists(), keymap)
+                continue
+            line = "hl.config({ input = { " + ", ".join(f'{k} = "{v}"' for k, v in zip(("kb_layout", "kb_variant", "kb_model", "kb_options"), w) if v) + " } })"
+            self.assertIn(line, login.decode(), keymap)
+            self.assertIn(line, out.read_text(), keymap)
+
     def test_switches_from_sddm_and_keeps_the_way_back(self):
         rec = self.switch()
         self.assertEqual(self.dm(), "greetd")
@@ -182,6 +282,36 @@ class LoginSwitch(unittest.TestCase):
         self.assertIn("ExecStart=/usr/lib/tessera/tessera-root login-fallback",
                       (self.root / "etc/systemd/system/tessera-login-fallback.service").read_text())
         self.assertIn("OnBootSec=", (self.root / "etc/systemd/system/tessera-login-check.timer").read_text())
+
+    def test_switches_from_ly_and_back(self):
+        # (ly is turned on for a console, ly@tty2.service, and has no
+        # display-manager.service: it stayed on beside greetd)
+        self.sys.link().unlink()
+        self.put("usr/lib/systemd/system/ly@.service", "[Unit]\n")
+        wants = self.root / "etc/systemd/system/multi-user.target.wants/ly@tty2.service"
+        wants.parent.mkdir(parents=True)
+        wants.symlink_to("/usr/lib/systemd/system/ly@.service")
+        self.assertEqual(self.dm(), "ly@tty2")
+        rec = self.switch()
+        self.assertEqual((rec["previous"], self.dm()), ("ly@tty2", "greetd"))
+        self.assertFalse(wants.is_symlink())
+        self.r.login_back(str(self.root), self.sys, "reverted")
+        self.assertEqual(self.dm(), "ly@tty2")
+        self.assertFalse(self.sys.link().is_symlink())
+        # (greetd that can't be turned on: ly is on again)
+        self.sys.refuse_enable.add("greetd")
+        with self.assertRaises(self.r.Refused):
+            self.switch()
+        self.assertEqual(self.dm(), "ly@tty2")
+
+    def test_the_login_screen_types_in_the_consoles_layout_when_its_all_there_is(self):
+        self.put("usr/share/systemd/kbd-model-map", "# x\nde-latin1 de pc105 - terminate:ctrl_alt_bksp\nus us pc105+inet - x\n")
+        self.put("etc/vconsole.conf", "KEYMAP=de-latin1\nFONT=x\n")
+        self.assertIn(b'kb_layout = "de"', self.r.greeter_keyboard_lua(str(self.root)))
+        self.put("etc/vconsole.conf", 'KEYMAP="us"\n')
+        self.assertIn(b'kb_layout = "us"', self.r.greeter_keyboard_lua(str(self.root)))
+        self.put("etc/vconsole.conf", 'KEYMAP=us\nXKBLAYOUT=fr\nXKBVARIANT="oss"\n')
+        self.assertIn(b'kb_layout = "fr", kb_variant = "oss"', self.r.greeter_keyboard_lua(str(self.root)))
 
     def test_greetds_backup_is_the_latest_config_of_yours(self):
         # (audit #803: a switch back restored the first-ever copy)

@@ -132,6 +132,9 @@ fn search(cx: &mut Ctx, p: &mut Page) {
     g.footer(format!("Web results in Search send what you type to {} after a short pause in typing. Paths, commands and sums never leave this computer.", name(engine)));
     g.row(Row::new("Search engine").detail("Search, the quick-look browser, selected text and AI links").choice(&labels, cur, pick).width(220.0));
     g.row(Row::new("Web results in Search").detail("The top of the results page, under your apps and files").switch(live, flip));
+    let pins = cx.get("search.pins").as_bool().unwrap_or(true);
+    let flip_pins = cx.on(move |cx, _| cx.set("search.pins", !pins));
+    g.row(Row::new("Pinned apps and spaces").detail("In Search before you type, and in the Overview. Ctrl+P pins or unpins an app; your Dock's apps until you change them").switch(pins, flip_pins));
     // Search extensions (tessera_core::search_ext): your programs, when there are any
     let ext = cx.get("search.extensions").as_bool().unwrap_or(true);
     let flip_ext = cx.on(move |cx, _| cx.set("search.extensions", !ext));

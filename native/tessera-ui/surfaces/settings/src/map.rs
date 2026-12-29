@@ -31,6 +31,7 @@ pub const SECTIONS: &[Section] = &[
     s!("network", "Wi-Fi & Bluetooth", "wifi-high", "#0A84FF", "Devices"),
     s!("mouse", "Mouse & Trackpad", "mouse", "#636366", "Devices"),
     s!("phone", "Phone & Sharing", "device-mobile", "#30D158", "Devices"),
+    s!("printers", "Printers", "printer", "#8E8E93", "Devices"),
     // (28 Nov: Automations beside the shortcuts, both ways to make things happen)
     s!("shortcuts", "Keyboard", "keyboard", "#636366", "Keyboard & Automations"),
     s!("automations", "Automations", "lightning", "#FF9F0A", "Keyboard & Automations"),
@@ -48,7 +49,7 @@ pub const SECTIONS: &[Section] = &[
 ];
 
 /// Sections only the Rust Settings has (the QML's SettingsMap.js is frozen)
-pub const RUST_ONLY: &[&str] = &["health", "automations", "screentime"];
+pub const RUST_ONLY: &[&str] = &["health", "automations", "screentime", "printers"];
 
 /// Sections the Rust Settings shows under another group than the frozen
 /// SettingsMap.js: (id, the JS's group)

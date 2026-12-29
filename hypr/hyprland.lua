@@ -29,7 +29,14 @@ pcall(dofile, dir .. "/tessera/cursor.lua") -- macOS cursor when installed
 pcall(dofile, dir .. "/tessera/findpointer.lua") -- shake to find the pointer
 pcall(dofile, dir .. "/tessera/tabs.lua") -- window tabs
 pcall(dofile, dir .. "/tessera/vm.lua") -- only in a virtual machine (written by the installer)
-pcall(dofile, dir .. "/tessera/gpu.lua") -- only with an NVIDIA GPU (written by the installer)
+-- Only with an NVIDIA GPU (written by the installer), and only while NVIDIA's
+-- own driver runs it: on nouveau, or after the card or the driver went, apps
+-- asked for NVIDIA's OpenGL and video decoding, which aren't there
+local nvidia = io.open((os.getenv("TESSERA_SYSFS") or "/sys") .. "/module/nvidia/version", "r")
+if nvidia then
+    nvidia:close()
+    pcall(dofile, dir .. "/tessera/gpu.lua")
+end
 dofile(dir .. "/tessera/rules.lua")
 pcall(dofile, TESSERA_USER_DIR .. "/window-rules.lua") -- per-app rules from Settings → Window Rules
 -- (a broken entry in your keybinds.json is reported, never stops the rest:
@@ -56,3 +63,6 @@ if f then
         print("Tessera: error in custom.lua: " .. tostring(err))
     end
 end
+-- Settings → Keyboard: Caps Lock as the main key, Alt and Super swapped, added
+-- to your keyboard options above (tessera/main-key.lua)
+if TESSERA_MAIN_KEY_APPLY then pcall(TESSERA_MAIN_KEY_APPLY) end

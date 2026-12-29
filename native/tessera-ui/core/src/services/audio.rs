@@ -87,6 +87,13 @@ impl Sound {
     }
 }
 
+/// PipeWire's stand-in output when the computer has none (no sound card, or
+/// a monitor's speakers unplugged): its "Dummy Output" plays to nobody, so
+/// it isn't listed as one (29 Dec)
+pub fn nowhere(d: &Device) -> bool {
+    d.name == "auto_null"
+}
+
 /// What a device is called, as Audio.nameOf: its nickname, description or name
 pub fn name_of(d: &Device) -> String {
     [&d.nick, &d.description, &d.name].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default()
@@ -249,7 +256,10 @@ fn read(c: &mut Conn) -> std::io::Result<Sound> {
     let list = c.ask(pulse::GET_SINK_INFO_LIST, Tags::new())?;
     let mut r = Reader::new(&list);
     while !r.done() {
-        s.sinks.push(device(&mut r, v, true).ok_or_else(bad)?.0);
+        let d = device(&mut r, v, true).ok_or_else(bad)?.0;
+        if !nowhere(&d) {
+            s.sinks.push(d);
+        }
     }
     let list = c.ask(pulse::GET_SOURCE_INFO_LIST, Tags::new())?;
     let mut r = Reader::new(&list);
@@ -480,6 +490,13 @@ mod tests {
         t.extend(Tags::new().u32(0).u32(65537).u32(1).u32(1).string("analog-output-speaker").string("Speakers").u32(100).u32(0).string("analog-output-speaker").0);
         t.extend([b'B', 1, b'f', b'B', 1, b'P', b'N']);
         t
+    }
+
+    #[test]
+    fn a_dummy_output_is_not_an_output() {
+        let read = |name: &str| device(&mut Reader::new(&sink_record(1, name, "Dummy Output", 1.0, false, &[])), 32, true).unwrap().0;
+        assert!(nowhere(&read("auto_null")));
+        assert!(!nowhere(&read("alsa_output.usb-Acme_DAC-00.analog-stereo")));
     }
 
     #[test]

@@ -72,6 +72,16 @@ class Camera(unittest.TestCase):
         # (one that couldn't be opened counts as regular: the blink is asked)
         self.assertEqual(fc.cameras(lambda dev: [])[0]["kind"], "rgb")
 
+    def test_a_mipi_cameras_pipeline_is_not_a_camera(self):
+        # (Intel IPU6: dozens of nodes, none a camera an app can open)
+        for i in range(3):
+            self.node(f"video{i}", f"Intel IPU6 ISYS Capture {i}", "")
+        self.node("video9", "HD Webcam", "HD Webcam")
+        self.assertEqual([c["name"] for c in fc.cameras(lambda dev: [YUYV])], ["HD Webcam"])
+        # (by the driver's word, whatever its name)
+        self.assertEqual(fc.cameras(lambda dev: [YUYV], raw=lambda dev, name: dev.endswith("video9") or "ISYS" in name), [])
+        self.assertEqual(fc.VIDIOC_QUERYCAP, 2 << 30 | 104 << 16 | ord("V") << 8)
+
     def test_virtual_cameras_are_not_offered(self):
         # v4l2loopback (the phone camera, OBS): any app could show it a face
         virt = self.root / "sys/devices/virtual/video4linux/video42"

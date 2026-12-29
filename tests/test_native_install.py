@@ -236,7 +236,9 @@ class Minisign(unittest.TestCase):
     def test_same_format_as_minisign(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            subprocess.run(["minisign", "-G", "-W", "-p", str(d / "k.pub"), "-s", str(d / "k.key")], check=True, capture_output=True)
+            # (minisign 2 makes another kind of key unless asked for Ed25519, the release key's)
+            usage = subprocess.run(["minisign"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+            subprocess.run(["minisign", "-G", *(["-E"] if "[-E]" in usage else []), "-W", "-p", str(d / "k.pub"), "-s", str(d / "k.key")], check=True, capture_output=True)
             (d / "f").write_bytes(b"payload")
             subprocess.run(["minisign", "-S", "-s", str(d / "k.key"), "-m", str(d / "f"), "-t", "x tree=t"], check=True, capture_output=True)
             self.assertEqual(ni.verify_minisign((d / "k.pub").read_text(), b"payload", (d / "f.minisig").read_text()), "x tree=t")

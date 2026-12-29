@@ -130,6 +130,32 @@ pub fn held_up() -> bool {
     list().is_some_and(|l| l.iter().any(|i| holds_up(i, me.0, me.1)))
 }
 
+/// Whether logind can put this computer to sleep, from CanSuspend's word:
+/// "na" (no sleep state in the kernel or the firmware, or sleep.conf turned
+/// it off) and "no" (not allowed) can't; the rest can, maybe after a
+/// password or once an app lets go (org.freedesktop.login1(5))
+pub fn sleeps(word: &str) -> bool {
+    !matches!(word, "na" | "no")
+}
+
+/// logind's CanSuspend, asked off the UI thread (not answered: true, and a
+/// refused sleep says why itself)
+pub fn can_sleep_then(done: impl FnOnce(bool) + Send + 'static) {
+    crate::work::spawn(move || {
+        let word = system().and_then(|c| answer(c.call_method(Some(DEST), PATH, Some(IFACE), "CanSuspend", &()))).and_then(|r| r.body().deserialize::<String>().ok());
+        done(word.is_none_or(|w| sleeps(&w)))
+    });
+}
+
+/// Does this computer have a lid: a switch that says SW_LID in
+/// /proc/bus/input/devices ("B: SW=", bit 0; a tablet, a handheld and a
+/// desktop have none), or ACPI's own
+pub fn has_lid(root: &std::path::Path) -> bool {
+    let odd = |l: &str| l.trim().strip_prefix("B: SW=").and_then(|v| v.chars().last()).and_then(|c| c.to_digit(16)).is_some_and(|d| d & 1 == 1);
+    std::fs::read_to_string(root.join("proc/bus/input/devices")).is_ok_and(|t| t.lines().any(odd))
+        || std::fs::read_dir(root.join("proc/acpi/button/lid")).is_ok_and(|mut d| d.next().is_some())
+}
+
 /// logind's LidClosed now (None: no lid, or no logind)
 pub fn lid_closed() -> Option<bool> {
     let conn = system()?;
@@ -163,6 +189,32 @@ mod tests {
         assert!(!holds_up(&inh("handle-lid-switch", "x", "block", 1000, 11), me.0, me.1));
         assert!(!holds_up(&inh("shutdown", "Tessera", "block", 1000, 12), me.0, me.1));
         assert!(!holds_up(&inh("shutdown", "helper", "block", 1000, 100), me.0, me.1));
+    }
+
+    #[test]
+    fn who_can_sleep_and_who_has_a_lid() {
+        for (w, can) in [("yes", true), ("challenge", true), ("inhibitor-blocked", true), ("na", false), ("no", false)] {
+            assert_eq!(sleeps(w), can, "{w}");
+        }
+        let d = std::env::temp_dir().join(format!("tessera-lid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!has_lid(&d));
+        std::fs::create_dir_all(d.join("proc/bus/input")).unwrap();
+        let sw = |v: &str| std::fs::write(d.join("proc/bus/input/devices"), format!("N: Name=\"Switches\"\nB: EV=21\nB: SW={v}\n")).unwrap();
+        // headphone jacks, a tablet switch alone: no lid
+        for v in ["140", "4", "2"] {
+            sw(v);
+            assert!(!has_lid(&d), "{v}");
+        }
+        // a lid, and a 2-in-1's lid and tablet switch in one device
+        for v in ["1", "3"] {
+            sw(v);
+            assert!(has_lid(&d), "{v}");
+        }
+        sw("0");
+        std::fs::create_dir_all(d.join("proc/acpi/button/lid/LID0")).unwrap();
+        assert!(has_lid(&d));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -334,7 +334,7 @@ if [[ -n "$err" ]]; then
     status error 100 "The update didn't finish" "$err"$'\x1f'"${backup:-}"$'\x1f'"${restored:-}"
 elif [[ $up == 0 ]]; then
     python3 -I "$SHELL_DIR/assets/scripts/health_event.py" update tessera failed "Tessera didn't start again after the update" restart 2>/dev/null
-    status error 100 "Tessera didn't start again" "Press Super+Ctrl+Escape to start it, or run tools/tessera-update.py check in the Tessera folder."$'\x1f'"$backup"$'\x1f'"no"
+    status error 100 "Tessera didn't start again" "Press $(python3 -I "$SHELL_DIR/assets/scripts/main_key.py" 2>/dev/null || echo Super+Ctrl+Escape) to start it, or run tools/tessera-update.py check in the Tessera folder."$'\x1f'"$backup"$'\x1f'"no"
 else
     status done 100 "Update installed"
 fi

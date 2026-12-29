@@ -54,6 +54,9 @@ fn net_name(m: &str) -> &'static str {
         "connman" => "ConnMan",
         "wpa_supplicant" => "wpa_supplicant",
         "systemd-networkd" => "systemd-networkd",
+        "dhcpcd" => "dhcpcd",
+        "netctl" => "netctl",
+        "wicked" => "wicked",
         _ => "",
     }
 }
@@ -1043,6 +1046,12 @@ mod tests {
         let none = backends(&parse_stack("net=none\nnm_installed=1\n"), true);
         assert_eq!(none["canStartNm"], true);
         // (no service on the bus: none running, unless the link is up all the same)
+        // (dhcpcd, netctl: no Start NetworkManager beside them)
+        for m in ["dhcpcd", "netctl", "wicked", "wpa_supplicant", "connman"] {
+            let other = backends(&parse_stack(&format!("net={m}\nnm_installed=1\nwifi_iface=wlan0\n")), true);
+            assert_eq!(other["canStartNm"], false, "{m}");
+            assert!(other["wifiTitle"].as_str().unwrap().starts_with("Wi-Fi is managed by "), "{m}");
+        }
         let off = backends(&parse_stack("net=none\nwifi_iface=wlan0\n"), true);
         assert_eq!((off["wifiTitle"].as_str(), off["wifiService"].as_bool()), (Some("No network service is running"), Some(false)));
         assert_eq!(off["wifiShort"], "Needs NetworkManager");

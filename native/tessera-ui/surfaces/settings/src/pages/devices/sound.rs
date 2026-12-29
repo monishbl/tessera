@@ -83,7 +83,8 @@ pub fn sound(cx: &mut Ctx, p: &mut Page) {
     // ── Output ──
     let sink = snd.sink().cloned();
     let vol = level(cx, sink.as_ref(), false, "Volume").detail(sink.as_ref().map(audio::list_name).unwrap_or_default());
-    let mut rows = vec![vol];
+    // (no sound card, or none that works: said, as for a microphone; 29 Dec)
+    let mut rows = vec![if snd.up && snd.sinks.is_empty() { Row::new("No sound output found").detail("Connect speakers or headphones, or check that they're turned on").tone(1) } else { vol }];
     for d in &snd.sinks {
         let used = d.name == snd.default_sink;
         let r = Row::new(audio::list_name(d)).detail(if is_airplay(d) { "AirPlay" } else { "" });

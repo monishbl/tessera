@@ -112,6 +112,37 @@ class Parsing(unittest.TestCase):
         self.assertEqual(self.hw.suggest_scale(3840, 600, False), 1.25)
         self.assertEqual(self.hw.suggest_scale(1920, None, True), 1.0)
 
+    def test_scales_hyprland_takes_and_room_for_a_window(self):
+        s = self.hw.suggest_scale
+        self.assertEqual(s(2256, 285, True, 1504, 190), 1.6)     # a 13.5" 3:2 laptop (1.75 isn't whole pixels)
+        self.assertEqual(s(2560, 345, True, 1600, 215), 1.6)     # 16" 1600p (nor is 1.5)
+        self.assertEqual(s(1366, 344, True, 768, 194), 1.0)
+        self.assertEqual(s(1280, 150, True, 800, 94), 1.25)      # a handheld: never 640x400
+        self.assertEqual(s(800, 150, True, 1280, 94), 1.25)      # ...its size given the other way round
+        self.assertEqual(s(3840, 290, True, 2160, 170), 3.0)
+        self.assertEqual(s(3440, 800, False, 1440, 330), 1.0)
+        for w, h in ((1366, 768), (1920, 1080), (2256, 1504), (2560, 1600), (2880, 1800), (3440, 1440), (5120, 2880)):
+            for want in self.hw.SCALES:
+                c = self.hw.clean_scale(w, h, want)
+                self.assertTrue((w / c).is_integer() and (h / c).is_integer(), (w, h, want, c))
+
+    def test_screens_without_a_size(self):
+        r = Path(self.tmp.name)
+
+        def screen(name, mode, blob):
+            d = r / "sys/class/drm" / ("card0-" + name)
+            d.mkdir(parents=True)
+            (d / "status").write_text("connected\n")
+            (d / "modes").write_text(mode)
+            (d / "edid").write_bytes(blob)
+        screen("DP-1", "1024x768\n", b"")                      # no EDID
+        screen("HDMI-A-1", "3840x2160\n4096x2160\n", edid(16, 9))  # a TV's shape in cm
+        screen("HDMI-A-2", "1920x1080\n", edid(0, 0))          # a projector
+        screen("DP-2", "", edid(60, 34))                       # no mode either
+        got = {s["name"]: (s["mm"], s["inches"], s["scale"]) for s in self.hw.screens()}
+        self.assertEqual(got, {n: (None, 0, 1.0) for n in ("DP-1", "HDMI-A-1", "HDMI-A-2")})
+        self.assertFalse([i for i in self.hw.plan(facts(screens=self.hw.screens())) if i["id"].startswith("scale-")])
+
     def test_kernel_headers(self):
         self.assertEqual(self.hw.kernel_headers({"linux", "linux-zen", "linux-firmware", "linux-headers", "linux-api-headers"}),
                          ["linux-headers", "linux-zen-headers"])
@@ -149,11 +180,39 @@ class Plan(unittest.TestCase):
     def items(self, **over):
         return {i["id"]: i for i in self.hw.plan(facts(**over))}
 
+    def gpu(self, *cards, installed=()):
+        """The graphics items' packages, by id, for (vendor, device, driver)"""
+        pci = [{"slot": f"0{i}:00.0", "kind": "", "cls": "0300", "vendor": v, "device": d, "name": "x", "driver": drv, "modules": []}
+               for i, (v, d, drv) in enumerate(cards)]
+        got = self.items(pci=pci, installed=["linux", "linux-firmware", *installed])
+        return {k: v["packages"] for k, v in got.items() if k.startswith("gpu-")}
+
+    def test_graphics_for_each_machine(self):
+        self.assertEqual(self.gpu(("8086", "46a8", "i915")), {"gpu-intel": ["intel-media-driver", "vulkan-intel"]})
+        self.assertEqual(self.gpu(("8086", "64a0", "xe")), {"gpu-intel": ["intel-media-driver", "vulkan-intel"]})
+        self.assertEqual(self.gpu(("8086", "0a16", "i915")), {"gpu-intel": ["libva-intel-driver", "vulkan-intel"]})
+        self.assertEqual(self.gpu(("8086", "0126", "i915")), {"gpu-intel": ["libva-intel-driver"]})  # (Sandy Bridge: no Vulkan)
+        self.assertEqual(self.gpu(("8086", "27a2", "i915")), {})
+        self.assertEqual(self.gpu(("1002", "73df", "amdgpu")), {"gpu-amd": ["vulkan-radeon"]})
+        self.assertEqual(self.gpu(("1002", "6779", "radeon")), {})
+        self.assertEqual(self.gpu(("10de", "2684", "nvidia")), {"gpu-nvidia-video": ["libva-nvidia-driver"]})
+        self.assertEqual(self.gpu(("10de", "2684", "nvidia"), installed=["libva-vdpau-driver"]), {})
+        self.assertEqual(self.gpu(("10de", "1b80", "nouveau")), {})  # (too old for the open modules)
+        self.assertNotIn("libva-nvidia-driver", self.gpu(("10de", "2684", "nouveau"), installed=["libva-vdpau-driver"])["gpu-nvidia"])
+        self.assertEqual(self.gpu(("10de", "2684", "vfio-pci")), {})  # (a virtual machine's)
+        # virtio, QXL, VMware, VirtualBox, Hyper-V, a server's: nothing, and nothing breaks
+        for v, d, drv in (("1af4", "1050", "virtio-pci"), ("1b36", "0100", "qxl"), ("15ad", "0405", "vmwgfx"),
+                          ("80ee", "beef", "vboxvideo"), ("1414", "5353", "hyperv_drm"), ("1a03", "2000", "ast"), ("1234", "1111", "")):
+            self.assertEqual(self.gpu((v, d, drv)), {})
+        self.assertEqual(self.gpu(), {})
+
     def test_only_whats_missing(self):
         got = self.items(pci=self.pci)
         self.assertEqual(got["sof"]["packages"], ["sof-firmware", "alsa-ucm-conf"])
         self.assertEqual(got["gpu-intel"]["packages"], ["intel-media-driver", "vulkan-intel"])
         self.assertEqual(got["broadcom-wl"]["packages"], ["broadcom-wl-dkms", "linux-headers"])
+        # (a driver change: only when you say so, as NVIDIA's)
+        self.assertEqual((got["broadcom-wl"]["ticked"], got["broadcom-wl"]["ask"]), (False, True))
         self.assertNotIn("firmware", got)  # (linux-firmware is installed)
         have = ["linux", "linux-firmware", "sof-firmware", "alsa-ucm-conf", "intel-media-driver", "vulkan-intel", "power-profiles-daemon"]
         got = self.items(pci=self.pci, installed=have)
@@ -186,6 +245,49 @@ class Plan(unittest.TestCase):
         self.assertIn("broadcom-wl", self.items(pci=pci))
         pci = [dict(d, driver="brcmfmac") if d["vendor"] == "14e4" else d for d in self.pci]
         self.assertNotIn("broadcom-wl", self.items(pci=pci))
+
+    def test_broadcoms_driver_is_not_offered_where_it_would_hurt(self):
+        bcm = lambda **kw: [dict(d, **kw) for d in self.pci if d["vendor"] == "14e4"]
+        # Wi-Fi works through the bus (b43): wl would turn that driver off
+        self.assertNotIn("broadcom-wl", self.items(pci=bcm(driver="bcma-pci-bridge", device="4331", radio=True)))
+        self.assertIn("broadcom-wl", self.items(pci=bcm(driver="bcma-pci-bridge", device="4331")))
+        # brcmsmac's BCM4313, and a BCM43602 (brcmfmac's): wl isn't for them
+        self.assertNotIn("broadcom-wl", self.items(pci=bcm(driver="", device="4727")))
+        self.assertNotIn("broadcom-wl", self.items(pci=bcm(driver="", device="43ba")))
+        self.assertNotIn("broadcom-wl", self.items(pci=bcm(driver=""), installed=["linux", "linux-firmware", "broadcom-wl"]))
+
+    def test_firmware_by_maker(self):
+        chip = lambda pkg, missing=True: [{"bus": "usb", "id": "1234:abcd", "module": "m", "driver": "", "working": False,
+                                           "firmware": pkg, "firmwareMissing": missing}]
+        have = ["linux", "linux-firmware", "linux-firmware-whence", "linux-firmware-intel"]
+        got = self.items(installed=have, wifi=chip("linux-firmware-marvell"))
+        self.assertEqual(got["firmware-wifi"]["packages"], ["linux-firmware-marvell"])
+        self.assertNotIn("firmware", got)
+        self.assertNotIn("firmware-wifi", self.items(installed=have, wifi=chip("linux-firmware-intel", False)))
+        # nothing installed: the whole set, which brings Realtek's but not Marvell's
+        got = self.items(installed=["linux", "linux-firmware-whence"], wifi=chip("linux-firmware-realtek"))
+        self.assertIn("firmware", got)
+        self.assertNotIn("firmware-wifi", got)
+        self.assertIn("firmware-wifi", self.items(installed=["linux"], wifi=chip("linux-firmware-marvell")))
+
+    def test_sound_firmware_only_for_the_card_that_uses_it(self):
+        intel = [d for d in self.pci if d["cls"] == "0401"]
+        # (an Intel laptop whose card the kernel gave to snd_hda_intel plays without SOF)
+        self.assertNotIn("sof", self.items(pci=[dict(intel[0], driver="snd_hda_intel")]))
+        self.assertIn("sof", self.items(pci=[dict(intel[0], driver="")]))
+        amd = [dict(intel[0], vendor="1022", device="15e2", cls="0480", driver="snd_sof_amd_rembrandt", modules=[])]
+        self.assertEqual(self.items(pci=amd, installed=["linux", "linux-firmware-realtek"])["firmware-sound"]["packages"], ["linux-firmware-amd"])
+        for have in (["linux", "linux-firmware", "linux-firmware-amd"], ["linux", "linux-firmware"]):
+            got = self.items(pci=amd, installed=have)
+            self.assertFalse({"sof", "firmware-sound"} & set(got), have)
+
+    def test_a_modem_and_a_wifi_stick_that_is_still_a_disc(self):
+        got = self.items(wwan=True, wifi_cd="0bda:1a2b")
+        self.assertEqual((got["modem"]["packages"], got["modem"]["services"], got["modem"]["ticked"]), (["modemmanager"], ["ModemManager"], False))
+        self.assertEqual(got["usb-modeswitch"]["packages"], ["usb_modeswitch"])
+        got = self.items(wwan=True, wifi_cd="0bda:1a2b", installed=["linux", "linux-firmware", "modemmanager", "usb_modeswitch"])
+        self.assertFalse({"modem", "usb-modeswitch"} & set(got))
+        self.assertFalse({"modem", "usb-modeswitch", "firmware-wifi"} & set(self.items(wwan=False, wifi_cd="", wifi=[])))
 
     def test_biometrics_are_features_now(self):
         # (the fingerprint reader and face unlock: the Features step, features.py)
@@ -300,6 +402,7 @@ class InstallPlan(unittest.TestCase):
             p.mkdir()
         self.root = d / "root"
         (self.root / "var/lib/pacman/local").mkdir(parents=True)
+        (self.root / "run/systemd/system").mkdir(parents=True)  # (tools/system-check.sh)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -332,6 +435,18 @@ class InstallPlan(unittest.TestCase):
         self.assertFalse((self.marks / "changed").exists(), (self.marks / "changed").read_text() if (self.marks / "changed").exists() else "")
         self.assertEqual(list(self.home.iterdir()), [], "--plan wrote into your home")
         return p
+
+    def test_a_64_bit_arm_computer_is_told_what_works(self):
+        self.fake("uname", 'case "$1" in -m) echo aarch64 ;; *) exec /usr/bin/uname "$@" ;; esac\n')
+        p = self.plan()
+        self.assertIn("built here: there are no ready-made ones for this processor (aarch64)", p.stdout)
+        self.assertNotIn("--ui-source=auto downloads", p.stdout)
+
+    def test_ly_is_kept_and_named(self):
+        wants = self.root / "etc/systemd/system/multi-user.target.wants"
+        wants.mkdir(parents=True)
+        (wants / "ly@tty2.service").symlink_to("/usr/lib/systemd/system/ly@.service")
+        self.assertIn("keeps ly (pick Hyprland there)", self.plan("--yes").stdout)
 
     def test_the_whole_plan_and_nothing_else(self):
         p = self.plan("--icons=papirus,colloid", "--hardware=firmware,nope", "--look=material", "--mode=dark",

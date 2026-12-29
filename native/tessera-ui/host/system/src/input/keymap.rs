@@ -156,7 +156,8 @@ impl Keymap {
             let disabled = truthy(&c["disabled"]);
             out.push(json!({
                 "id": id, "keys": keys, "defaultKeys": dkeys, "group": d["group"].as_str().unwrap_or("Other"),
-                "label": d["label"].as_str().unwrap_or(id), "action": d["action"], "opts": if d["opts"].is_null() { json!({}) } else { d["opts"].clone() },
+                "label": if d["action"]["shell"] == "superTap" { tessera_core::mainkey::worded(d["label"].as_str().unwrap_or(id)) } else { d["label"].as_str().unwrap_or(id).to_string() },
+                "action": d["action"], "opts": if d["opts"].is_null() { json!({}) } else { d["opts"].clone() },
                 "custom": false, "disabled": disabled, "changed": keys_changed || disabled, "keysChanged": keys_changed,
                 "isDefault": !keys_changed && !disabled,
                 "keyList": key_list(keys, &self.mod_key), "keyText": self.key_text(keys), "actionText": self.describe(&d["action"])

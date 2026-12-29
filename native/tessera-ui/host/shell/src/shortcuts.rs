@@ -34,7 +34,7 @@ const OTHERS: &[&str] = &[
     "askScreen", "circleSearch", "circleSearchPointer", "lens", "pickColor", "searchSelection", "darkMode", "caffeine", "replyLatest", "shareSelection", "shelf", "pointerDown", "pointerUp", "dictate",
     "dictateRelease", "dictateEscape", "voice", "voiceRelease", "assistant", "spotlightRelease", "tabs", "pip", "snap-restore", "switcher", "switcherBack", "switcherCommit", "captions", "findPointer", "superTap",
     "superTapCancel", "superTapRelease", "closeFront", "dismiss", "reopenClosed", "nameWindow", "volumeUp", "volumeDown", "volumeMute", "micMute", "brightnessUp", "brightnessDown",
-    "minimize", "mediaPlay", "mediaNext", "mediaPrev", "keyboardLayoutNext",
+    "kbdLightUp", "kbdLightDown", "kbdLightToggle", "minimize", "mediaPlay", "mediaNext", "mediaPrev", "keyboardLayoutNext",
 ];
 
 /// A name keybinds.lua binds to a key coming up (`release = true`)
@@ -122,7 +122,7 @@ pub fn selection_words(primary: &str, clipboard: &str) -> String {
 fn search_selection(cfg: &Value) {
     let text = tessera_core::selection::read();
     if !tessera_core::selection::search(cfg, &text) {
-        tessera_core::util::notify("Tessera", "edit-find", "low", "Nothing to search for", "Select some text, then press Super+Shift+G.");
+        tessera_core::util::notify("Tessera", "edit-find", "low", "Nothing to search for", &format!("Select some text, then press {}.", tessera_core::mainkey::said("SUPER SHIFT G")));
     }
 }
 
@@ -298,7 +298,11 @@ impl Shortcuts {
             "shareSelection" => h.ask("share.selection", json!([])),
             // The drop shelf: its shortcut, and the left button going down and up
             "shelf" => h.ask("shelf.toggle", json!([screen])),
-            "pointerDown" => h.ask("shelf.pointerDown", json!([])),
+            // (a click with the main key held isn't a tap of it: Alt+click is the apps')
+            "pointerDown" => {
+                self.super_down = 0;
+                h.ask("shelf.pointerDown", json!([]));
+            }
             "pointerUp" => h.ask("shelf.pointerUp", json!([])),
             // Dictation: the key going down, and coming back up
             "dictate" => h.ask("dictation.pressed", json!([])),
@@ -370,6 +374,9 @@ impl Shortcuts {
             // (the display you're working on: an external monitor through
             // DDC, else the built-in backlight; host brightness.step, GitHub #3)
             "brightnessUp" | "brightnessDown" => h.ask("brightness.step", json!([if name == "brightnessUp" { 0.05 } else { -0.05 }])),
+            // the keyboard's own light (host-system net/kbdlight.rs, which says it on the island)
+            "kbdLightUp" | "kbdLightDown" => h.ask("kbdlight.step", json!([if name == "kbdLightUp" { 1 } else { -1 }])),
+            "kbdLightToggle" => h.ask("kbdlight.toggle", json!([])),
             other => eprintln!("tessera-ui: host: no shortcut {other}"),
         }
         // the OSD shows on every sound and brightness key, whatever the level did

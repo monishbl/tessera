@@ -57,6 +57,9 @@ pub const SHELL_ACTIONS: &[(&str, &str)] = &[
     ("micMute", "Mute microphone"),
     ("brightnessUp", "Brightness up"),
     ("brightnessDown", "Brightness down"),
+    ("kbdLightUp", "Keyboard light up"),
+    ("kbdLightDown", "Keyboard light down"),
+    ("kbdLightToggle", "Keyboard light on or off"),
     ("mediaPlay", "Play or pause"),
     ("mediaNext", "Next track"),
     ("mediaPrev", "Previous track"),
@@ -120,7 +123,8 @@ fn label_in(list: &[(&str, &str)], name: &str) -> String {
     list.iter().find(|x| x.0 == name).map_or(name.to_string(), |x| x.1.to_string())
 }
 pub fn shell_label(name: &str) -> String {
-    label_in(SHELL_ACTIONS, name)
+    let l = label_in(SHELL_ACTIONS, name);
+    if name == "superTap" { tessera_core::mainkey::worded(&l) } else { l }
 }
 pub fn role_label(name: &str) -> String {
     label_in(ROLES, name)
@@ -251,6 +255,14 @@ pub fn format_keys(mods: &[String], key: &str) -> String {
     out.join(" + ")
 }
 
+/// Keys as they're kept ↔ as they're pressed (another main key:
+/// tessera_core::mainkey, its own way back)
+pub fn turned(keys: &str) -> String {
+    let mut p = parse_keys(keys);
+    tessera_core::mainkey::now().turn(&mut p.mods, &p.key);
+    format_keys(&p.mods, &p.key)
+}
+
 /// The same combo whatever the order or case
 pub fn canonical(keys: &str) -> String {
     let p = parse_keys(keys);
@@ -303,6 +315,8 @@ pub fn key_list(keys: &str, mod_key: &str) -> Vec<String> {
     if p.tap && !mods.iter().any(|m| m == mod_key) {
         mods.push(mod_key.into());
     }
+    // (another main key: as it's pressed)
+    tessera_core::mainkey::now().turn(&mut mods, &p.key);
     mods.extend(p.key.split(" + ").map(key_label).filter(|x| !x.is_empty()));
     mods
 }
@@ -350,7 +364,7 @@ pub struct Query {
 pub fn parse_query(q: &str) -> Option<Query> {
     let mut s = String::new();
     for c in q.to_lowercase().trim().chars() {
-        if "⌘⌃⌥⇧".contains(c) {
+        if "⌘⌃⌥⇧⇪".contains(c) {
             s.push(' ');
             s.push(c);
             s.push(' ');
@@ -364,8 +378,10 @@ pub fn parse_query(q: &str) -> Option<Query> {
     if words.is_empty() {
         return None;
     }
+    let now = tessera_core::mainkey::now();
     let mod_of = |w: &str| -> Option<&'static str> {
         Some(match w {
+            "caps" | "capslock" | "⇪" if now.main == tessera_core::mainkey::Main::Caps => "SUPER",
             "super" | "win" | "windows" | "cmd" | "command" | "meta" | "mod" | "⌘" => "SUPER",
             "ctrl" | "control" | "ctl" | "⌃" => "CTRL",
             "alt" | "option" | "opt" | "⌥" => "ALT",
@@ -405,6 +421,8 @@ pub fn parse_query(q: &str) -> Option<Query> {
     for w in words {
         match mod_of(w) {
             Some(m) => {
+                // (typed by what's on the key)
+                let m = now.does(m);
                 if !mods.iter().any(|x| x == m) {
                     mods.push(m.into());
                 }
@@ -423,7 +441,7 @@ pub fn parse_query(q: &str) -> Option<Query> {
 }
 
 fn key_matches(keys_of_bind: &str, k: &Query) -> bool {
-    let p = parse_keys(keys_of_bind);
+    let p = parse_keys(&turned(keys_of_bind));
     if k.mods.iter().any(|m| !p.mods.contains(m)) {
         return false;
     }
@@ -657,6 +675,28 @@ pub fn key_name(text: &str) -> Option<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another main key: what the recorder catches is kept as with Super, so
+    /// clashes and a later change of the key come out right
+    #[test]
+    fn another_main_key_in_the_recorder_and_the_search() {
+        use tessera_core::mainkey::{with, Main, MainKey};
+        let k = |main, swap| MainKey { main, swap };
+        with(k(Main::Alt, false), || {
+            assert_eq!((turned("ALT + SHIFT + S").as_str(), turned("$MOD + D").as_str(), turned("$MOD + Tab").as_str()), ("$MOD + SHIFT + S", "ALT + D", "$MOD + Tab"));
+            assert_eq!(turned(&turned("$MOD + $MODKEY")), "$MOD + $MODKEY");
+            assert_eq!((key_text("$MOD + SHIFT + S", "SUPER", "linux"), key_text("$MOD + $MODKEY", "SUPER", "linux")), ("Alt Shift S".into(), "Alt".into()));
+            assert!(key_matches("$MOD + S", &parse_query("alt s").unwrap()) && !key_matches("$MOD + S", &parse_query("super s").unwrap()));
+        });
+        with(k(Main::Caps, false), || {
+            assert_eq!(key_text("$MOD + S", "SUPER", "mac"), "⇪S");
+            assert!(key_matches("$MOD + S", &parse_query("caps s").unwrap()));
+        });
+        with(k(Main::Super, true), || {
+            assert_eq!(key_text("$MOD + S", "SUPER", "linux"), "Alt S");
+            assert!(key_matches("$MOD + S", &parse_query("alt s").unwrap()));
+        });
+    }
     use serde_json::json;
 
     #[test]

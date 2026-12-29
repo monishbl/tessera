@@ -47,6 +47,8 @@ def alternatives(card_list):
     out = []
     for c in card_list:
         active = c.get("active_profile") or ""
+        if active.startswith("pro-audio"):
+            continue  # (chosen on purpose: every output of the card is there already)
         profiles = c.get("profiles") or {}
         keep_input = input_part(active)
         for port_name, port in (c.get("ports") or {}).items():
@@ -69,6 +71,12 @@ def alternatives(card_list):
                 out.append({"card": c["name"], "profile": pick, "name": product + " speakers", "kind": "display"})
             else:
                 desc = (port.get("description") or "Speakers").lower()
+                cp = c.get("properties") or {}
+                if (cp.get("device.bus") or "") == "usb" or c["name"].startswith("alsa_card.usb-"):
+                    # (a USB headset or DAC by its own name: it isn't built in)
+                    out.append({"card": c["name"], "profile": pick, "name": cp.get("device.description") or "USB " + desc,
+                                "kind": "headphones" if "head" in desc or "headset" in (cp.get("device.form_factor") or "") else "speakers"})
+                    continue
                 kind = "headphones" if "headphone" in desc else "speakers"
                 out.append({"card": c["name"], "profile": pick, "name": "Built-in " + desc, "kind": kind})
     # (one row per profile: the laptop's speakers and headphones share one)

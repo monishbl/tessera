@@ -40,11 +40,9 @@ pub fn with_keyboard_button(list: &[String], on: bool) -> Vec<String> {
 }
 
 /// The captions row's detail (accessibility.qml's Live captions)
-pub fn captions_detail(has_binary: bool, has_model: bool, error: &str, enabled: bool, placement: &str) -> String {
-    if !has_binary {
-        "Install speech recognition above first".into()
-    } else if !has_model {
-        "Download the Tiny model above first".into()
+pub fn captions_detail(ready: bool, error: &str, enabled: bool, placement: &str) -> String {
+    if !ready {
+        "Download the speech model above first".into()
     } else if !error.is_empty() {
         error.into()
     } else if !enabled {
@@ -64,37 +62,28 @@ pub fn accessibility(cx: &mut Ctx, p: &mut Page) {
     let feed = cx.feed;
     let c = &feed["system"]["captions"];
     let b = |k: &str| c[k].as_bool().unwrap_or(false);
-    let (has_binary, has_model) = (b("hasBinary"), b("hasModel"));
+    let ready = b("ready");
     let enabled = cx.b("captions.enabled");
     let placement = {
         let p = cx.s("captions.placement");
         if p.is_empty() { "bar".to_string() } else { p }
     };
     let error = s(&c["error"]);
-    let updates_running = feed["system"]["updatesRunning"].as_bool().unwrap_or(false);
 
     // ── Live captions ──
     let mut rows = Vec::new();
-    if !has_binary {
-        let ie = s(&c["installError"]);
-        let installing = b("installing");
-        let id = cx.on(|cx, _| cx.ask("system", "captionsInstall", Value::Null));
-        rows.push(
-            Row::new("Speech recognition")
-                .detail(if ie.is_empty() { "Install whisper.cpp to turn speech into text on this computer. It asks for your password once.".to_string() } else { ie.clone() })
-                .tone(if ie.is_empty() { 0 } else { 2 })
-                .buttons(vec![btn(if installing { "Installing…" } else { "Install" }).icon("download-simple").primary().on(installing).off(updates_running)], id),
-        );
-    }
-    if has_binary && !has_model {
+    if !ready {
         let downloading = b("downloading");
         let derr = s(&c["downloadError"]);
-        let detail = if downloading {
+        let can = c["canDownload"].as_bool().unwrap_or(true);
+        let detail = if !can {
+            "Captions don't have this language. Choose another in More options, or Automatic.".to_string()
+        } else if downloading {
             format!("Downloading… {}%", (c["downloadProgress"].as_f64().unwrap_or(0.0) * 100.0).round())
-        } else if !derr.is_empty() && s(&c["lastDownload"]) == "tiny" {
+        } else if !derr.is_empty() && s(&c["lastDownload"]) == "tinyasr" {
             derr
         } else {
-            "75 MB, downloaded once. Fast enough to keep up with speech.".into()
+            format!("{} MB, downloaded once", c["mb"].as_u64().unwrap_or(35))
         };
         let other = !s(&c["dictDownloading"]).is_empty();
         let id = cx.on(move |cx, _| cx.ask("system", if downloading { "captionsCancel" } else { "captionsDownload" }, Value::Null));
@@ -102,7 +91,7 @@ pub fn accessibility(cx: &mut Ctx, p: &mut Page) {
         if !downloading {
             button = button.icon("download-simple").primary();
         }
-        rows.push(Row::new("Tiny speech model").detail(detail).buttons(vec![button], id));
+        rows.push(Row::new("Speech model").detail(detail).buttons(if can { vec![button] } else { vec![] }, id));
     }
     // One choice: off, or where they show
     let values = ["off", "bar", "video", "island", "strip"];
@@ -115,15 +104,15 @@ pub fn accessibility(cx: &mut Ctx, p: &mut Page) {
     });
     rows.push(
         Row::new("Live captions")
-            .detail(captions_detail(has_binary, has_model, &error, enabled, &placement))
+            .detail(captions_detail(ready, &error, enabled, &placement))
             .tone(if error.is_empty() { 0 } else { 2 })
             .segmented(&["Off", "Floating", "Over video", "Island", "Bottom"], current, id)
             .width(380.0)
-            .enabled(b("ready") || enabled),
+            .enabled(ready || enabled),
     );
     // (no heading: the row is called Live captions already)
     let g = p.group("");
-    g.footer(format!("Subtitles for what this computer plays: videos, calls, podcasts. Made on this computer with the Tiny speech model, about 2 seconds behind; nothing is saved or sent anywhere. The microphone is never captioned. {k} turns them on and off.", k = super::super::input::keymap::said(cx, "captions", "SUPER CTRL L")));
+    g.footer(format!("Subtitles for what this computer plays: videos, calls, podcasts. Made on this computer a moment behind what is said; nothing is saved or sent anywhere. The microphone is never captioned. {k} turns them on and off.", k = super::super::input::keymap::said(cx, "captions", "SUPER CTRL L")));
     for r in rows {
         g.row(r);
     }
@@ -211,11 +200,10 @@ mod tests {
 
     #[test]
     fn captions_say_what_they_need() {
-        assert_eq!(captions_detail(false, false, "", false, "bar"), "Install speech recognition above first");
-        assert_eq!(captions_detail(true, false, "", false, "bar"), "Download the Tiny model above first");
-        assert_eq!(captions_detail(true, true, "", false, "bar"), "Off");
-        assert!(captions_detail(true, true, "", true, "strip").starts_with("Across the bottom"));
-        assert_eq!(captions_detail(true, true, "oops", true, "bar"), "oops");
+        assert_eq!(captions_detail(false, "", false, "bar"), "Download the speech model above first");
+        assert_eq!(captions_detail(true, "", false, "bar"), "Off");
+        assert!(captions_detail(true, "", true, "strip").starts_with("Across the bottom"));
+        assert_eq!(captions_detail(true, "oops", true, "bar"), "oops");
     }
 
     #[test]

@@ -369,6 +369,29 @@ class Swap(Fixture):
         self.publish(commit)
         return B.fetch(commit, "beta", base_list=self.bases(), pubkey=self.key.pub)["id"]
 
+    def test_the_consoles_keys_once_the_login_screen_has_them(self):
+        root, vdir = self.d / "root", self.d / "v"
+        for rel, text in {"usr/share/systemd/kbd-model-map": "de-latin1\tde\tpc105\t-\t-\n", "etc/vconsole.conf": "KEYMAP=de-latin1\n", "usr/share/tessera/shell/x": ""}.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text)
+        (vdir / "tools").mkdir(parents=True)
+        shutil.copy(ROOT / "tools/keyboard-lua.sh", vdir / "tools")
+        fake = self.d / "fakebin"
+        fake.mkdir()
+        (fake / "localectl").write_text("#!/bin/sh\nexit 1\n")
+        (fake / "localectl").chmod(0o755)
+        out = self.config / "hypr/tessera/keyboard.lua"
+        with mock.patch.dict(os.environ, {"TESSERA_SYSTEM_ROOT": str(root), "PATH": f"{fake}:{os.environ['PATH']}"}):
+            self.assertEqual(B.console_keys(str(vdir)), "")  # (no Tessera desktop here)
+            out.parent.mkdir(parents=True)
+            # the login screen still types US: so does the desktop
+            self.assertEqual(B.console_keys(str(vdir)), "")
+            self.assertFalse(out.exists())
+            (root / "usr/share/tessera/keyboard.lua").write_text("--\n")
+            self.assertIn("“de”", B.console_keys(str(vdir)))
+            self.assertIn('kb_layout = "de"', out.read_text())
+            self.assertEqual(B.console_keys(str(vdir)), "")  # (said once)
+
     def test_activate_swaps_current_and_keeps_previous_for_undo(self):
         one = self.install()
         B.activate(one)

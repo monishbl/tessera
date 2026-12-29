@@ -29,7 +29,10 @@ BARS = ("waybar", "ags", "astal", "eww", "hyprpanel", "nwg-panel", "nwg-dock", "
         "gbar", "polybar", "swaybar", "quickshell", "fabric", "ignis", "mewline", "dms", "caelestia", "noctalia")
 NOTIFIERS = {"mako": "mako", "dunst": "dunst", "swaync": "SwayNotificationCenter", "fnott": "fnott",
              "xfce4-notifyd": "xfce4-notifyd", "notify-osd": "notify-osd"}
-UNITS = ("hypridle", "waybar", "cliphist", "swaync", "mako", "dunst", "ags", "hyprpanel")
+# (as the packages name them; under uwsm every one that's enabled starts with
+# the session, graphical-session.target)
+UNITS = ("hypridle", "waybar", "cliphist", "swaync", "mako", "dunst", "ags", "hyprpanel", "hyprpolkitagent",
+         "plasma-polkit-agent", "hyprpaper", "hyprsunset", "gammastep", "gammastep-indicator", "dms")
 
 
 def run(cmd, timeout=3):
@@ -105,7 +108,8 @@ def notifications(found):
                   "short": "Shows notifications instead of Tessera",
                   "what": "shows notifications, so Tessera's Notification Center and banners stay empty",
                   "fix": f"Stop {name} from starting with your session (remove it from your autostart, or "
-                         f"systemctl --user disable --now {name}), then restart Tessera."})
+                         f"systemctl --user disable --now {name}), then restart Tessera. If it comes back by itself, "
+                         f"apps start it (D-Bus): remove its package if you don't use it (sudo pacman -R {name})."})
 
 
 def layers(found):
@@ -179,6 +183,12 @@ def units(found):
 
 
 def main():
+    if sys.argv[1:] == ["units"]:  # (tessera doctor: only the names)
+        found = []
+        units(found)
+        for f in found:
+            print(f["name"])
+        return
     found = []
     for check in (notifications, layers, duplicates, units):
         try:

@@ -167,7 +167,9 @@ With the password, once, at the start:
       setup), bluetooth (bluetoothd's Experimental = true in main.conf, kept
       once as .pre-tessera, and the "btpairing" fix), power
       (power-profiles-daemon on), quickshare (quickshare-trust on, Avahi
-      on), login (login-switch on, with --shell and --login-look) and
+      on), printers (CUPS' socket on, only where CUPS isn't set up yet;
+      Avahi on; .local names in nsswitch.conf's hosts line), monitors
+      (i2c-dev), login (login-switch on, with --shell and --login-look) and
       bootsplash (Tessera's first boot animation, where Plymouth is in the
       boot image). Each on its own: "@@feature <id> ok" or "@@feature <id>
       failed <why>", the rest going on; exit 1 when any failed
@@ -482,13 +484,15 @@ systemctl restart bluetooth
 PAIRING_SCRIPT = PAIRING_SCRIPT.replace("@PLUGINS@", ",".join(PLUGINS))
 PAIRING_SHOWN = f"bluetoothd --noplugin={','.join(PLUGINS)} (a drop-in in {os.path.dirname(DROPIN)}), then restart Bluetooth"
 
-# NetworkManager, unless iwd or systemd-networkd runs the network instead:
+# NetworkManager, unless something else runs the network instead (iwd,
+# systemd-networkd, ConnMan, dhcpcd…: health-check.py's NETWORK_UNITS):
 # switching over is a choice (the installer offers it), not a fix
 NETWORK_SCRIPT = r'''set -e
 if ! systemctl is-enabled --quiet NetworkManager; then
-    for s in iwd systemd-networkd; do
+    for s in iwd systemd-networkd connman dhcpcd 'dhcpcd@*' 'netctl@*' 'netctl-auto@*' 'netctl-ifplugd@*' wicked \
+        'wpa_supplicant@*' 'wpa_supplicant-nl80211@*' 'wpa_supplicant-wired@*'; do
         if systemctl is-active --quiet "$s"; then
-            echo "$s runs your network; Tessera's installer can switch it to NetworkManager" >&2
+            echo "${s%%@*} runs your network; Tessera's installer can switch it to NetworkManager" >&2
             exit 1
         fi
     done
@@ -1501,6 +1505,68 @@ def monitors(etc="/etc", run=subprocess.run):
     return changed
 
 
+# ── printers (Settings → Printers) ──────────────────────────────────────
+NSSWITCH = "/etc/nsswitch.conf"
+
+
+def hosts_with_mdns(text):
+    """nsswitch.conf with .local names asked of Avahi (nss-mdns), before
+    whatever would answer for DNS: CUPS reaches a printer it found by that
+    name. As the package's own documentation has it; only that one line, only
+    when nothing on it does mDNS already. None: nothing to change."""
+    lines = text.splitlines(keepends=True)
+    at = [i for i, l in enumerate(lines) if re.match(r"^\s*hosts:", l)]
+    if len(at) != 1:
+        return None
+    line, _, comment = lines[at[0]].partition("#")
+    if re.search(r"\bmdns", line):
+        return None
+    # (resolve's own [!UNAVAIL=return] stops the search, so before it)
+    m = re.search(r"(?<=\s)(resolve|dns)\b", line)
+    if not m:
+        return None
+    lines[at[0]] = line[:m.start()] + "mdns_minimal [NOTFOUND=return] " + line[m.start():] + ("#" + comment if comment else "")
+    return "".join(lines)
+
+
+def printers(prefix=None, run=subprocess.run):
+    """What finding and using a printer takes of root. CUPS' own files are
+    never written; one set up already (its service or socket on, or another
+    computer's in client.conf) isn't touched. Nothing is shared with the
+    network and the firewall stays as it is. Returns what changed."""
+    prefix = PREFIX if prefix is None else prefix
+    changed = []
+    enabled = lambda unit: run(["systemctl", "is-enabled", unit], capture_output=True, text=True).stdout.strip()
+    client = read_text(_at(prefix, "/etc/cups/client.conf")) or ""
+    states = [enabled("cups.service"), enabled("cups.socket")]
+    if not re.search(r"^\s*ServerName\s+\S", client, re.M | re.I) and not any(s.startswith("enabled") for s in states):
+        if any(s.startswith("masked") for s in states):
+            raise Refused("printing (cups.service) is masked on this computer: systemctl unmask cups.service cups.socket")
+        # (its socket: CUPS starts when something prints and stops again when
+        # idle; cups.path: jobs left from before a restart are printed)
+        if run(["systemctl", "enable", "cups.socket", "cups.path"], capture_output=True).returncode != 0:
+            raise Refused("CUPS couldn't be turned on")
+        # (started by hand already: systemd won't open the socket beside it, and it's running)
+        running = run(["systemctl", "is-active", "cups.service"], capture_output=True, text=True).stdout.strip() == "active"
+        if not running and run(["systemctl", "start", "cups.socket", "cups.path"], capture_output=True).returncode != 0:
+            raise Refused("CUPS didn't start")
+        changed.append("cups.socket")
+    if run(["systemctl", "enable", "--now", "avahi-daemon"], capture_output=True).returncode != 0:
+        raise Refused("network discovery (avahi-daemon) didn't start")
+    conf = _at(prefix, NSSWITCH)
+    text = read_text(conf)
+    new = hosts_with_mdns(text) if text else None
+    # (only where the module is: a name nothing answers is skipped, but why have it)
+    if new and glob.glob(_at(prefix, "/usr/lib/libnss_mdns_minimal.so*")):
+        if not os.path.lexists(conf + ".pre-tessera"):
+            copy_file(conf, conf + ".pre-tessera")
+        write_root(conf, new.encode(), 0o644)
+        changed.append(conf)
+    # (a driverless printer plugged in before ipp-usb came: its rule, now)
+    run(["udevadm", "trigger", "--action=add", "--subsystem-match=usb", "--property-match=ID_USB_INTERFACES=*:070104:*"], capture_output=True)
+    return changed
+
+
 # ── phonecam (Settings → Phone → Use as webcam) ─────────────────────────
 # Tessera's camera is the v4l2loopback device named PHONECAM_LABEL (its
 # /sys/devices/virtual/video4linux/videoN/name), at /dev/video42 unless
@@ -1692,7 +1758,7 @@ QS_TRUST_MARK = "/etc/tessera/quickshare-trusted"
 
 
 def quickshare_trust_rule(user):
-    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}\$?", user or ""):
+    if not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}\$?", user or ""):  # (first.last too: nothing in it ends a string)
         raise Refused("unusable user name")
     return f"""// Tessera: Quick Share's Wi-Fi helper starts without the password for {user}
 // (Settings → Sharing → Fast transfers without asking; off removes this file)
@@ -2627,35 +2693,93 @@ def _fsync_dir(path):
         os.close(fd)
 
 
-# The login screen's keyboard layout: the system's (localectl writes it to
-# 00-keyboard.conf, the file the console and other login screens read),
-# written as Hyprland Lua next to greeter.lua, which loads it. Without one,
-# a German or French password was typed as US at the login screen and
-# refused (audit #7). No layout set: no file (Hyprland's "us").
+# The login screen's keyboard layout: the system's, written as Hyprland Lua
+# next to greeter.lua, which loads it. Without one, a German or French password
+# was typed as US at the login screen and refused (audit #7). Read in
+# localectl's own order (systemd's locale/localed-util.c): vconsole.conf's
+# XKB*, then 00-keyboard.conf; then the layout of the console's KEYMAP=.
+# No layout set: no file (Hyprland's "us").
 XKB_CONF = "/etc/X11/xorg.conf.d/00-keyboard.conf"
+VCONSOLE = "/etc/vconsole.conf"
+KBD_MAP = "/usr/share/systemd/kbd-model-map"
 XKB_FIELDS = (("XkbLayout", "kb_layout"), ("XkbVariant", "kb_variant"), ("XkbModel", "kb_model"), ("XkbOptions", "kb_options"))
 XKB_VALUE = re.compile(r"^[A-Za-z0-9_,:+().-]+$")
 
 
-def greeter_keyboard_lua(prefix="/"):
-    """keyboard.lua's bytes for the system's layout, or None when none is set
-    (or a value isn't one a layout is made of: tools/keyboard-lua.sh's rule)"""
+def vconsole(prefix="/"):
+    """vconsole.conf's KEY=value lines"""
+    out = {}
+    for line in (read_text(_at(prefix, VCONSOLE)) or "").splitlines():
+        key, eq, value = line.strip().partition("=")
+        if eq and not key.startswith("#"):
+            value = value.strip()
+            if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            out[key] = value
+    return out
+
+
+def keymap_layout(keymap, prefix="/"):
+    """The XkbLayout… fields of a console keymap, from systemd's own list; {}
+    when it isn't there. One a password can't be typed with (Cyrillic,
+    Greek…) comes after "us", with both Shift keys to change over: the login
+    screen typed US until now, and doesn't show its layout
+    (tools/keyboard-lua.sh's from_console does the same for your session)"""
+    for line in (read_text(_at(prefix, KBD_MAP)) or "").splitlines():
+        row = line.split()
+        if len(row) < 5 or row[0].startswith("#") or row[0] != keymap:
+            continue
+        layout, model, variant, options = row[1:5]
+        variant = "" if variant == "-" else variant
+        options = ",".join(o for o in options.split(",") if o.startswith("grp"))
+        if layout.endswith(",us"):
+            layout = "us," + layout.removesuffix(",us")
+            if "," in variant:
+                first, _, second = variant.partition(",")
+                variant = f"{second},{first}"
+            options = options or "grp:shifts_toggle"
+        elif layout in ("il", "rs", "tj") and not variant.startswith("latin"):
+            layout, variant, options = "us," + layout, "," + variant if variant else "", "grp:shifts_toggle"
+        found = {"XkbLayout": layout, "XkbVariant": variant, "XkbModel": model, "XkbOptions": options}
+        return {k: v for k, v in found.items() if v}
+    return {}
+
+
+def system_keyboard(prefix="/"):
+    """(the layout's fields, whether they're only what the console's keymap
+    stands for: nobody chose them as a layout)"""
+    vc = vconsole(prefix)
+    found = {key: vc[key.upper()] for key, _ in XKB_FIELDS if vc.get(key.upper())}
+    if found.get("XkbLayout"):
+        return found, False
     text = read_text(_at(prefix, XKB_CONF)) or ""
     found = {}
     for key, _ in XKB_FIELDS:
         m = re.search(r'^\s*Option\s+"' + key + r'"\s+"([^"]*)"', text, re.M)
         if m and m.group(1):
             found[key] = m.group(1)
+    if found.get("XkbLayout"):
+        return found, False
+    return keymap_layout(vc.get("KEYMAP", ""), prefix), True
+
+
+def greeter_keyboard_lua(prefix="/"):
+    """keyboard.lua's bytes for the system's layout, or None when none is set
+    (or a value isn't one a layout is made of: tools/keyboard-lua.sh's rule)"""
+    found, _ = system_keyboard(prefix)
     if not found.get("XkbLayout") or not all(XKB_VALUE.match(v) for v in found.values()):
         return None
     fields = ", ".join(f'{lua} = "{found[key]}"' for key, lua in XKB_FIELDS if key in found)
     return ("-- Written by Tessera's root helper from the system's keyboard layout\n"
-            f"-- ({XKB_CONF}: localectl set-x11-keymap changes it; the next update copies it here)\n"
+            f"-- ({VCONSOLE}, {XKB_CONF}: localectl set-x11-keymap changes it; the next update copies it here)\n"
             f"hl.config({{ input = {{ {fields} }} }})\n").encode()
 
 
-def write_greeter_keyboard(share, prefix="/"):
-    """SHARE/keyboard.lua as the system's layout is now. Returns what changed."""
+def write_greeter_keyboard(share, prefix="/", keep=False):
+    """SHARE/keyboard.lua as the system's layout is now. Returns what changed.
+    keep: not for the console's keymap alone (own_layout). Otherwise an
+    install from before 29 Dec that typed US takes the console's too, as the
+    desktop does (the user's decision, 30 Dec)"""
     dest = os.path.join(share, "keyboard.lua")
     want = greeter_keyboard_lua(prefix)
     try:
@@ -2663,13 +2787,29 @@ def write_greeter_keyboard(share, prefix="/"):
             have = f.read()
     except OSError:
         have = None
-    if want == have:
+    if want == have or (keep and have is None and system_keyboard(prefix)[1]):
         return []
     if want is None:
         os.unlink(dest)
     else:
         write_root(dest, want, 0o644)
     return [dest]
+
+
+def own_layout(uid):
+    """A layout chosen in Settings or in custom.lua on a desktop without one
+    of the system's: the login screen stays as it is then, the console's
+    keymap doesn't come into it (tools/keyboard-lua.sh's own_layout)"""
+    cfg = os.path.join(caller_home(uid) or "/nonexistent", ".config")
+    if os.path.lexists(os.path.join(cfg, "hypr/tessera/keyboard.lua")):
+        return False
+    if os.path.lexists(os.path.join(cfg, "tessera/keyboard-layouts.lua")):
+        return True
+    try:
+        text = read_as(uid, os.path.join(cfg, "hypr/custom.lua"), MAX_SOURCE).decode("utf-8", "replace")
+    except (OSError, Refused):
+        return False
+    return re.search(r"^[^-\n]*kb_layout", text, re.M) is not None
 
 
 def refresh_login(src, uid, prefix=None):
@@ -2713,7 +2853,7 @@ def refresh_login(src, uid, prefix=None):
         if data != before:
             write_root(dest, data, 0o644)
             written.append(dest)
-        written += write_greeter_keyboard(share, prefix)
+        written += write_greeter_keyboard(share, prefix, keep=own_layout(uid))
     # The Rust login screen, where the switch put one (greeter-start.sh
     # prefers it): the one you run now. Only the QML copy was refreshed, so
     # the login screen stayed the program from the day of the switch. Only
@@ -2799,13 +2939,13 @@ LOGIN_UNITS = {
         "[Timer]\nOnBootSec=60s\nOnUnitActiveSec=20s\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n",
 }
 CHECK_TIMER = "tessera-login-check.timer"
-DM_NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,40}$")
+DM_NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,40}(@tty[0-9]{1,2})?$")  # (ly@tty2: current_dm)
 PAM_KEYRING = ("/usr/lib/security/pam_gnome_keyring.so",)
 KEYRING_MARK = "# tessera: unlock the keyring with the login password"
 SEEN_AFTER = 90  # s greetd runs without the login screen showing: back
 GIVE_UP = 600  # s after the boot: back, whatever greetd is doing
 DEFAULT_WALLPAPER = "shell/assets/wallpapers/tahoe-dusk.jpg"
-MAX_UI = 256 * 1024 * 1024
+MAX_UI = 1024 * 1024 * 1024  # (a release is 170 MB, one built here 270: at 256 the login screen kept an old one, 30 Dec)
 
 
 def pam_with_keyring(text):
@@ -2837,10 +2977,16 @@ def _at(prefix, path):
 
 def current_dm(prefix="/"):
     """The login manager the computer starts with (display-manager.service's
-    unit), "" for none (a console login)."""
+    unit), "" for none (a console login). ly has no such link: it's turned
+    on for a console, ly@tty2.service (its readme). Unseen, it stayed on
+    beside greetd, two login screens at once."""
     try:
         target = os.readlink(_at(prefix, DM_LINK))
     except OSError:
+        for p in sorted(glob.glob(_at(prefix, "/etc/systemd/system/*.wants/ly@*.service"))):
+            name = os.path.basename(p)[:-len(".service")]
+            if DM_NAME.match(name):
+                return name
         return ""
     name = os.path.basename(target)
     return name[:-len(".service")] if name.endswith(".service") else name
@@ -2855,7 +3001,8 @@ def check_dm(name, prefix="/"):
     """A login manager's name, only one whose unit is installed"""
     if not isinstance(name, str) or not DM_NAME.match(name):
         raise Refused("that isn't a login manager's name")
-    if not any(os.path.isfile(_at(prefix, f"{d}/{name}.service")) for d in UNIT_DIRS):
+    unit = re.sub(r"@.*", "@", name)  # (ly@tty2 is ly@.service's)
+    if not any(os.path.isfile(_at(prefix, f"{d}/{unit}.service")) for d in UNIT_DIRS):
         raise Refused(f"{name} isn't installed")
     return name
 
@@ -3350,7 +3497,7 @@ def install_login_copy(repo, look, uid, prefix, run, chown=os.chown):
     if trust is not None:
         with contextlib.suppress(OSError, Refused):
             write_login_trust(prefix, **trust)
-    done += write_greeter_keyboard(share, prefix)
+    done += write_greeter_keyboard(share, prefix, keep=own_layout(uid))
     # Where the login screen says it showed (greeter-start.sh, as greeter)
     seen = os.path.dirname(_at(prefix, GREETER_SEEN))
     os.makedirs(seen, mode=0o755, exist_ok=True)
@@ -3697,8 +3844,8 @@ def boot_check(prefix="/", run=subprocess.run, which=shutil.which, hyprland=True
             if code != 0:
                 problem("hyprland", "Hyprland doesn't run (Hyprland --version failed)" if exe else "Hyprland isn't installed")
         names += list(dict.fromkeys(greeter_pam(etc, vendor, conf)))
-    elif dm in LOGIN_PAMS:
-        names.append(LOGIN_PAMS[dm])
+    elif dm.split("@")[0] in LOGIN_PAMS:
+        names.append(LOGIN_PAMS[dm.split("@")[0]])
     # (every other login screen's file Tessera marked: it may be the next one used)
     names += [n for n in FP_FILES["login"] if n not in names and has_marks(read_text(os.path.join(etc, n)))]
     for name in names:
@@ -4850,7 +4997,7 @@ def _update(args, uid, out=sys.stdout):
 # What root does for each of Tessera's features (features.py lists them):
 # fixed jobs by name, nothing free-form. Each is done on its own: one that
 # fails is said ("@@feature <id> failed <why>") and the rest go on.
-FEATURE_IDS = ("fingerprint", "face", "bluetooth", "power", "quickshare", "login", "bootsplash", "monitors")
+FEATURE_IDS = ("fingerprint", "face", "bluetooth", "power", "quickshare", "login", "bootsplash", "monitors", "printers")
 BT_CONF = "/etc/bluetooth/main.conf"
 
 
@@ -5015,6 +5162,9 @@ def features(p, uid, say, run=subprocess.run):
                 login_switch_on(p["shell"], p["look"], uid, run=run)
             elif id == "monitors":
                 for d in monitors(run=run):
+                    say("changed " + d)
+            elif id == "printers":
+                for d in printers(run=run):
                     say("changed " + d)
             elif id == "bootsplash":
                 for d in bootsplash(BOOTSPLASH_IDS[0], run=run):

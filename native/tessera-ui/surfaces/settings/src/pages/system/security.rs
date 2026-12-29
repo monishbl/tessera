@@ -282,6 +282,20 @@ fn camera_row(cx: &mut Ctx, face: &Value, camera: &str, rgb: bool, busy: &str) -
 /// The fingerprint group's footer: every prompt takes a finger or the
 /// password, the login screen the password (audit #795: no "password once
 /// per boot" mode any more)
+/// Why fprintd, installed, can't use a reader it should (fingerprint.py's
+/// `problem`). It only said "Restart, then open this page again", which
+/// never helped a reader fprintd doesn't see
+fn finger_problem(problem: &str, id: &str) -> String {
+    match problem {
+        "noDevice" => format!(
+            "Found, but the fingerprint service (fprintd) doesn't see it. If you've just installed its driver, restart once. If this stays, this model{} needs a driver Linux doesn't have yet, or it's switched off in the computer's firmware settings. Your password works as always.",
+            if id.is_empty() { String::new() } else { format!(" ({id})") }
+        ),
+        "notAllowed" => "Found, but you're not allowed to use it from here. Sign in at this computer, not remotely, then try again.".into(),
+        _ => "Found, but the fingerprint service (fprintd) didn't answer. Try again starts it; it may ask for your password.".into(),
+    }
+}
+
 fn finger_footer(pam_error: &str) -> String {
     format!(
         "Password prompts and sudo wait a few seconds for a finger, then ask for your password, every time. The login screen always asks for your password: it unlocks your saved passwords. Changing these asks for your password.{}",
@@ -342,13 +356,19 @@ pub fn biometrics(cx: &mut Ctx, p: &mut Page) {
             } else if slow {
                 "Found. Its driver updates the reader's firmware the first time, which takes about a minute, and the system stops it after 15 seconds. Set up gives it the time it needs.".into()
             } else {
-                "Found, but fprintd can't use it yet. Restart, then open this page again.".into()
+                finger_problem(&s(&fp["problem"]), &s(&fp["readerId"]))
             };
             let name = s(&fp["readerName"]);
             let mut r = Row::new(if name.is_empty() { "Fingerprint reader".to_string() } else { name }).detail(detail).tone(if !install_error.is_empty() || !fix_error.is_empty() { 2 } else { 0 });
-            if slow && missing.is_empty() {
+            // (what helps: starting the service, or only looking again. A
+            // driver that isn't there, or a remote sign-in: no button)
+            let problem = if slow || fp["readerUnsupported"].as_bool().unwrap_or(false) { String::new() } else { s(&fp["problem"]) };
+            if problem == "noDevice" && missing.is_empty() {
+                let id = cx.on(|cx, _| cx.ask("system", "fpRefresh", Value::Null));
+                r = r.buttons(vec![btn("Check again").icon("arrow-clockwise")], id);
+            } else if (slow || problem == "noAnswer") && missing.is_empty() {
                 let id = cx.on(|cx, _| cx.ask("system", "fpFix", Value::Null));
-                r = r.buttons(vec![btn(if fixing { "Setting up…" } else { "Set up reader" }).icon("fingerprint").primary().on(fixing)], id);
+                r = r.buttons(vec![btn(if fixing { "Setting up…" } else if !slow { "Try again" } else { "Set up reader" }).icon("fingerprint").primary().on(fixing)], id);
             } else if !missing.is_empty() {
                 let installing = fp["installing"].as_bool().unwrap_or(false);
                 let id = cx.on(|cx, _| cx.ask("system", "fpInstall", Value::Null));
@@ -737,6 +757,15 @@ pub fn security(cx: &mut Ctx, p: &mut Page) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reader_fprintd_does_not_see_is_not_sent_round_in_circles() {
+        let t = finger_problem("noDevice", "04f3:0903");
+        assert!(t.contains("restart once") && t.contains("(04f3:0903)") && t.contains("password works"));
+        assert!(!finger_problem("noAnswer", "").to_lowercase().contains("restart"));
+        assert!(finger_problem("notAllowed", "").contains("Sign in at this computer"));
+    }
+
 
     #[test]
     fn the_clipboard_history_is_kept_unless_you_say() {

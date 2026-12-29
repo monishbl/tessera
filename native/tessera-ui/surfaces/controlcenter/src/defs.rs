@@ -84,6 +84,7 @@ pub const DEFS: &[Def] = &[
     d("timer", "Timer", Action, S11_21, "", "timer"),
     d("tileWindows", "Tile left & right", Action, S21_11, "", "square-split-horizontal"),
     d("appLibrary", "App Drawer", Action, S11_21, "", "squares-four"),
+    d("rotation", "Rotation lock", Toggle, S11_21, "", "device-rotate"),
     d("display", "Display", Slider, SLIDER, "", "sun"),
     d("sound", "Sound", Slider, SLIDER, "sound", "speaker-high"),
     d("micLevel", "Microphone level", Slider, SLIDER, "mic", "microphone"),

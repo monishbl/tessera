@@ -73,6 +73,15 @@ class InstallerFunctions(Fakes):
         self.assertEqual(profile("/usr/bin/zsh"), "~/.zprofile")
         self.assertEqual(profile("/usr/bin/fish"), "~/.config/fish/conf.d/tessera-start-hyprland.fish")
         self.assertEqual(profile("/bin/dash"), "~/.profile")
+        self.assertEqual(profile("/usr/bin/nu"), "~/.config/nushell/login.nu")
+        # (a shell that reads none of these: nothing is written where it never looks)
+        self.assertEqual(profile("/usr/bin/elvish"), "")
+        # (ZDOTDIR set in ~/.zshenv: only zsh knows)
+        (self.home / "zdot").mkdir()
+        self.fake("zsh", f'echo "{self.home}/zdot"\n')
+        self.assertEqual(profile("/usr/bin/zsh"), "~/zdot/.zprofile")
+        self.fake("zsh", 'echo ""\n')
+        self.assertEqual(profile("/usr/bin/zsh"), "~/.zprofile")
 
 
 class SetupFunctions(Fakes):
@@ -83,6 +92,7 @@ class SetupFunctions(Fakes):
         functions = subprocess.run(["sed", "-n", pattern + "; /^KEYRING_MARK=/p", str(ROOT / "install.sh")],
                                    capture_output=True, text=True, check=True).stdout
         # (ROOT: pam_with_keyring is the root helper's, run as you)
+        functions += f"\nsource {ROOT}/tools/packages.sh; source {ROOT}/tools/gpu.sh"
         p = subprocess.run(["/bin/bash", "-c", functions + "\n" + code], env=dict(self.env, ROOT=str(ROOT), **env), capture_output=True, text=True, timeout=10)
         return p.returncode, p.stdout
 
@@ -126,7 +136,7 @@ class SetupFunctions(Fakes):
             (sys_root / "sys/module/nvidia/version").write_text(nvidia + "\n")
         self.fake("lspci", f"printf '%s\\n' '{lspci}'\n")
         env = {"TESSERA_SYSTEM_ROOT": str(sys_root)}
-        vendors_out = self.fn(["gpu_vendors"], "gpu_vendors", **env)[1]
+        vendors_out = self.fn([], "gpu_vendors", **env)[1]
         code, lua = self.fn(["gpu_lua"], f'gpu_lua "$(cat <<"EOF"\n{vendors_out}EOF\n)"', **env)
         return vendors_out.split(), code, lua
 
@@ -150,6 +160,86 @@ class SetupFunctions(Fakes):
             f = self.d / "gpu.lua"
             f.write_text(self.gpus("0x10de", nvidia="550.1")[2])
             self.assertEqual(subprocess.run([luac, "-p", str(f)], capture_output=True).returncode, 0)
+
+    # vendor, device, kernel driver -> what's installed for its video
+    MACHINES = [
+        ("Intel, Alder Lake", [("8086", "46a8", "i915")], "intel-media-driver"),
+        ("Intel, Lunar Lake on xe", [("8086", "64a0", "xe")], "intel-media-driver"),
+        ("Intel, Ivy Bridge", [("8086", "0166", "i915")], "libva-intel-driver"),
+        ("Intel, Haswell", [("8086", "0a16", "i915")], "libva-intel-driver"),
+        ("Intel, Braswell", [("8086", "22b1", "i915")], "libva-intel-driver"),
+        ("Intel, a 2006 one", [("8086", "27a2", "i915")], ""),
+        ("Haswell and an Arc card", [("8086", "0412", "i915"), ("8086", "56a0", "i915")], "intel-media-driver libva-intel-driver"),
+        ("AMD", [("1002", "73df", "amdgpu")], ""),
+        ("AMD, radeon", [("1002", "6779", "radeon")], ""),
+        ("AMD and AMD", [("1002", "1681", "amdgpu"), ("1002", "73ef", "amdgpu")], ""),
+        ("NVIDIA", [("10de", "2684", "nvidia")], "libva-nvidia-driver"),
+        ("NVIDIA on nouveau", [("10de", "2684", "nouveau")], ""),
+        ("Intel and NVIDIA", [("8086", "46a8", "i915"), ("10de", "25a2", "nvidia")], "intel-media-driver libva-nvidia-driver"),
+        ("NVIDIA for a virtual machine", [("8086", "46a8", "i915"), ("10de", "25a2", "vfio-pci")], "intel-media-driver"),
+        ("QEMU virtio", [("1af4", "1050", "virtio-pci")], ""),
+        ("QEMU QXL", [("1b36", "0100", "qxl")], ""),
+        ("VMware", [("15ad", "0405", "vmwgfx")], ""),
+        ("VirtualBox", [("80ee", "beef", "vboxvideo")], ""),
+        ("Hyper-V, DisplayLink, the firmware's: no PCI ids", [("", "", "hyperv_drm"), ("", "", "evdi")], ""),
+        ("a server's display chip", [("1a03", "2000", "ast")], ""),
+        ("no graphics at all", [], ""),
+    ]
+
+    def machine(self, cards):
+        root = self.d / "machine"
+        subprocess.run(["rm", "-rf", str(root)])
+        root.mkdir()
+        for i, (v, dev, drv) in enumerate(cards):
+            c = root / f"sys/class/drm/card{i}/device"
+            (root / "sys/drivers" / drv).mkdir(parents=True, exist_ok=True)
+            c.mkdir(parents=True)
+            (c / "driver").symlink_to(root / "sys/drivers" / drv)
+            if v:
+                (c / "vendor").write_text(f"0x{v}\n")
+                (c / "device").write_text(f"0x{dev}\n")
+        return {"TESSERA_SYSTEM_ROOT": str(root)}
+
+    def test_the_video_driver_for_each_gpu(self):
+        self.fake("lspci", "exit 0\n")
+        self.fake("pacman", "exit 1\n")
+        for name, cards, want in self.MACHINES:
+            with self.subTest(name):
+                code, out = self.fn([], "set -uo pipefail; gpu_video_packages", **self.machine(cards))
+                self.assertEqual((code, " ".join(out.split())), (0, want))
+        # no driver loaded (nomodeset): lspci's ids
+        self.fake("lspci", "echo '00:02.0 VGA compatible controller [0300]: Intel Corporation 3rd Gen [8086:0166] (rev 09)'\n")
+        self.assertEqual(self.fn([], "gpu_video_packages", **self.machine([]))[1].split(), ["libva-intel-driver"])
+        self.fake("lspci", "exit 0\n")
+        # libva-vdpau-driver conflicts with NVIDIA's: pacman would stop the install
+        self.fake("pacman", '[ "$2" = libva-vdpau-driver ]\n')
+        self.assertEqual(self.fn([], "gpu_video_packages", **self.machine([("10de", "2684", "nvidia")]))[1], "")
+
+    def test_why_nothing_can_draw(self):
+        root = self.d / "norender"
+        (root / "proc").mkdir(parents=True)
+        cmdline = root / "proc/cmdline"
+        cmdline.write_text("root=/dev/sda2 rw quiet\n")
+        say = lambda virt: self.fn(["render_note"], f'warn() {{ echo "$*"; }}; VIRT={virt}; render_note', TESSERA_SYSTEM_ROOT=str(root))[1]
+        self.assertIn("3D acceleration", say("kvm"))
+        self.assertIn("No graphics driver", say("none"))
+        cmdline.write_text("root=/dev/sda2 rw nomodeset quiet\n")
+        self.assertIn("nomodeset", say("none"))
+        (root / "dev/dri").mkdir(parents=True)
+        (root / "dev/dri/renderD128").touch()
+        self.assertEqual(say("none"), "")
+
+    def test_nouveau_gets_nothing_of_nvidias(self):
+        import shutil
+        lua = shutil.which("lua")
+        if not lua:
+            self.skipTest("requires Lua")
+        f = self.d / "gpu.lua"
+        f.write_text('hl = { env = function(k, v) print(k) end, config = function() print("cursor") end }\n' + self.gpus("0x10de", nvidia="550.1")[2])
+        run = lambda: subprocess.run([lua, str(f)], env=dict(self.env, TESSERA_SYSFS=str(self.d / "sys-root/sys")), capture_output=True, text=True, timeout=10).stdout.split()
+        self.assertEqual(run(), ["LIBVA_DRIVER_NAME", "__GLX_VENDOR_LIBRARY_NAME", "NVD_BACKEND", "cursor"])
+        (self.d / "sys-root/sys/module/nvidia/version").unlink()
+        self.assertEqual(run(), [])
 
     def install_helper(self, *tools, answer="n", pick="yay"):
         # (only these tools: the computer's own yay or paru mustn't count)
@@ -247,6 +337,71 @@ class OldConfig(Fakes):
         self.assertFalse((self.d / "x.lua").exists())
 
 
+    def old_config(self, main):
+        out = self.d / "from-old.lua"
+        out.unlink(missing_ok=True)
+        p = subprocess.run(["python3", "-I", str(ROOT / "tools/old-hypr-config.py"), str(main), str(out)],
+                           env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        text = out.read_text() if out.exists() else ""
+        self.assertEqual([l for l in text.splitlines() if l and not l.startswith("--")], [])
+        return text, p.stdout
+
+    def test_paths_with_variables_and_a_backup_folder(self):
+        # (JaKooLit's Hyprland-Dots, config/hypr/hyprland.conf: every file is
+        # named through $configs = $HOME/…; read from the backup, whose files
+        # are the ones to read, not the folder's that Tessera now has)
+        kept = self.home / ".config/hypr.pre-tessera"
+        (kept / "configs").mkdir(parents=True)
+        (kept / "hyprland.conf").write_text("$configs = $HOME/.config/hypr/configs # Default Configs directory path\n"
+                                            "source= $configs/ENV.conf # Environment\nsource = $HOME/.config/hypr/monitors.conf\n")
+        (kept / "configs/ENV.conf").write_text("env = GDK_SCALE,2\ninput {\n  kb_layout = se\n}\n")
+        (kept / "monitors.conf").write_text("monitorv2 {\n  output = DP-1\n  mode = 2560x1440@144\n  scale = 1.25\n  disabled = no\n}\n")
+        text, said = self.old_config(kept / "hyprland.conf")
+        self.assertIn('-- hl.env("GDK_SCALE", "2")', text)
+        self.assertIn('-- hl.monitor({ output = "DP-1", mode = "2560x1440@144", scale = 1.25, disabled = false })', text)
+        self.assertIn("1 display line, keyboard se, 1 env line", said)
+
+    def test_a_lua_config_in_several_files(self):
+        # (end4's and ML4W's: hyprland.lua requires its parts by name; others dofile them)
+        kept = self.home / ".config/hypr.pre-tessera"
+        (kept / "conf").mkdir(parents=True)
+        (kept / "hyprland.lua").write_text('''local dir = os.getenv("HOME") .. "/.config/hypr"
+            require("conf.monitor") -- require("conf.off")
+            require("missing")
+            dofile(dir .. "/conf/env.lua")
+            hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
+            hl.config({ input = { kb_layout = "de", kb_variant = 'nodeadkeys' } })
+            hl.bind("SUPER + T", hl.dsp.exec_cmd("not-a-start"))
+            ''')
+        (kept / "conf/off.lua").write_text('hl.env("OFF", "1")\n')
+        (kept / "conf/monitor.lua").write_text('--[[ hl.monitor({ output = "OLD" }) ]]\nhl.monitor({\n  output = "desc:A (B) C",\n  scale = 1.5,\n})\n'
+                                               'require("conf.monitor")\n')
+        (kept / "conf/env.lua").write_text('hl.env("XCURSOR_SIZE", "24")\nhl.env("X", home .. "/y")\n'
+                                           'hl.on("hyprland.start", function()\n hl.exec_cmd("waybar")\n --hl.exec_cmd("off")\nend)\nhl.env("cut"')
+        text, said = self.old_config(kept / "hyprland.lua")
+        self.assertIn('-- hl.monitor({\n--   output = "desc:A (B) C",\n--   scale = 1.5,\n-- })', text)
+        self.assertIn('-- hl.env("XCURSOR_SIZE", "24")', text)
+        self.assertIn('-- hl.env("X", home .. "/y")', text)
+        self.assertIn('hl.exec_cmd("waybar") end) -- (Tessera does this itself)', text)
+        for gone in ("OLD", "OFF", '"off"', "not-a-start", '"preferred"', "cut"):
+            self.assertNotIn(gone, text)
+        self.assertIn("1 display line, keyboard de (nodeadkeys), 1 env line, 1 exec-once", said)
+
+    def test_another_hyprland_package_that_is_too_old(self):
+        self.fake("pacman", 'case "$*" in "-Qq hyprland") echo hyprland-git ;; esac\n')
+        code = 'NEED_HYPRLAND=0.56.0; say() { echo "$*"; }; hypr_too_old 0.53.1'
+        self.assertIn("yay -S hyprland-git", self.one_line(code))
+
+    def one_line(self, code):
+        src = (ROOT / "install.sh").read_text().splitlines()
+        pick = "\n".join(l for l in src if l.startswith("hypr_package() {"))
+        body = (ROOT / "install.sh").read_text()
+        body = body[body.index("hypr_too_old() {"):]
+        body = body[:body.index("\n}\n") + 3]
+        return subprocess.run(["bash", "-c", pick + "\n" + body + code], env=self.env, capture_output=True, text=True, timeout=10).stdout
+
+
 class QtTheme(Fakes):
     def test_qt6ct_only_when_set_up_and_kde_isnt_there_or_asked_for(self):
         fn = subprocess.run(["sed", "-n", "/^qt6ct_chosen() {/,/^}/p", str(ROOT / "shell/assets/scripts/launch-shell.sh")],
@@ -273,10 +428,10 @@ class QtTheme(Fakes):
 
 
 class KeyboardLayout(Fakes):
-    def write(self, status):
+    def write(self, status, *folder):
         self.fake("localectl", f"cat <<'EOF'\n{status}\nEOF\n")
         out = self.d / "tessera/keyboard.lua"
-        p = subprocess.run([str(ROOT / "tools/keyboard-lua.sh"), str(out)], env=self.env, capture_output=True, text=True, timeout=10)
+        p = subprocess.run([str(ROOT / "tools/keyboard-lua.sh"), str(out), *map(str, folder)], env=self.env, capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 0, p.stderr)
         return out.read_text() if out.exists() else None, p.stdout
 
@@ -289,6 +444,43 @@ class KeyboardLayout(Fakes):
         lua, _ = self.write("      X11 Layout: fr")
         self.assertIn('{ kb_layout = "fr" }', lua)
 
+    def test_without_one_the_layout_you_typed_with_or_the_consoles(self):
+        # (an Arch set up by its guide: KEYMAP only; localectl says no X11 layout)
+        table = self.d / "usr/share/systemd/kbd-model-map"
+        table.parent.mkdir(parents=True)
+        table.write_text("# a comment\nde-latin1\t\tde\tpc105\t-\tterminate:ctrl_alt_bksp\ncz-qwertz cz pc105 bksl x\n")
+        self.env["TESSERA_SYSTEM_ROOT"] = str(self.d)
+        self.assertIn('{ kb_layout = "de", kb_model = "pc105" }', self.write("       VC Keymap: de-latin1\n      X11 Layout: (unset)")[0])
+        self.assertIn('{ kb_layout = "cz", kb_variant = "bksl", kb_model = "pc105" }', self.write("       VC Keymap: cz-qwertz\n      X11 Layout: n/a")[0])
+        self.assertIsNone(self.write("       VC Keymap: strange\n")[0])
+        old = self.home / ".config/hypr.pre-tessera"
+        old.mkdir(parents=True)
+        (old / "hyprland.conf").write_text("input {\n kb_layout = fr\n kb_options = caps:escape\n}\n")
+        want = '{ kb_layout = "fr", kb_options = "caps:escape" }'
+        self.assertIn(want, self.write("       VC Keymap: us\n      X11 Layout: us\n", old)[0])
+        self.assertIn(want, self.write("       VC Keymap: n/a\n", old)[0])
+        # (one you set for the whole system wins)
+        self.assertIn('{ kb_layout = "es" }', self.write("      X11 Layout: es\n", old)[0])
+
+    def test_only_a_console_keymap(self):
+        # (29 Dec: a hand-written vconsole.conf, as Arch's installation guide has it; the rest: test_login_switch.py)
+        maps = self.d / "root/usr/share/systemd"
+        maps.mkdir(parents=True)
+        (maps / "kbd-model-map").write_text("de-latin1\t\tde\tpc105\t-\tterminate:ctrl_alt_bksp\t-\n")
+        self.env["TESSERA_SYSTEM_ROOT"] = str(self.d / "root")
+        lua, said = self.write("   System Locale: LANG=de_DE.UTF-8\n       VC Keymap: de-latin1\n      X11 Layout: (unset)")
+        self.assertIn('{ kb_layout = "de", kb_model = "pc105" }', lua)
+        self.assertIn("de", said)
+        # (one chosen in Settings or custom.lua, with none written: that one stays)
+        cfg = self.home / ".config"
+        for f, text, kept in (("tessera/keyboard-layouts.lua", "\n", True), ("hypr/custom.lua", 'hl.config({ input = { kb_layout = "us" } })\n', True),
+                              ("hypr/custom.lua", '-- kb_layout = "us"\n', False)):
+            (self.d / "tessera/keyboard.lua").unlink(missing_ok=True)
+            (cfg / f).parent.mkdir(parents=True, exist_ok=True)
+            (cfg / f).write_text(text)
+            self.assertEqual(self.write("       VC Keymap: de-latin1\n      X11 Layout: (unset)")[0] is None, kept, f + text)
+            (cfg / f).unlink()
+
     def test_no_layout_or_an_odd_one_leaves_the_default(self):
         self.write("      X11 Layout: fr")
         self.assertIsNone(self.write("   System Locale: LANG=C.UTF-8\n       VC Keymap: n/a\n      X11 Layout: n/a")[0])
@@ -296,20 +488,48 @@ class KeyboardLayout(Fakes):
 
 
 class PackagesForSoftwareUpdate(Fakes):
-    def status(self, installed=""):
+    def status(self, **over):
+        return self.answer(**over)["missing"]
+
+    def answer(self, installed="", lspci="exit 0\n", absent=""):
         # pacman: nothing Tessera lists is installed except what's named; every
         # package is in the repositories
         self.fake("pacman", f'''
             case "$1" in
                 -T) shift; [ "$1" = -- ] && shift; for p; do case " {installed} " in *" $p "*) ;; *) echo "$p" ;; esac; done ;;
-                -Si|-Sg) exit 0 ;;
+                -Si|-Sg) case " {absent} " in *" $3 "*) exit 1 ;; esac; exit 0 ;;
                 -Qq) shift; [ "$1" = -- ] && shift; case " {installed} " in *" $1 "*) exit 0 ;; esac; exit 1 ;;
             esac
         ''')
         self.fake("systemctl", "exit 3\n")
+        self.fake("lspci", lspci)
+        self.env["TESSERA_SYSTEM_ROOT"] = str(self.d)  # (not this computer's graphics)
         p = subprocess.run([str(ROOT / "tools/tessera-packages.sh"), "status"], env=self.env, capture_output=True, text=True, timeout=30)
         import json
-        return json.loads(p.stdout)["missing"]
+        return json.loads(p.stdout)
+
+    def test_an_update_brings_the_video_driver_too(self):
+        # (an install from before 29 Dec: Haswell had only the newer driver)
+        gpu = lambda i: f"echo '00:02.0 VGA compatible controller [0300]: Intel [8086:{i}]'\n"
+        self.assertIn("libva-intel-driver", self.status(installed="intel-media-driver", lspci=gpu("0a16")))
+        self.assertIn("intel-media-driver", self.status(lspci=gpu("46a8")))
+        # the older one chosen on a chip both know: left at that
+        self.assertNotIn("intel-media-driver", self.status(installed="libva-intel-driver", lspci=gpu("3ea0")))
+        self.assertFalse([p for p in self.status() if "libva" in p or p == "intel-media-driver"])
+
+    def test_a_video_driver_no_repository_has_never_stops_an_update(self):
+        got = self.answer(lspci="echo '00:02.0 VGA compatible controller [0300]: Intel [8086:0a16]'\n", absent="libva-intel-driver")
+        self.assertNotIn("libva-intel-driver", got["missing"] + got["unavailable"])
+        # and one they have is among what the updater installs (tessera_deps.assess)
+        import sys
+        sys.path.insert(0, str(ROOT / "tools"))
+        import tessera_deps
+        got = self.answer(lspci="echo '00:02.0 VGA compatible controller [0300]: Intel [8086:0a16]'\n")
+        text = (ROOT / "tools/packages.sh").read_text()
+        ok = lambda *a, **k: subprocess.CompletedProcess(a, 0, "", "")
+        plan = tessera_deps.assess(got, text, "", text, run=ok, own_qs=False)
+        self.assertIn("libva-intel-driver", plan["install"])
+        self.assertFalse([b for b in plan["blocked"] if b["name"] == "libva-intel-driver"])
 
     def test_no_power_profiles_daemon_next_to_tlp(self):
         self.assertIn("power-profiles-daemon", self.status())
@@ -372,6 +592,26 @@ class PackagesForSoftwareUpdate(Fakes):
                            capture_output=True, text=True, timeout=30)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(log.read_text().splitlines()[-2:], ["-Sy --needed --noconfirm archlinux-keyring", "-Syu --needed --noconfirm foo"])
+
+    def test_pacman_is_read_in_english_and_a_dead_repository_is_named(self):
+        # (its messages were matched in English only: with German or French
+        # ones no mirror was tried again)
+        log = self.d / "pacman.log"
+        self.fake("sudo", '"$@"\n')
+        self.fake("reflector", "exit 0\n")
+        self.fake("cachyos-rate-mirrors", "exit 0\n")
+        self.fake("pacman", f'''
+            echo "$LC_ALL $*" >> {log}
+            [ "$LC_ALL" = C.UTF-8 ] || {{ echo "Fehler: Konnte Datei nicht holen"; exit 1; }}
+            echo "error: failed retrieving file 'arcolinux_repo.db' from example.invalid : The requested URL returned error: 404"
+            exit 1
+        ''')
+        env = dict(self.env, LC_ALL="de_DE.UTF-8", LANGUAGE="de")
+        p = subprocess.run(["bash", "-c", f'source {ROOT / "tools/pac.sh"}; pac -Syu foo; echo "after $LC_ALL"'], env=env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertGreater(len(log.read_text().splitlines()), 1, "tried again")
+        self.assertIn("repositories don't answer: arcolinux_repo.", p.stdout)
+        self.assertIn("after de_DE.UTF-8", p.stdout)
 
     def test_a_backslash_or_tab_in_a_comment_keeps_the_answer_json(self):
         import json

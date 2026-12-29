@@ -129,9 +129,9 @@ pub fn menubar(cx: &mut Ctx, p: &mut Page) {
         let g = p.group("Left and centre");
         g.row(Row::new("Spaces shown")
             .detail(if fixed {
-                "Always the same number, empty ones too, here and in Overview and All Windows"
+                "Always the same number, empty ones too, here and in Overview and All Windows".to_string()
             } else {
-                "Only the spaces with windows, numbered 1, 2, 3 … with no gaps: an emptied space closes up once you leave it, and Super+a number past the last makes a new one"
+                tessera_core::mainkey::worded("Only the spaces with windows, numbered 1, 2, 3 … with no gaps: an emptied space closes up once you leave it, and Super+a number past the last makes a new one")
             })
             .segmented(&["Open only", "Fixed number"], if fixed { 1 } else { 0 }, shown)
             .width(220.0));

@@ -63,7 +63,6 @@ use tessera_core::*;
 
 pub mod layout;
 pub mod searching;
-mod setups;
 
 tessera_spotlight::search_view!(ui, OverviewPanel);
 
@@ -276,6 +275,8 @@ struct Win {
     ui: ui::OverviewPanel,
     /// its Search view (the field and the results)
     view: Rc<SearchUi>,
+    /// the pins were put in (again when they change)
+    pinned: bool,
     a11y: Option<crate::a11y::A11y>,
     glass_sent: String,
     w: f32,
@@ -529,7 +530,6 @@ impl Overview {
             let o = o.clone();
             on!(on_closed, | | M::Closed(o.clone()));
         }
-        setups::wire(&ui);
         let (l_cells, l_tiles, l_labels, l_pluses, l_zones, l_menu) = (Rows::new(), Rows::new(), Rows::new(), Rows::new(), Rows::new(), Rows::new());
         let l_aside: Rows<ui::OvAside> = Rows::default();
         ui.set_aside(l_aside.model());
@@ -548,6 +548,7 @@ impl Overview {
             surface,
             ui,
             view,
+            pinned: false,
             a11y,
             glass_sent: String::new(),
             w: 1920.0,
@@ -610,6 +611,7 @@ impl Overview {
         w.view.set_placeholder(Self::placeholder(st));
         let t = w.ui.global::<ui::Theme>();
         self.icons.restyle(st, t.get_accent(), t.get_m3_primary_container(), t.get_m3_on_primary_container());
+        self.search.restyle_pins(st, &self.wins[i].view.theme());
     }
 
     /// The field's placeholder (Search's own says Search's)
@@ -827,7 +829,9 @@ impl Overview {
         let all_geo: Vec<Geo> = wins.monitors.iter().map(|mo| geo_of(&wins, &mo.name, (1920.0, 1080.0))).collect();
         let mut live: HashMap<String, (u32, u32)> = HashMap::new();
         let visible: Vec<i32> = snap.active.values().copied().collect();
-        self.wins.iter().for_each(|w| setups::show(st, &w.ui));
+        // (pinned apps, saved spaces, usual setups: Search keeps them)
+        self.search.load_pins(st);
+        self.show_pins(st);
         for i in 0..self.wins.len() {
             let (ww, wh) = {
                 let s = self.wins[i].surface.logical_size();
@@ -1269,10 +1273,23 @@ impl Overview {
     /// Overview, as Search does. Its field emptied from inside (Tab to
     /// Clear, Enter): the spaces again.
     fn after_search(&mut self, st: &mut State) {
+        self.show_pins(st);
         if self.search.take_done() {
             self.close(st, true);
         } else if self.mode.on && self.search.text().trim().is_empty() {
             self.edited(st, String::new());
+        }
+    }
+
+    /// Pinned apps, saved spaces and the usual setups under the field, when
+    /// they (or their icons) are new
+    fn show_pins(&mut self, st: &State) {
+        let new = self.search.take_pins();
+        for w in &mut self.wins {
+            if new || !w.pinned {
+                w.pinned = true;
+                self.search.show_pins(st, &*w.view);
+            }
         }
     }
 
@@ -2030,6 +2047,8 @@ impl Part for Overview {
         if self.wins.is_empty() {
             if let Some(i) = self.window(st, &out) {
                 self.wins[i].surface.hide();
+                self.search.load_pins(st);
+                self.show_pins(st);
             }
         }
     }
@@ -2072,6 +2091,10 @@ impl Part for Overview {
         for w in &self.wins {
             w.view.set_placeholder(Self::placeholder(st));
         }
+        if !self.wins.is_empty() {
+            self.search.load_pins(st);
+            self.show_pins(st);
+        }
         // (battery saver went off)
         self.arm_ahead(st);
         if self.open {
@@ -2094,6 +2117,11 @@ impl Part for Overview {
     fn data(&mut self, st: &mut State, what: std::any::TypeId) {
         // (Search's apps and icons, while it searches)
         self.search.data(st, what);
+        // (the pins' icons drawn ahead, so they're there as it opens)
+        if [std::any::TypeId::of::<Apps>(), std::any::TypeId::of::<Icons>()].contains(&what) && !self.wins.is_empty() {
+            self.search.load_pins(st);
+            self.show_pins(st);
+        }
         if what == std::any::TypeId::of::<Windows>() {
             let (wins, _) = Self::data(st);
             self.thumbs.follow(&wins.clients);

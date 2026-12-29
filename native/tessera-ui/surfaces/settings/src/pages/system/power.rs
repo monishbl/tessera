@@ -277,23 +277,30 @@ pub fn power(cx: &mut Ctx, p: &mut Page) {
     let own = pw["ownHypridle"].as_bool().unwrap_or(false);
     if !own {
         let k = |a: &str, b: &str| if battery { a.to_string() } else { b.to_string() };
+        // (logind says it can't sleep: a timer for it would do nothing)
+        let sleeps = pw["canSleep"] != false;
         let rows = vec![
             seconds_row(cx, "Dim the screen after", DIM_WHICH, &k("idleDimBattery", "idleDimAc")),
             seconds_row(cx, "Turn the screen off after", "", &k("idleOffBattery", "idleOffAc")),
             seconds_row(cx, "Lock after", "The password is needed from then on", &k("idleLockBattery", "idleLockAc")),
-            seconds_row(cx, "Sleep after", "", &k("idleSleepBattery", "idleSleepAc")),
+            if sleeps {
+                seconds_row(cx, "Sleep after", "", &k("idleSleepBattery", "idleSleepAc"))
+            } else {
+                Row::new("Sleep").detail("Its firmware or its settings don't offer it, so Sleep locks the screen").value("Not on this computer")
+            },
         ];
         let g = p.group(if battery { "On battery" } else { "When you're away" });
         for r in rows {
             g.row(r);
         }
         if battery {
-            let rows = vec![
+            let mut rows = vec![
                 seconds_row(cx, "Dim the screen after", "", "idleDimAc"),
                 seconds_row(cx, "Turn the screen off after", "", "idleOffAc"),
                 seconds_row(cx, "Lock after", "", "idleLockAc"),
                 seconds_row(cx, "Sleep after", "", "idleSleepAc"),
             ];
+            rows.truncate(if sleeps { 4 } else { 3 });
             let g = p.group("On the charger");
             g.footer("Each step comes after the one before it. Apps that play video or calls keep the screen on.");
             for r in rows {
@@ -307,8 +314,8 @@ pub fn power(cx: &mut Ctx, p: &mut Page) {
             .row(Row::new("Using your own idle settings"));
     }
 
-    // ── Lid and password ──
-    if battery {
+    // ── Lid and password ── (a tablet or a handheld has a battery and no lid)
+    if battery && pw["hasLid"] != false {
         let rows = vec![
             // (always, on purpose: power_policy.rs lid_action. The choice
             // that was here did nothing; 24 Dec)

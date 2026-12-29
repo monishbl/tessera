@@ -19,6 +19,10 @@ fn binds(cx: &Ctx) -> Vec<Value> {
     feed(cx)["keymap"]["binds"].as_array().cloned().unwrap_or_default()
 }
 
+/// The main key's name in a style (tapped alone)
+fn main_name(style: &str) -> String {
+    keys::name(style, if tessera_core::mainkey::now().main == tessera_core::mainkey::Main::Alt { "ALT" } else { "SUPER" })
+}
 fn mod_key(cx: &Ctx) -> String {
     feed(cx)["keymap"]["modKey"].as_str().filter(|s| !s.is_empty()).unwrap_or("SUPER").to_string()
 }
@@ -57,16 +61,13 @@ fn set(cx: &mut Ctx, k: &str, v: impl Into<Value>) {
     cx.local_set(&format!("kb.{k}"), v);
 }
 
-/// The recorder's keys: its modifiers and key, or what's typed as text
+/// The recorder's keys: its modifiers and key, or what's typed as text. It
+/// holds them as they're pressed; the shortcut is kept as with Super (turned)
 fn rec_mods(cx: &Ctx) -> Vec<String> {
     cx.local.get("kb.mods").map(super::strings).unwrap_or_default()
 }
 pub fn rec_result(cx: &Ctx) -> String {
-    if lb(cx, "textMode") {
-        keymap::from_text(&ls(cx, "text"))
-    } else {
-        format_keys(&rec_mods(cx), &ls(cx, "key"))
-    }
+    keymap::turned(&if lb(cx, "textMode") { keymap::from_text(&ls(cx, "text")) } else { format_keys(&rec_mods(cx), &ls(cx, "key")) })
 }
 fn rec_complete(cx: &Ctx) -> bool {
     if lb(cx, "textMode") {
@@ -77,6 +78,7 @@ fn rec_complete(cx: &Ctx) -> bool {
 }
 /// recorder.load(keys)
 fn rec_load(cx: &mut Ctx, keys: &str) {
+    let keys = &keymap::turned(keys);
     let p = parse_keys(keys);
     set(cx, "mods", Value::Array(p.mods.iter().map(|m| Value::from(m.as_str())).collect()));
     set(cx, "key", p.key.clone());
@@ -244,7 +246,8 @@ pub fn shortcuts(cx: &mut Ctx, p: &mut Page) {
     let tap = cx.s("keyboard.superTap");
     let tv = ["overview", "spotlight", "none"];
     let tp = cx.pick("keyboard.superTap", &tv);
-    p.group("").row(Row::new("Tap Super").detail("Pressing Super on its own; it still works in every shortcut").segmented(&["Overview", "Search", "Nothing"], idx(&tv, &tap), tp).width(260.0));
+    let main = tessera_core::mainkey::now().name();
+    p.group("").row(Row::new(format!("Tap {main}")).detail(format!("Pressing {main} on its own; it still works in every shortcut")).segmented(&["Overview", "Search", "Nothing"], idx(&tv, &tap), tp).width(260.0));
 
     // ── Problems ──
     for e in [&km["defaultsError"], &km["userError"], &km["saveError"]].into_iter().filter_map(|e| e.as_str()).filter(|e| !e.is_empty()) {
@@ -252,6 +255,7 @@ pub fn shortcuts(cx: &mut Ctx, p: &mut Page) {
     }
 
     if view == "list" {
+        main_key(cx, p);
         layouts(cx, p, &all);
         list(cx, p, &all, ready, &user_error);
     } else {
@@ -346,6 +350,55 @@ fn moved(list: &[String], i: usize, button: i32) -> Vec<String> {
 
 /// The keyboard layouts: add, remove and order them, and the keys that
 /// switch (24 Dec). A change is tried first (host keyboard_layout.rs)
+/// The main key: Super, Alt or Caps Lock, and Alt and Super swapped (30 Dec).
+/// Tried first, as the layouts are: the old one comes back by itself
+fn main_key(cx: &mut Ctx, p: &mut Page) {
+    let k = feed(cx)["mainKey"].clone();
+    let left = k["left"].as_i64().unwrap_or(0);
+    let error = k["error"].as_str().unwrap_or("").to_string();
+    let main = k["main"].as_str().map(String::from).unwrap_or_else(|| cx.s("keyboard.mainKey"));
+    let swap = k["swap"].as_bool().unwrap_or_else(|| cx.b("keyboard.swapAltSuper"));
+    let ids = ["super", "alt", "caps"];
+    let (caps_taken, alt_taken) = (k["capsTaken"] == true, k["altTaken"] == true);
+
+    let mut rows = Vec::new();
+    if left > 0 {
+        let answer = cx.on(|cx, a| cx.ask(G, if a.i == 0 { "mainUndo" } else { "mainKeep" }, json!([])));
+        rows.push(Row::new("Do your shortcuts work with it?").detail(format!("Try one. The old key comes back in {left} s unless you keep this.")).buttons(vec![btn("Put back"), btn("Keep").primary()], answer));
+    }
+    let pick = cx.on(move |cx, a| {
+        if let Some(id) = ids.get(a.i as usize) {
+            cx.ask(G, "mainKey", json!([id, swap]));
+        }
+    });
+    let what = match main.as_str() {
+        "alt" => "Hold Alt for Tessera's shortcuts. Shortcuts with Alt in them are on Super now, except Alt+Tab, Alt+F4, Ctrl+Alt+T and Ctrl+Alt+Delete",
+        "caps" => "Hold Caps Lock for Tessera's shortcuts; Super works too. Caps Lock no longer locks capitals: hold Shift for those",
+        _ => "Hold it for Tessera's shortcuts",
+    };
+    let mut seg = Row::new("Main key").detail(what).segmented(&["Super", "Alt", "Caps Lock"], ids.iter().position(|x| *x == main).unwrap_or(0) as i32, pick).width(260.0);
+    if caps_taken && main != "caps" {
+        seg = seg.off(&[2]);
+    }
+    rows.push(seg);
+    let m = main.clone();
+    let flip = cx.on(move |cx, _| cx.ask(G, "mainKey", json!([m, !swap])));
+    rows.push(Row::new("Swap Alt and Super").detail("For Mac keyboards: puts Alt beside the space bar. The left ones only. Shortcuts are shown with what's marked on the keys").switch(swap, flip).enabled(swap || !alt_taken));
+    let mut foot: Vec<&str> = Vec::new();
+    if main == "alt" {
+        foot.push("Apps use Alt too. Where Tessera has the same keys, such as Alt+F or Alt+Left, the app's own shortcut stops working.");
+    }
+    if caps_taken || alt_taken {
+        foot.push("Your own keyboard options (kb_options in custom.lua) already move some of these keys, so those choices are off.");
+    }
+    foot.push("The login screen isn't changed.");
+    let g = p.group("Main key");
+    g.footer(if error.is_empty() { foot.join(" ") } else { error });
+    for r in rows {
+        g.row(r);
+    }
+}
+
 fn layouts(cx: &mut Ctx, p: &mut Page, all: &[Value]) {
     use tessera_core::xkblist;
     let k = feed(cx)["layouts"].clone();
@@ -572,8 +625,9 @@ fn form(cx: &mut Ctx, p: &mut Page, all: &[Value], editing: &Value, custom: bool
         .iter()
         .map(|m| {
             let name = if style == "mac" {
-                format!("{} {}", keys::name(&style, m), match *m {
+                format!("{} {}", keys::name(&style, m), match tessera_core::mainkey::now().marked(m) {
                     "SUPER" => "Command",
+                    "CAPS" => "Caps Lock",
                     "CTRL" => "Control",
                     "ALT" => "Option",
                     _ => "Shift",
@@ -584,7 +638,7 @@ fn form(cx: &mut Ctx, p: &mut Page, all: &[Value], editing: &Value, custom: bool
             Opt::new(name).on(mods.iter().any(|x| x == m)).id(m.to_string())
         })
         .collect();
-    let key_shown = if key == "$MODKEY" { format!("Tap {} alone", keys::name(&style, &mk)) } else if key.is_empty() { String::new() } else { key_label(&key) };
+    let key_shown = if key == "$MODKEY" { format!("Tap {} alone", if mk == "SUPER" { main_name(&style) } else { keys::name(&style, &mk) }) } else if key.is_empty() { String::new() } else { key_label(&key) };
     let rec = cx.on(|cx, a| recorder_event(cx, a.i, a.f, &a.s));
     let mut r = Row::custom(G, "recorder")
         .data(chips)

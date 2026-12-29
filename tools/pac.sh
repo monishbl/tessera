@@ -49,7 +49,11 @@ _pac_failed_download() { grep -qiE "failed retrieving file|failed to retrieve so
 
 pac() {
     if [[ ${DRY:-0} == 1 ]]; then printf '  %swould run:%s sudo pacman %s\n' "${DIM:-}" "${R:-}" "$*"; return 0; fi
-    local out rc tmp rest=() a
+    # (its messages are read below, and by the installer's screen: in
+    # English whatever the system's language. In German or French no mirror
+    # was ever tried again. sudo keeps LC_*: sudoers(5), env_check. C.UTF-8, not C: packages have files with accents in their names)
+    local -x LC_ALL=C.UTF-8 LANGUAGE=
+    local out rc tmp rest=() a dead
     out=$(mktemp)
     for a in "$@"; do [[ $a == -S* ]] || rest+=("$a"); done
     sudo pacman "$@" 2>&1 | tee "$out"; rc=${PIPESTATUS[0]}
@@ -80,7 +84,12 @@ pac() {
             if ((ranked)); then
                 sudo pacman -Syyu "${rest[@]}" 2>&1 | tee "$out"; rc=${PIPESTATUS[0]}
             fi
-            if ((rc != 0)); then
+            # (a repository that's gone, ArcoLinux's since 2025: its package list
+            # itself doesn't download, and no other mirror has it)
+            dead=$(sed -nE "s/.*failed retrieving file '([^']+)\.db(\.sig)?' from .*/\1/p" "$out" | grep -vxE 'core|extra|multilib|cachyos.*' | sort -u | paste -sd' ')
+            if ((rc != 0)) && [[ -n $dead ]]; then
+                _pac_say "  These repositories don't answer: $dead. If they no longer exist, take their part (the [name] line and the lines under it) out of /etc/pacman.conf, then run this again."
+            elif ((rc != 0)); then
                 _pac_say "  The mirrors are out of date or unreachable. Pick fresh ones, then run this again:"
                 if command -v cachyos-rate-mirrors >/dev/null; then
                     _pac_say "    sudo cachyos-rate-mirrors"

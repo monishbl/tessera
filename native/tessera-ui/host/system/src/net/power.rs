@@ -88,6 +88,7 @@ enum M {
     IdleDone(String),
     IdleWrite,
     LidClosed,
+    CanSleep(bool),
     LidOpened,
     /// logind's lid inhibitor and the lid's state, asked for off the UI
     /// thread for the lid watch of that number
@@ -296,6 +297,10 @@ pub struct Power {
     own_hypridle: bool,
     idle_key: String,
     idle_timer: slint::Timer,
+    /// logind can put it to sleep (CanSuspend; true until it has said)
+    can_sleep: bool,
+    /// it has a lid (its settings aren't shown without one)
+    has_lid: bool,
     lid: Vec<Watch>,
     /// logind's lid inhibitor, held by this process (closes with it)
     lid_fd: Option<zbus::zvariant::OwnedFd>,
@@ -356,6 +361,8 @@ impl Default for Power {
             own_hypridle: false,
             idle_key: String::new(),
             idle_timer: Default::default(),
+            can_sleep: true,
+            has_lid: tessera_core::inhibit::has_lid(std::path::Path::new("/")),
             lid: vec![],
             lid_fd: None,
             lid_is_closed: false,
@@ -583,7 +590,7 @@ impl Power {
     }
 
     fn write_idle(&mut self, h: &mut Host) {
-        let lines: Vec<String> = policy::idle_listeners(&self.cfg).into_iter().map(|(s, a, t)| format!("{s} {a} {t}")).collect();
+        let lines: Vec<String> = policy::idle_listeners(&self.cfg, self.can_sleep).into_iter().map(|(s, a, t)| format!("{s} {a} {t}")).collect();
         // (no "grace" line: the lock always comes before sleep, audit #97)
         let idle_file = tessera_core::theme::config_path().parent().map(|p| p.join("idle-listeners")).unwrap_or_default();
         let user_hypridle = tessera_core::util::xdg("XDG_CONFIG_HOME", ".config").join("hypr/hypridle.conf");
@@ -602,7 +609,7 @@ impl Power {
 
     /// Hold (or let go of) logind's lid switch, and hear the lid
     fn lid_watch(&mut self, h: &Host) {
-        let mine = !tessera_core::env::sandboxed() && self.has_battery() && policy::lid_needs_inhibit(&self.cfg, Self::caffeine());
+        let mine = !tessera_core::env::sandboxed() && self.has_lid && self.has_battery() && policy::lid_needs_inhibit(&self.cfg, Self::caffeine());
         if mine && self.lid.is_empty() && now_ms() >= self.lid_rest_until {
             let send = h.sender(NAME);
             self.lid_run += 1;
@@ -666,7 +673,12 @@ impl Power {
     fn lid_closed(&mut self, h: &mut Host) {
         self.lid_is_closed = true;
         let external = h.st.outputs_now().iter().filter(|(_, n)| !is_built_in(n)).count();
+        // (no sleep on this computer: locked and dark is what's left)
         let act = policy::lid_action(!self.on_battery(), external, &self.cfg, Self::caffeine());
+        let act = match act.as_str() {
+            "sleep" if !self.can_sleep => "lock",
+            a => a,
+        };
         if act == "sleep" {
             self.lid_guard.closed(tessera_core::util::now_ms() as f64);
             h.ask("system.power", json!(["sleep"]));
@@ -689,7 +701,7 @@ impl Power {
     fn closed_lid_guard(&mut self, h: &mut Host, on_battery: bool) {
         let now = tessera_core::util::now_ms() as f64;
         let held = self.lid_is_closed && self.lid_fd.is_some();
-        let should = held && {
+        let should = held && self.can_sleep && {
             let hot = cpu_temp_c().is_some_and(|t| t >= 90.0);
             if hot && self.hot_since == 0.0 {
                 self.hot_since = now;
@@ -852,7 +864,7 @@ impl Power {
         let why = if w.owner == "manual" || w.owner == "default" { String::new() } else { w.why.clone() };
         let reqs: Vec<Value> = self.requests.values().map(|r| json!({"owner": r.owner, "mode": r.mode, "priority": r.priority, "since": r.since, "until": r.until, "why": r.why})).collect();
         let v = json!({
-            "hasBattery": self.has_battery(), "percent": self.percent(), "onBattery": self.on_battery(), "mode": mode, "modeName": mode_name(&mode), "why": why,
+            "hasBattery": self.has_battery(), "hasLid": self.has_lid, "canSleep": self.can_sleep, "percent": self.percent(), "onBattery": self.on_battery(), "mode": mode, "modeName": mode_name(&mode), "why": why,
             "winner": w.owner, "requests": reqs, "ppd": self.ppd, "hasPerformance": self.has_perf, "profile": self.profile, "stage": self.warned,
             "guardActive": self.guard_active, "guardError": self.guard_error, "ownHypridle": self.own_hypridle,
             "userHypridle": tessera_core::util::xdg("XDG_CONFIG_HOME", ".config").join("hypr/hypridle.conf").to_string_lossy(),
@@ -887,6 +899,8 @@ impl Service for Power {
         spawn_ppd(h.sender(NAME));
         self.setter = Some(spawn_setter(h.sender(NAME)));
         self.idle_later(h);
+        let send = h.sender(NAME);
+        tessera_core::inhibit::can_sleep_then(move |can| send(Box::new(M::CanSleep(can))));
         self.last_mode = self.mode();
     }
     fn every_second(&mut self, h: &mut Host, _n: u64) {
@@ -1021,6 +1035,13 @@ impl Service for Power {
             M::IdleDone(t) => self.own_hypridle = t.trim() == "own",
             // (only while logind's lid switch is ours: else logind handles the
             // lid itself, and acting too would sleep twice)
+            M::CanSleep(can) => {
+                if can != self.can_sleep {
+                    self.can_sleep = can;
+                    self.idle_later(h);
+                    self.publish(h);
+                }
+            }
             M::LidClosed => {
                 if self.lid_fd.is_some() {
                     // (asked again before it acts: a "closed" that comes with

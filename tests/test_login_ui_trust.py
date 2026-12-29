@@ -153,6 +153,10 @@ class FromYourHome(unittest.TestCase):
             (self.bin / "tessera-ui.json").write_text(json.dumps(record or {"source": "built", "sha256": sha(data)}))
             (self.bin / "tessera-ui.json").chmod(0o644)
 
+    def test_a_program_built_here_fits(self):
+        # (a release has fewer symbols; one built here was 277 MB on 30 Dec)
+        self.assertGreaterEqual(R.MAX_UI, 3 * 277_696_848)
+
     def test_a_build_of_yours(self):
         self.put()
         # (vouched for by its record; root's own list is RootsRecord's)

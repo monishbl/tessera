@@ -195,6 +195,20 @@ class Uninstall(Temp):
         self.assertEqual(len(older), 1, os.listdir(self.c))
         self.assertEqual((self.c / older[0] / "hyprland.lua").read_text(), "-- tessera one, with my edit\n")
 
+    def test_a_login_file_linked_into_dotfiles_is_changed_there(self):
+        # (sed -i made the link a plain file and left the line in the dotfiles)
+        self.fake("zsh", f'echo "{self.home}/zdot"\n')
+        line = "# tessera: start Hyprland when logging in on the first console\nexec start-hyprland\n"
+        for name in (".bash_profile", "zdot/.zprofile", ".config/nushell/login.nu"):
+            self.write(self.home / "dots" / name, "mine\n" + line)
+            (self.home / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.home / name).symlink_to(self.home / "dots" / name)
+        p = self.run_uninstall("--yes")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        for name in (".bash_profile", "zdot/.zprofile", ".config/nushell/login.nu"):
+            self.assertTrue((self.home / name).is_symlink(), name)
+            self.assertEqual((self.home / "dots" / name).read_text(), "mine\n", name)
+
     def big_parts(self):
         return [self.write(self.data / "tessera/repo/install.sh"), self.write(self.data / "tessera/bin/tessera-ui", "", 0o755),
                 self.write(self.data / "tessera/quickshell/bin/qs"), self.write(self.data / "tessera/build/quickshell/x"),
@@ -365,6 +379,9 @@ class IdleDim(Temp):
         # brightnessctl with a level, a max of 1000 and a saved level (-s / -r)
         self.fake("brightnessctl", f'''\
             S={self.state}
+            [ "$1" = -d ] || {{ echo "no device named: $*" >> "$S/unnamed"; exit 1; }}
+            echo "$2" > "$S/device"
+            shift 2
             cur=$(cat "$S/cur"); saved=$(cat "$S/saved" 2>/dev/null || echo "")
             case "$*" in
                 get) echo "$cur" ;;
@@ -376,6 +393,14 @@ class IdleDim(Temp):
         self.state.mkdir()
         self.idle = self.d / "idle"
         self.idle.mkdir()
+        self.lights = self.d / "sys/class/backlight"
+        self.light("intel_backlight", 1000)
+
+    def light(self, name, most, connector=None):
+        (self.lights / name / "device").mkdir(parents=True, exist_ok=True)
+        (self.lights / name / "max_brightness").write_text(f"{most}\n")
+        if connector:
+            (self.lights / name / "device/enabled").write_text(connector + "\n")
 
     def level(self, value=None):
         if value is not None:
@@ -383,8 +408,30 @@ class IdleDim(Temp):
         return int((self.state / "cur").read_text())
 
     def step(self, action):
-        subprocess.run(["bash", str(SCRIPTS / "idle-action.sh"), "any", action], env=dict(self.env, TESSERA_IDLE_DIR=str(self.idle)),
+        subprocess.run(["bash", str(SCRIPTS / "idle-action.sh"), "any", action], env=dict(self.env, TESSERA_IDLE_DIR=str(self.idle), TESSERA_SYSFS=str(self.d / "sys")),
                        check=True, timeout=10)
+
+    def test_the_panels_own_backlight(self):
+        # (as core's brightness.rs picks it: several, one of them dark)
+        self.level(800)
+        self.light("acpi_video0", 15)
+        self.light("nvidia_0", 100)
+        self.step("dim")
+        self.assertEqual((self.state / "device").read_text().strip(), "intel_backlight")
+        self.step("undim")
+        self.light("intel_backlight", 1000, "disabled")  # (NVIDIA drives the panel)
+        self.step("dim")
+        self.assertEqual((self.state / "device").read_text().strip(), "nvidia_0")
+
+    def test_no_backlight_nothing_dimmed(self):
+        # (a desktop: brightnessctl on its own took a keyboard's light)
+        import shutil
+        shutil.rmtree(self.lights)
+        self.level(800)
+        self.step("dim")
+        self.step("undim")
+        self.assertEqual(self.level(), 800)
+        self.assertFalse((self.state / "device").exists() or (self.state / "unnamed").exists())
 
     def test_undim_puts_back_only_its_own_dim(self):
         self.level(800)

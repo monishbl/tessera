@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILDER = ROOT / "tools/release-builder/tessera-release"
 PUBLISHER = ROOT / "tools/release-builder/publish-release"
 HAS_MINISIGN = shutil.which("minisign") is not None
+# (minisign 2 makes another kind of key unless asked for Ed25519, the release key's)
+ED25519 = ["-E"] if HAS_MINISIGN and "[-E]" in subprocess.run(["minisign"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout else []
 HAS_CRYPTO = importlib.util.find_spec("cryptography") is not None
 
 
@@ -50,7 +52,7 @@ def make_key(d, password):
     """A throwaway minisign key pair with a password: (pub, key) paths."""
     d.mkdir(parents=True, exist_ok=True)
     pub, key = d / "test.pub", d / "test.key"
-    subprocess.run(["minisign", "-G", "-f", "-p", str(pub), "-s", str(key)], input=f"{password}\n{password}\n",
+    subprocess.run(["minisign", "-G", *ED25519, "-f", "-p", str(pub), "-s", str(key)], input=f"{password}\n{password}\n",
                    capture_output=True, text=True, check=True)
     return pub, key
 
@@ -228,7 +230,7 @@ class Release(unittest.TestCase):
 
     def test_no_password_stops_before_fetching_and_the_set_waits(self):
         self.build_set()
-        with mock.patch.object(self.pr, "list_ready", self.rb.list_ready), mock.patch.object(self.pr, "can_publish", lambda: None):
+        with mock.patch.object(self.pr, "health_of_builder", lambda: (self.rb.list_ready(), {})), mock.patch.object(self.pr, "can_publish", lambda: None):
             self.assertEqual(self.pr.main([]), 1)
         st = self.pr.load_status()
         self.assertEqual(st["state"], "failed")

@@ -37,6 +37,23 @@ local function read(path)
     return t and t:gsub("%s+$", "") or nil
 end
 
+-- Is NVIDIA's kernel mode setting on? Its drivers (535 to 590 at least) let only root
+-- read the setting (nvidia-drm-linux.c: module_param_named(modeset, …, 0400)),
+-- so this never came on for anyone with one (29 Dec). Then: NVIDIA's cards
+-- have outputs in /sys only with mode setting on (nvidia-drm registers no
+-- connectors without it)
+local function modeset(cards)
+    local f, _, code = io.open(sys .. "/module/nvidia_drm/parameters/modeset", "r")
+    if f then
+        local t = f:read("*a") or ""
+        f:close()
+        return t:match("^Y") ~= nil
+    end
+    if code ~= 13 then return false end -- (13: not allowed to read it; else no such driver)
+    for _, c in ipairs(cards) do if c.vendor == "0x10de" and c.outputs then return true end end
+    return false
+end
+
 local function write(text)
     os.execute("mkdir -p '" .. statePath:match("^(.*)/[^/]*$") .. "' 2>/dev/null")
     local f = io.open(statePath, "w")
@@ -53,13 +70,14 @@ function TESSERA_DISCRETE_GPU_PLAN(facts)
     if facts.state and facts.state:match("^trying") then return nil, "failed" end
     if facts.state == "failed" then return nil, "failed" end
     if not facts.modeset then return nil, "modeset" end
-    local nvidia, others = {}, {}
+    local nvidia, others, gpus = {}, {}, 0
     for _, c in ipairs(facts.cards) do
         if c.node then
             if c.vendor == "0x10de" then nvidia[#nvidia + 1] = c else others[#others + 1] = c end
+            if c.vendor and c.vendor ~= "0x10de" then gpus = gpus + 1 end -- (a USB display adapter, DisplayLink's, has no vendor)
         end
     end
-    if #nvidia == 0 or #others == 0 then return nil, "not hybrid" end
+    if #nvidia == 0 or gpus == 0 then return nil, "not hybrid" end
     local plugged = false
     for _, c in ipairs(nvidia) do if c.connected then plugged = true end end
     if not plugged then return nil, "no monitor on NVIDIA" end
@@ -76,7 +94,6 @@ local function facts()
     f.want = type(c) == "table" and type(c.displays) == "table" and c.displays.discreteGpu == true
     local mine = os.getenv("AQ_DRM_DEVICES")
     f.yours = mine ~= nil and mine ~= ""
-    f.modeset = read(sys .. "/module/nvidia_drm/parameters/modeset") == "Y"
     local ok, p = pcall(io.popen, "ls -1 '" .. sys .. "/class/drm' 2>/dev/null")
     if not ok or not p then return f end
     local names = {}
@@ -96,10 +113,12 @@ local function facts()
     end
     for _, name in ipairs(names) do
         local n = name:match("^card(%d+)%-")
+        if n and byCard[n] then byCard[n].outputs = true end
         if n and byCard[n] and read(sys .. "/class/drm/" .. name .. "/status") == "connected" then
             byCard[n].connected = true
         end
     end
+    f.modeset = modeset(f.cards)
     return f
 end
 

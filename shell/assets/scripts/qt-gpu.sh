@@ -33,6 +33,10 @@ qt_gpu_nvidia_draws() {
         [[ -e "$card" && "${card##*/}" != *-* ]] || continue # (cardN-eDP-1: a connector)
         drv="$(qt_gpu_driver_of "${card##*/}")"
         [[ -z "$drv" ]] && continue
+        # (one that can't draw, only show: a DisplayLink dock's evdi, the
+        # firmware's framebuffer, a server's display chip. Beside NVIDIA it
+        # counted as another GPU, and the login screen stayed black; 29 Dec)
+        [[ -d "$sys/class/drm/${card##*/}/device/drm" ]] && ! compgen -G "$sys/class/drm/${card##*/}/device/drm/renderD*" >/dev/null && continue
         if [[ "$drv" == nvidia ]]; then nvidia=1; else other=1; fi
     done
     [[ $nvidia == 1 && $other == 0 ]]

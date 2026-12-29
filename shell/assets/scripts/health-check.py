@@ -30,6 +30,7 @@ Nothing runs until the page asks: there's no background polling.
 """
 import argparse
 import concurrent.futures
+import contextlib
 import functools
 import importlib.util
 import json
@@ -89,6 +90,12 @@ FIX_TIMEOUT = {"native": 600}
 _spec = importlib.util.spec_from_file_location("sharing_check", os.path.join(HERE, "sharing-check.py"))
 sharing = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sharing)
+_spec = importlib.util.spec_from_file_location("main_key", os.path.join(HERE, "main_key.py"))
+main_key = importlib.util.module_from_spec(_spec)
+try:
+    _spec.loader.exec_module(main_key)
+except (OSError, SyntaxError):  # (the checks matter more than the key's name)
+    main_key.restart_keys = lambda: "Super+Ctrl+Escape"
 ROOT_FIXES = sharing.tessera_root.FIXES
 SHOWN = {"btpairing": sharing.PAIRING_SHOWN, "networkmanager": sharing.tessera_root.NETWORK_SHOWN,
          "wifidaemons": sharing.tessera_root.WIFI_SHOWN}  # (what the page shows for these)
@@ -151,7 +158,7 @@ def no_fix(r):
 
 
 TERMINAL = "In a terminal, run: "
-RESTART = "Restart Tessera: Super+Ctrl+Escape"
+RESTART = "Restart Tessera: " + main_key.restart_keys()
 # (Health's list of programs doing Tessera's jobs twice: conflicts.py)
 ALSO_RUNNING = "Health's “Also running” list"
 
@@ -210,6 +217,17 @@ def active(unit):
     return code == 0 and out.strip() == "active"
 
 
+# What else runs a network: with one of these on, NetworkManager off isn't a
+# fault (29 Dec: beside dhcpcd or ConnMan, Fix started it on their connection)
+NETWORK_UNITS = ("iwd", "systemd-networkd", "connman", "dhcpcd", "dhcpcd@*", "netctl@*", "netctl-auto@*", "netctl-ifplugd@*",
+                 "wicked", "wpa_supplicant@*", "wpa_supplicant-nl80211@*", "wpa_supplicant-wired@*")
+
+
+def network_active(unit):
+    # (a pattern answers a line for each unit it matches: the exit code says it)
+    return run(["systemctl", "is-active", unit])[0] == 0
+
+
 def check_networkmanager(_):
     code, out = run(["nmcli", "-t", "-f", "RUNNING,STATE", "general"])
     if code == 0 and out.startswith("running"):
@@ -224,7 +242,7 @@ def check_networkmanager(_):
     # is still broken, even with iwd under it.)
     # (nmcli hanging means NetworkManager is there, just stuck)
     if not getattr(_local, "hung", False) and run(["systemctl", "is-enabled", "--quiet", "NetworkManager"])[0] != 0:
-        others = [u for u in ("iwd", "systemd-networkd") if active(u)]
+        others = list(dict.fromkeys(u.split("@")[0] for u in NETWORK_UNITS if network_active(u)))
         if others:
             return result("networkmanager", "NetworkManager", "Network & sharing", "off",
                           f"Network managed by {'/'.join(others)}; Tessera's Wi-Fi menus need NetworkManager")
@@ -251,6 +269,38 @@ def check_wifidaemons(_):
     return result("wifidaemons", name, "Network & sharing", "warn",
                   "iwd runs beside NetworkManager's own Wi-Fi service; both use the card, so Wi-Fi can drop",
                   "sudo systemctl disable --now iwd")
+
+
+def wifi_result(chips):
+    """The Wi-Fi chip has started: its driver took it and it has a radio
+    (wifi-hardware.py). Without its firmware the menus only said "No Wi-Fi
+    adapter" (29 Dec)."""
+    name = "Wi-Fi chip"
+    row = lambda status, detail, **kw: result("wifihardware", name, "Network & sharing", status, detail, **kw)
+    if not chips:
+        return row("off", "No Wi-Fi chip found")
+    if any(c["working"] for c in chips):
+        return row("ok", "Started")
+    c = next((c for c in chips if c["firmwareMissing"]), chips[0])
+    if c["firmwareMissing"]:
+        cmd = "sudo pacman -S " + c["firmware"]
+        return row("warn", f"Found ({c['id']}), but its firmware isn't installed, so Wi-Fi can't start", fix=cmd + ", then restart the computer",
+                   page="network", target="Wi-Fi", steps=[TERMINAL + cmd, "Restart the computer"])
+    if c["module"] in ("b43", "b43legacy"):
+        return row("warn", f"Found (Broadcom {c['id']}), but it needs firmware or a driver that Linux can't include", page="network", target="Wi-Fi",
+                   steps=["Run Tessera's installer again and say yes to the Broadcom Wi-Fi driver, if it offers it",
+                          "Or install b43-firmware from the AUR, then restart the computer"])
+    if not c["driver"]:
+        return row("off", f"Found ({c['id']}), but its driver ({c['module']}) isn't running. After an update, restart the computer")
+    return row("warn", f"Found ({c['id']}), but its driver ({c['module']}) couldn't start it", page="network", target="Wi-Fi",
+               steps=["Restart the computer", "If it says the same, " + TERMINAL + "sudo dmesg | grep -i firmware", "Copy report and send it with Report a Bug"])
+
+
+def check_wifihardware(_):
+    spec = importlib.util.spec_from_file_location("wifi_hardware", os.path.join(HERE, "wifi-hardware.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return wifi_result(mod.chips())
 
 
 def adapters(tree):
@@ -424,12 +474,43 @@ def check_hypridle(_):
 
 # ── Desktop ─────────────────────────────────────────────────────────────
 
+def check_keyboard(_):
+    """The console has another country's keys and nothing else does: an
+    install from before 29 Dec, where only KEYMAP= was set (by hand),
+    types US in Tessera and at the login screen until its next update
+    (tools/keyboard-lua.sh)."""
+    name = "Keyboard layout"
+    conf = {}
+    with contextlib.suppress(OSError):
+        for line in open(os.path.join(SYSTEM, "etc/vconsole.conf"), encoding="utf-8", errors="replace"):
+            key, eq, value = line.strip().partition("=")
+            if eq:
+                conf[key] = value.strip().strip("\"'")
+    layout = ""
+    with contextlib.suppress(OSError):
+        for line in open(os.path.join(SYSTEM, "usr/share/systemd/kbd-model-map"), encoding="utf-8", errors="replace"):
+            row = line.split()
+            if len(row) > 1 and row[0] == conf.get("KEYMAP"):
+                layout = row[1].split(",")[0]
+                break
+    hypr = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "hypr", "tessera")
+    chosen = conf.get("XKBLAYOUT") or os.path.exists(os.path.join(SYSTEM, "etc/X11/xorg.conf.d/00-keyboard.conf")) \
+        or os.path.exists(os.path.join(hypr, "keyboard.lua")) \
+        or os.path.exists(os.path.join(os.path.dirname(os.path.dirname(hypr)), "tessera", "keyboard-layouts.lua"))
+    if not layout or layout == "us" or chosen:
+        return result("keyboard", name, "Desktop", "ok", "As you set it")
+    return result("keyboard", name, "Desktop", "warn", f"The console types “{layout}”, but Tessera and the login screen type US",
+                  "Choose your layout in Settings → Keyboard", page="shortcuts", target="Keyboard layouts",
+                  steps=[f"Tessera's next update changes both to “{layout}”: your password's letters may be on other keys then",
+                         "To keep US: add it in Settings → Keyboard", f"To change now: {TERMINAL}sudo localectl set-x11-keymap {layout}, then update"])
+
+
 def check_notifications(opts):
     code, out = run(["busctl", "--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
                      "GetConnectionUnixProcessID", "s", "org.freedesktop.Notifications"])
     if code != 0:
         return result("notifications", "Notifications", "Desktop", "fail", "Nothing is receiving notifications",
-                      "Restart Tessera: Super+Ctrl+Escape", page="notifications",
+                      RESTART, page="notifications",
                       steps=[RESTART, "If it still says this, log out and in again"])
     m = re.search(r"(\d+)\s*$", out.strip())
     pid = int(m.group(1)) if m else 0
@@ -458,7 +539,7 @@ def check_polkit(opts):
         return result("polkit", "Password prompts", "Desktop", "ok", "Tessera asks for your password")
     return result("polkit", "Password prompts", "Desktop", "fail",
                   "Tessera's password prompt isn't registered: apps asking for admin rights will fail",
-                  "Close any other polkit agent (polkit-gnome, polkit-kde), then restart Tessera: Super+Ctrl+Escape",
+                  "Close any other polkit agent (polkit-gnome, polkit-kde), then restart Tessera: " + main_key.restart_keys(),
                   page="security",
                   steps=[f"Stop any other password agent (polkit-gnome, polkit-kde) from starting with your session: {ALSO_RUNNING} names it",
                          RESTART])
@@ -782,7 +863,7 @@ def check_quickshell(opts):
     # (Software Update doesn't build Quickshell: the fix is the build script, by hand)
     script = os.path.join(source(), "tools", "build-quickshell.sh")
     build = script + (f" v{want}" if want else "")
-    restart = ", then restart Tessera: Super+Ctrl+Escape"
+    restart = ", then restart Tessera: " + main_key.restart_keys()
     have = m.group(1)
     if "/tessera/quickshell/" in exe:  # Tessera's own build
         if want and have != want:
@@ -810,13 +891,13 @@ def check_watchers(_):
         return result("watchers", "Background helpers", "Tessera itself", "ok", "None left behind")
     return result("watchers", "Background helpers", "Tessera itself", "warn",
                   f"{len(lines)} left behind by an earlier shell (they use battery)",
-                  "Restart Tessera (Super+Ctrl+Escape): it ends them as it starts",
+                  f"Restart Tessera ({main_key.restart_keys()}): it ends them as it starts",
                   steps=["Press Fix: it ends them (only helpers whose shell is gone)", "Or " + RESTART + ": it ends them as it starts"])
 
 
-CHECKS = [check_pipewire, check_wireplumber, check_networkmanager, check_wifidaemons, check_bluetooth, check_avahi, check_firewall,
+CHECKS = [check_pipewire, check_wireplumber, check_networkmanager, check_wifidaemons, check_wifihardware, check_bluetooth, check_avahi, check_firewall,
           check_btpairing, check_goa, check_geoclue,
-          check_upower, check_profiles, check_hypridle, check_portal, check_notifications, check_polkit, check_clipboard,
+          check_upower, check_profiles, check_hypridle, check_portal, check_keyboard, check_notifications, check_polkit, check_clipboard,
           check_recorder, check_disk, check_hyprland, check_plugin, check_native, check_quickshell, check_watchers, check_login]
 
 

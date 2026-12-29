@@ -310,7 +310,7 @@ impl VoiceSvc {
             Act::Drop => self.cancel(h),
             Act::Hint(words) => {
                 self.cancel(h);
-                self.say(h, "microphone", words, "Or choose Tap to talk in Settings → AI & Sidebar → Voice", SAID_MS);
+                self.say(h, "microphone", &tessera_core::mainkey::worded(words), "Or choose Tap to talk in Settings → AI & Sidebar → Voice", SAID_MS);
             }
             Act::Nothing => self.publish(h),
         }
@@ -533,7 +533,7 @@ impl VoiceSvc {
             return;
         }
         let d = h.state("dictation").clone();
-        let model = d["model"].as_str().unwrap_or("base").to_string();
+        let model = d["model"].as_str().unwrap_or("tinyasr").to_string();
         let lang = d["language"].as_str().filter(|s| !s.is_empty()).unwrap_or("auto").to_string();
         let child = Command::new("python3").args(["-I", &util::script("dictate.py"), "transcribe", &file, &model, &lang]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
         let Ok(child) = child else {
@@ -768,7 +768,8 @@ impl VoiceSvc {
             self.wake = None;
             return;
         }
-        let model = if d["info"]["models"]["tiny"].as_bool().unwrap_or(false) { "tiny".to_string() } else { d["model"].as_str().unwrap_or("base").to_string() };
+        // (the phrase is English: a Whisper model hears it when TinyASR has no English here)
+        let model = super::dictation::model_for(&d["info"], if d["info"]["models"]["tiny"].as_bool().unwrap_or(false) { "tiny" } else { "tinyasr" }, "en");
         let send = h.sender("Voice");
         self.wake = Some(Wake::spawn(util::script("dictate.py"), model, move |rest| send(Box::new(WakeHeard(rest)))));
     }

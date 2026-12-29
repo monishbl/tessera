@@ -153,7 +153,7 @@ fn def(label: &str, icon: &str, on: bool, status: &str) -> Def {
 const IDS: &[&str] = &[
     "wifi", "bluetooth", "focus", "nightLight", "darkMode", "sharing", "mirroring", "captions", "keepAwake", "stageManager", "mic", "lowPower", "batterySaver", "coolDown",
     "gameMode", "antiFlashbang", "record", "easyEffects", "warp", "keyboard", "screenshot", "colorPicker", "musicRecognition", "clipboard", "calculator",
-    "timer", "tileWindows", "appLibrary", "display", "sound", "micLevel", "nowPlaying", "battery", "resources", "weather",
+    "timer", "tileWindows", "appLibrary", "rotation", "display", "sound", "micLevel", "nowPlaying", "battery", "resources", "weather",
 ];
 
 /// This crate's bus: what its own services put, by their own names (exact:
@@ -503,6 +503,14 @@ impl ControlCenter {
                     let mut d = def("Battery saver", "battery-low", on, if on { "Until you plug in" } else if on_battery { "" } else { "On battery only" });
                     d.available = bs(&pw, "hasBattery");
                     d.reason = "This computer has no battery".into();
+                    d
+                }
+                "rotation" => {
+                    let r = st(h, "rotation");
+                    let on = bs(&r, "locked");
+                    let mut d = def("Rotation lock", "device-rotate", on, if on { "Stays as it is" } else { "Turns by itself" });
+                    d.available = bs(&r, "ready") && bs(&r, "on");
+                    d.reason = if bs(&r, "sensor") { "Settings, Displays: Turn the screen by itself" } else { "This computer can't tell which way it's held" }.into();
                     d
                 }
                 "coolDown" => {
@@ -1450,6 +1458,7 @@ impl ControlCenter {
             "mic" => ask(h, "audio.toggleMic", json!([true])),
             "lowPower" => ask(h, "power.setMode", json!([if on { "balanced" } else { "power-saver" }])),
             "batterySaver" => ask(h, "power.saverToggle", json!([])),
+            "rotation" => ask(h, "rotation.lock", json!([!on])),
             "coolDown" => ask(h, "cooldown.toggle", json!([])),
             "gameMode" => ask(h, "system.set", json!(["gameMode", !on])),
             "antiFlashbang" => ask(h, "system.set", json!(["antiFlashbang", !on])),

@@ -42,10 +42,26 @@ PACKAGES=(
     adw-gtk-theme
 )
 # Video decoding and recording on the GPU (VA-API) for the GPUs found: Intel's and
-# NVIDIA's drivers (AMD's is in mesa). install.sh adds them; left out where a
-# repository doesn't carry them
+# NVIDIA's drivers (AMD's is in mesa). tools/gpu.sh picks them (install.sh and
+# updates); left out where a repository doesn't carry them
 GPU_INTEL=(intel-media-driver)
+GPU_INTEL_OLD=(libva-intel-driver)
 GPU_NVIDIA=(libva-nvidia-driver)
+# The Intel GPUs (PCI device ids, the kernel's include/drm/intel/pciids.h)
+# intel-media-driver doesn't know: 4500 (2008) to Haswell (2013), Bay Trail and
+# Braswell. libva-intel-driver drives their video
+GPU_INTEL_OLD_IDS=(
+    0042 0046 0102 0106 010a 0112 0116 0122 0126 0152 0156 015a 0162 0166 016a 0402 0406 040a 040b 040e
+    0412 0416 041a 041b 041e 0422 0426 042a 042b 042e 0a02 0a06 0a0a 0a0b 0a0e 0a12 0a16 0a1a 0a1b 0a1e
+    0a22 0a26 0a2a 0a2b 0a2e 0c02 0c06 0c0a 0c0b 0c0e 0c12 0c16 0c1a 0c1b 0c1e 0c22 0c26 0c2a 0c2b 0c2e
+    0d02 0d06 0d0a 0d0b 0d0e 0d12 0d16 0d1a 0d1b 0d1e 0d22 0d26 0d2a 0d2b 0d2e 0f30 0f31 0f32 0f33 22b0
+    22b1 22b2 22b3 2a42 2e02 2e12 2e22 2e32 2e42 2e92
+)
+# …and the ones before, whose video no VA-API driver decodes
+GPU_INTEL_NONE_IDS=(
+    1132 2562 2572 2582 258a 2592 2772 27a2 27ae 2972 2982 2992 29a2 29b2 29c2 29d2 2a02 2a12 3577 3582
+    358e 7121 7123 7125 a001 a011
+)
 APPS=(kitty nautilus gvfs firefox mpv loupe pavucontrol)     # if you have none: terminal, files (the most Finder-like), browser, player, viewer, volume mixer
 # Emoji styles beyond the default Noto Color Emoji (shell/common/EmojiFont.qml). Off by
 # default; Settings can also install them later, with yay.

@@ -118,13 +118,18 @@ pub fn pick_apps(entries: &[tessera_core::services::apps::Entry]) -> [String; 2]
     [first, second]
 }
 
-/// A key cap's role in the live keys ("Super" is $MOD's cap: bound_keys)
+/// A key cap's role in the live keys ("Super" is $MOD's cap: bound_keys;
+/// another main key: by what the key marked so does)
 pub fn cap_role(cap: &str) -> Option<&'static str> {
-    Some(match cap {
-        "Super" => "mod",
-        "Ctrl" => "ctrl",
-        "Alt" => "alt",
-        "Shift" => "shift",
+    let now = tessera_core::mainkey::now();
+    let up = if cap == "Caps Lock" { "CAPS".to_string() } else { cap.to_uppercase() };
+    Some(match now.does(&up) {
+        "SUPER" if now.main == tessera_core::mainkey::Main::Alt => "super",
+        "ALT" if now.main == tessera_core::mainkey::Main::Alt => "mod",
+        "SUPER" => "mod",
+        "CTRL" => "ctrl",
+        "ALT" => "alt",
+        "SHIFT" => "shift",
         _ => return None,
     })
 }
@@ -705,6 +710,15 @@ mod tests {
     fn the_overview_holds_the_cheer() {
         assert!(covers_island("overview") && covers_island("missionControl"));
         assert!(!covers_island("controlCenter") && !covers_island("notificationCenter") && !covers_island(""));
+    }
+
+    #[test]
+    fn caps_light_for_another_main_key() {
+        use tessera_core::mainkey::{with, Main, MainKey};
+        let roles = |k: MainKey| with(k, || ["Super", "Alt", "Caps Lock", "Ctrl"].map(cap_role));
+        assert_eq!(roles(MainKey::default()), [Some("mod"), Some("alt"), Some("mod"), Some("ctrl")]);
+        assert_eq!(roles(MainKey { main: Main::Alt, swap: false }), [Some("super"), Some("mod"), Some("super"), Some("ctrl")]);
+        assert_eq!(roles(MainKey { main: Main::Super, swap: true }), [Some("alt"), Some("mod"), Some("mod"), Some("ctrl")]);
     }
 
     #[test]

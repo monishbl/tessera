@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "shell/assets/scripts"
@@ -75,6 +76,42 @@ class TheList(unittest.TestCase):
         self.assertFalse(items(installed=["ddcutil"])["monitors"]["setUp"])  # (the module too)
         self.assertTrue(items(installed=["ddcutil"], i2c_dev=True)["monitors"]["setUp"])
 
+    def test_screen_rotation_where_a_sensor_is(self):
+        self.assertNotIn("autorotate", items())
+        got = items(accelerometer=True)["autorotate"]
+        self.assertEqual(got["packages"], ["iio-sensor-proxy"])
+        self.assertTrue(got["user"] and got["offer"] and not got["root"])
+        self.assertTrue(items(accelerometer=True, installed=["iio-sensor-proxy"])["autorotate"]["setUp"])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(F, "ROOT", d):
+            self.assertFalse(F.accelerometer())
+            dev = Path(d) / "sys/bus/iio/devices/iio:device0"
+            dev.mkdir(parents=True)
+            (dev / "in_accel_x_raw").write_text("1\n")
+            (dev / "label").write_text("accel-base\n")
+            self.assertFalse(F.accelerometer())  # (the keyboard half's)
+            (dev / "label").write_text("accel-display\n")
+            self.assertTrue(F.accelerometer())
+        # (the package alone turns nothing: chosen, the setting goes on)
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": d}):
+            (Path(d) / "tessera").mkdir()
+            (Path(d) / "tessera/config.json").write_text('{"displays": {"monitors": ["a"]}}')
+            self.assertEqual([r["ok"] for r in F.apply_user([got], ["autorotate"])], [True])
+            self.assertEqual(json.loads((Path(d) / "tessera/config.json").read_text())["displays"], {"monitors": ["a"], "autoRotate": True})
+
+    def test_files_on_your_phone_follow_the_file_manager(self):
+        kind = F.phone_files_kind
+        self.assertEqual(kind(["dolphin"]), "kio")
+        self.assertEqual(kind(["thunar", "dolphin"], "thunar"), "gvfs")
+        # (both here, KDE's has what it needs already)
+        self.assertEqual(kind(["nautilus", "dolphin", "kio-extras", "usbmuxd"]), "kio")
+        self.assertEqual(kind(["nautilus", "dolphin"]), "gvfs")
+        self.assertEqual(kind(["foot"]), "")
+        self.assertNotIn("phonefiles", items())
+        got = items(installed=["kio-extras"], phone_files="kio")["phonefiles"]
+        self.assertEqual((got["packages"], got["root"], got["setUp"]), (["usbmuxd"], False, False))
+        self.assertEqual(items(phone_files="gvfs")["phonefiles"]["packages"], ["gvfs-mtp", "gvfs-afc"])
+        self.assertTrue(items(installed=["gvfs-mtp", "gvfs-afc"], phone_files="gvfs")["phonefiles"]["setUp"])
+
     def test_a_regular_camera_needs_opencv_for_the_blink(self):
         got = items(cameras=[{"path": "/dev/video0", "name": "Integrated Webcam", "kind": "rgb"}])
         self.assertEqual(got["face"]["packages"], ["python-opencv"])
@@ -113,7 +150,7 @@ class TheList(unittest.TestCase):
 
     def test_every_feature_says_how_to_finish_it(self):
         everything = F.plan(facts(fingerprint=DELL, cameras=[{"path": "/dev/video0", "name": "c", "kind": "ir"}], bluetooth=True,
-                                  battery=True, plymouth_hook=True, ocr="deu", language="de", aur_helper=False))
+                                  battery=True, accelerometer=True, plymouth_hook=True, ocr="deu", language="de", aur_helper=False))
         for i in everything:
             self.assertTrue(i["fix"], i["id"])
             self.assertIn(i["group"], F.GROUPS)

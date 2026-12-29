@@ -261,8 +261,9 @@ fn battery(conn: &Connection) -> zbus::Result<Battery> {
     let state: u32 = p.get_property("State")?;
     // (the adapters and the charge limit, read from the kernel: UPower's
     // display device says neither; #437)
-    let m = crate::power_supply::mains(&crate::power_supply::read(std::path::Path::new(crate::power_supply::CLASS)));
-    Ok(Battery {
+    let supplies = crate::power_supply::read(std::path::Path::new(crate::power_supply::CLASS));
+    let m = crate::power_supply::mains(&supplies);
+    let said = Battery {
         plugged: plugged_in(m.plugged, state),
         limit: m.limit,
         present: kind == 2 && p.get_property::<bool>("IsPresent")?,
@@ -273,7 +274,21 @@ fn battery(conn: &Connection) -> zbus::Result<Battery> {
         state,
         time_to_empty: p.get_property("TimeToEmpty").unwrap_or(0),
         time_to_full: p.get_property("TimeToFull").unwrap_or(0),
-    })
+    };
+    Ok(or_kernels(said, &supplies))
+}
+
+/// UPower's reading, or the kernel's when UPower's isn't of the computer's
+/// own battery: with a UPS on USB its display device is the UPS and "we
+/// ignore the batteries" (UPower's up-daemon.c), so a laptop had no battery
+/// at all, no low-battery warning and no sleep at 3% (29 Dec)
+pub fn or_kernels(said: Battery, supplies: &[crate::power_supply::Supply]) -> Battery {
+    let k = crate::power_supply::summary(supplies);
+    if said.present || !k.has_battery || k.percent < 0 {
+        return said;
+    }
+    let (state, m) = (crate::power_supply::state(supplies), crate::power_supply::mains(supplies));
+    Battery { present: true, percent: k.percent as f64, state, charging: matches!(state, 1 | 4 | 5), plugged: plugged_in(m.plugged, state), limit: m.limit, time_to_empty: 0, time_to_full: 0 }
 }
 
 const NM: &str = "org.freedesktop.NetworkManager";
@@ -381,6 +396,27 @@ pub fn spawn(tx: Sender<Msg>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_laptop_on_a_ups_keeps_its_battery() {
+        use crate::power_supply::fixture::{class, clean};
+        let ups = Battery { present: false, percent: 90.0, state: 2, time_to_empty: 900, ..Default::default() };
+        let read = |tag: &str, l: &[(&str, &[(&str, &str)])]| {
+            let r = class(tag, l);
+            let s = crate::power_supply::read(&r);
+            clean(&r);
+            s
+        };
+        let s = read("st-ups", &[("AC", &[("type", "Mains"), ("online", "0")]), ("BAT0", &[("type", "Battery"), ("status", "Discharging"), ("capacity", "12")])]);
+        let b = or_kernels(ups.clone(), &s);
+        assert_eq!((b.present, b.percent, b.state, b.plugged, b.time_to_empty), (true, 12.0, 2, false, 0));
+        // UPower's own reading of the battery stays; a desktop on a UPS, or
+        // with only a mouse's battery, still has none
+        let own = Battery { present: true, percent: 55.0, state: 1, ..Default::default() };
+        assert_eq!(or_kernels(own.clone(), &s), own);
+        assert_eq!(or_kernels(ups.clone(), &read("st-desk", &[("hidpp_battery_0", &[("type", "Battery"), ("scope", "Device"), ("capacity", "5")])])), ups);
+        assert_eq!(or_kernels(ups.clone(), &[]), ups);
+    }
 
     #[test]
     fn a_sandbox_battery() {

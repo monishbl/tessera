@@ -394,11 +394,13 @@ pub fn device_picture(d: &audio::Device) -> String {
     crate::util::asset(&format!("shell/assets/devices/{kind}.svg")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// A battery in /sys/class/power_supply: a laptop (read once)
+/// A battery of the computer's own, of any name (CMB0, macsmc-battery: not
+/// only BAT0): a laptop (read once)
 fn has_battery() -> bool {
     static B: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *B.get_or_init(|| {
-        std::fs::read_dir("/sys/class/power_supply").map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("BAT"))).unwrap_or(false)
+        use tessera_core::power_supply::{read, CLASS};
+        read(std::path::Path::new(CLASS)).iter().any(|s| s.system_battery())
     })
 }
 

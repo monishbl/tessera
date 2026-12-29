@@ -104,6 +104,8 @@ pub struct ScreenSvc {
     pub(super) pending: Option<Value>,
     pub(super) tick_gen: u64,
     pub(super) cpu_encoding: bool,
+    /// gpu-screen-recorder can't use these graphics (recorder.rs gsr_cant_run)
+    pub(super) gsr_no: bool,
     pub(super) last_what: Option<Value>,
     pub(super) discarding: bool,
     pub(super) discarded: String,
@@ -146,7 +148,7 @@ impl ScreenSvc {
         let a: String = self.ocr_langs.chars().filter(|c| c.is_ascii_lowercase() || *c == '_' || *c == '+').collect();
         if a.is_empty() { "eng".into() } else { a }
     }
-    fn tool(&self, i: usize) -> bool {
+    pub(super) fn tool(&self, i: usize) -> bool {
         let now = tessera_core::util::now_ms();
         let found = match self.tools.get() {
             Some((at, t)) if now - at < TOOLS_FRESH_MS && now >= at => t,
@@ -166,7 +168,7 @@ impl ScreenSvc {
         self.tool(0)
     }
     pub(super) fn gsr(&self) -> bool {
-        self.tool(1)
+        self.tool(1) && !self.gsr_no
     }
     pub(super) fn available(&self) -> bool {
         self.gsr() || self.tool(2)

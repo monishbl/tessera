@@ -4,15 +4,21 @@
 --   keybinds   { id = { keys = "...", disabled = true } }  changes to defaults
 --   shortcuts  [ { id, keys, label, action } ]           your own shortcuts
 -- Labels ("Group: Action") feed the cheatsheet and Settings. MOD is SUPER
--- normally (ALT in the nested sandbox). A bad entry is skipped and logged;
+-- normally (ALT in the nested sandbox; another main key: main-key.lua). A bad entry is skipped and logged;
 -- it never stops the rest from loading.
-local MOD = TESSERA_MOD or "SUPER"
 local here = TESSERA_HYPR_DIR or (debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".")
 local cfg = (os.getenv("XDG_CONFIG_HOME") ~= nil and os.getenv("XDG_CONFIG_HOME") ~= "") and os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")
 local userDir = TESSERA_USER_DIR or (cfg .. "/tessera")
 -- The shell's folder (repair script, app launcher)
 local shellDir = os.getenv("TESSERA_ROOT") and (os.getenv("TESSERA_ROOT") .. "/shell") or (cfg .. "/quickshell/tessera")
 local json = dofile(here .. "/json.lua")
+-- (without it, or with it broken: Super, as always)
+local okMain, mainKey = pcall(function() return assert(loadfile(here .. "/main-key.lua"))(here, userDir) end)
+if not okMain then
+    io.stderr:write("[tessera keybinds] main key: " .. tostring(mainKey) .. "\n")
+    mainKey = {}
+end
+local MOD = mainKey.mod or TESSERA_MOD or "SUPER"
 
 local function log(msg)
     io.stderr:write("[tessera keybinds] " .. msg .. "\n")
@@ -68,6 +74,7 @@ local function shortcut(name)
 end
 
 local function keysOf(k)
+    if mainKey.roles then return mainKey.real(k) end
     k = k:gsub("%$MODKEY", MOD == "SUPER" and "Super_L" or "Alt_L"):gsub("%$MOD", MOD)
     -- (with ALT as the main key, "$MOD + ALT + D" would name ALT twice, which
     -- Hyprland refuses: each key once)
@@ -262,7 +269,7 @@ local function bindOne(e, user)
         log("skipped " .. tostring(e.id) .. ": keys is not text")
         return
     end
-    local keys = keysOf(e.keys)
+    local keys = e.real and e.keys or keysOf(e.keys)
     local modifierKey = MOD == "SUPER" and "Super_L" or "Alt_L"
     -- The modifier is not in the modifier mask yet on its own key-down.
     -- Requiring SUPER + Super_L therefore misses the press that arms the tap.
@@ -285,6 +292,8 @@ local function bindOne(e, user)
     end
     local opts = {}
     for k, v in pairs(e.opts or {}) do opts[k] = v end
+    -- (Alt is also the apps' own: they hear it go down as before)
+    if mainKey.roles and keys == modifierKey then opts.non_consuming = true end
     opts.description = (e.group or (user and "Custom" or "Other")) .. ": " .. (e.label or e.id)
     local ok, berr = pcall(hl.bind, keys, action, opts)
     if ok then
@@ -318,8 +327,9 @@ local function bindOne(e, user)
             })
             if not released then log("couldn't bind release of " .. tostring(e.id) .. ": " .. tostring(releaseError)) end
         end
-        -- Other Super shortcuts cancel a pending tap.
-        if e.action.shell ~= "superTap" and norm:find("^" .. MOD .. "%+") then
+        -- Other Super shortcuts cancel a pending tap (with Alt the main key,
+        -- main-key.lua hears every key pressed with it).
+        if not mainKey.watches and e.action.shell ~= "superTap" and norm:find("^" .. MOD .. "%+") then
             pcall(hl.bind, keys, shortcut("superTapCancel"), {})
         end
     else
@@ -393,7 +403,7 @@ local okPlaces, places = pcall(function() return loadfile(here .. "/keypos.lua")
 for _, e in ipairs(later) do
     if okPlaces and places then
         local ok, k = pcall(function() return places(keysOf(e.keys), taken) end)
-        if ok and k then e.keys = k end
+        if ok and k then e.keys, e.real = k, true end
     end
     bind(e, false)
 end

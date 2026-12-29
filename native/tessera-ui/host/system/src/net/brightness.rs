@@ -98,7 +98,9 @@ pub fn parse_vcp(text: &str) -> Option<(u32, u32)> {
     t.windows(5).find_map(|w| (w[0] == "VCP" && w[1] == "10" && w[2] == "C").then(|| Some((w[3].parse().ok()?, w[4].parse().ok()?)))?).filter(|(_, m)| *m > 0)
 }
 
-const DETECT: &str = "set -- /dev/i2c-*; [ -e \"$1\" ] || { echo 'PROBLEM module'; exit 0; }; ok=; for d; do [ -r \"$d\" ] && [ -w \"$d\" ] && ok=1; done; [ -n \"$ok\" ] || { echo 'PROBLEM access'; exit 0; }; exec ddcutil detect --brief 2>&1";
+/// (no /dev/i2c-* with the module there, /sys/class/i2c-dev: "none", nothing to
+/// load. A virtual machine was told to load a module it had)
+const DETECT: &str = "set -- ${TESSERA_DEV:-/dev}/i2c-*; [ -e \"$1\" ] || { if [ -d \"${TESSERA_SYSFS:-/sys}/class/i2c-dev\" ]; then echo 'PROBLEM none'; else echo 'PROBLEM module'; fi; exit 0; }; ok=; for d; do [ -r \"$d\" ] && [ -w \"$d\" ] && ok=1; done; [ -n \"$ok\" ] || { echo 'PROBLEM access'; exit 0; }; exec ddcutil detect --brief 2>&1";
 
 /// External monitors dimmed while you're away (24 Dec: only a laptop's own
 /// screen dimmed). What each was at is kept in a file until it's read back at
@@ -630,6 +632,18 @@ mod tests {
         assert_eq!(p, "");
         assert_eq!(d, vec![Ddc { output: "DP-1".into(), bus: 12, model: "BenQ GW2786TC".into() }, Ddc { output: "HDMI-A-1".into(), bus: 5, model: "HDMI-A-1".into() }]);
         assert_eq!(parse_detect("ddcutil requires module i2c-dev\n").0, "module");
+        // no display bus: the module missing, or there and nothing to talk to
+        let d = std::env::temp_dir().join(format!("tessera-ddc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("dev")).unwrap();
+        let ask = || {
+            let o = std::process::Command::new("sh").args(["-c", DETECT]).env("TESSERA_DEV", d.join("dev")).env("TESSERA_SYSFS", d.join("sys")).output().unwrap();
+            parse_detect(&String::from_utf8_lossy(&o.stdout)).0
+        };
+        assert_eq!(ask(), "module");
+        std::fs::create_dir_all(d.join("sys/class/i2c-dev")).unwrap();
+        assert_eq!(ask(), "none");
+        let _ = std::fs::remove_dir_all(&d);
         assert_eq!(parse_detect("open: Permission denied\n").0, "access");
     }
 

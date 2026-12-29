@@ -37,6 +37,7 @@ UPOWER = "org.freedesktop.UPower"
 DISPLAY = "/org/freedesktop/UPower/devices/DisplayDevice"
 DEVICE = "org.freedesktop.UPower.Device"
 DISCHARGING = 2  # UPower's state for "on battery, draining"
+BATTERY = 2  # UPower's type for one (1: line power, 3: a UPS, 0: not said)
 EMPTY = 3  # (5 is "pending charge": plugged in, never a reason to sleep)
 WARN_S = 30  # the countdown you see before a sleep
 AGAIN_S = 60  # between two tries (a clock that stands still while asleep)
@@ -123,6 +124,52 @@ def charging(folder="/sys/class/power_supply"):
     return False
 
 
+def own_battery(folder="/sys/class/power_supply"):
+    """(percent, UPower's state) of the computer's own batteries as the kernel
+    has them, or None without one (as power_supply.rs summary and state)"""
+    bats = []
+    for d in Path(folder).glob("*"):
+        def text(name):
+            try:
+                return (d / name).read_text().strip()
+            except OSError:
+                return ""
+        if text("type") != "Battery" or text("scope") == "Device" or text("present") == "0":
+            continue
+        try:
+            level = float(text("capacity"))
+        except ValueError:
+            continue
+        for kind in ("energy", "charge"):
+            try:
+                now, full = float(text(kind + "_now")), float(text(kind + "_full"))
+                break
+            except ValueError:
+                now = full = 0
+        bats.append((level, now, full, text("status")))
+    if not bats:
+        return None
+    if all(full > 0 for _, _, full, _ in bats):
+        percent = 100 * sum(b[1] for b in bats) / sum(b[2] for b in bats)
+    else:
+        percent = sum(b[0] for b in bats) / len(bats)
+    said = [b[3] for b in bats]
+    state = 1 if "Charging" in said else DISCHARGING if "Discharging" in said else 4 if set(said) == {"Full"} else 0
+    return min(percent, 100), state
+
+
+def reading(kind, percent, state, present, own=own_battery):
+    """(percent, state) to go by, or None: no battery of the computer's. With
+    a UPS on USB, UPower's display device is the UPS and the batteries are
+    left out of it (up-daemon.c): the kernel's own are read then, and a
+    desktop's UPS is never a reason to sleep (29 Dec)"""
+    if kind is not None and kind != BATTERY:
+        return own()
+    if percent is None or state is None or present is False:
+        return None
+    return percent, state
+
+
 def blockers(inhibitors):
     """Who blocks sleep, from logind's ListInhibitors: names, no doubles"""
     names = [who for what, who, _why, mode, _uid, _pid in inhibitors
@@ -142,6 +189,11 @@ def words(percent, left, held_by, weak=False):
     if held_by:
         return f"{percent:.0f}% left · {', '.join(held_by[:2])} keeps it awake. Quit it or plug in now"
     return f"{percent:.0f}% left · sleeping in {left} seconds. Plug in to stay awake"
+
+
+def cant_sleep(percent):
+    """The line where logind says there's no sleep (CanSuspend "na" or "no")"""
+    return f"{percent:.0f}% left · this computer can't sleep. Plug in, or save your work and shut it down"
 
 
 def slept_for():
@@ -205,6 +257,13 @@ def main():
 
     login = ("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager")
 
+    def sleeps():
+        """logind can put it to sleep (not answered: a try will tell)"""
+        try:
+            return bus.call_sync(*login, "CanSuspend", None, None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0] not in ("na", "no")
+        except GLib.Error:
+            return True
+
     def blocked_by():
         """Who blocks sleep now (None: logind didn't say)"""
         try:
@@ -224,14 +283,21 @@ def main():
 
     def look():
         """One look; True while it's at or under the level on battery"""
-        percent = device.get_cached_property("Percentage")
-        state = device.get_cached_property("State")
-        present = device.get_cached_property("IsPresent")
-        if percent is None or state is None or (present is not None and not present.unpack()):
+        said = [device.get_cached_property(n) for n in ("Type", "Percentage", "State", "IsPresent")]
+        now_at = reading(*(v if v is None else v.unpack() for v in said))
+        if now_at is None:
             return False
-        p, s = percent.unpack(), state.unpack()
+        p, s = now_at
         if should_sleep(p, s, args.sleep_at) and charging():
             s = 1
+        if should_sleep(p, s, args.sleep_at) and not st["sleeps"]:
+            # (said once a percent; it counted down to a sleep that never
+            # came, every minute. 30 Dec)
+            if plugged_in():
+                unsay()
+            else:
+                say(cant_sleep(p))
+            return True
         asleep = slept_for()
         woke, st["asleep"] = asleep - st["asleep"] > 1, asleep
         now = time.monotonic()
@@ -259,7 +325,7 @@ def main():
         was = st["due"]
         what, st["due"] = decide(p, s, args.sleep_at, now, was, woke)
         if what == "idle":
-            if was is not None:
+            if was is not None or not st["sleeps"]:
                 unsay()
                 st["held_by"] = []
             return False
@@ -292,7 +358,17 @@ def main():
         if look() and not st["timer"]:
             st["timer"] = GLib.timeout_add_seconds(TICK_S, tick)
 
+    def behind_a_ups():
+        # (UPower's display device only speaks for the UPS then: looked at
+        # once a minute, a file or two)
+        kind = device.get_cached_property("Type")
+        if kind is not None and kind.unpack() != BATTERY:
+            changed()
+        return True
+
+    st["sleeps"] = sleeps()
     device.connect("g-properties-changed", changed)
+    GLib.timeout_add_seconds(60, behind_a_ups)
     changed()
     GLib.MainLoop().run()
     return 0

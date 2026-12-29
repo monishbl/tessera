@@ -14,9 +14,9 @@ pub fn style(cfg: &Cfg) -> String {
 
 fn table(style: &str) -> &'static [(&'static str, &'static str)] {
     match style {
-        "mac" => &[("SUPER", "⌘"), ("CTRL", "⌃"), ("ALT", "⌥"), ("SHIFT", "⇧"), ("Escape", "⎋"), ("Return", "↩"), ("BackSpace", "⌫"), ("Tab", "⇥"), ("Space", "Space"), ("Left", "←"), ("Right", "→"), ("Up", "↑"), ("Down", "↓")],
-        "windows" => &[("SUPER", "Win"), ("CTRL", "Ctrl"), ("ALT", "Alt"), ("SHIFT", "Shift"), ("Escape", "Esc"), ("Return", "Enter"), ("BackSpace", "Backspace"), ("Tab", "Tab"), ("Space", "Space"), ("Left", "←"), ("Right", "→"), ("Up", "↑"), ("Down", "↓")],
-        _ => &[("SUPER", "Super"), ("CTRL", "Ctrl"), ("ALT", "Alt"), ("SHIFT", "Shift"), ("Escape", "Esc"), ("Return", "Enter"), ("BackSpace", "Backspace"), ("Tab", "Tab"), ("Space", "Space"), ("Left", "←"), ("Right", "→"), ("Up", "↑"), ("Down", "↓")],
+        "mac" => &[("SUPER", "⌘"), ("CAPS", "⇪"), ("CTRL", "⌃"), ("ALT", "⌥"), ("SHIFT", "⇧"), ("Escape", "⎋"), ("Return", "↩"), ("BackSpace", "⌫"), ("Tab", "⇥"), ("Space", "Space"), ("Left", "←"), ("Right", "→"), ("Up", "↑"), ("Down", "↓")],
+        "windows" => &[("SUPER", "Win"), ("CAPS", "Caps Lock"), ("CTRL", "Ctrl"), ("ALT", "Alt"), ("SHIFT", "Shift"), ("Escape", "Esc"), ("Return", "Enter"), ("BackSpace", "Backspace"), ("Tab", "Tab"), ("Space", "Space"), ("Left", "←"), ("Right", "→"), ("Up", "↑"), ("Down", "↓")],
+        _ => &[("SUPER", "Super"), ("CAPS", "Caps Lock"), ("CTRL", "Ctrl"), ("ALT", "Alt"), ("SHIFT", "Shift"), ("Escape", "Esc"), ("Return", "Enter"), ("BackSpace", "Backspace"), ("Tab", "Tab"), ("Space", "Space"), ("Left", "←"), ("Right", "→"), ("Up", "↑"), ("Down", "↓")],
     }
 }
 
@@ -34,6 +34,8 @@ pub fn name(style: &str, k: &str) -> String {
         "META" | "MOD4" | "WIN" => "SUPER".to_string(),
         _ => up.clone(),
     };
+    // (Alt and Super swapped, or Caps Lock for Super: what's on the key)
+    let key = tessera_core::mainkey::now().marked(&key);
     if let Some((_, v)) = t.iter().find(|(n, _)| *n == key) {
         return v.to_string();
     }
@@ -55,7 +57,8 @@ pub fn keys(style: &str, list: &[&str]) -> Vec<String> {
 
 /// "SUPER Space" -> "⌘Space" (mac) or "Super+Space"
 pub fn combo_in(style: &str, spec: &str) -> String {
-    let parts: Vec<&str> = spec.split(|c: char| c.is_whitespace() || c == '+').filter(|x| !x.is_empty()).collect();
+    let parts = tessera_core::mainkey::pressed(&spec.replace('+', " "));
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     let k = keys(style, &parts);
     if style == "mac" { k.join("") } else { k.join("+") }
 }

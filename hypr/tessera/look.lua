@@ -146,9 +146,27 @@ hl.config({
         lockdead_screen_delay = 5000,
         -- Hyprland's "not responding" dialog after 15 missed pings (~15 s),
         -- not 5: a laptop busy for a few seconds isn't a frozen app
-        anr_missed_pings = 15
+        anr_missed_pings = 15,
+        -- A scale that would leave part of a pixel (1.75 on 1920x1080) is
+        -- rounded to the nearest that fits, without a red notice at each login
+        disable_scale_notification = true
     }
 })
+
+-- No graphics card that draws (a virtual machine without 3D, "nomodeset", a
+-- server's display chip): the processor draws every frame. The cheapest blur,
+-- as Cool-down's, and no shadows, so the desktop stays usable.
+local function draws_on_cpu()
+    local sys = os.getenv("TESSERA_SYSFS") or "/sys"
+    local ok, p = pcall(io.popen, "ls '" .. sys .. "/class/drm' 2>/dev/null")
+    if not ok or not p then return false end
+    local out = p:read("*a") or ""
+    p:close()
+    return out:find("card%d") ~= nil and not out:find("renderD%d")
+end
+if draws_on_cpu() then
+    hl.config({ decoration = { shadow = { enabled = false }, blur = { passes = 1, size = 5, popups = false } } })
+end
 
 -- Motion: quick, decelerating, a touch of spring on windows
 hl.curve("tessera", { type = "bezier", points = { { 0.2, 0.9 }, { 0.1, 1.0 } } })

@@ -219,7 +219,7 @@ pub fn parse_link(text: &str) -> Value {
     if let Some(f) = l.get("freq").and_then(Value::as_f64).filter(|f| *f != 0.0) {
         let band = if f >= 5925.0 { "6 GHz" } else if f >= 4900.0 { "5 GHz" } else { "2.4 GHz" };
         l.insert("band".into(), json!(band));
-        let ch = if f == 2484.0 { 14.0 } else if f < 2484.0 { (f - 2407.0) / 5.0 } else if f >= 5925.0 { (f - 5950.0) / 5.0 } else { (f - 5000.0) / 5.0 };
+        let ch = if f == 2484.0 { 14.0 } else if f < 2484.0 { (f - 2407.0) / 5.0 } else if f == 5935.0 { 2.0 } else if f >= 5925.0 { (f - 5950.0) / 5.0 } else { (f - 5000.0) / 5.0 };
         l.insert("channel".into(), json!(ch));
         if band == "6 GHz" && standard != "Wi-Fi 7" {
             standard = "Wi-Fi 6E".into();
@@ -247,7 +247,33 @@ pub fn parse_link(text: &str) -> Value {
     Value::Object(l)
 }
 
-const LINK_SCRIPT: &str = "dev=$(ip route get 1.1.1.1 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == \"dev\") { print $(i + 1); exit } }'); echo \"iface=$dev\"; [ -z \"$dev\" ] && exit 0; if [ -d \"/sys/class/net/$dev/wireless\" ] || [ -e \"/sys/class/net/$dev/phy80211\" ]; then echo kind=wifi; iw dev \"$dev\" link 2>/dev/null; nmcli -t -f ACTIVE,SECURITY,SSID,SIGNAL,FREQ,RATE dev wifi list --rescan no 2>/dev/null | sed -n 's/^yes:/nm=/p' | head -n 1; elif [ -e \"/sys/class/net/$dev/device\" ]; then echo kind=wired; echo \"speed=$(cat /sys/class/net/$dev/speed 2>/dev/null)\"; else echo kind=other; fi";
+/// The link the internet comes through: IPv4's route, else IPv6's. A VPN's, a
+/// bridge's or a bond's interface isn't one: the network card under it is
+/// described (29 Dec: with a VPN on, or on IPv6 alone, Settings showed no
+/// Wi-Fi details or "Not connected"). A modem is "mobile", not a cable. Reads only.
+const LINK_SCRIPT: &str = r#"R=${TESSERA_SYSTEM_ROOT:-}/sys/class/net
+devs() { awk '{ for (i = 1; i < NF; i++) if ($i == "dev" && $(i + 1) != "lo") { print $(i + 1); break } }'; }
+dev=$(ip route get 1.1.1.1 2>/dev/null | devs | head -n 1)
+[ -n "$dev" ] || dev=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | devs | head -n 1)
+if [ -n "$dev" ] && [ ! -e "$R/$dev/device" ]; then
+    for n in $(for l in "$R/$dev"/lower_*; do echo "${l##*/lower_}"; done) $({ ip route show default; ip -6 route show default; } 2>/dev/null | devs); do
+        [ -e "$R/$n/device" ] && { dev=$n; break; }
+    done
+fi
+echo "iface=$dev"
+[ -z "$dev" ] && exit 0
+if [ -d "$R/$dev/wireless" ] || [ -e "$R/$dev/phy80211" ]; then
+    echo kind=wifi
+    iw dev "$dev" link 2>/dev/null
+    nmcli -t -f ACTIVE,SECURITY,SSID,SIGNAL,FREQ,RATE dev wifi list ifname "$dev" --rescan no 2>/dev/null | sed -n 's/^yes:/nm=/p' | head -n 1
+elif grep -qs '^DEVTYPE=wwan' "$R/$dev/uevent"; then
+    echo kind=mobile
+elif [ -e "$R/$dev/device" ]; then
+    echo kind=wired
+    echo "speed=$(cat "$R/$dev/speed" 2>/dev/null)"
+else
+    echo kind=other
+fi"#;
 const PROBE_SCRIPT: &str = "command -v speedtest >/dev/null && speedtest --version 2>/dev/null | grep -qi ookla && echo ookla; command -v speedtest-cli >/dev/null && echo py";
 
 enum M {
@@ -573,6 +599,7 @@ impl SpeedTest {
         let network = match l["kind"].as_str() {
             Some("wifi") => l["ssid"].as_str().unwrap_or("").to_string(),
             Some("wired") => "Ethernet".into(),
+            Some("mobile") => "Mobile broadband".into(),
             _ => String::new(),
         };
         let entry = json!({
@@ -668,6 +695,63 @@ impl Service for SpeedTest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LINK_SCRIPT on a made-up computer: `net` its interfaces (name, its
+    /// files), `route` what `ip` answers (arguments' start, output)
+    fn link_of(case: &str, net: &[(&str, &[&str])], routes: &[(&str, &str)]) -> Value {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("tessera-link-{case}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let bin = d.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (n, files) in net {
+            let i = d.join("sys/class/net").join(n);
+            std::fs::create_dir_all(&i).unwrap();
+            for f in *files {
+                match f.split_once('=') {
+                    Some((name, text)) => std::fs::write(i.join(name), text.replace(';', "\n")).unwrap(),
+                    None => std::fs::create_dir_all(i.join(f)).unwrap(),
+                }
+            }
+        }
+        let cases: String = routes.iter().map(|(a, o)| format!("'{a}'*) echo '{o}' ;;\n")).collect();
+        for (name, text) in [("ip", format!("case \"$*\" in\n{cases}*) exit 2 ;;\nesac")), ("iw", "echo '	SSID: Cafe'".into()), ("nmcli", "exit 1".into())] {
+            let f = bin.join(name);
+            std::fs::write(&f, format!("#!/bin/sh\n{text}\n")).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = std::process::Command::new("sh").args(["-c", LINK_SCRIPT]).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("TESSERA_SYSTEM_ROOT", &d).output().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        parse_link(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    #[test]
+    fn the_link_is_the_card_the_internet_comes_through() {
+        let is = |l: Value, iface: &str, kind: &str| assert_eq!((l["iface"].as_str().unwrap_or(""), l["kind"].as_str().unwrap_or("")), (iface, kind));
+        const WIFI: (&str, &[&str]) = ("wlp0s20f3", &["device", "phy80211"]);
+        const CABLE: (&str, &[&str]) = ("enx0a1b2c3d4e5f", &["device", "speed=1000"]);
+        const DOCKER: (&str, &[&str]) = ("docker0", &["bridge"]);
+        is(link_of("wifi", &[WIFI, DOCKER], &[("route get", "1.1.1.1 via 192.0.2.1 dev wlp0s20f3 src 192.0.2.7 uid 1000")]), "wlp0s20f3", "wifi");
+        is(link_of("cable", &[WIFI, CABLE], &[("route get", "1.1.1.1 via 192.0.2.1 dev enx0a1b2c3d4e5f src 192.0.2.7")]), "enx0a1b2c3d4e5f", "wired");
+        // IPv6 alone
+        is(link_of("six", &[WIFI], &[("-6 route get", "2606:4700:4700::1111 from :: via fe80::1 dev wlp0s20f3 proto ra")]), "wlp0s20f3", "wifi");
+        // a VPN over the Wi-Fi: the Wi-Fi's own default route is still there
+        let vpn = [("route get", "1.1.1.1 dev wg0 table 51820 src 10.0.0.2"), ("route show default", "default via 192.0.2.1 dev wlp0s20f3 proto dhcp metric 600")];
+        is(link_of("vpn", &[WIFI, ("wg0", &[])], &vpn), "wlp0s20f3", "wifi");
+        // a bridge for virtual machines, over the cable
+        is(link_of("bridge", &[CABLE, ("vnet0", &[]), ("br0", &["bridge", "lower_vnet0", "lower_enx0a1b2c3d4e5f"])], &[("route get", "1.1.1.1 via 192.0.2.1 dev br0")]), "enx0a1b2c3d4e5f", "wired");
+        is(link_of("modem", &[("wwan0", &["device", "uevent=DEVTYPE=wwan;INTERFACE=wwan0"])], &[("route get", "1.1.1.1 dev wwan0")]), "wwan0", "mobile");
+        // nothing under it to describe, and no way out at all
+        is(link_of("ppp", &[("ppp0", &[])], &[("route get", "1.1.1.1 dev ppp0")]), "ppp0", "other");
+        is(link_of("none", &[DOCKER, CABLE], &[]), "", "");
+    }
+
+    #[test]
+    fn six_ghz_channels() {
+        for (freq, ch) in [("5955", 1.0), ("5935", 2.0), ("6115", 33.0), ("5180", 36.0), ("2412", 1.0)] {
+            assert_eq!(parse_link(&format!("iface=wlan0\nkind=wifi\nfreq: {freq}\n"))["channel"].as_f64(), Some(ch), "{freq}");
+        }
+    }
 
     #[test]
     fn ookla_needs_your_yes() {

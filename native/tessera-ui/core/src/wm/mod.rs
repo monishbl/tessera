@@ -12,6 +12,7 @@
 //! whether the screen is locked, Stage Manager's waiting stages.
 
 pub mod layouts; // (saved window layouts: layouts.json)
+pub mod pins; // (pinned apps and saved spaces, in Search and the Overview)
 pub mod setups; // (what's learned of where apps go: learned-setups.json)
 pub mod spaces;
 pub mod thumbs; // (which window pictures stay between openings)

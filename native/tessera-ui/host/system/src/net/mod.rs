@@ -10,6 +10,7 @@ pub mod battery_health;
 pub mod brightness;
 pub mod captive_portal;
 pub mod common;
+pub mod kbdlight;
 pub mod network_alerts;
 pub mod network_feed;
 pub mod power;
@@ -36,6 +37,7 @@ pub fn services() -> Vec<Box<dyn Service>> {
         Box::new(audio_streams::AudioStreams::default()),
         Box::new(pulse_events::PulseEvents::default()),
         Box::new(brightness::Brightness::default()),
+        Box::new(kbdlight::KbdLight::default()),
         Box::new(power::Power::default()),
         Box::new(battery_health::BatteryHealth::default()),
         Box::new(resources::Resources::default()),

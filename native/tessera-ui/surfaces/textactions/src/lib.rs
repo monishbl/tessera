@@ -62,7 +62,9 @@ const PANEL_W: f64 = 320.0;
 /// worked out for this, so it never grows off the screen
 const PANEL_MAX_H: f64 = 440.0;
 /// The key, for the words that name it
-pub const SHORTCUT: &str = "Super+Alt+G";
+pub fn shortcut() -> String {
+    tessera_core::mainkey::said("SUPER ALT G")
+}
 
 /// Can a result be put back where the selection is?
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -397,7 +399,7 @@ impl TextActions {
         }
         let text = pick::clip(&src.text);
         if text.is_empty() {
-            tessera_core::util::notify("Tessera", "edit-select-all", "low", "Nothing selected", &format!("Select some text, then press {SHORTCUT}."));
+            tessera_core::util::notify("Tessera", "edit-select-all", "low", "Nothing selected", &format!("Select some text, then press {}.", shortcut()));
             return self.close(true);
         }
         let cfg = &st.shell.cfg;

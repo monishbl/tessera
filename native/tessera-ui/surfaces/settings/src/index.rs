@@ -18,7 +18,7 @@ use super::model::{BKind, Kind, Page};
 pub const PAGE_IDS: &[&str] = &[
     "appearance", "appearance/glass", "wallpaper", "desktop", "menubar", "lock",
     "notifications", "notifications/island", "notifications/startup", "notifications/digest", "focus", "windowrules",
-    "displays", "sound", "network", "phone",
+    "displays", "sound", "network", "phone", "printers",
     "mouse", "mouse/gestures", "shortcuts", "automations",
     "accounts", "calendar", "ai", "ai/models", "ai/assistant", "ai/privacy", "ai/sidebar", "ai/writing", "ai/circle", "ai/voice", "defaultapps",
     "security", "biometrics", "power", "power/cooldown", "accessibility", "health", "screentime",
@@ -328,6 +328,7 @@ const RUST_PAGES: &[(&str, &str, &[(&str, &str)])] = &[
     ("sound", include_str!("pages/devices/sound.rs"), &[]),
     ("network", include_str!("pages/devices/network.rs"), &[]),
     ("phone", include_str!("pages/devices/phone.rs"), &[]),
+    ("printers", include_str!("pages/devices/printers.rs"), &[]),
     // input
     ("mouse", include_str!("pages/input/mouse.rs"), &[]),
     ("mouse/gestures", include_str!("pages/input/gestures.rs"), &[]),

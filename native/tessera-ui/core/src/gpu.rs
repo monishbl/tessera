@@ -217,17 +217,28 @@ pub struct Gpu {
 
 /// This computer's GPUs, one each, in /dev/dri order
 pub fn list() -> Vec<Gpu> {
+    list_in(std::path::Path::new("/sys/class/drm"))
+}
+
+fn list_in(drm: &std::path::Path) -> Vec<Gpu> {
     let mut out: Vec<Gpu> = Vec::new();
-    let Ok(rd) = std::fs::read_dir("/sys/class/drm") else { return out };
+    let Ok(rd) = std::fs::read_dir(drm) else { return out };
     let mut cards: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("card") && !n.contains('-')).collect();
     cards.sort_by_key(|c| c[4..].parse::<u32>().unwrap_or(u32::MAX));
     for c in cards {
-        let dev = format!("/sys/class/drm/{c}/device");
+        let dev = drm.join(&c).join("device").to_string_lossy().into_owned();
         let Some(driver) = std::fs::read_link(format!("{dev}/driver")).ok().and_then(|l| l.file_name().map(|f| f.to_string_lossy().into_owned())) else { continue };
         // (GPUs only: a display-only device, simpledrm, DisplayLink's evdi,
         // vkms, is a platform or USB one, not on the PCI bus)
         let on_pci = std::fs::read_link(format!("{dev}/subsystem")).ok().is_some_and(|l| l.file_name().and_then(|f| f.to_str()) == Some("pci"));
         if !on_pci {
+            continue;
+        }
+        // (nor a PCI one that only shows a picture, a server's ast or mgag200:
+        // no render node. Beside NVIDIA it was the "low-power GPU", and the
+        // shell drew on the processor; 29 Dec)
+        let nodes: Vec<String> = std::fs::read_dir(format!("{dev}/drm")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        if !nodes.is_empty() && !nodes.iter().any(|n| n.starts_with("renderD")) {
             continue;
         }
         let pci = pci_of(&dev).unwrap_or_default();
@@ -728,6 +739,43 @@ mod tests {
         assert_eq!(family("amdgpu"), "amd");
         assert_eq!(family("nvidia"), "nvidia");
         assert_eq!(family("nouveau"), "nouveau");
+    }
+
+    #[test]
+    fn only_devices_that_draw_are_gpus() {
+        use std::os::unix::fs::symlink;
+        let d = std::env::temp_dir().join(format!("tessera-gpu-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let drm = d.join("class/drm");
+        let card = |n: u32, bus: &str, addr: &str, driver: &str, renders: bool| {
+            let dev = d.join("devices").join(addr);
+            std::fs::create_dir_all(dev.join(format!("drm/card{n}"))).unwrap();
+            if renders {
+                std::fs::create_dir_all(dev.join(format!("drm/renderD{}", 128 + n))).unwrap();
+            }
+            for (l, t) in [("driver", format!("drivers/{driver}")), ("subsystem", format!("bus/{bus}"))] {
+                std::fs::create_dir_all(d.join(&t)).unwrap();
+                symlink(d.join(t), dev.join(l)).unwrap();
+            }
+            std::fs::create_dir_all(drm.join(format!("card{n}"))).unwrap();
+            symlink(&dev, drm.join(format!("card{n}")).join("device")).unwrap();
+        };
+        assert!(list_in(&drm).is_empty(), "no display device at all");
+        // a workstation: the board's display chip, NVIDIA, a DisplayLink dock
+        card(0, "pci", "0000:05:00.0", "ast", false);
+        card(1, "pci", "0000:01:00.0", "nvidia", true);
+        card(2, "platform", "evdi.0", "evdi", false);
+        let all = list_in(&drm);
+        assert_eq!(all.iter().map(|g| (g.family, g.pci.as_str())).collect::<Vec<_>>(), [("nvidia", "0000:01:00.0")]);
+        // an Intel laptop on the xe driver beside it
+        card(3, "pci", "0000:00:02.0", "xe", true);
+        let all = list_in(&drm);
+        assert_eq!(low_power(&all).unwrap().family, "intel");
+        // a virtual machine's: one GPU, of no family
+        let _ = std::fs::remove_dir_all(&d);
+        card(0, "pci", "0000:00:01.0", "virtio-pci", true);
+        assert_eq!(list_in(&drm).iter().map(|g| g.family).collect::<Vec<_>>(), ["other"]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

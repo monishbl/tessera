@@ -14,7 +14,7 @@ use tessera_core::host::Service;
 
 mod ai;
 mod assistant;
-mod screen;
+pub mod screen;
 mod screentime;
 mod today;
 mod tts;

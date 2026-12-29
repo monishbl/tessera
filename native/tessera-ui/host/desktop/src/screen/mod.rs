@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod dictation;
 pub mod dictation_live;
 pub mod files;
+pub mod listen;
 pub mod livetext;
 pub mod localindex;
 pub mod ocr;

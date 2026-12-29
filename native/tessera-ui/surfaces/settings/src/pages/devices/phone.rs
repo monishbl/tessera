@@ -52,6 +52,41 @@ fn icon_button(text: &str, icon: &str, primary: bool, busy: bool, enabled: bool)
     vec![o]
 }
 
+/// What Files on your phone says, by the file manager and what it needs
+pub fn files_detail(ff: &Value) -> String {
+    let b = |k: &str| ff[k].as_bool().unwrap_or(false);
+    if s(&ff["manager"]).is_empty() {
+        return "Needs a file manager that opens phones, such as Dolphin or Files (Nautilus)".into();
+    }
+    let missing = ff["missing"].as_array().map(|a| a.iter().map(s).collect::<Vec<_>>().join(" and ")).unwrap_or_default();
+    match (b("android"), b("iphone")) {
+        (true, true) => "Ready: connect the phone's cable and choose Open files on the alert".into(),
+        (true, false) => format!("Android phones open. iPhones also need {missing}"),
+        (false, true) => format!("iPhones open. Android phones also need {missing}"),
+        _ => format!("Your file manager needs {missing}"),
+    }
+}
+
+/// Files over the cable (Rust only, 30 Dec): what the file manager still needs
+fn files(cx: &mut Ctx, p: &mut Page) {
+    let f = feed(cx);
+    let ff = &f["phoneFiles"];
+    let run = &f["featureRun"];
+    let here = run["id"] == "phonefiles";
+    let busy = here && run["state"] == "running";
+    let error = if here && run["state"] == "failed" { s(&run["error"]) } else { String::new() };
+    let missing = ff["missing"].as_array().is_some_and(|a| !a.is_empty());
+    let set_up = cx.on(|cx, _| ask(cx, "featureSetUp", json!(["phonefiles"])));
+    let mut r = Row::new("Files on your phone").detail(if error.is_empty() { files_detail(ff) } else { error.clone() }).tone(if error.is_empty() { 0 } else { 2 });
+    if missing || busy {
+        r = r.buttons(icon_button(if busy { "Setting up…" } else { "Set up" }, "download-simple", true, busy, !f["updatesRunning"].as_bool().unwrap_or(false) || busy), set_up);
+    }
+    p.group("Files over the cable")
+        .above(24.0)
+        .footer("Android: unlock the phone, then choose File transfer in its USB notification. iPhone: unlock it and tap Trust. The phone is only opened when you ask.")
+        .row(r);
+}
+
 pub fn phone(cx: &mut Ctx, p: &mut Page) {
     let f = feed(cx);
     let ph = &f["phone"];
@@ -102,6 +137,8 @@ pub fn phone(cx: &mut Ctx, p: &mut Page) {
         .row(Row::new("No phone connected")
             .visible(!has_phone && !waiting)
             .detail(if enabled { "Connect it with a USB cable, or pair it without one below." } else { "Looking for phones is off." }));
+
+    files(cx, p);
 
     // Mira (phone Continuity: host-sharing's mira.rs), when it's set up here
     mira(cx, p, &ph["mira"]);

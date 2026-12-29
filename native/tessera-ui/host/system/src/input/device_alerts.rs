@@ -1,7 +1,8 @@
 //! Device connections, shown as live alerts in the dynamic island, replacing
 //! shell/services/Devices.qml:
 //!   bluetooth  devices connecting or disconnecting, with their battery
-//!   usb        USB devices and drives plugged in or removed (drives: Open)
+//!   usb        USB devices and drives plugged in or removed (drives: Open;
+//!              30 Dec: phones: Open files, and SD cards in a built-in reader)
 //!   displays   monitors connected or disconnected
 //!   audio      sound moving to another output (wired headphones, HDMI…)
 //! Nothing is posted for the first seconds after start (Island's `armed`,
@@ -14,12 +15,15 @@
 //! "files" {manager}. Its own `udevadm monitor`, Hyprland's events and a
 //! `pactl subscribe` (the QML's shared PulseEvents; net's PulseEvents may
 //! share it later). Call "devicealerts.openDrive" [dev] is the drive alert's
-//! Open button.
+//! Open button, "devicealerts.openPhone" [udev path] a phone's Open files
+//! (its card is the USB phone watcher's too, host-sharing's phone.rs: one key,
+//! "phone", so one entry; state "phonefiles" tells it which phones open).
 //!
 //! Differences: without pactl the Pipewire default-sink fallback isn't ported.
 
 use super::common::*;
 use super::common_island as island;
+use super::phone_files;
 use serde_json::{json, Value};
 use std::any::Any;
 use std::collections::HashMap;
@@ -189,10 +193,30 @@ pub fn output_icon(text: &str) -> &'static str {
 /// The disk of a block device name: sdb1 -> sdb, nvme0n1p1 -> nvme0n1 (`replace(/p?\d+$/, "")`)
 pub fn disk_of(dev: &str) -> String {
     let t = dev.trim_end_matches(|c: char| c.is_ascii_digit());
-    if t.len() == dev.len() {
-        return dev.to_string();
+    // (30 Dec: a whole mmcblk0 or nvme0n1 ends in a digit of its own: their
+    // partitions are "p" and a number after one)
+    let name = dev.rsplit('/').next().unwrap_or(dev);
+    if name.starts_with("mmcblk") || name.starts_with("nvme") {
+        let part = t.len() < dev.len() && t.strip_suffix('p').is_some_and(|x| x.ends_with(|c: char| c.is_ascii_digit()));
+        return if part { t[..t.len() - 1].to_string() } else { dev.to_string() };
     }
-    t.strip_suffix('p').unwrap_or(t).to_string()
+    t.to_string()
+}
+
+/// An SD card's block device (mmcblk0p1, by its sysfs path), not the
+/// computer's own eMMC storage: the card's `type`
+pub fn is_sd_card(sys: &std::path::Path, devpath: &str) -> bool {
+    let Some((card, _)) = devpath.split_once("/block/mmcblk") else { return false };
+    std::fs::read_to_string(sys.join(card.trim_start_matches('/')).join("type")).is_ok_and(|t| t.trim() == "SD")
+}
+
+/// The SD cards in now ("/dev/mmcblk0"), so one taken out later is known
+pub fn sd_cards(sys: &std::path::Path) -> std::collections::HashSet<String> {
+    let dir = std::fs::read_dir(sys.join("block")).into_iter().flatten().flatten();
+    dir.map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .filter(|(n, p)| n.starts_with("mmcblk") && std::fs::read_to_string(p.join("device/type")).is_ok_and(|t| t.trim() == "SD"))
+        .map(|(n, _)| format!("/dev/{n}"))
+        .collect()
 }
 
 enum M {
@@ -214,10 +238,16 @@ pub struct DeviceAlerts {
     low_warned: HashMap<String, i64>,
     usb_names: HashMap<String, String>,
     pending_usb: Option<Value>,
+    /// (its card is made when it's shown: phone.rs may know the phone by then)
+    pending_phone: Option<(phone_files::Phone, String)>,
     drive_seen: bool,
     /// the block DEVPATHs of USB drives seen (their USB device's path is the start of theirs)
     drive_paths: std::collections::HashSet<String>,
     drive_seen_at: HashMap<String, u64>,
+    /// SD cards in a built-in reader ("/dev/mmcblk0"): udev has no USB bus for them
+    cards: std::collections::HashSet<String>,
+    /// phones on a cable, by their DEVPATH
+    phones: HashMap<String, phone_files::Phone>,
     usb_wait_gen: u64,
     output_key: String,
     sink_gen: u64,
@@ -351,6 +381,40 @@ impl DeviceAlerts {
         }
     }
 
+    /// Which phones can be opened now: phone.rs' card offers it too
+    fn tell_phones(&self, h: &mut Host) {
+        let o = phone_files::opener_here(h.cfg());
+        let list: Vec<Value> = self.phones.values().filter(|p| p.files && !o.manager.is_empty() && o.ready(p.kind)).map(|p| json!({"serial": p.serial, "path": p.path})).collect();
+        h.set_state("phonefiles", json!(list));
+    }
+
+    /// A phone's card: what to do on it to see its files, and Open files.
+    /// None: the USB debugging prompt is up, and that comes first
+    fn phone_card(&self, h: &Host, p: &phone_files::Phone, name: &str) -> Option<Value> {
+        let seen = h.state("phone");
+        if seen["waiting"].is_object() {
+            return None;
+        }
+        let (text, offer) = phone_files::card(p, &phone_files::opener_here(h.cfg()));
+        let mut e = json!({"kind": "custom", "key": "phone", "icon": "device-mobile", "title": name, "subtitle": text, "color": ORANGE});
+        let mut acts = Vec::new();
+        match offer {
+            Some(true) => acts.push(("Open files", json!({"call": "devicealerts.openPhone", "args": [p.path]}))),
+            Some(false) => acts.push(("Set up", json!({"call": "panels.openSettings", "args": ["phone"]}))),
+            None => {}
+        }
+        // (phone.rs' own card may have come first: what it offered stays)
+        let dev = &seen["phone"];
+        if !p.serial.is_empty() && dev["serial"] == p.serial.as_str() && seen["hasScrcpy"] == true {
+            acts.push(("Show screen", json!({"call": "share.phoneMirror", "args": [p.serial]})));
+        }
+        for ((t, a), (kt, ka)) in acts.into_iter().zip([("action", "onAction"), ("action2", "onAction2")]) {
+            e[kt] = json!(t);
+            e[ka] = a;
+        }
+        Some(e)
+    }
+
     fn on_udev(&mut self, h: &mut Host, p: &HashMap<String, String>) {
         let g = |k: &str| p.get(k).map(String::as_str).unwrap_or("");
         if g("SUBSYSTEM") == "usb" && g("DEVTYPE") == "usb_device" {
@@ -360,12 +424,18 @@ impl DeviceAlerts {
             if g("ACTION") == "add" {
                 let name = usb_name(p);
                 self.usb_names.insert(g("DEVPATH").to_string(), name.clone());
+                let phone = phone_files::phone(p);
+                if let Some(ph) = &phone {
+                    self.phones.insert(ph.path.clone(), ph.clone());
+                    self.tell_phones(h);
+                }
                 let live = self.live(h);
                 if live {
                     h.ask("sound.play", json!(["usb"]));
                 }
                 if live && island::wants(h, "usb") {
                     self.drive_seen = false;
+                    self.pending_phone = phone.map(|p| (p, name.clone()));
                     self.pending_usb = Some(json!({"kind": "usb", "key": format!("usb:{name}"), "icon": usb_icon(p), "title": name, "subtitle": "Connected", "color": ORANGE}));
                     self.usb_wait_gen += 1;
                     after(h.sender("DeviceAlerts"), 1200, M::UsbWait(self.usb_wait_gen));
@@ -379,17 +449,28 @@ impl DeviceAlerts {
                 let under = format!("{}/", g("DEVPATH"));
                 let was_drive = self.drive_paths.iter().any(|b| b.starts_with(&under));
                 self.drive_paths.retain(|b| !b.starts_with(&under));
+                let phone = self.phones.remove(g("DEVPATH")).is_some();
+                if phone {
+                    self.tell_phones(h);
+                }
                 if name.is_some() && self.live(h) {
                     h.ask("sound.play", json!(["usbOff"]));
                 }
                 if let Some(name) = name {
-                    if self.live(h) && island::wants(h, "usb") && !was_drive {
+                    if phone && self.live(h) && island::wants(h, "usb") {
+                        // (choosing File transfer takes the phone away and
+                        // brings it back: shown only if it stays away)
+                        self.pending_phone = None;
+                        self.pending_usb = Some(json!({"kind": "custom", "key": "phone", "failure": true, "icon": "device-mobile", "title": name, "subtitle": "Disconnected", "color": DIM}));
+                        self.usb_wait_gen += 1;
+                        after(h.sender("DeviceAlerts"), 1200, M::UsbWait(self.usb_wait_gen));
+                    } else if self.live(h) && island::wants(h, "usb") && !was_drive {
                         island::post(h, json!({"kind": "usb", "key": format!("usb:{name}"), "failure": true, "icon": "usb", "title": name, "subtitle": "Disconnected", "color": DIM}), 2500);
                     }
                 }
                 self.drive_seen = false;
             }
-        } else if g("SUBSYSTEM") == "block" && g("ID_BUS") == "usb" && (g("DEVTYPE") == "partition" || (g("DEVTYPE") == "disk" && !g("ID_FS_TYPE").is_empty())) {
+        } else if g("SUBSYSTEM") == "block" && (g("ID_BUS") == "usb" || self.sd_card(p)) && (g("DEVTYPE") == "partition" || (g("DEVTYPE") == "disk" && !g("ID_FS_TYPE").is_empty())) {
             // (which USB device this drive is part of: its block path starts with that one's)
             if !g("DEVPATH").is_empty() {
                 self.drive_paths.insert(g("DEVPATH").to_string());
@@ -400,7 +481,9 @@ impl DeviceAlerts {
             self.drive_seen = true;
             self.usb_wait_gen += 1;
             self.pending_usb = None;
-            let label = if !g("ID_FS_LABEL").is_empty() { g("ID_FS_LABEL").replace("\\x20", " ") } else { usb_name(p) };
+            self.pending_phone = None;
+            let card = g("ID_BUS") != "usb";
+            let label = if !g("ID_FS_LABEL").is_empty() { g("ID_FS_LABEL").replace("\\x20", " ") } else if card { "SD card".into() } else { usb_name(p) };
             let dev = g("DEVNAME").to_string();
             // One alert per drive, not per partition (sdb1, sdb2… or nvme0n1p1…)
             let seen_key = format!("{}:{}", g("ACTION"), disk_of(&dev));
@@ -410,11 +493,26 @@ impl DeviceAlerts {
             self.drive_seen_at.insert(seen_key, now_ms());
             if g("ACTION") == "add" {
                 // up for 10 minutes (or until dismissed)
-                island::post(h, json!({"kind": "usb", "key": format!("drive:{}", disk_of(&dev)), "icon": "hard-drive", "title": label, "subtitle": "Drive connected", "color": ORANGE, "action": "Open", "onAction": {"call": "devicealerts.openDrive", "args": [dev]}}), 600000);
+                island::post(h, json!({"kind": "usb", "key": format!("drive:{}", disk_of(&dev)), "icon": "hard-drive", "title": label, "subtitle": if card { "SD card inserted" } else { "Drive connected" }, "color": ORANGE, "action": "Open", "onAction": {"call": "devicealerts.openDrive", "args": [dev]}}), 600000);
             } else if g("ACTION") == "remove" {
-                island::post(h, json!({"kind": "usb", "key": format!("drive:{}", disk_of(&dev)), "failure": true, "icon": "hard-drive", "title": label, "subtitle": "Drive removed", "color": DIM}), 2500);
+                island::post(h, json!({"kind": "usb", "key": format!("drive:{}", disk_of(&dev)), "failure": true, "icon": "hard-drive", "title": label, "subtitle": if card { "SD card removed" } else { "Drive removed" }, "color": DIM}), 2500);
             }
         }
+    }
+
+    /// An SD card in the computer's own reader (30 Dec: only USB drives had an
+    /// alert). Taken out, its sysfs is gone: known from when it was put in
+    fn sd_card(&mut self, p: &HashMap<String, String>) -> bool {
+        let g = |k: &str| p.get(k).map(String::as_str).unwrap_or("");
+        let disk = disk_of(g("DEVNAME"));
+        if !disk.starts_with("/dev/mmcblk") {
+            return false;
+        }
+        if g("ACTION") != "remove" && is_sd_card(std::path::Path::new("/sys"), g("DEVPATH")) {
+            self.cards.insert(disk);
+            return true;
+        }
+        g("ACTION") == "remove" && self.cards.contains(&disk)
     }
 
     fn output_changed(&mut self, h: &mut Host, key: String, title: String, detail: String) {
@@ -446,6 +544,7 @@ impl Service for DeviceAlerts {
         // (what's connected now is learned at once, not alerted: the
         // readings come as data from here on, a 1 s poll before 17 Nov)
         self.scan_bluetooth(h);
+        self.cards = sd_cards(std::path::Path::new("/sys"));
         after(h.sender("DeviceAlerts"), 4000, M::Armed);
         spawn_hypr_events(&["monitoraddedv2", "monitorremovedv2"], h.sender("DeviceAlerts"));
         // udev: one block of KEY=value lines per event
@@ -498,7 +597,17 @@ impl Service for DeviceAlerts {
         }
     }
     fn call(&mut self, h: &mut Host, call: &str, args: &Value) {
-        if call.ends_with(".openDrive") {
+        if call.ends_with(".openPhone") {
+            // (only a phone that's connected, by udev's record of it)
+            let Some(p) = self.phones.get(args[0].as_str().unwrap_or("")) else { return };
+            let o = phone_files::opener_here(h.cfg());
+            if o.manager.is_empty() || !o.ready(p.kind) {
+                h.ask("panels.openSettings", json!(["phone"]));
+            } else if let Some(url) = phone_files::address(p, o.kio) {
+                let cmd = phone_files::open_command(&o, &url);
+                crate::util::run_async(&cmd.iter().map(String::as_str).collect::<Vec<_>>());
+            }
+        } else if call.ends_with(".openDrive") {
             let dev = args[0].as_str().unwrap_or("").to_string();
             if dev.is_empty() {
                 return;
@@ -549,8 +658,13 @@ impl Service for DeviceAlerts {
             M::Udev(p) => self.on_udev(h, &p),
             M::UsbWait(g) => {
                 if g == self.usb_wait_gen {
+                    let phone = self.pending_phone.take();
                     if let Some(e) = self.pending_usb.take() {
-                        if !self.drive_seen {
+                        if let Some((p, name)) = phone {
+                            if let Some(e) = self.phone_card(h, &p, &name) {
+                                island::post(h, e, 10000);
+                            }
+                        } else if !self.drive_seen {
                             island::post(h, e, 3000);
                         }
                     }
@@ -644,8 +758,33 @@ mod tests {
         assert_eq!(disk_of("/dev/sdb1"), "/dev/sdb");
         assert_eq!(disk_of("/dev/nvme0n1p2"), "/dev/nvme0n1");
         assert_eq!(disk_of("/dev/sdb"), "/dev/sdb");
+        assert_eq!(disk_of("/dev/mmcblk0"), "/dev/mmcblk0");
+        assert_eq!(disk_of("/dev/mmcblk0p1"), "/dev/mmcblk0");
+        assert_eq!(disk_of("/dev/nvme0n1"), "/dev/nvme0n1");
         assert_eq!(output_icon("alsa_output.hdmi-stereo HDMI"), "television");
         assert_eq!(output_icon("bluez_output.AA Buds"), "headphones");
         assert_eq!(output_icon("alsa speakers"), "speaker-hifi");
+    }
+
+    #[test]
+    fn an_sd_card_is_a_drive_and_emmc_isnt() {
+        let sys = std::env::temp_dir().join(format!("tessera-sd-{}", std::process::id()));
+        for (n, kind) in [(0, "SD"), (1, "MMC")] {
+            let card = sys.join(format!("devices/pci0/mmc_host/mmc{n}/mmc{n}:0001"));
+            std::fs::create_dir_all(card.join(format!("block/mmcblk{n}"))).unwrap();
+            std::fs::write(card.join("type"), format!("{kind}\n")).unwrap();
+            std::fs::create_dir_all(sys.join(format!("block/mmcblk{n}"))).unwrap();
+            std::os::unix::fs::symlink(&card, sys.join(format!("block/mmcblk{n}/device"))).unwrap();
+        }
+        assert!(is_sd_card(&sys, "/devices/pci0/mmc_host/mmc0/mmc0:0001/block/mmcblk0/mmcblk0p1"));
+        assert!(!is_sd_card(&sys, "/devices/pci0/mmc_host/mmc1/mmc1:0001/block/mmcblk1/mmcblk1p1"));
+        assert!(!is_sd_card(&sys, "/devices/pci0/usb1/1-1/block/sda/sda1"));
+        assert_eq!(sd_cards(&sys).into_iter().collect::<Vec<_>>(), ["/dev/mmcblk0"]);
+        // (taken out: its sysfs is gone, it's known from before)
+        let mut d = DeviceAlerts { cards: sd_cards(&sys), ..Default::default() };
+        let gone = |dev: &str| props(&[("ACTION", "remove"), ("DEVNAME", dev), ("DEVPATH", "/devices/gone/block/mmcblk0/mmcblk0p1")]);
+        assert!(d.sd_card(&gone("/dev/mmcblk0p1")));
+        assert!(!d.sd_card(&gone("/dev/mmcblk1p1")));
+        let _ = std::fs::remove_dir_all(&sys);
     }
 }

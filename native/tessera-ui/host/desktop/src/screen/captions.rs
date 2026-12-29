@@ -1,15 +1,16 @@
 //! Live captions (shell/services/Captions.qml + modules/captions/
 //! CaptionsFeed.qml and the data half of CaptionsWindow.qml): subtitles for
 //! the sound this computer plays, made here by assets/scripts/captions.py
-//! (whisper.cpp's Tiny model; never the microphone, nothing saved).
+//! (TinyASR, listen.rs; else whisper.cpp's Tiny model; never the microphone,
+//! nothing saved).
 //!
-//! The helper runs while `captions.enabled` and it is set up (whisper binary
-//! and the Tiny model, from `dictate.py status`). What the Rust captions
+//! The helper runs while `captions.enabled` and it is set up (TinyASR's pack
+//! for the language, or whisper.cpp and its Tiny: `dictate.py status`). What the Rust captions
 //! surface shows is said to it as `{"to":"captions","state":{…}}`; it asks
 //! (`ask("captions", ["off"])`, `["place", x, y]`) to turn them off or keep
 //! the bar's place. `qs ipc call captions toggle | on | off | demo`.
-//! For Settings it publishes the host state "captions" (hasBinary, hasModel,
-//! ready, error, languages) and answers `captions [install|download|refresh]`.
+//! For Settings it publishes the host state "captions" (ready,
+//! error, languages, canDownload, mb) and answers `captions [download|refresh]`.
 //!
 //! Translate captions (captions.translate, Live Translate): each finished
 //! line is translated into translate.target (the system's language when
@@ -21,6 +22,7 @@
 //! shell restarts; translate.noAskCaptions: never asked). Until a line's
 //! translation is back, it shows as said.
 
+use super::dictation::{model_ready, pack_for, tiny_ready};
 use super::util;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -111,9 +113,12 @@ impl CaptionsSvc {
     fn placement(h: &Host) -> String {
         h.cfg()["captions"]["placement"].as_str().filter(|s| !s.is_empty()).unwrap_or("bar").into()
     }
-    fn ready(&self) -> bool {
-        let bin = self.info["binary"].as_str().is_some_and(|s| !s.is_empty()) || self.info["binary"].as_bool() == Some(true);
-        bin && self.info["models"]["tiny"].as_bool().unwrap_or(false)
+    /// The language set ("auto" unless one is)
+    fn language_set(h: &Host) -> String {
+        h.cfg()["captions"]["language"].as_str().filter(|s| !s.is_empty()).unwrap_or("auto").to_string()
+    }
+    fn ready(&self, h: &Host) -> bool {
+        tiny_ready(&self.info, &Self::language_set(h)) || model_ready(&self.info, "tiny", "")
     }
     /// Line i as shown: its translation once it's back
     fn line(&self, i: usize) -> String {
@@ -247,10 +252,10 @@ impl CaptionsSvc {
     /// Run the helper while wanted (enabled and ready), stop it otherwise
     fn follow(&mut self, h: &mut Host) {
         let enabled = Self::enabled(h);
-        let lang = h.cfg()["captions"]["language"].as_str().filter(|s| !s.is_empty()).unwrap_or("auto").to_string();
+        let lang = Self::language_set(h);
         if enabled != self.was_enabled {
             self.was_enabled = enabled;
-            if enabled && !self.ready() {
+            if enabled && !self.ready(h) {
                 self.refresh(h); // (installed since it was last looked at?)
             }
             self.lines.clear();
@@ -271,7 +276,7 @@ impl CaptionsSvc {
                 self.asked = Asked::Not;
             }
         }
-        let want = enabled && self.ready();
+        let want = enabled && self.ready(h);
         // (the language changed: started again with it)
         if self.kept.running() && (!want || lang != self.language) {
             self.kept.stop();
@@ -311,18 +316,19 @@ impl CaptionsSvc {
         }
     }
 
-    /// What Settings -> Accessibility reads of it (Captions.hasBinary, hasModel,
-    /// ready, error; Dictation.languages): the host state "captions"
+    /// What Settings -> Accessibility reads of it (Captions.ready,
+    /// error; Dictation.languages): the host state "captions"
     fn publish(&self, h: &mut Host) {
-        let bin = self.info["binary"].as_str().is_some_and(|s| !s.is_empty()) || self.info["binary"].as_bool() == Some(true);
         let langs: Vec<Value> = LANGUAGES.iter().map(|(v, l)| json!({"value": v, "label": l})).collect();
-        h.set_state("captions", json!({"hasBinary": bin, "hasModel": self.info["models"]["tiny"].as_bool().unwrap_or(false), "ready": self.ready(), "error": self.error, "languages": langs}));
+        h.set_state("captions", json!({"ready": self.ready(h), "error": self.error, "languages": langs,
+            "canDownload": pack_for(&self.info, &Self::language_set(h)).is_some(),
+            "mb": pack_for(&self.info, &Self::language_set(h)).map(|p| self.info["sizes"][p].clone()).unwrap_or_default()}));
     }
 
     /// What the surface shows (CaptionsFeed.qml's `feed`), when it changed
     fn send(&mut self, h: &mut Host) {
         self.publish(h);
-        let ready = self.ready();
+        let ready = self.ready(h);
         let shown = Self::enabled(h) && Self::placement(h) != "island";
         let screen = h.st.shell.get::<Windows>().and_then(|w| w.focused_monitor().map(|m| m.name.clone())).unwrap_or_default();
         let latest = if !ready {
@@ -410,9 +416,8 @@ impl Service for CaptionsSvc {
                 self.last = None;
                 self.send(h);
             }
-            // Settings -> Accessibility: setting it up is Dictation's (whisper.cpp, then Tiny)
-            "install" => h.ask("dictation.install", json!([])),
-            "download" => h.ask("dictation.download", json!(["tiny", "false"])),
+            // Settings -> Accessibility: setting it up is Dictation's
+            "download" => h.ask("dictation.download", json!(["tinyasr", "false", Self::language_set(h)])),
             "refresh" => self.refresh(h),
             _ => {}
         }

@@ -323,6 +323,7 @@ impl DevicesBridge {
             }
             _ => {}
         }
+        h.ask("printers.page", json!([page == "printers"]));
         self.sync_look(h);
         if page != "network" {
             if !self.asking.is_empty() {
@@ -430,6 +431,10 @@ impl DevicesBridge {
             "page": p,
             "healthFixing": h.state("health")["fixing"].as_str().unwrap_or(""),
             "updatesRunning": updating,
+            // (on every page: Settings' search looks through them all)
+            "rotation": h.state("rotation"),
+            // (a feature set up from its own page: bridge_about's features.setUpOne)
+            "featureRun": g("featureRun"),
             "needs": {
                 "checked": nb("checked"), "avahi": nb("avahi"), "pipewire": nb("pipewire"), "networkManager": nb("networkManager"),
                 "installing": self.install_asked > 0 && updating
@@ -488,6 +493,7 @@ impl DevicesBridge {
                     "target": m["target"].as_str().unwrap_or(""), "state": m["state"].as_str().unwrap_or(""), "displays": tvs
                 });
             }
+            "printers" => f["printers"] = g("printers"),
             "phone" => {
                 // (host-sharing's state: "phone", "localsend", "quickshare", "sharing")
                 let ph = h.state("phone");
@@ -506,6 +512,9 @@ impl DevicesBridge {
                     // (Mira's phone Continuity: host-sharing's mira.rs)
                     "mira": mira_feed(&ph["mira"])
                 });
+                // (files over the cable: device_alerts' cards, phone_files.rs)
+                let o = super::phone_files::opener_here(h.cfg());
+                f["phoneFiles"] = json!({"manager": o.manager, "android": o.android, "iphone": o.iphone, "missing": o.missing()});
                 let (ls, qs) = (h.state("localsend"), h.state("quickshare"));
                 let mut sh = json!({
                     "localSend": ls["available"] == true, "localSendError": s(&ls["error"]),
@@ -666,6 +675,7 @@ impl DevicesBridge {
             "displaysIdentify" => h.ask("displays.identify", json!([])),
             "displaysKeep" => h.ask("displays.keep", json!([])),
             "displaysRevert" => h.ask("displays.revert", json!([])),
+            "rotationInstall" => h.ask("rotation.install", json!([])),
             "displaysReset" => h.ask("displays.reset", json!([])),
             "ddcSet" => h.ask("brightness.setDdc", json!([s0, a.get(1).and_then(Value::as_f64).unwrap_or(0.5)])),
             "ddcRescan" => h.ask("brightness.rescanDdc", json!([])),
@@ -675,6 +685,10 @@ impl DevicesBridge {
             // [animation, side]
             "fxPreview" => h.ask("displays.preview", json!([s0, if a.len() > 1 { arg_str(a, 1) } else { "left".into() }])),
             // Phone
+            // Printers (printers.rs), and features with a page of their own
+            "printersFind" => h.ask("printers.find", json!([])),
+            "printersDo" => h.ask("printers.do", json!(a)),
+            "featureSetUp" => h.ask("about.features.setUpOne", json!([s0])),
             "phoneInstall" => h.ask("phone.install", json!([arg_bool(a, 0)])),
             "phoneMirror" => h.ask("phone.mirror", json!([s0])),
             "phonePair" => h.ask("phone.pair", json!([])),

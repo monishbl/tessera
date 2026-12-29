@@ -18,15 +18,39 @@ local function built_in(name)
     return name:find("^eDP") ~= nil or name:find("^LVDS") ~= nil or name:find("^DSI") ~= nil
 end
 
+-- Hyprland 0.56: get_monitors lists only the displays that are on, and
+-- doesn't say `enabled` (0.57 has both). Taken for off, the built-in display
+-- was turned on again at each login with none of its saved settings (29 Dec)
+local major, minor = tostring(hl.version and hl.version() or ""):match("(%d+)%.(%d+)")
+local lists_off = not major or tonumber(major) > 0 or tonumber(minor) >= 57
+
+-- The connectors with a display on them, as the kernel says (0.56: the ones off)
+local function plugged()
+    local out, sys = {}, os.getenv("TESSERA_SYSFS") or "/sys"
+    local ok, p = pcall(io.popen, "grep -lx connected '" .. sys .. "'/class/drm/card*-*/status 2>/dev/null")
+    if not ok or not p then return out end
+    for l in p:lines() do table.insert(out, l:match("/card%d+%-([^/]+)/status$")) end
+    p:close()
+    return out
+end
+
 -- The displays connected, on or off
 local function outputs()
-    local out = {}
+    local out, seen = {}, {}
     local ok, list = pcall(hl.get_monitors, { all = true })
     if not ok or type(list) ~= "table" then return out end
     for _, m in ipairs(list) do
         pcall(function()
-            if real(m.name) then table.insert(out, { name = m.name, on = m.enabled == true }) end
+            if real(m.name) then
+                seen[m.name] = true
+                table.insert(out, { name = m.name, on = not lists_off or m.enabled == true })
+            end
         end)
+    end
+    if not lists_off then
+        for _, name in ipairs(plugged()) do
+            if not seen[name] and real(name) then table.insert(out, { name = name, on = false }) end
+        end
     end
     return out
 end
@@ -94,4 +118,38 @@ hl.on("monitor.added", function(m)
 end)
 
 -- The lid as Hyprland itself hears it, so opening it works with the shell gone
-pcall(hl.bind, "switch:off:Lid Switch", function() TESSERA_LID_OPEN() end, { locked = true, dont_inhibit = true, submap_universal = true, non_consuming = true })
+-- (Hyprland knows a switch by its device's name only: ACPI's is "Lid Switch",
+-- others are gpio-keys, "Apple SMC power/lid events", "cros_ec_buttons"…; the
+-- kernel lists which has a lid: bit 0 of its switches. 29 Dec)
+local lids, tablets, name = { ["Lid Switch"] = true }, {}, nil
+local devices = io.open((os.getenv("TESSERA_SYSTEM_ROOT") or "") .. "/proc/bus/input/devices")
+if devices then
+    for line in devices:lines() do
+        name = line:match('^N: Name="(.*)"$') or name
+        local last = line:match("^B: SW=.*(%x)%s*$")
+        if last and name and tonumber(last, 16) % 2 == 1 then lids[name] = true end
+        if last and name and tonumber(last, 16) % 4 >= 2 then tablets[name] = true end
+    end
+    devices:close()
+end
+for lid in pairs(lids) do
+    pcall(hl.bind, "switch:off:" .. lid, function() TESSERA_LID_OPEN() end, { locked = true, dont_inhibit = true, submap_universal = true, non_consuming = true })
+end
+
+-- Folded into a tablet, or open again (bit 1: SW_TABLET_MODE): said to the
+-- shell as an event of Hyprland's, for the screen that turns by itself
+-- (host/system/src/input/rotation.rs). Folded already at login: libinput
+-- says so when it starts. The screen is never turned here (30 Dec)
+for tablet in pairs(tablets) do
+    for state, folded in pairs({ on = "1", off = "0" }) do
+        pcall(hl.bind, "switch:" .. state .. ":" .. tablet, function() hl.dispatch(hl.dsp.event("tessera-tablet," .. folded)) end,
+            { locked = true, dont_inhibit = true, submap_universal = true, non_consuming = true })
+    end
+end
+
+-- A display whose size isn't known, or that's small and sharp: a scale that
+-- leaves room (the shell's display-scale.lua; the login screen uses it too)
+local root = os.getenv("TESSERA_ROOT")
+local config = os.getenv("XDG_CONFIG_HOME")
+if config == nil or config == "" then config = (os.getenv("HOME") or "") .. "/.config" end
+pcall(dofile, (root and root ~= "" and root .. "/shell" or config .. "/quickshell/tessera") .. "/assets/scripts/display-scale.lua")

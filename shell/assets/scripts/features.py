@@ -48,18 +48,21 @@ BT_DROPIN = "/etc/systemd/system/bluetooth.service.d/tessera-no-rap.conf"
 QS_TRUST_MARK = "/etc/tessera/quickshare-trusted"
 HOWDY = ("howdy-next", "howdy", "howdy-git", "howdy-beta-git")
 # What root does for a feature (tessera-root.py features knows each by name)
-ROOT_PARTS = {"fingerprint", "face", "bluetooth", "power", "quickshare", "login", "bootsplash", "monitors"}
+ROOT_PARTS = {"fingerprint", "face", "bluetooth", "power", "quickshare", "login", "bootsplash", "monitors", "printers"}
 # The i2c-dev module at every start (tessera-root.py monitors), for ddcutil
 I2C_LOAD = "/etc/modules-load.d/tessera-i2c-dev.conf"
 # What's done as you (apply_user)
-USER_PARTS = {"face", "battery", "look", "captions"}
+USER_PARTS = {"face", "battery", "look", "captions", "autorotate"}
 # How to try again by hand, said with a failure
 FIX = {
     "fingerprint": "Settings → Privacy & Security → Fingerprint sets it up.",
     "face": "Settings → Privacy & Security → Face sets it up.",
     "bluetooth": "Settings → System health fixes Bluetooth's pairing prompts.",
     "monitors": "sudo pacman -S ddcutil, then: echo i2c-dev | sudo tee /etc/modules-load.d/tessera-i2c-dev.conf && sudo modprobe i2c-dev",
+    "printers": "Settings → Printers sets it up.",
+    "phonefiles": "Settings → Phone & Sharing → Files on your phone installs it.",
     "battery": "Settings → Battery & Power turns the battery guard on.",
+    "autorotate": "Settings → Displays → Turn the screen by itself installs it.",
     "power": "sudo systemctl enable --now power-profiles-daemon",
     "quickshare": "Settings → Privacy & Security → Fast transfers without asking.",
     "cast": "sudo pacman -S yt-dlp",
@@ -127,6 +130,16 @@ def read_config():
         return {}
 
 
+def accelerometer():
+    """An accelerometer in the screen (host/system/src/input/rotation.rs has
+    the same): iio's, not one that says it's in the keyboard half."""
+    for d in glob.glob(path("/sys/bus/iio/devices/*")):
+        there = any(os.path.exists(os.path.join(d, f)) for f in ("in_accel_x_raw", "scan_elements/in_accel_x_en"))
+        if there and not any("base" in read(os.path.join(d, f)) for f in ("location", "label")):
+            return True
+    return False
+
+
 def installed_packages():
     return sorted({re.sub(r"-[^-]+-[^-]+$", "", os.path.basename(d)) for d in glob.glob(path("/var/lib/pacman/local/*-*-*"))})
 
@@ -146,12 +159,45 @@ def locale_language(env=None):
 
 def systemctl_enabled(unit, run=subprocess.run):
     if ROOT != "/":
-        return os.path.exists(path("/etc/systemd/system/multi-user.target.wants/" + unit)) or \
-            os.path.exists(path("/etc/systemd/system/graphical.target.wants/" + unit))
+        return any(os.path.lexists(path(f"/etc/systemd/system/{t}.wants/{unit}")) for t in ("multi-user.target", "graphical.target", "sockets.target", "printer.target"))
     try:
         return run(["systemctl", "is-enabled", "--quiet", unit], timeout=5).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def cups_on():
+    """CUPS is set up already, however it was: started with the computer or
+    when something prints, or this computer prints through another one"""
+    return systemctl_enabled("cups.socket") or systemctl_enabled("cups.service") or \
+        bool(re.search(r"^\s*ServerName\s+\S", read(path("/etc/cups/client.conf")), re.M | re.I))
+
+
+def hosts_mdns(text):
+    """nsswitch.conf's hosts line finds .local names through Avahi (nss-mdns):
+    CUPS reaches a printer it found by that name"""
+    m = re.search(r"^\s*hosts:(.*)$", text, re.M)
+    return bool(m and re.search(r"\bmdns\w*", m[1].split("#")[0]))
+
+
+# File managers that open phones through KDE's workers (kio-extras has both
+# kinds; an iPhone also takes usbmuxd) and through GNOME's gvfs
+KIO_MANAGERS = ("dolphin", "krusader")
+GVFS_MANAGERS = ("nautilus", "nemo", "thunar", "caja", "pcmanfm", "pcmanfm-qt", "pcmanfm-gtk3")
+PHONE_PACKAGES = {"kio": ["kio-extras", "usbmuxd"], "gvfs": ["gvfs-mtp", "gvfs-afc"]}
+
+
+def phone_files_kind(have, wanted=""):
+    """"kio", "gvfs" or "" (no file manager that opens phones), by the file
+    manager Settings → Desktop names, else the installed ones in the order
+    the shell takes them (device_alerts.rs' file_manager)"""
+    have = set(have)
+    kind = lambda m: "kio" if m in KIO_MANAGERS else "gvfs" if m in GVFS_MANAGERS else ""
+    if wanted and kind(wanted) and (wanted in have or shutil.which(wanted)):
+        return kind(wanted)
+    here = [kind(m) for m in ("nautilus", "dolphin", "thunar", "nemo", "caja", "pcmanfm-qt", "pcmanfm", "pcmanfm-gtk3", "krusader") if m in have]
+    # (one that opens them already goes before one that doesn't)
+    return next((k for k in here if have.issuperset(PHONE_PACKAGES[k])), here[0] if here else "")
 
 
 def bt_low_scan(text):
@@ -205,7 +251,9 @@ def display_manager():
     try:
         return os.path.basename(os.readlink(path("/etc/systemd/system/display-manager.service"))).removesuffix(".service")
     except OSError:
-        return ""
+        # (ly has no such link: ly@tty2.service, turned on for a console)
+        on = sorted(glob.glob(path("/etc/systemd/system/*.wants/ly@*.service")))
+        return os.path.basename(on[0]).removesuffix(".service") if on else ""
 
 
 def glass_built(data=None):
@@ -224,6 +272,9 @@ def collect():
     try:
         fpm = load("fingerprint")
         r = fpm.find_reader()
+        # (a reader the lists call undriven, working through a driver from elsewhere)
+        if r and r.get("unsupported") and fpm.installed("fprintd"):
+            r = fpm.seen(r, fpm.enrolled()[0])
         if r and not r.get("unsupported"):
             repo, aur = fpm.needs(r)
             reader = dict(r, repo=repo, aur=aur, pam=fpm.pam_state(), driver=r["id"] in fpm.DRIVERS)
@@ -250,6 +301,7 @@ def collect():
         "bt_low_scan": bt_low_scan(read(path(BT_CONF))),
         "bt_pairing": os.path.exists(path(BT_DROPIN)),
         "battery": battery,
+        "accelerometer": accelerometer(),
         "battery_guard": os.path.exists(os.path.expanduser("~/.config/systemd/user/tessera-battery-guard.service")),
         # (i2c-dev loaded at start by Tessera, or by the system itself)
         "i2c_dev": os.path.exists(path(I2C_LOAD)) or any(
@@ -265,10 +317,24 @@ def collect():
         "glass_built": glass_built(),
         "language": lang, "ocr": ocr,
         "aur_helper": bool(shutil.which("yay") or shutil.which("paru")),
-        "whisper_model": bool(glob.glob(os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
-                                                     "tessera", "whisper", "ggml-tiny*.bin"))),
+        "speech_model": speech_model(lang),
+        "cups_on": cups_on(),
+        "mdns_names": hosts_mdns(read(path("/etc/nsswitch.conf"))),
+        "phone_files": phone_files_kind(have, str((cfg.get("desktop") or {}).get("fileManager") or "") if isinstance(cfg.get("desktop"), dict) else ""),
         "features": cfg.get("features") if isinstance(cfg.get("features"), dict) else {},
     }
+
+
+def speech_model(lang):
+    """Captions and dictation's model for the language: "here", "missing",
+    or "none" (TinyASR doesn't have it; Settings has the others)."""
+    d = load("dictate")
+    if d.pack_for(lang or "en") in d.packs_here():
+        return "here"
+    s = d.status()
+    if s["binary"] and any(v for k, v in s["models"].items() if k != d.TINY):
+        return "here"
+    return "missing" if d.pack_for(lang or "en") else "none"
 
 
 # ── The list ────────────────────────────────────────────────────────────
@@ -318,9 +384,23 @@ def plan(f):
     out.append(item("monitors", G[0], "External monitor brightness",
                     "The brightness keys and slider for monitors that take it over their cable (DDC/CI)",
                     "ddcutil" in have and f.get("i2c_dev"), miss(["ddcutil"])))
+    # (tablets and 2-in-1s, 30 Dec)
+    if f.get("accelerometer"):
+        out.append(item("autorotate", G[0], "Screen rotation", "The screen turns the way you hold the computer",
+                        "iio-sensor-proxy" in have, miss(["iio-sensor-proxy"])))
     if not f.get("power_manager"):
         out.append(item("power", G[0], "Energy modes", "Balanced, Power Saver and Performance in the menu bar",
                         "power-profiles-daemon" in have and f.get("ppd_enabled"), miss(["power-profiles-daemon"])))
+
+    # (every computer: a printer is on the network or plugged in any time.
+    # Not offered where CUPS is set up already: that one is used as it is;
+    # Settings → Printers can still add what finding printers takes)
+    # ipp-usb takes a USB printer for itself, and one added earlier through
+    # its maker's driver would stop: only where no CUPS was set up
+    printing = ["cups", "nss-mdns"] + ([] if f.get("cups_on") else ["ipp-usb"])
+    out.append(item("printers", G[0], "Printers",
+                    "Print on the printers on your network or USB, most made since 2010 without a driver",
+                    f.get("cups_on") and f.get("mdns_names") and not miss(printing), miss(printing), offer=not f.get("cups_on")))
 
     # Sharing
     out.append(item("quickshare", G[1], "Quick Share",
@@ -333,10 +413,15 @@ def plan(f):
     out.append(item("phone", G[1], "Phone link", "Show and control an Android phone on this screen",
                     not miss(["android-tools", "scrcpy"]), miss(["android-tools", "scrcpy"])))
 
+    kind = f.get("phone_files")
+    if kind:
+        out.append(item("phonefiles", G[1], "Files on your phone", "Open the photos and files on an Android phone or iPhone when you connect its cable",
+                        not miss(PHONE_PACKAGES[kind]), miss(PHONE_PACKAGES[kind])))
+
     # Look and login
     dm = f.get("display_manager", "")
     out.append(item("login", G[2], "Tessera's login screen",
-                    "Sign in on Tessera's own screen" + (". {} is turned off, and comes back by itself if Tessera's doesn't start".format(dm) if dm else ""),
+                    "Sign in on Tessera's own screen" + (". {} is turned off, and comes back by itself if Tessera's doesn't start".format(dm.split("@")[0]) if dm else ""),
                     f.get("tessera_login"), [] if "greetd" in have else ["greetd"], replaces=dm))
     if f.get("plymouth_hook"):
         out.append(item("bootsplash", G[2], "Boot animation", "Tessera's animation while the computer starts",
@@ -358,8 +443,8 @@ def plan(f):
                     "rclone" in have, miss(["rclone", "fuse3"])))
     out.append(item("clipboard", G[3], "Clipboard history", "What you copy, a shortcut away", "cliphist" in have, miss(["cliphist"])))
     out.append(item("captions", G[3], "Live captions and dictation",
-                    "Captions for what plays and typing by voice, made on this computer (a 75 MB model)",
-                    "whisper-cpp" in have and f.get("whisper_model"), miss(["whisper-cpp"])))
+                    "Captions for what plays and typing by voice, made on this computer (a 40 MB model)",
+                    f.get("speech_model") == "here", offer=f.get("speech_model") != "none"))
     out.append(item("emoji", G[3], "Apple and Fluent emoji", "Two more emoji styles to pick from in Settings",
                     not miss(["ttf-apple-emoji", "ttf-fluent-emoji"]), [], miss(["ttf-apple-emoji", "ttf-fluent-emoji"])))
     if not f.get("aur_helper"):
@@ -476,7 +561,7 @@ def run_quiet(cmd, timeout):
     return p.returncode, last[-1] if last else ""
 
 
-def apply_user(items, ids, dry=False):
+def apply_user(items, ids, dry=False, language=""):
     """Yields {"id", "ok", "error", "fix"} for each of ids with a user part."""
     by = {i["id"]: i for i in items}
     for id in ids:
@@ -502,8 +587,11 @@ def apply_user(items, ids, dry=False):
             code, last = run_quiet([sys.executable, "-I", os.path.join(HERE, "desktop-look.py"), "install", "--text"], 600)
             ok, err = code == 0, "" if code == 0 else last or "The desktop look wasn't set up"
         elif id == "captions":
-            code, last = run_quiet([sys.executable, "-I", os.path.join(HERE, "dictate.py"), "download", "tiny"], 1800)
+            code, last = run_quiet([sys.executable, "-I", os.path.join(HERE, "dictate.py"), "download", "tinyasr", language or "en"], 1800)
             ok, err = code == 0, "" if code == 0 else "The speech model didn't download: " + (last or "check the internet connection")
+        elif id == "autorotate":
+            ok = edit_config(lambda c: part(c, "displays").update(autoRotate=True))
+            err = "" if ok else "Your settings couldn't be written"
         yield {"id": id, "ok": ok, "error": err, "fix": "" if ok else i["fix"]}
 
 
@@ -565,7 +653,7 @@ def main(argv):
     text = "--text" in argv
     failed = 0
     titles = {i["id"]: i["title"] for i in items}
-    for r in apply_user(items, ids, dry="--dry-run" in argv):
+    for r in apply_user(items, ids, dry="--dry-run" in argv, language=f.get("language", "")):
         failed += 0 if r["ok"] else 1
         if text:
             print(("would set up " if r.get("dry") else "✓ " if r["ok"] else "! ") + titles[r["id"]]

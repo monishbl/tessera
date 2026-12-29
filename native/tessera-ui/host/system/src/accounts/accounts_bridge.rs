@@ -397,7 +397,7 @@ impl Service for AccountsBridge {
             // The services that install through Updates hear that a job ended
             "updatesFinished" => {
                 let j = rest.first().cloned().unwrap_or(Value::Null);
-                for p in ["fingerprint", "face", "clouddrives", "bootsnapshots"] {
+                for p in ["fingerprint", "face", "clouddrives", "bootsnapshots", "rotation"] {
                     h.ask(&format!("{p}.updatesFinished"), json!([j]));
                 }
             }

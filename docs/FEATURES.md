@@ -145,7 +145,7 @@ The Material look has its own page: [material-look.md](material-look.md).
 
 ## Keys and gestures
 
-Super is the key with the logo. Press **Super+/** for the full list, which is read live from Hyprland. Put your own Hyprland changes in `~/.config/hypr/custom.lua`: Tessera loads it last, and an error in it won't break the rest of the config.
+Super is the key with the logo (Settings → Keyboard → Main key makes it Alt or Caps Lock instead, or swaps Alt and Super for a Mac keyboard). Press **Super+/** for the full list, which is read live from Hyprland. Put your own Hyprland changes in `~/.config/hypr/custom.lua`: Tessera loads it last, and an error in it won't break the rest of the config.
 
 <!-- keymap: written by tools/gen-keymap.py -->
 | Keys | Action |

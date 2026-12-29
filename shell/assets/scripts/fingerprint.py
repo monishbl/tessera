@@ -7,7 +7,9 @@ fingers enrolled, and where a finger is accepted.
        "fprintd": bool (installed), "device": bool (fprintd has the reader),
        "packages": [repo packages to install], "aur": [AUR packages],
        "enrolled": [finger names], "pam": {"polkit", "sudo", "login": bool},
-       "slowStart": bool (systemd stopped fprintd while it was starting)}
+       "slowStart": bool (systemd stopped fprintd while it was starting),
+       "problem": "" | "noDevice" (fprintd runs and sees no reader) |
+                  "notAllowed" | "noAnswer" (fprintd doesn't start or answer)}
   fingerprint.py enroll FINGER   enrolls one finger: JSON lines
       {"stage": "claimed", "stages": n} then {"result": "enroll-stage-passed"|
       "enroll-retry-scan"|…, "done": bool, "count": stages passed}, ending
@@ -18,7 +20,8 @@ fingers enrolled, and where a finger is accepted.
                                  reader's firmware update (about a minute)
 
 The reader: any listed in systemd's fingerprint hwdb (the readers libfprint
-drives), and readers that need a vendor driver (DRIVERS: Dell's Broadcom
+drives; those under its "Known unsupported devices" are readers with no
+driver, and said so), and readers that need a vendor driver (DRIVERS: Dell's Broadcom
 ControlVault 3 needs libfprint-tod and Dell's TOD driver from the AUR).
 fprintd does the rest over D-Bus (net.reactivated.Fprint), as the person at
 the computer: no root. Where a finger is accepted besides Tessera's lock
@@ -76,17 +79,48 @@ def usb_ids():
     return out
 
 
-def known_readers():
-    """The USB ids in systemd's fingerprint-reader hwdb (lowercase "vvvv:pppp")."""
+def input_ids():
+    """USB devices that are a touchscreen, touchpad or keyboard (a HID
+    interface, class 03): Goodix, Synaptics and FocalTech make those too, and
+    theirs was shown as a fingerprint reader without a driver"""
+    out = set()
+    for f in glob.glob(path("/sys/bus/usb/devices/*:*/bInterfaceClass")):
+        try:
+            with open(f) as c:
+                if c.read().strip() != "03":
+                    continue
+            dev = os.path.join(os.path.dirname(os.path.dirname(f)), os.path.basename(os.path.dirname(f)).split(":")[0])
+            with open(os.path.join(dev, "idVendor")) as v, open(os.path.join(dev, "idProduct")) as p:
+                out.add(f"{v.read().strip().lower()}:{p.read().strip().lower()}")
+        except OSError:
+            continue
+    return out
+
+
+def hwdb_readers():
+    """systemd's fingerprint-reader hwdb: (the ids libfprint drives, the ids
+    it lists as known but unsupported), lowercase "vvvv:pppp". The file ends
+    with the second list, there only so those devices may sleep: taken for
+    supported, they were "Found… Restart" for ever, whatever one did."""
     try:
         with open(path(HWDB)) as f:
             text = f.read()
     except OSError:
-        return set()
-    return {f"{v.lower()}:{p.lower()}" for v, p in re.findall(r"^usb:v([0-9A-Fa-f]{4})p([0-9A-Fa-f]{4})", text, re.M)}
+        return set(), set()
+    ids = lambda t: {f"{v.lower()}:{p.lower()}" for v, p in re.findall(r"^usb:v([0-9A-Fa-f]{4})p([0-9A-Fa-f]{4})", t, re.M)}
+    drives, _, rest = re.sub(r"(?im)^#.*unsupported.*$", "\0", text).partition("\0")
+    good = ids(drives)
+    return good, ids(rest) - good
 
 
-def find_reader(ids=None, known=None):
+def known_readers():
+    """The USB ids libfprint drives."""
+    return hwdb_readers()[0]
+
+
+def find_reader(ids=None, known=None, undriven=None, inputs=None):
+    # (an id given is taken as it is: only this computer's own are looked up)
+    inputs = inputs if inputs is not None else input_ids() if ids is None else set()
     ids = usb_ids() if ids is None else ids
     known = known_readers() if known is None else known
     for i in sorted(ids):
@@ -97,9 +131,22 @@ def find_reader(ids=None, known=None):
             return {"id": i, "name": "Fingerprint reader"}
     for i in sorted(ids):
         maker = VENDORS.get(i.split(":")[0])
-        if maker:
+        if maker and i not in inputs:
             return {"id": i, "name": maker + " fingerprint reader", "unsupported": True}
+    undriven = hwdb_readers()[1] if undriven is None else undriven
+    for i in sorted(ids):
+        if i in undriven:
+            return {"id": i, "name": "Fingerprint reader", "unsupported": True}
     return None
+
+
+def seen(reader, device):
+    """The lists aren't the last word: a reader fprintd has works here (a
+    driver from elsewhere: libfprint-tod's, python-validity), so it isn't
+    "without a driver"."""
+    if reader and device:
+        return {k: v for k, v in reader.items() if k != "unsupported"}
+    return reader
 
 
 def installed(pkg):
@@ -174,13 +221,17 @@ def dbus_error(e):
 
 
 def enrolled():
+    """(fprintd has the reader, the fingers enrolled, what's wrong: status()'s "problem")"""
     try:
         fp = Fprint()
         dev = fp.device()
         (fingers,) = fp.call(dev, FP + ".Device", "ListEnrolledFingers", "(s)", ("",))
-        return True, list(fingers)
+        return True, list(fingers), ""
     except Exception as e:  # noqa: BLE001
-        return dbus_error(e) == "NoEnrolledPrints", []
+        why = dbus_error(e)
+        if why == "NoEnrolledPrints":
+            return True, [], ""
+        return False, [], {"NoSuchDevice": "noDevice", "PermissionDenied": "notAllowed"}.get(why, "noAnswer")
 
 
 def slow_start(run=subprocess.run):
@@ -203,9 +254,10 @@ def status():
     # (asking fprintd starts it: not while it can't finish starting, which
     # would break off the reader's firmware update once more)
     slow = fprintd and slow_start()
-    device, fingers = enrolled() if fprintd and not slow else (False, [])
+    device, fingers, problem = enrolled() if fprintd and not slow else (False, [], "")
+    reader = seen(reader, device)
     return {"reader": reader, "fprintd": fprintd, "device": device, "packages": repo, "aur": aur,
-            "slowStart": slow,
+            "slowStart": slow, "problem": problem,
             "enrolled": fingers, "pam": pam_state(), "gdm": os.path.exists(path("/usr/lib/pam.d/gdm-fingerprint")) or os.path.exists(path("/etc/pam.d/gdm-fingerprint"))}
 
 

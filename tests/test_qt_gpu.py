@@ -22,13 +22,17 @@ class QtGpu(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def card(self, n, driver):
+    def card(self, n, driver, draws=None):
         drv = self.sys / "bus/pci/drivers" / driver
         drv.mkdir(parents=True, exist_ok=True)
         dev = self.sys / "devices" / f"gpu{n}"
         dev.mkdir(parents=True, exist_ok=True)
         if not (dev / "driver").exists():
             (dev / "driver").symlink_to(drv)
+        if draws is not None:  # (what the kernel lists: a render node, or none)
+            (dev / f"drm/card{n}").mkdir(parents=True)
+            if draws:
+                (dev / f"drm/renderD{128 + n}").mkdir()
         cls = self.sys / "class/drm"
         cls.mkdir(parents=True, exist_ok=True)
         (cls / f"card{n}").mkdir(exist_ok=True)
@@ -63,6 +67,17 @@ class QtGpu(unittest.TestCase):
         (self.icd / "nvidia_icd.json").write_text("{}")
         self.card(0, "nvidia")
         self.assertEqual(self.env(), "vulkan")
+
+    def test_nvidia_beside_something_that_only_shows_a_picture(self):
+        # a DisplayLink dock, the firmware's framebuffer, a server's display chip
+        (self.icd / "nvidia_icd.json").write_text("{}")
+        self.card(0, "simple-framebuffer", draws=False)
+        self.card(1, "nvidia", draws=True)
+        self.card(2, "evdi", draws=False)
+        self.card(3, "ast", draws=False)
+        self.assertEqual(self.env(), "vulkan")
+        self.card(4, "i915", draws=True)
+        self.assertEqual(self.env(), "")
 
     def test_without_nvidias_vulkan_nothing_changes(self):
         self.card(0, "nvidia")

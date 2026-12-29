@@ -82,11 +82,33 @@ update() {
     return 1
 }
 
+# What starts this system when it isn't systemd (its name; nothing for
+# systemd). tools/system-check.sh's, which isn't downloaded yet: the two are
+# kept the same by tests/test_system_check.py
+system_init() {
+    local s="${TESSERA_SYSTEM_ROOT:-}" one
+    one=$(cat "$s/proc/1/comm" 2>/dev/null || true)
+    case "$one" in
+        openrc-init) echo OpenRC; return 0 ;;
+        runit) echo runit; return 0 ;;
+        s6-svscan) echo s6; return 0 ;;
+        dinit) echo dinit; return 0 ;;
+    esac
+    [[ -d "$s/run/systemd/system" ]] && return 0
+    [[ -d "$s/run/openrc" ]] && { echo OpenRC; return 0; }
+    [[ -x "$s/usr/lib/systemd/systemd" ]] || echo "something else"
+    return 0
+}
+
 # (all of it in main, run on the last line: streamed into bash, nothing runs
 # until the whole file has arrived, never half of it)
 main() {
 [[ $EUID == 0 ]] && die "Run this as your normal user (not root); it asks for sudo when it needs it."
-command -v pacman >/dev/null || die "Tessera installs on Arch Linux (and Arch-based systems with pacman)."
+command -v pacman >/dev/null || die "Tessera installs on Arch Linux (and Arch-based systems with pacman). Nothing was changed."
+local init
+init=$(system_init)
+[[ -z "$init" ]] || die "Tessera needs systemd, and this system starts with $init. The login screen, sound, network and updates are all set up as systemd services, so Tessera can't work here. Nothing was changed."
+command -v sudo >/dev/null || die "sudo is needed (doas and run0 can't stand in for it). As root: pacman -S sudo, then add your user to the wheel group and take the # off the %wheel line with EDITOR=nano visudo. Nothing was changed."
 
 bold "Tessera setup"
 if ! command -v git >/dev/null; then

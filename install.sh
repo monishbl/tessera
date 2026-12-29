@@ -94,6 +94,14 @@ for a in "$@"; do
     esac
 done
 
+# ── Can it be installed here ────────────────────────────────────────────
+# (before the first question or password: pacman, systemd, a system that can
+# be written to, sudo. A check of an install that's there needs none of it)
+source "$ROOT/tools/system-check.sh"
+if [[ $VERIFY_ONLY == 0 ]]; then
+    system_check $([[ $DRY == 1 || $PLAN_ONLY == 1 ]] && echo --read-only) || exit 1
+fi
+
 # ── Which installer ─────────────────────────────────────────────────────
 # The interactive one (tools/installer/tui.py: full screen, with rich)
 # decides everything first, shows the plan, then runs this script with the
@@ -192,7 +200,7 @@ screen_stop() {
     [[ $DRY == 0 ]] && exec > >(tee -a "$LOG") 2>&1
     return 0
 }
-trap screen_stop EXIT
+trap 'screen_stop; [[ -z "${FRESH_DB:-}" ]] || rm -rf "$FRESH_DB"' EXIT
 # Ctrl+C or a kill: the screen says it stopped (the EXIT trap then gives the
 # terminal back), not 'Install finished'
 screen_interrupted() {
@@ -299,6 +307,8 @@ step() {
 
 # ── What's needed ───────────────────────────────────────────────────────
 source "$ROOT/tools/packages.sh"
+# shellcheck source=tools/gpu.sh
+source "$ROOT/tools/gpu.sh"
 # What this Tessera is tested with (compat.json), read as text: python and jq
 # may not be installed yet
 compat() { # section key
@@ -325,19 +335,53 @@ hypr_tested() {
     fi
     version_ge "$max" "$v"
 }
-# A package's version in your repositories, from a fresh private copy of the
-# package lists (as checkupdates does: the system's own lists stay as they
-# are); from the system's lists when fakeroot isn't there to make one
+# Your repositories' package lists as they are now, in a private copy (as
+# checkupdates does: the system's own lists stay as they are): the folder in
+# FRESH_DB, made once; empty when fakeroot isn't there to make one
+FRESH_DB=""
+fresh_lists() {
+    [[ -n "$FRESH_DB" ]] && return 0
+    command -v fakeroot >/dev/null || return 0
+    FRESH_DB=$(mktemp -d) || { FRESH_DB=""; return 0; }
+    ln -s /var/lib/pacman/local "$FRESH_DB/local"
+    LC_ALL=C fakeroot -- pacman -Sy --dbpath "$FRESH_DB" --logfile /dev/null >/dev/null 2>&1 || fresh_lists_gone
+    return 0
+}
+fresh_lists_gone() { [[ -n "$FRESH_DB" ]] && rm -rf "$FRESH_DB"; FRESH_DB=""; return 0; }
+# A package's version there, else in the system's lists. (LC_ALL=C: pacman
+# translates "Version", and this then found nothing in Spanish or Russian)
 repo_version() {
-    local db v=""
-    db=$(mktemp -d)
-    ln -s /var/lib/pacman/local "$db/local"
-    if command -v fakeroot >/dev/null && fakeroot -- pacman -Sy --dbpath "$db" --logfile /dev/null >/dev/null 2>&1; then
-        v=$(pacman -Si --dbpath "$db" "$1" 2>/dev/null | awk '/^Version/ { print $3; exit }')
-    fi
-    [[ -n "$v" ]] || v=$(pacman -Si "$1" 2>/dev/null | awk '/^Version/ { print $3; exit }')
-    rm -rf "$db"
+    local v=""
+    [[ -n "$FRESH_DB" ]] && v=$(LC_ALL=C pacman -Si --dbpath "$FRESH_DB" "$1" 2>/dev/null | awk '/^Version/ { print $3; exit }')
+    [[ -n "$v" ]] || v=$(LC_ALL=C pacman -Si "$1" 2>/dev/null | awk '/^Version/ { print $3; exit }')
     [[ -n "$v" ]] && printf '%s\n' "$v" | sed 's/^[0-9]*://; s/-[^-]*$//'
+}
+# Packages of yours that can't be there together with ones Tessera needs, one
+# line each; returns 1 when there are none. From what the packages say of
+# themselves (Conflicts With): pacman checks it only in a real install, its
+# --print leaves it out (pacman.c: ALPM_TRANS_FLAG_NOCONFLICTS)
+package_clashes() {
+    local p c have found=1 want=() db=()
+    [[ -n "$FRESH_DB" ]] && db=(--dbpath "$FRESH_DB")
+    for p in "${PACKAGES[@]}"; do
+        [[ $p == power-profiles-daemon ]] && { power_manager >/dev/null || feature_off power; } && continue
+        pacman -T "$p" >/dev/null 2>&1 || want+=("$p")
+    done
+    (( ${#want[@]} )) || return 1
+    while read -r p c; do
+        # (one it replaces by itself is swapped without asking: awk left it out)
+        pacman -T "$c" >/dev/null 2>&1 || continue
+        have=$(LC_ALL=C pacman -Qq "${c%%[<>=]*}" 2>/dev/null | head -1)
+        # (PulseAudio has a question of its own: decide)
+        [[ -z "$have" || "$have" == "$p" || "$have" == pulseaudio* ]] && continue
+        printf '%s (yours) and %s\n' "$have" "$p"
+        found=0
+    done < <(LC_ALL=C pacman -Si "${db[@]}" "${want[@]}" 2>/dev/null | awk '
+        /^Name / { name = $3 }
+        /^Conflicts With / { n = 0; for (i = 4; i <= NF; i++) if ($i != "None") c[++n] = $i }
+        /^Replaces / { for (i = 3; i <= NF; i++) r[name, $i] = 1
+                       for (i = 1; i <= n; i++) if (!((name, c[i]) in r)) print name, c[i]; n = 0 }' | sort -u)
+    return $found
 }
 # Hyprland's own commands need a runtime directory (missing over some SSH
 # logins and in containers): give them a private one when there isn't one
@@ -354,7 +398,7 @@ hypr() {
 # From the package when there is one (no need to run Hyprland at all)
 hypr_version() {
     local v
-    v=$(pacman -Q hyprland 2>/dev/null | awk '{print $2}' | sed 's/-[0-9.]*$//; s/^[0-9]*://; s/\.r[0-9].*//')
+    v=$(LC_ALL=C pacman -Q hyprland 2>/dev/null | awk '{print $2}' | sed 's/-[0-9.]*$//; s/^[0-9]*://; s/\.r[0-9].*//')
     [[ -n "$v" ]] || v=$(hypr --version 2>/dev/null | sed -n 's/^Hyprland \([0-9.]*\).*/\1/p' | head -1)
     printf '%s\n' "$v"
 }
@@ -380,13 +424,21 @@ power_manager() {
     return 1
 }
 # The file your login shell reads when you log in on a console: where the
-# "start Hyprland on tty1" lines go
+# "start Hyprland on tty1" lines go. Nothing for a shell this doesn't know
+# (elvish, xonsh): ~/.profile was written then, which they never read, and
+# nothing started
 login_profile() {
-    local sh
+    local sh d
     sh=$(basename "$(getent passwd "$(id -un)" | cut -d: -f7)")
     case "$sh" in
-        zsh) printf '%s\n' "${ZDOTDIR:-$HOME}/.zprofile" ;;
+        zsh)
+            # (ZDOTDIR is often set in ~/.zshenv, which only zsh reads)
+            d=${ZDOTDIR:-}
+            [[ -n "$d" ]] || d=$(zsh -c 'print -r -- "$ZDOTDIR"' 2>/dev/null </dev/null | tail -1)
+            [[ -n "$d" && -d "$d" ]] || d=$HOME
+            printf '%s\n' "$d/.zprofile" ;;
         fish) printf '%s\n' "$CONFIG/fish/conf.d/tessera-start-hyprland.fish" ;;
+        nu) printf '%s\n' "$CONFIG/nushell/login.nu" ;; # (nushell.sh/book/configuration.html)
         bash)
             # bash reads the first of these that exists
             local f
@@ -395,8 +447,24 @@ login_profile() {
             done
             printf '%s\n' "$HOME/.bash_profile"
             ;;
-        *) printf '%s\n' "$HOME/.profile" ;;
+        sh | dash | ash | ksh | mksh | "") printf '%s\n' "$HOME/.profile" ;;
     esac
+}
+# Where a file of yours really is when it's kept elsewhere and linked here
+# (stow, a dotfiles folder); nothing when it's where it says
+linked_to() { # path (it may not exist yet)
+    local real
+    real=$(realpath -m -- "$1" 2>/dev/null) || return 0
+    # (your home itself may be a link; elsewhere, XDG_CONFIG_HOME moved, the path is asked as it is)
+    if [[ "$1" == "$HOME"/* ]]; then [[ "$real" != "$(realpath -m -- "$HOME")${1#"$HOME"}" ]] || return 0
+    else [[ "$real" != "$(realpath -ms -- "$1")" ]] || return 0; fi
+    printf '%s\n' "$real"
+}
+note_link() { # path what
+    local real
+    real=$(linked_to "$1")
+    [[ -n "$real" ]] && note "${1/#"$HOME"/"~"} is a link into your dotfiles: $2 ${real/#"$HOME"/"~"}"
+    return 0
 }
 # A login's PAM file with your keyring unlocked by the login password: the
 # gnome-keyring lines after its last auth and session lines, each under a
@@ -408,22 +476,20 @@ pam_with_keyring() { # pam file
     [[ -f "$1" ]] || return 1
     python3 -I "$ROOT/shell/assets/scripts/tessera-root.py" pam-keyring "$1"
 }
-# The makers of the GPUs here (intel, amd, nvidia; one per line), from the
-# kernel's display devices, NVIDIA's module, else lspci.
-# TESSERA_SYSTEM_ROOT (tests) is where /sys is looked for.
-gpu_vendors() {
-    local sys="${TESSERA_SYSTEM_ROOT:-}" f
-    {
-        for f in "$sys"/sys/class/drm/card[0-9]*/device/vendor; do
-            [[ -f "$f" ]] && cat "$f"
-        done
-        [[ -d "$sys/sys/module/nvidia_drm" ]] && echo 0x10de
-        if command -v lspci >/dev/null; then
-            lspci -nn 2>/dev/null | grep -E 'VGA|3D|Display' | grep -o '\[[0-9a-f]\{4\}:' | tr -d '[:' | sed 's/^/0x/'
-        fi
-    } | while read -r f; do
-        case "$f" in 0x8086) echo intel ;; 0x1002) echo amd ;; 0x10de) echo nvidia ;; esac
-    done | sort -u
+# Said at the start when nothing here can draw on a graphics card (VIRT is set)
+render_note() {
+    local sys="${TESSERA_SYSTEM_ROOT:-}"
+    compgen -G "$sys/dev/dri/renderD*" >/dev/null && return 0
+    if grep -qw nomodeset "$sys/proc/cmdline" 2>/dev/null; then
+        warn "The graphics driver is turned off by the kernel option nomodeset: Hyprland may not start, or"
+        warn "will be very slow. Take nomodeset out of your boot loader's kernel options and restart."
+    elif [[ $VIRT != none ]]; then
+        warn "No GPU render device found: the desktop will be slow. Turn on 3D acceleration for this VM"
+        warn "(virt-manager: Video Virtio + 3D acceleration and OpenGL display; VirtualBox: VMSVGA + 3D)."
+    else
+        warn "No graphics driver that can draw was found: Hyprland may not start, or will be very slow."
+        warn "The card may need firmware (linux-firmware) or a driver of its own (NVIDIA)."
+    fi
 }
 # hypr/tessera/gpu.lua for an NVIDIA GPU (what Hyprland's wiki asks for), on
 # stdout; returns 1 without one. Only when NVIDIA is the only GPU: on hybrid
@@ -438,6 +504,8 @@ gpu_lua() { # vendors (gpu_vendors' output)
     major=${ver%%.*}
     printf -- '-- Written by the Tessera installer: an NVIDIA GPU (driver %s). Rewritten at each install;\n' "${ver:-not loaded}"
     printf -- '-- your own changes go in ~/.config/hypr/custom.lua.\n'
+    printf -- "-- (only while NVIDIA's own driver runs the card: with nouveau none of this is there)\n"
+    printf -- 'local driver = io.open((os.getenv("TESSERA_SYSFS") or "/sys") .. "/module/nvidia/version", "r")\nif not driver then return end\ndriver:close()\n'
     if grep -qvx nvidia <<<"$1"; then
         printf -- '-- Another GPU draws the desktop too (hybrid graphics), so nothing is forced onto NVIDIA.\n'
         printf -- '-- If NVIDIA drives your screens, remove the "-- " from these:\n'
@@ -505,10 +573,30 @@ decide_hardware() {
     return 0
 }
 hw_line() { [[ -n "$HW_PLAN" ]] && awk -F'\t' -v id="$1" '$1 == id' <<<"$HW_PLAN"; }
-# The login manager in use now, when it isn't greetd (ly, SDDM, GDM…)
+# What runs the network when NetworkManager doesn't, the first that's on.
+# (29 Dec: ConnMan, netctl, wicked and dhcpcd or wpa_supplicant for one card
+# (dhcpcd@eth0) weren't looked for: NetworkManager was started beside them,
+# and the two fought over the connection in use)
+NET_UNITS=(systemd-networkd dhcpcd 'dhcpcd@*' iwd connman 'netctl@*' 'netctl-auto@*' 'netctl-ifplugd@*' wicked
+    'wpa_supplicant@*' 'wpa_supplicant-nl80211@*' 'wpa_supplicant-wired@*')
+other_network() {
+    local u
+    for u in "${NET_UNITS[@]}"; do
+        systemctl is-active --quiet "$u" 2>/dev/null && { printf '%s' "${u%%@*}"; return 0; }
+    done
+    return 1
+}
+# The login manager in use now, when it isn't greetd (ly, SDDM, GDM…). ly has
+# no display-manager.service: it's turned on for a console, ly@tty2.service
+# (its readme), and went unseen: a second login screen was set up beside it
 other_login_manager() {
-    local dm
-    dm=$(basename "$(readlink /etc/systemd/system/display-manager.service 2>/dev/null)" .service 2>/dev/null || true)
+    local dm f etc="${TESSERA_SYSTEM_ROOT:-}/etc/systemd/system"
+    dm=$(basename "$(readlink "$etc/display-manager.service" 2>/dev/null)" .service 2>/dev/null || true)
+    if [[ -z "$dm" ]]; then
+        for f in "$etc"/*.wants/ly@*.service; do
+            [[ -L "$f" ]] && { dm=$(basename "$f" .service); break; }
+        done
+    fi
     [[ "$dm" == greetd ]] || printf '%s' "$dm"
 }
 
@@ -550,9 +638,10 @@ decide() {
         fi
     fi
     # Another network service: switched to NetworkManager only when you say so
-    if systemctl is-active --quiet systemd-networkd || systemctl is-active --quiet dhcpcd || systemctl is-active --quiet iwd; then
-        if ! systemctl is-enabled --quiet NetworkManager 2>/dev/null; then
-            OTHER_NET=$(for t in systemd-networkd dhcpcd iwd; do systemctl is-active --quiet $t && echo $t && break; done)
+    if OTHER_NET=$(other_network); then
+        if systemctl is-enabled --quiet NetworkManager 2>/dev/null; then
+            OTHER_NET=""
+        else
             if [[ $NETWORK == ask ]]; then
                 if [[ $YES == 1 || $PLAN_ONLY == 1 ]]; then
                     NETWORK=no
@@ -726,7 +815,8 @@ print(s if s in ("auto", "build", "buildTuned") else "auto")' "$CONFIG/tessera/c
 }
 decide_ui_source() {
     UI_BLOCKED=""
-    [[ "$(ui_source_now)" == auto ]] && return 0
+    # (ready-made ones are for x86-64 only: elsewhere auto builds them too)
+    [[ "$(ui_source_now)" == auto && "$(uname -m)" == x86_64 ]] && return 0
     command -v python3 >/dev/null || return 0 # (it comes with the packages; the build says if it can't)
     local can
     can=$(python3 -I "$ROOT/tools/native-install.py" can-build $([[ $DEPS == 1 ]] && echo --packages) 2>/dev/null || true)
@@ -754,7 +844,7 @@ plan_row() { # label text: wrapped under the label, your home as ~
     done < <(fold -s -w "$w" <<<"$text")
 }
 show_plan() {
-    local want=() need=() aur=() p t id line title pkgs paur first gpus pm tool
+    local want=() need=() aur=() p t id line title pkgs paur first pm tool
     printf '\n%sThe plan%s\n' "$B" "$R"
     tool=$(snapshot_tool)
     if [[ $SNAPSHOT == 0 ]]; then plan_row Snapshot "none (--no-snapshot)"
@@ -766,9 +856,7 @@ show_plan() {
         # (Dolphin's picker for the apps that ask the desktop for one: file-picker.py)
         command -v dolphin >/dev/null && want+=(xdg-desktop-portal-kde)
         pm=$(power_manager) && want=("${want[@]/power-profiles-daemon/}")
-        gpus=$(gpu_vendors)
-        grep -qx intel <<<"$gpus" && want+=("${GPU_INTEL[@]}")
-        grep -qx nvidia <<<"$gpus" && want+=("${GPU_NVIDIA[@]}")
+        mapfile -t -O "${#want[@]}" want < <(gpu_video_packages)
         [[ $WANT_APPS == 1 ]] && want+=("${APPS[@]}")
         case "$VIRT" in
             kvm|qemu) want+=(qemu-guest-agent spice-vdagent) ;;
@@ -836,20 +924,24 @@ show_plan() {
     case "$(ui_source_now)" in
         build) t="built here, for any x86-64 (several minutes)" ;;
         buildTuned) t="built here, tuned for this processor (several minutes; they run only on it)" ;;
-        *) t="ready-made and signed, for this processor ($(python3 -I "$ROOT/tools/native-install.py" cpu 2>/dev/null || true)); built here when there's none. Advanced: --ui-source=build or buildTuned" ;;
+        *) if [[ "$(uname -m)" != x86_64 ]]; then t="built here: there are no ready-made ones for this processor ($(uname -m)); several minutes, about 4 GB of free memory and disk. Tessera isn't tested on it"
+           else t="ready-made and signed, for this processor ($(python3 -I "$ROOT/tools/native-install.py" cpu 2>/dev/null || true)); built here when there's none. Advanced: --ui-source=build or buildTuned"; fi ;;
     esac
     plan_row Rust "tessera-ui and tessera-events, $t"
-    [[ -n "$UI_BLOCKED" ]] && plan_row "" "${YEL}can't be built here: $UI_BLOCKED${R} (the install stops there; --ui-source=auto downloads them)"
+    [[ -n "$UI_BLOCKED" ]] && plan_row "" "${YEL}can't be built here: $UI_BLOCKED${R} (the install stops there$([[ "$(uname -m)" == x86_64 ]] && echo "; --ui-source=auto downloads them"))"
     plan_row Files "$CONFIG/quickshell/tessera and $CONFIG/hypr (the current ones copied to $DATA/tessera/backups first;"
     plan_row "" "  your own Hyprland config also kept once in $CONFIG/hypr.pre-tessera), $BIN/tessera"
     [[ -n "$LOOK$MODE$LOGIN_STYLE$UI_SOURCE" ]] && plan_row "" "$CONFIG/tessera/config.json:${LOOK:+ look $LOOK}${MODE:+, ${MODE} appearance}${LOGIN_STYLE:+, login style $LOGIN_STYLE}${UI_SOURCE:+, Rust programs $UI_SOURCE} (backed up first)"
     if [[ $GREETER == yes ]]; then
-        plan_row Login "the Tessera login screen (greetd): /etc/greetd/config.toml (kept as .pre-tessera), /usr/share/tessera$([[ -n "$OTHER_DM" ]] && echo "; $OTHER_DM turned off (tessera uninstall turns it back on)")"
+        plan_row Login "the Tessera login screen (greetd): /etc/greetd/config.toml (kept as .pre-tessera), /usr/share/tessera$([[ -n "$OTHER_DM" ]] && echo "; ${OTHER_DM%@*} turned off (tessera uninstall turns it back on)")"
         plan_row "" "a quiet start: the splash held until the login screen, quiet on GRUB's kernel line (/etc/default/grub kept as .pre-tessera)"
     elif [[ -n "$OTHER_DM" ]]; then
-        plan_row Login "keeps $OTHER_DM (pick Hyprland there)"
+        plan_row Login "keeps ${OTHER_DM%@*} (pick Hyprland there)"
     else
-        plan_row Login "Hyprland starts when you log in on tty1 ($(login_profile))"
+        line=$(login_profile)
+        if [[ -n "$line" ]]; then plan_row Login "Hyprland starts when you log in on tty1 ($line$([[ -n "$(linked_to "$line")" ]] && echo ", a link: $(linked_to "$line") changes"))"
+        else plan_row Login "nothing: Tessera can't set up your login shell to start it. Run start-hyprland after you log in, or choose the Tessera login screen"
+        fi
     fi
     plan_row "" "your keyring unlocks with your login password (a marked line in its PAM file, kept as .pre-tessera)"
     feature_off look && plan_row Look "kept as it is (Tessera's desktop look isn't chosen)" ||
@@ -877,10 +969,40 @@ online() {
     done
     return 1
 }
+# Room for it: the packages go to the system's disk, the builds and Tessera
+# itself to your home's, which may be another one (only home's was looked at)
+disk_space() {
+    local where free seen="" dev
+    for where in "${TESSERA_SYSTEM_ROOT:-}/usr" "${TESSERA_SYSTEM_ROOT:-}/var/cache/pacman" "$HOME"; do
+        read -r dev free < <(df -Pm "$where" 2>/dev/null | awk 'NR==2 {print $1, $4}')
+        [[ -n "${free:-}" && " $seen " != *" $dev "* ]] || continue
+        seen+=" $dev"
+        (( free > 3000 )) || warn "Only ${free} MB free where $([[ $where == "$HOME" ]] && echo "your home folder" || echo "the system's packages") is ($where); the install needs about 3 GB there."
+    done
+    return 0
+}
+# The package that gives this computer its Hyprland ("hyprland", or one that
+# stands in for it: hyprland-git…); nothing when there's none
+hypr_package() { LC_ALL=C pacman -Qq hyprland 2>/dev/null | head -1; }
+# Why a Hyprland is too old and what to do about it: Manjaro's branch, a
+# package from the AUR that pacman -Syu never updates
+hypr_too_old() { # version
+    local pkg
+    pkg=$(hypr_package)
+    say "  Hyprland ${1:-is missing}; Tessera needs $NEED_HYPRLAND or newer."
+    if [[ -n "$pkg" && "$pkg" != hyprland ]]; then
+        say "  Yours is the package $pkg, which the system's updates don't touch. Update it"
+        say "  (yay -S $pkg), or change to the repositories' own: sudo pacman -S hyprland"
+    elif [[ "$(. "${TESSERA_SYSTEM_ROOT:-}/etc/os-release" 2>/dev/null && echo "${ID:-}")" == manjaro ]]; then
+        say "  Manjaro's stable branch gets Arch's updates a few weeks later, so its Hyprland can be too old."
+        say "  Wait for it to arrive there, or move to the unstable branch, which follows Arch closely:"
+        say "    sudo pacman-mirrors --api --set-branch unstable && sudo pacman -Syyu"
+    elif [[ -z "$1" ]]; then
+        say "  Your repositories don't have it (pacman -Si hyprland); Tessera needs Arch's, or a repository that carries it."
+    fi
+}
 preflight() {
-    command -v pacman >/dev/null || { say "  Tessera installs on Arch Linux (pacman)."; return 1; }
-    [[ $EUID == 0 ]] && { say "  Run this as your normal user, not root; it asks for sudo when needed."; return 1; }
-    command -v sudo >/dev/null || { say "  sudo is needed. As root: pacman -S sudo, then add your user to wheel (EDITOR=nano visudo)."; return 1; }
+    local l
     if [[ $DRY == 0 ]]; then
         sudo -v || { say "  Your user can't use sudo yet (add it to the wheel group)."; return 1; }
         # Keep sudo from timing out during long builds
@@ -891,9 +1013,7 @@ preflight() {
         say "  No internet connection. Connect first (e.g. nmtui or iwctl), then run this again."
         return 1
     fi
-    local free
-    free=$(df -Pm "$HOME" | awk 'NR==2 {print $4}')
-    (( free > 3000 )) || warn "Only ${free} MB free; the install needs about 3 GB."
+    disk_space
     if [[ -f /var/lib/pacman/db.lck ]] && ! pgrep -x pacman >/dev/null; then
         say "  pacman's lock is left over from an interrupted run. Remove it with: sudo rm /var/lib/pacman/db.lck"
         return 1
@@ -902,17 +1022,33 @@ preflight() {
     VIRT=$(systemd-detect-virt --vm 2>/dev/null || true)
     VIRT=${VIRT:-none}
     note "System: $(. /etc/os-release && echo "$PRETTY_NAME"), $(uname -m)$([[ $VIRT != none ]] && echo ", virtual machine ($VIRT)")"
-    if ! compgen -G "/dev/dri/renderD*" >/dev/null; then
-        warn "No GPU render device found. Hyprland needs one; in a VM, turn on 3D acceleration"
-        warn "(virt-manager: Video Virtio + 3D acceleration and OpenGL display; VirtualBox: VMSVGA + 3D)."
-    fi
+    render_note
     # A Hyprland newer than this Tessera is tested with: the update in the next
     # step installs it. Holding it back alone (--ignore) would be a partial
     # upgrade, which Arch doesn't support, so it's go on or stop
     if [[ $DEPS == 1 ]]; then
-        local repo_hv
-        repo_hv=$(repo_version hyprland)
-        if [[ -n "$repo_hv" ]] && ! hypr_tested "$repo_hv"; then
+        local repo_hv hv pkg clash
+        fresh_lists
+        repo_hv=$(repo_version hyprland) hv=$(hypr_version) pkg=$(hypr_package)
+        # Too old, and the update wouldn't bring a newer one (Manjaro's stable
+        # branch, an old hyprland-git): said now, not after a whole system
+        # update that can't end in a working Tessera
+        [[ -z "$pkg" || "$pkg" == hyprland ]] && [[ -n "$repo_hv" ]] && ! version_ge "${hv:-0}" "$repo_hv" && hv=$repo_hv
+        if [[ -n "$hv" ]] && ! version_ge "$hv" "$NEED_HYPRLAND"; then
+            hypr_too_old "$hv"
+            say "  No packages were installed or changed."
+            return 1
+        fi
+        # Packages of yours that can't be there together with Tessera's
+        # (mlocate, pipewire-media-session…): pacman would stop at them halfway
+        # through the install, with an English question nobody sees
+        if clash=$(package_clashes); then
+            say "  Some packages here can't be installed together with the ones Tessera needs:"
+            while IFS= read -r l; do say "    $l"; done <<<"$clash"
+            say "  Remove the ones of yours you can do without (sudo pacman -R <name>), then run this again. No packages were installed or changed."
+            return 1
+        fi
+        if [[ -n "$repo_hv" && ( -z "$pkg" || "$pkg" == hyprland ) ]] && ! hypr_tested "$repo_hv"; then
             warn "Your repositories have Hyprland $repo_hv; this Tessera is tested with $HYPR_MAX."
             note "Installing updates the whole system, Hyprland included (Arch doesn't support holding one"
             note "package back). Most of Tessera works; the glass plugin or some settings may not until"
@@ -950,10 +1086,7 @@ install_packages() {
         want=("${want[@]/power-profiles-daemon/}")
     fi
     # The GPUs' video drivers (VA-API: video decoding, recording)
-    local gpus
-    gpus=$(gpu_vendors)
-    grep -qx intel <<<"$gpus" && want+=("${GPU_INTEL[@]}")
-    grep -qx nvidia <<<"$gpus" && want+=("${GPU_NVIDIA[@]}")
+    mapfile -t -O "${#want[@]}" want < <(gpu_video_packages)
     # Some repositories don't carry every package; leave those out with a note
     local avail=() p
     for p in "${want[@]}"; do
@@ -983,14 +1116,7 @@ install_packages() {
     local hv qv
     hv=$(hypr_version)
     if ! version_ge "${hv:-0}" "$NEED_HYPRLAND"; then
-        say "  Hyprland ${hv:-is missing}; Tessera needs $NEED_HYPRLAND or newer."
-        if [[ "$(. /etc/os-release 2>/dev/null && echo "${ID:-}")" == manjaro ]]; then
-            say "  Manjaro's stable branch gets Arch's updates a few weeks later, so its Hyprland can be too old."
-            say "  Wait for it to arrive there, or move to the unstable branch, which follows Arch closely:"
-            say "    sudo pacman-mirrors --api --set-branch unstable && sudo pacman -Syyu"
-        elif [[ -z "$hv" ]]; then
-            say "  Your repositories don't have it (pacman -Si hyprland); Tessera needs Arch's, or a repository that carries it."
-        fi
+        hypr_too_old "$hv"
         return 1
     fi
     hypr_tested "$hv" || warn "Hyprland $hv is newer than this Tessera is tested with ($HYPR_MAX)."
@@ -1446,6 +1572,7 @@ add_to_path() {
     local rc
     for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
         if [[ -f "$rc" ]] && ! grep -q -e 'tessera: local bin' -e "$OLD_LINE_MARK: local bin" "$rc"; then
+            note_link "$rc" "~/.local/bin on your PATH goes into"
             printf '\nexport PATH="$HOME/.local/bin:$PATH" # tessera: local bin\n' >>"$rc"
         fi
     done
@@ -1455,6 +1582,11 @@ add_to_path() {
     fi
 }
 
+unlink_mine() { # file: out of the way when it's a link (what it leads to stays)
+    [[ -L "$1" ]] || return 0
+    note "${1/#"$HOME"/"~"} was a link to $(readlink "$1"): that file is left as it is, and Tessera's takes the link's place"
+    run rm -f "$1"
+}
 install_files() {
     # Preserve locally edited installed copies before replacing managed files.
     local installed_backup="$DATA/tessera/backups/installed-$(date +%Y%m%d-%H%M%S-%N)"
@@ -1498,8 +1630,20 @@ install_files() {
     run rm -rf "$qs_old"
     # (the copy installed under the old name goes)
     old_names_quickshell "$CONFIG" "$DRY"
+    note_link "$CONFIG/quickshell" "Tessera's shell goes into"
     # Hyprland config: yours is backed up once, before Tessera first replaces it
+    # (another set of dotfiles put in over Tessera since: what's there now is
+    # yours too. The older backup moves aside by its date, and this one is kept)
+    if [[ -d "$CONFIG/hypr" && ! -d "$CONFIG/hypr/tessera" && -e "$CONFIG/hypr.pre-tessera" ]]; then
+        local was
+        was="$CONFIG/hypr.pre-tessera-$(date -r "$CONFIG/hypr.pre-tessera" '+%Y%m%d-%H%M%S')"
+        [[ -e "$was" ]] && was="$was-$RANDOM"
+        run mv -T "$CONFIG/hypr.pre-tessera" "$was" || return 1
+        note "The Hyprland config from before your first Tessera is kept in $was"
+    fi
+    local first=0
     if [[ -d "$CONFIG/hypr" && ! -d "$CONFIG/hypr/tessera" && ! -e "$CONFIG/hypr.pre-tessera" ]]; then
+        first=1
         if [[ -L "$CONFIG/hypr" ]]; then
             # (a dotfiles link: the link itself is the backup, and a folder of
             # its own with the same files takes its place. Copied as it was, the
@@ -1513,11 +1657,14 @@ install_files() {
         else
             run cp -a "$CONFIG/hypr" "$CONFIG/hypr.pre-tessera"
         fi
-        # (hyprland.lua alone a link: Tessera's is a file here, not written through it)
-        [[ -L "$CONFIG/hypr/hyprland.lua" ]] && run rm -f "$CONFIG/hypr/hyprland.lua"
         note "Your Hyprland config is backed up to $CONFIG/hypr.pre-tessera"
     fi
     run mkdir -p "$CONFIG/hypr/tessera"
+    # (Tessera's own config kept in your dotfiles, linked whole: updated there)
+    note_link "$CONFIG/hypr" "Tessera's Hyprland files are updated in"
+    if [[ -d "${XDG_DATA_HOME:-$HOME/.local/share}/chezmoi/dot_config/hypr" || -d "${XDG_DATA_HOME:-$HOME/.local/share}/chezmoi/private_dot_config/hypr" ]]; then
+        warn "chezmoi looks after ~/.config/hypr: its next apply would put your old config over Tessera's. To stop that: chezmoi forget ~/.config/hypr"
+    fi
     local f
     if [[ -n "${TESSERA_UPDATE_FROM:-}" && -f "$CONFIG/hypr/hyprland.lua" ]]; then
         # tessera update: your edits to these files stay, merged with the
@@ -1526,11 +1673,18 @@ install_files() {
         run python3 -I "$ROOT/tools/config-sync.py" sync --no-shell --old-rev "$TESSERA_UPDATE_FROM" --backup "$installed_backup/merge" ||
             warn "Couldn't merge the update into $CONFIG/hypr: yours stay as they were"
     else
+        # (a file that's a link, into a dotfiles folder: Tessera's is a file of
+        # its own here, never written through it. Every time, not only the
+        # first: linked again since, a second install wrote into the dotfiles)
+        unlink_mine "$CONFIG/hypr/hyprland.lua"
         run cp "$ROOT/hypr/hyprland.lua" "$CONFIG/hypr/hyprland.lua"
         # Everything in hypr/tessera (Lua modules and the json they read), but leave
         # files the installer or the user added there (vm.lua) alone
+        [[ -L "$CONFIG/hypr/tessera" ]] && note "$CONFIG/hypr/tessera is a link to $(readlink "$CONFIG/hypr/tessera"): the files there are left as they are"
         for f in "$ROOT/hypr/tessera/"*; do
-            [[ -f "$f" ]] && run cp "$f" "$CONFIG/hypr/tessera/"
+            [[ -f "$f" && ! -L "$CONFIG/hypr/tessera" ]] || continue
+            unlink_mine "$CONFIG/hypr/tessera/$(basename "$f")"
+            run cp "$f" "$CONFIG/hypr/tessera/"
         done
         # (what was shipped, kept as the base the next update merges against:
         # $DATA/tessera/hypr-base)
@@ -1546,19 +1700,29 @@ install_files() {
     if [[ $DRY == 1 ]]; then
         note "would write your keyboard layout (localectl) to $CONFIG/hypr/tessera/keyboard.lua"
     else
-        note "$("$ROOT/tools/keyboard-lua.sh" "$CONFIG/hypr/tessera/keyboard.lua")"
+        # (your old config's layout only the first time, and from then on: one
+        # you've typed with since isn't changed under you)
+        [[ $first == 1 ]] || grep -qs 'from your old Hyprland config' "$CONFIG/hypr/tessera/keyboard.lua" && first=1
+        local old_hypr=()
+        [[ $first == 1 ]] && old_hypr=("$CONFIG/hypr.pre-tessera")
+        note "$("$ROOT/tools/keyboard-lua.sh" "$CONFIG/hypr/tessera/keyboard.lua" "${old_hypr[@]}")"
     fi
     # A hyprland.conf next to hyprland.lua would be ambiguous; move it aside
     if [[ -f "$CONFIG/hypr/hyprland.conf" ]]; then
         run mv "$CONFIG/hypr/hyprland.conf" "$CONFIG/hypr/hyprland.conf.pre-tessera"
     fi
-    # What it set (displays, keyboard, environment, programs) as suggestions
-    # you can turn on, written once; nothing of it is applied
-    if [[ -f "$CONFIG/hypr/hyprland.conf.pre-tessera" && ! -f "$CONFIG/hypr/tessera/from-your-old-config.lua" ]]; then
+    # What yours set (displays, keyboard, environment, programs) as suggestions
+    # you can turn on, written once; nothing of it is applied. From the backup,
+    # hyprland.lua or hyprland.conf, whichever Hyprland read (lua first)
+    local mine=""
+    for f in "$CONFIG/hypr.pre-tessera/hyprland.lua" "$CONFIG/hypr.pre-tessera/hyprland.conf" "$CONFIG/hypr/hyprland.conf.pre-tessera"; do
+        [[ -f "$f" ]] && ! grep -q TESSERA_HYPR_DIR "$f" && { mine=$f; break; }
+    done
+    if [[ -n "$mine" && ! -f "$CONFIG/hypr/tessera/from-your-old-config.lua" ]]; then
         if [[ $DRY == 1 ]]; then
-            note "would write your old hyprland.conf's settings as suggestions to $CONFIG/hypr/tessera/from-your-old-config.lua"
+            note "would write your old Hyprland config's settings as suggestions to $CONFIG/hypr/tessera/from-your-old-config.lua"
         else
-            OLD_CONFIG=$(python3 -I "$ROOT/tools/old-hypr-config.py" "$CONFIG/hypr/hyprland.conf.pre-tessera" \
+            OLD_CONFIG=$(python3 -I "$ROOT/tools/old-hypr-config.py" "$mine" \
                 "$CONFIG/hypr/tessera/from-your-old-config.lua" 2>/dev/null || true)
         fi
     fi
@@ -1573,7 +1737,10 @@ install_files() {
     gpus=$(gpu_vendors)
     if lua=$(gpu_lua "$gpus"); then
         if [[ $DRY == 1 ]]; then note "would write NVIDIA's settings to $CONFIG/hypr/tessera/gpu.lua"; else printf '%s\n' "$lua" >"$CONFIG/hypr/tessera/gpu.lua"; fi
-        if [[ "$(cat /sys/module/nvidia_drm/parameters/modeset 2>/dev/null)" == N ]]; then
+        # (most of its drivers let only root read it: asked with sudo when it
+        # needs no password now, and not said when it can't be read)
+        local modeset="${TESSERA_SYSTEM_ROOT:-}/sys/module/nvidia_drm/parameters/modeset"
+        if [[ -e "$modeset" && "$(cat "$modeset" 2>/dev/null || sudo -n cat "$modeset" 2>/dev/null)" == N ]]; then
             warn "NVIDIA's kernel mode setting is off; Hyprland needs it: add nvidia_drm.modeset=1 to your kernel parameters"
         fi
     else
@@ -1618,12 +1785,18 @@ services() {
     local s
     # Networking: NetworkManager, unless something else already runs the
     # network (then only if you chose to switch: decide)
-    if systemctl is-active --quiet systemd-networkd || systemctl is-active --quiet dhcpcd || systemctl is-active --quiet iwd; then
+    if other_network >/dev/null; then
         if ! systemctl is-enabled --quiet NetworkManager 2>/dev/null; then
             if [[ $NETWORK != yes ]]; then
                 warn "Your network stays with ${OTHER_NET:-its own service}: Tessera's Wi-Fi menus need NetworkManager (./install.sh --network=networkmanager)."
             else
-                for s in systemd-networkd dhcpcd; do systemctl is-enabled --quiet $s 2>/dev/null && run sudo systemctl disable $s; done
+                # (each unit by its own name: dhcpcd@eth0, not dhcpcd@*)
+                local on=()
+                mapfile -t on < <(systemctl list-units --type=service --state=active --plain --no-legend "${NET_UNITS[@]/%/.service}" 2>/dev/null | awk '{ print $1 }')
+                for s in "${on[@]}"; do
+                    [[ "$s" == iwd.service ]] && continue
+                    systemctl is-enabled --quiet "$s" 2>/dev/null && run sudo systemctl disable "$s"
+                done
                 # iwd stays and NetworkManager drives it (instead of its own
                 # wpa_supplicant fighting iwd for the Wi-Fi): saved networks are kept
                 if systemctl is-active --quiet iwd; then
@@ -1798,6 +1971,10 @@ login() {
         if [[ -n "$OTHER_DM" && $DRY == 0 ]]; then
             printf '%s\n' "$OTHER_DM" >"$DATA/tessera/previous-login-manager" # (for tessera uninstall)
         fi
+        # (a computer set to start to a console never starts a login screen)
+        if [[ "$(systemctl get-default 2>/dev/null)" == multi-user.target ]]; then
+            warn "This computer is set to start to a console, so the login screen won't show. To change that: sudo systemctl set-default graphical.target"
+        fi
         quiet_boot
         GREETER_DONE=1
     elif [[ -z "$OTHER_DM" ]] && ! greetd_on; then
@@ -1805,7 +1982,10 @@ login() {
         # from the file your login shell reads (bash, zsh, fish or sh)
         local profile
         profile=$(login_profile)
-        if ! grep -q -e 'tessera: start Hyprland' -e "$OLD_LINE_MARK: start Hyprland" "$profile" 2>/dev/null; then
+        if [[ -z "$profile" ]]; then
+            warn "Your login shell isn't one Tessera can set up: run start-hyprland after you log in on a console."
+        elif ! grep -q -e 'tessera: start Hyprland' -e "$OLD_LINE_MARK: start Hyprland" "$profile" 2>/dev/null; then
+            note_link "$profile" "the line that starts Hyprland goes into"
             if [[ $DRY == 1 ]]; then
                 note "would add starting Hyprland on tty1 to $profile"
             elif [[ $profile == *.fish ]]; then
@@ -1813,6 +1993,10 @@ login() {
                 printf '%s\n' '# tessera: start Hyprland when logging in on the first console' \
                     'if status is-login; and test -z "$WAYLAND_DISPLAY"; and test "$XDG_VTNR" = 1; and command -q start-hyprland' \
                     '    exec start-hyprland' 'end' >"$profile"
+            elif [[ $profile == *.nu ]]; then
+                mkdir -p "$(dirname "$profile")"
+                printf '%s\n' '' '# tessera: start Hyprland when logging in on the first console' \
+                    'if ($env.WAYLAND_DISPLAY? | is-empty) and ($"($env.XDG_VTNR?)" == "1") and (which start-hyprland | is-not-empty) { exec start-hyprland }' >>"$profile"
             else
                 printf '%s\n' '' '# tessera: start Hyprland when logging in on the first console' \
                     '[ -z "$WAYLAND_DISPLAY" ] && [ "$XDG_VTNR" = 1 ] && command -v start-hyprland >/dev/null && exec start-hyprland' >>"$profile"
@@ -1931,7 +2115,7 @@ verify() {
         bad "No Hyprland config in $CONFIG/hypr" "run the installer again"
     fi
     if [[ -f "$CONFIG/hypr/tessera/from-your-old-config.lua" ]]; then
-        note "Settings from your old hyprland.conf are in $CONFIG/hypr/tessera/from-your-old-config.lua, turned off (remove \"-- \" to use one)"
+        note "Settings from your old Hyprland config are in $CONFIG/hypr/tessera/from-your-old-config.lua, turned off (remove \"-- \" to use one)"
     fi
     # Fonts, icons, services
     # (no grep -q in these pipelines: it stops reading early, and pipefail
@@ -1956,9 +2140,9 @@ verify() {
         else
             bad "greetd is on but the Tessera login screen isn't set up" "run the installer again"
         fi
-    elif [[ -n "$(basename "$(readlink /etc/systemd/system/display-manager.service 2>/dev/null)" .service 2>/dev/null)" ]]; then
-        ok "Login screen: $(basename "$(readlink /etc/systemd/system/display-manager.service)" .service) (choose Hyprland there)"
-    elif grep -q -e 'tessera: start Hyprland' -e "$OLD_LINE_MARK: start Hyprland" "$(login_profile)" 2>/dev/null; then
+    elif [[ -n "$(other_login_manager)" ]]; then
+        ok "Login screen: $(other_login_manager | sed 's/@.*//') (choose Hyprland there)"
+    elif grep -q -e 'tessera: start Hyprland' -e "$OLD_LINE_MARK: start Hyprland" "$(login_profile)" /dev/null 2>/dev/null; then
         ok "Hyprland starts when you log in on tty1"
     else
         meh "Nothing starts Hyprland at login" "start it with: start-hyprland"
@@ -1980,6 +2164,15 @@ verify() {
             bad "The shell reported an error" "$(grep -m1 -A1 'Failed to load' <<<"$qlog" | tail -1)"
         fi
     fi
+    # Another setup's programs that start with the session (a bar, a
+    # notification or idle daemon, a polkit agent: conflicts.py)
+    local unit
+    while IFS= read -r unit; do
+        [[ -n "$unit" ]] && meh "$unit starts with your session too, and does a job Tessera does" "systemctl --user disable --now $unit"
+    done < <(python3 -I "$ROOT/shell/assets/scripts/conflicts.py" units 2>/dev/null)
+    if [[ -n "${HYPRLAND_CONFIG:-}" && "$(realpath -m "$HYPRLAND_CONFIG")" != "$(realpath -m "$CONFIG/hypr/hyprland.lua")" ]]; then
+        bad "HYPRLAND_CONFIG makes Hyprland read $HYPRLAND_CONFIG, not Tessera's config" "take HYPRLAND_CONFIG out of your shell's or session's settings"
+    fi
     shell_health
     printf '\n  %s%d passed%s' "$GRN" "$PASS" "$R"
     (( WARNS > 0 )) && printf ', %s%d to look at%s' "$YEL" "$WARNS" "$R"
@@ -2000,7 +2193,7 @@ if [[ $ONLY == login ]]; then
     VIRT=$(systemd-detect-virt --vm 2>/dev/null || true)
     VIRT=${VIRT:-none}
     OTHER_DM=$(other_login_manager) GREETER=yes
-    say "  Settings from $CONFIG/tessera$([[ -n "$OTHER_DM" ]] && echo "; $OTHER_DM is turned off (tessera uninstall turns it back on)")"
+    say "  Settings from $CONFIG/tessera$([[ -n "$OTHER_DM" ]] && echo "; ${OTHER_DM%@*} is turned off (tessera uninstall turns it back on)")"
     ask "Switch to the Tessera login screen?" y || { say "Nothing changed."; exit 0; }
     adopt_old_names
     mkdir -p "$DATA/tessera"
@@ -2033,7 +2226,7 @@ say ""
 decide
 show_plan
 [[ $PLAN_ONLY == 1 ]] && exit 0
-[[ -n "$UI_BLOCKED" ]] && die "tessera-ui can't be built here: $UI_BLOCKED. Nothing changed (--ui-source=auto downloads it ready-made)."
+[[ -n "$UI_BLOCKED" ]] && die "tessera-ui can't be built here: $UI_BLOCKED. Nothing changed$([[ "$(uname -m)" == x86_64 ]] && echo " (--ui-source=auto downloads it ready-made)")."
 say ""
 ask "Start?" y || { say "Nothing changed."; exit 0; }
 

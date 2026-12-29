@@ -4068,6 +4068,7 @@ impl Part for Menubar {
                     self.island.post(c.event.clone(), c.ms as f64, c.uid, now);
                 }
                 "update" => self.island.update(c.uid, &c.event),
+                "change" => self.island.change(c.uid, c.event.clone(), c.ms as f64, now),
                 "remove" => self.island.remove_qml(c.uid),
                 "dismiss" => self.island.dismiss(c.event["since"].as_f64().unwrap_or(0.0)),
                 _ => {}

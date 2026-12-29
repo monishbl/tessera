@@ -8,7 +8,10 @@ use super::super::super::model::{btn, Ctx, Opt, Page, Row};
 use super::{feed, G};
 use serde_json::json;
 
-/// dictate.py's models: (name, label, MB, what it's like)
+/// The usual one (dictate.py's TINY)
+const TINY: &str = "tinyasr";
+
+/// dictate.py's Whisper models: (name, label, MB, what it's like)
 pub const MODELS: &[(&str, &str, u32, &str)] = &[
     ("tiny", "Tiny", 75, "Fastest, makes more mistakes"),
     ("base", "Base", 142, "Quick, good for most dictation"),
@@ -66,14 +69,8 @@ pub fn dictation(cx: &mut Ctx, p: &mut Page) {
     let install = cx.on(|cx, _| cx.ask(G, "dictInstall", json!([])));
     p.group("")
         .footer(format!("Press {k}, speak, then press it again. Or hold {k} while you speak and let go when you're done. The words are pasted where your cursor is (they stay on the clipboard). Everything stays on this computer.", k = super::super::input::keymap::said(cx, "dictate", "SUPER H")))
-        .row(Row::new("Speech recognition")
-            .visible(!has_binary)
-            .detail(if install_error.is_empty() { "Install whisper.cpp to turn speech into text on this computer. It asks for your password once.".to_string() } else { install_error.clone() })
-            .tone(if install_error.is_empty() { 0 } else { 2 })
-            .buttons(vec![btn(if installing { "Installing…" } else { "Install" }).icon("download-simple").primary().on(installing).off(updating)], install))
         .row(Row::new(if ready { "Ready" } else { "Download a speech model to start" })
-            .visible(has_binary)
-            .detail(if ready { format!("{} to dictate", super::super::input::keymap::said(cx, "dictate", "SUPER H")) } else { "Speech recognition is installed".to_string() })
+            .detail(if ready { format!("{} to dictate", super::super::input::keymap::said(cx, "dictate", "SUPER H")) } else { "Below: it takes a moment".to_string() })
             .tone(if ready { 0 } else { 1 })
             .ctl(G, "icon", String::new())
             .data(vec![Opt::new("").icon(if ready { "check-circle" } else { "info" }).on(ready).style(if ready { 3 } else { 1 })]));
@@ -81,22 +78,27 @@ pub fn dictation(cx: &mut Ctx, p: &mut Page) {
     // The speech model
     let have = d["models"].clone();
     let chosen_cfg = cx.s("dictation.model");
-    let model = if have.get(&chosen_cfg).is_some() { chosen_cfg } else { "base".to_string() };
+    let model = if have.get(&chosen_cfg).is_some() { chosen_cfg } else { TINY.to_string() };
     let downloading = d["downloading"].as_str().unwrap_or("").to_string();
     let progress = d["downloadProgress"].as_f64().unwrap_or(0.0);
     let dl_error = d["downloadError"].as_str().unwrap_or("").to_string();
     let last = d["lastDownload"].as_str().unwrap_or("").to_string();
     let mut rows = Vec::new();
-    for (value, label, mb, what) in MODELS {
+    // (TinyASR first; the Whisper ones once their program is here)
+    let tiny_mb = d["tiny"]["mb"].as_u64().unwrap_or(35) as u32;
+    let tiny_has_lang = d["tiny"]["has"].as_bool().unwrap_or(true);
+    let first = [(TINY, "TinyASR", tiny_mb, if tiny_has_lang { "Quickest, and accurate. The one to use" } else { "Doesn't have your language: choose a Whisper model" })];
+    for (value, label, mb, what) in first.iter().chain(MODELS.iter().filter(|_| has_binary)) {
         let chosen = model == *value;
-        let has = have[*value].as_bool().unwrap_or(false);
+        let has = if *value == TINY { d["tiny"]["ready"].as_bool().unwrap_or(false) } else { have[*value].as_bool().unwrap_or(false) };
+        let can = *value != TINY || tiny_has_lang;
         let loading = downloading == *value;
         let detail = if loading {
             format!("Downloading… {}%", (progress * 100.0).round())
         } else if !dl_error.is_empty() && downloading.is_empty() && last == *value && !has {
             dl_error.clone()
         } else {
-            format!("{what} · {}{}", size(*mb), if has { " · downloaded" } else { "" })
+            format!("{what}{}{}", if can { format!(" · {}", size(*mb)) } else { String::new() }, if has { " · downloaded" } else { "" })
         };
         // Use, Remove (downloaded), Download or Cancel (not yet)
         let mut b = Vec::new();
@@ -113,11 +115,13 @@ pub fn dictation(cx: &mut Ctx, p: &mut Page) {
             if !loading {
                 x = x.icon("download-simple");
             }
-            if !loading && chosen && has_binary {
+            if !loading && chosen {
                 x = x.primary();
             }
-            b.push(x.off(!(loading || downloading.is_empty())));
-            ops.push(if loading { "cancel" } else { "download" });
+            if can {
+                b.push(x.off(!(loading || downloading.is_empty())));
+                ops.push(if loading { "cancel" } else { "download" });
+            }
         }
         let v = value.to_string();
         let id = cx.on(move |cx, a| match ops.get(a.i.max(0) as usize).copied() {
@@ -131,8 +135,16 @@ pub fn dictation(cx: &mut Ctx, p: &mut Page) {
         // for its download, beside the Download button)
         rows.push(Row::new(format!("{label}{}", if chosen && has { " · in use" } else if chosen { " · chosen" } else { "" })).detail(detail).buttons(b, id));
     }
+    if !has_binary {
+        rows.push(
+            Row::new("Whisper models")
+                .detail(if install_error.is_empty() { "For more languages, and larger models that make fewer mistakes but take much longer. Installs whisper.cpp; asks for your password once.".to_string() } else { install_error.clone() })
+                .tone(if install_error.is_empty() { 0 } else { 2 })
+                .buttons(vec![btn(if installing { "Installing…" } else { "Install" }).icon("download-simple").on(installing).off(updating)], install),
+        );
+    }
     let g = p.group("Speech model");
-    g.footer("Bigger models make fewer mistakes but take longer after you stop talking. Models are downloaded once and kept in ~/.local/share/tessera/whisper.");
+    g.footer("TinyASR comes with one small download for each few languages. Of the Whisper models, bigger ones make fewer mistakes but take longer after you stop talking.");
     for r in rows {
         g.row(r);
     }

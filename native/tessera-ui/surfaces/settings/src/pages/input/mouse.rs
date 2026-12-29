@@ -5,7 +5,7 @@
 
 use super::super::super::model::{Ctx, Page, Row};
 use super::{feed, idx};
-use serde_json::json;
+use serde_json::{json, Value};
 
 pub fn mouse(cx: &mut Ctx, p: &mut Page) {
     let mice: Vec<String> = feed(cx)["mice"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -125,6 +125,93 @@ pub fn mouse(cx: &mut Ctx, p: &mut Page) {
     p.end_more();
 
     p.part(cx, "Trackpad", trackpad);
+    // (only with one connected)
+    if feed(cx)["tablets"].as_array().is_some_and(|t| !t.is_empty()) {
+        p.part(cx, "Drawing tablet", tablets);
+    }
+}
+
+/// One tablet's setting (kept by its name: tablet.devices)
+fn with_tablet(all: &Value, name: &str, key: &str, v: Value) -> Value {
+    let mut all = if all.is_object() { all.clone() } else { json!({}) };
+    if !all[name].is_object() {
+        all[name] = json!({});
+    }
+    all[name][key] = v;
+    all
+}
+fn set_tablet(cx: &mut Ctx, name: &str, key: &str, v: Value) {
+    let all = with_tablet(&cx.get("tablet.devices"), name, key, v);
+    cx.set("tablet.devices", all);
+}
+
+/// Drawing tablets without a screen (the host's input/tablet.rs)
+fn tablets(cx: &mut Ctx, p: &mut Page) {
+    let list = feed(cx)["tablets"].as_array().cloned().unwrap_or_default();
+    let displays = feed(cx)["displays"].as_array().cloned().unwrap_or_default();
+    let all = cx.get("tablet.devices");
+    let n = list.len();
+    for (i, t) in list.iter().enumerate() {
+        let name = t["name"].as_str().unwrap_or("").to_string();
+        let set = all.get(&name).cloned().unwrap_or(Value::Null);
+        let on = |k: &str| set[k] == true;
+        let (yours, relative) = (t["yours"] == true, on("relative"));
+        let flip = |cx: &mut Ctx, key: &'static str, now: bool| {
+            let name = name.clone();
+            cx.on(move |cx, _| set_tablet(cx, &name, key, json!(!now)))
+        };
+
+        let mut ids = vec!["all".to_string(), "focused".into()];
+        let mut labels = vec!["All displays".to_string(), "The one in use".into()];
+        for d in &displays {
+            ids.push(d["description"].as_str().unwrap_or("").into());
+            labels.push(d["label"].as_str().filter(|l| !l.is_empty()).or(d["description"].as_str()).unwrap_or("").into());
+        }
+        let chosen = set["display"].as_str().filter(|s| !s.is_empty()).unwrap_or("all").to_string();
+        let gone = !ids.contains(&chosen);
+        if gone {
+            ids.push(chosen.clone());
+            labels.push("Not connected".into());
+        }
+        let at = ids.iter().position(|x| *x == chosen).unwrap_or(0) as i32;
+        let who = name.clone();
+        let pick = cx.on(move |cx, a| {
+            if let Some(id) = ids.get(a.i as usize) {
+                set_tablet(cx, &who, "display", json!(id));
+            }
+        });
+        let area = set["area"].as_f64().unwrap_or(100.0).clamp(20.0, 100.0);
+        let who = name.clone();
+        let sized = cx.on(move |cx, a| set_tablet(cx, &who, "area", json!((a.f as f64).round())));
+        let (rel, keep, left) = (flip(cx, "relative", relative), flip(cx, "keepProportions", on("keepProportions")), flip(cx, "leftHanded", on("leftHanded")));
+
+        let mut foot = if yours { "Set in your custom.lua, so these are off.".to_string() } else { String::new() };
+        if !yours && i + 1 == n {
+            foot = "Buttons on the pen and the tablet are set in your drawing app: Hyprland can't change them.".into();
+        }
+        let g = p.group(t["label"].as_str().unwrap_or(&name));
+        g.footer(foot);
+        g.row(Row::new("Move the pointer like a mouse").detail("From where it is, instead of to the same place on the display").switch(relative, rel).enabled(!yours));
+        g.row(Row::new("Draws on")
+            .visible(!relative)
+            .detail(if gone { "That display isn't connected: until it is, the tablet covers all of them" } else if chosen == "focused" { "The tablet covers the display you're working on" } else { "What the whole tablet covers" })
+            .choice(&labels, at, pick)
+            .width(240.0)
+            .enabled(!yours));
+        if t["sized"] == true {
+            g.row(Row::new("Keep proportions").visible(!relative).detail("A circle on the tablet is a circle on the display; part of the tablet isn't used").switch(on("keepProportions"), keep).enabled(!yours));
+            g.row(Row::new("Area used")
+                .visible(!relative)
+                .detail(if area >= 100.0 { "All of it".to_string() } else { format!("The middle {area:.0}%: smaller hand movements") })
+                .slider(area as f32, 20.0, 100.0, 5.0, sized)
+                .words("Small", "Whole")
+                .width(240.0)
+                .enabled(!yours));
+        }
+        if t["turns"] == true {
+            g.row(Row::new("Left-handed").detail("Turn the tablet around, so its buttons are on the right").switch(on("leftHanded"), left).enabled(!yours));
+        }
+    }
 }
 
 /// The trackpad (trackpad.qml)
@@ -197,4 +284,18 @@ pub fn trackpad(cx: &mut Ctx, p: &mut Page) {
             .row(Row::new("Ignore the trackpad while typing").detail("Stops a resting palm from moving the pointer").switch(typing, tt));
     }
     p.end_more();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_tablet_keeps_its_own() {
+        // (a name with a dot in it is a name, not a path)
+        let a = with_tablet(&Value::Null, "tablet-v1.2-pen", "relative", json!(true));
+        let b = with_tablet(&a, "other", "area", json!(60.0));
+        let c = with_tablet(&b, "tablet-v1.2-pen", "display", json!("focused"));
+        assert_eq!(c, json!({"tablet-v1.2-pen": {"relative": true, "display": "focused"}, "other": {"area": 60.0}}));
+    }
 }

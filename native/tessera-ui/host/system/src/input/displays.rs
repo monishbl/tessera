@@ -13,6 +13,11 @@
 //! desktop until it opens or the other goes (`lid_step`; hypr/tessera/
 //! displays.lua turns it off, and undoes it without the shell).
 //!
+//! The built-in display turned with the computer (rotation.rs says how far,
+//! "displays.turn"): only on screen, never in the settings or monitors.lua.
+//! Everything saved, compared and shown in Settings is the display as it
+//! stands upright (`Turned::own`); only what Hyprland is told is turned.
+//!
 //! DisplayFx: which way a connected/removed display is (the arrangement), the
 //! "runs" the connect overlay shows (modules/osd/DisplayConnect.qml reads
 //! bus "displayfx"), the connect sound and Spaces handover.
@@ -458,6 +463,45 @@ fn mode_same(a: &str, b: &str) -> bool {
     same(&mk(a), &mk(b))
 }
 
+/// The nearest scale Hyprland takes for a mode of W x H: a 120th that leaves
+/// whole pixels both ways, looked for exactly as it does
+/// (CMonitor::applyMonitorRule, src/output/Monitor.cpp, 0.57.2). Settings
+/// offered 175% on 1920x1080, which Hyprland answers with 167% and a red
+/// notice, at each login too (29 Dec)
+pub fn clean_scale(w: i64, h: i64, scale: f64) -> f64 {
+    if w <= 0 || h <= 0 || scale <= 0.0 {
+        return 1.0;
+    }
+    let (w, h) = (w as f64, h as f64);
+    let whole = |s: f64| s > 0.0 && (w / s).fract() == 0.0 && (h / s).fract() == 0.0;
+    let n = (scale * 120.0).round();
+    (0..90).flat_map(|i| [(n + i as f64) / 120.0, (n - i as f64) / 120.0]).find(|s| whole(*s)).unwrap_or(1.0)
+}
+
+/// …for a saved display, by its own mode, else the one it's in
+fn clean_for(m: &Mon, mode: &str, scale: f64) -> f64 {
+    let (w, h) = mode_parts(mode).map_or((m.width, m.height), |(w, h, _)| (w, h));
+    if w <= 0 || h <= 0 { scale } else { clean_scale(w, h, scale) }
+}
+
+/// The scales to offer for a display: the usual ones as Hyprland can do them
+/// there, the larger only where they leave room for a window, and its own
+pub fn offered_scales(w: i64, h: i64, now: f64) -> Vec<f64> {
+    let (long, short) = (w.max(h) as f64, w.min(h) as f64);
+    let mut out: Vec<f64> = Vec::new();
+    for v in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+        let c = clean_scale(w, h, v);
+        if (c <= 1.0 || (long / c >= 960.0 && short / c >= 540.0)) && !out.iter().any(|o| (o - c).abs() < 0.01) {
+            out.push(c);
+        }
+    }
+    if now > 0.0 && !out.iter().any(|o| (o - now).abs() < 0.01) {
+        out.push(now);
+    }
+    out.sort_by(f64::total_cmp);
+    out
+}
+
 /// Logical size: what windows see (scaled, turned for 90°/270°)
 pub fn logical_size(m: &Mon, s: Option<(&str, f64, i64)>) -> (i64, i64) {
     let (mode, scale, transform) = s.map(|(a, b, c)| (a.to_string(), b, c)).unwrap_or((m.mode.clone(), m.scale, m.transform));
@@ -471,6 +515,94 @@ pub fn logical_size(m: &Mon, s: Option<(&str, f64, i64)>) -> (i64, i64) {
 
 fn st_json(s: &St) -> Value {
     json!({"mode": s.mode, "x": s.x, "y": s.y, "scale": s.scale, "transform": s.transform, "enabled": s.enabled, "mirror": s.mirror})
+}
+
+// ── Turned with the computer ──────────────────────────────────────────────
+
+/// Is this display really on?
+fn is_lit(outs: &[Out], name: &str) -> bool {
+    outs.iter().any(|o| o.name == name && o.on)
+}
+
+/// Where a display is and which way up
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub x: i64,
+    pub y: i64,
+    pub transform: i64,
+}
+
+fn place_of(m: &Mon) -> Place {
+    Place { x: m.x, y: m.y, transform: m.transform }
+}
+
+/// The built-in display while the computer is turned
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turned {
+    pub name: String,
+    /// quarter turns from upright
+    pub turn: i64,
+    /// how it stands upright: what the settings know
+    pub own: Place,
+    /// what Hyprland was told last
+    pub sent: Place,
+}
+
+/// A transform `turn` quarter turns on. On top of the display's own: many
+/// tablets' panels are built in sideways, and stand upright at 90° or 270°
+pub fn turned_transform(own: i64, turn: i64) -> i64 {
+    own / 4 * 4 + (own % 4 + turn).rem_euclid(4)
+}
+
+/// Where a display of `w` x `h` goes, turned: on the edge it shares with its
+/// neighbours, so the pointer still reaches them, and over none of them. None:
+/// there is no such place (one on each side), so it doesn't turn
+pub fn turned_place(own: Place, (w, h): (i64, i64), turn: i64, others: &[(i64, i64, i64, i64)]) -> Option<Place> {
+    let transform = turned_transform(own.transform, turn);
+    if turn % 2 == 0 {
+        return Some(Place { transform, ..own });
+    }
+    let over = |x: i64, y: i64, w: i64, h: i64| others.iter().any(|o| x < o.0 + o.2 && o.0 < x + w && y < o.1 + o.3 && o.1 < y + h);
+    let beside = |x: i64, y: i64, w: i64, h: i64| {
+        others
+            .iter()
+            .filter(|o| {
+                let across = y < o.1 + o.3 && o.1 < y + h;
+                let down = x < o.0 + o.2 && o.0 < x + w;
+                (across && (x + w == o.0 || o.0 + o.2 == x)) || (down && (y + h == o.1 || o.1 + o.3 == y))
+            })
+            .count()
+    };
+    let before = beside(own.x, own.y, w, h);
+    let (right, bottom) = (own.x + w - h, own.y + h - w);
+    [(own.x, own.y), (right, own.y), (own.x, bottom), (right, bottom)]
+        .into_iter()
+        .find(|(x, y)| !over(*x, *y, h, w) && beside(*x, *y, h, w) >= before)
+        .map(|(x, y)| Place { x, y, transform })
+}
+
+/// The turned display, noted for a shell that starts again meanwhile: what it
+/// finds on screen isn't how the display stands
+fn turned_note() -> std::path::PathBuf {
+    tessera_core::util::xdg("XDG_RUNTIME_DIR", ".cache").join("tessera-turned.json")
+}
+
+fn session() -> String {
+    std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default()
+}
+
+pub fn turned_text(t: &Turned, session: &str) -> String {
+    let p = |p: &Place| json!([p.x, p.y, p.transform]);
+    json!({"session": session, "name": t.name, "turn": t.turn, "own": p(&t.own), "sent": p(&t.sent)}).to_string()
+}
+
+/// …read back: this Hyprland's, and still so on screen
+pub fn turned_from(text: &str, session: &str, mons: &[Mon]) -> Option<Turned> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let p = |v: &Value| Some(Place { x: v[0].as_i64()?, y: v[1].as_i64()?, transform: v[2].as_i64()? });
+    let t = Turned { name: v["name"].as_str()?.into(), turn: v["turn"].as_i64()?, own: p(&v["own"])?, sent: p(&v["sent"])? };
+    let on_screen = mons.iter().any(|m| m.name == t.name && place_of(m) == t.sent);
+    (v["session"].as_str() == Some(session) && on_screen).then_some(t)
 }
 
 // ── DisplayFx's geometry ──────────────────────────────────────────────────
@@ -639,6 +771,15 @@ pub struct Displays {
     lid_watch: Option<Watch>,
     /// the built-in display while the lid has it off: how it was
     lid_away: Option<(String, St)>,
+    // Turned with the computer
+    /// quarter turns from upright, as rotation.rs says
+    turn: i64,
+    turned: Option<Turned>,
+    /// the config was read again, which puts the display upright: seen at the
+    /// next read
+    turn_reloaded: bool,
+    /// what was last asked for, and how often in a row it wasn't done
+    turn_asked: Option<(Place, u8)>,
 }
 
 impl Displays {
@@ -683,14 +824,18 @@ impl Displays {
             .iter()
             .map(|m| {
                 let (lw, lh) = logical_size(m, None);
-                let scales: Vec<Value> = [1.0, 1.25, 1.5, 1.75, 2.0, (m.scale * 100.0).round() / 100.0]
+                let scales: Vec<Value> = offered_scales(m.width, m.height, m.scale)
                     .iter()
                     .map(|v| {
                         let (w, h) = logical_size(m, Some((&m.mode, *v, m.transform)));
                         json!({"v": v, "w": w, "h": h})
                     })
                     .collect();
+                // (Settings arranges and rotates the display as it stands upright)
+                let up = self.state_of(m);
+                let (uw, uh) = logical_size(m, Some((&m.mode, m.scale, up.transform)));
                 json!({
+                    "own": {"x": up.x, "y": up.y, "w": uw, "h": uh, "transform": up.transform},
                     "name": m.name, "description": m.description, "label": m.label, "width": m.width, "height": m.height,
                     "refresh": m.refresh, "mode": m.mode, "x": m.x, "y": m.y, "scale": m.scale, "transform": m.transform,
                     "enabled": m.enabled, "lidClosed": self.lid_away.as_ref().is_some_and(|(n, _)| *n == m.name), "mirror": m.mirror, "builtIn": m.built_in, "modes": m.modes,
@@ -728,16 +873,40 @@ impl Displays {
     fn now_of(&self, m: &Mon) -> St {
         match &self.lid_away {
             Some((n, s)) if *n == m.name && !m.enabled => s.clone(),
-            _ => Self::state_of(m),
+            _ => self.state_of(m),
         }
     }
 
-    fn state_of(m: &Mon) -> St {
+    /// …the one turned with the computer, as it stands upright
+    fn state_of(&self, m: &Mon) -> St {
         let mut mode = m.mode.clone();
         if let Some(kept) = Self::kept_rate(&m.name) {
             mode = format!("{}x{}@{}", m.width, m.height, rate_text(kept));
         }
-        St { mode, x: m.x, y: m.y, scale: m.scale, transform: m.transform, enabled: m.enabled, mirror: m.mirror.clone() }
+        let p = self.turned.as_ref().filter(|t| t.name == m.name).map_or_else(|| place_of(m), |t| t.own);
+        St { mode, x: p.x, y: p.y, scale: m.scale, transform: p.transform, enabled: m.enabled, mirror: m.mirror.clone() }
+    }
+
+    /// What Hyprland is told for a display that should be `s`: turned with the
+    /// computer. `entries`: other changes made with it
+    fn as_turned(&self, name: &str, s: &St, entries: &[(String, St)]) -> St {
+        let Some(t) = self.turned.as_ref().filter(|t| t.name == name && t.turn != 0) else { return s.clone() };
+        let Some(m) = self.monitors.iter().find(|m| m.name == name).filter(|_| s.enabled && s.mirror.is_empty()) else { return s.clone() };
+        let others: Vec<(i64, i64, i64, i64)> = self
+            .monitors
+            .iter()
+            .filter(|o| o.name != name)
+            .filter_map(|o| {
+                let e = entries.iter().rev().find(|(n, _)| *n == o.name).map_or_else(|| self.state_of(o), |(_, s)| s.clone());
+                let (w, h) = logical_size(o, Some((&e.mode, e.scale, e.transform)));
+                (e.enabled && e.mirror.is_empty()).then_some((e.x, e.y, w, h))
+            })
+            .collect();
+        let own = Place { x: s.x, y: s.y, transform: s.transform };
+        match turned_place(own, logical_size(m, Some((&s.mode, s.scale, s.transform))), t.turn, &others) {
+            Some(p) => St { x: p.x, y: p.y, transform: p.transform, ..s.clone() },
+            None => s.clone(),
+        }
     }
 
     fn save(&mut self, map: &[Saved]) {
@@ -789,6 +958,17 @@ impl Displays {
         if entries.is_empty() {
             return;
         }
+        // (a change to the display that's turned is to how it stands upright)
+        if let Some(name) = self.turned.as_ref().map(|t| t.name.clone()) {
+            if let Some((_, s)) = entries.iter().rev().find(|(n, s)| *n == name && s.enabled) {
+                let now = self.as_turned(&name, s, &entries);
+                if let Some(t) = self.turned.as_mut() {
+                    t.own = Place { x: s.x, y: s.y, transform: s.transform };
+                    t.sent = Place { x: now.x, y: now.y, transform: now.transform };
+                }
+                self.turned_save();
+            }
+        }
         hyprctl_eval(&self.rules(&entries).iter().map(|(n, s)| spec(n, s)).collect::<Vec<_>>().join("\n"));
         self.settle_gen += 1;
         after(h.sender("Displays"), 700, M::Settle(self.settle_gen));
@@ -800,10 +980,10 @@ impl Displays {
     fn rules(&self, entries: &[(String, St)]) -> Vec<(String, St)> {
         let mons = &self.monitors;
         let sel = |n: &str| mons.iter().find(|m| m.name == n).map_or_else(|| n.to_string(), |m| key_of(m, mons).0);
-        let mut out: Vec<(String, St)> = entries.iter().map(|(n, s)| (sel(n), St { mirror: mirror_sel(&s.mirror, mons), ..s.clone() })).collect();
+        let mut out: Vec<(String, St)> = entries.iter().map(|(n, s)| (sel(n), St { mirror: mirror_sel(&s.mirror, mons), ..self.as_turned(n, s, entries) })).collect();
         for m in mons.iter().filter(|m| !entries.iter().any(|(n, _)| *n == m.name)) {
             if out.iter().any(|(s, _)| reaches(s, m)) {
-                let now = Self::state_of(m);
+                let now = self.as_turned(&m.name, &self.state_of(m), entries);
                 out.push((sel(&m.name), St { mirror: mirror_sel(&now.mirror, mons), ..now }));
             }
         }
@@ -823,7 +1003,10 @@ impl Displays {
         let mut todo: Vec<(String, St)> = Vec::new();
         for m in &self.monitors {
             let Some(i) = entry_of(&saved, m, &self.monitors) else { continue };
-            let s = &St { mirror: mirror_now(&saved[i].st.mirror, &self.monitors), ..saved[i].st.clone() };
+            let own = &saved[i].st;
+            // (a scale saved before 29 Dec may be one Hyprland doesn't take: it
+            // never matched what's on screen, and was asked for again each time)
+            let s = &St { mirror: mirror_now(&own.mirror, &self.monitors), scale: clean_for(m, &own.mode, own.scale), ..own.clone() };
             let mut now = self.now_of(m);
             if Self::kept_rate(&m.name).is_some() {
                 now.mode = s.mode.clone();
@@ -888,6 +1071,7 @@ impl Displays {
             if next.enabled && (next.mode.is_empty() || next.mode.starts_with("0x0")) {
                 next.mode = "preferred".into();
             }
+            next.scale = clean_for(m, &next.mode, next.scale); // (another resolution may not take the scale it had)
             if next.enabled && !old.enabled && had.is_none() && changes.get("x").is_none() {
                 next.x = self
                     .monitors
@@ -1055,9 +1239,9 @@ impl Displays {
             LidDo::Off(name) => {
                 let Some(m) = self.monitors.iter().find(|m| m.name == name) else { return };
                 // (as it is on screen, whatever Settings has saved)
-                let now = St { mode: m.mode.clone(), enabled: true, ..Self::state_of(m) };
+                let now = St { mode: m.mode.clone(), enabled: true, ..self.state_of(m) };
                 let sel = key_of(m, &self.monitors).0;
-                let on = table(&sel, &St { mirror: mirror_sel(&now.mirror, &self.monitors), ..now.clone() });
+                let on = table(&sel, &St { mirror: mirror_sel(&now.mirror, &self.monitors), ..self.as_turned(&name, &now, &[]) });
                 hyprctl_eval(&format!("if TESSERA_LID_CLOSE then TESSERA_LID_CLOSE({}, {on}) end", lua_str(&name)));
                 self.lid_away = Some((name, now));
                 self.settle(h);
@@ -1069,6 +1253,70 @@ impl Displays {
                 self.settle(h);
             }
         }
+    }
+
+    // ── Turned with the computer ──
+
+    fn turned_save(&self) {
+        let (file, text) = (turned_note(), self.turned.as_ref().map(|t| turned_text(t, &session())));
+        tessera_core::cfgfile::FILES.run(move || {
+            let _ = match text {
+                Some(t) => std::fs::write(file, t),
+                None => std::fs::remove_file(file),
+            };
+        });
+    }
+
+    /// After a config reload the display is as its rules say again, upright
+    fn turn_seen(&mut self) {
+        let Some(t) = self.turned.as_mut().filter(|_| self.turn_reloaded) else { return };
+        let Some(live) = self.monitors.iter().find(|m| m.name == t.name && m.enabled).map(place_of) else { return };
+        if live != t.sent {
+            (t.own, t.sent, t.turn) = (live, live, 0);
+            self.turn_reloaded = false;
+            self.turn_asked = None;
+        }
+    }
+
+    /// The built-in display as the computer is held. Under a closed lid it
+    /// waits; asked for three times without effect, it stays as it is
+    fn turn_step(&mut self, h: &mut Host) {
+        if self.lid_away.is_some() || (self.turned.is_none() && self.turn == 0) {
+            return;
+        }
+        // (a sandbox's only display is a window: it stands for the built-in one)
+        let alone = Self::sandbox() && self.monitors.len() == 1;
+        // (really on: beside only virtual displays, `monitors` has one that's off as on)
+        let Some(m) = self.monitors.iter().find(|m| (m.built_in || alone) && m.enabled && m.mirror.is_empty() && (Self::sandbox() || is_lit(&self.outs, &m.name))).cloned() else { return };
+        let live = place_of(&m);
+        let mut t = self.turned.take().filter(|t| t.name == m.name).unwrap_or(Turned { name: m.name.clone(), turn: 0, own: live, sent: live });
+        t.turn = self.turn;
+        self.turned = Some(t);
+        // (its mode as it is now: a cool-down's lower rate stays)
+        let own = St { mode: m.mode.clone(), ..self.state_of(&m) };
+        let next = self.as_turned(&m.name, &own, &[]);
+        let place = Place { x: next.x, y: next.y, transform: next.transform };
+        if place == live {
+            if let Some(t) = self.turned.as_mut() {
+                t.sent = live;
+            }
+            if self.turn == 0 {
+                self.turned = None;
+            }
+            self.turn_asked = None;
+            self.turned_save();
+            return;
+        }
+        let tries = self.turn_asked.filter(|(p, _)| *p == place).map_or(0, |(_, n)| n);
+        if tries >= 3 {
+            return;
+        }
+        self.turn_asked = Some((place, tries + 1));
+        self.turn_reloaded = false;
+        self.eval_all(h, &[(m.name, own)]);
+        // (soon: touch and pens follow what's published)
+        self.settle_gen += 1;
+        after(h.sender("Displays"), 250, M::Settle(self.settle_gen));
     }
 
     fn settle(&mut self, h: &Host) {
@@ -1365,6 +1613,14 @@ impl Service for Displays {
             "identify" => self.identify(h),
             "refresh" => self.refresh(h),
             "preview" => self.preview(h, a(0).as_str().unwrap_or(""), a(1).as_str().unwrap_or("left")),
+            // [quarter turns from upright] (rotation.rs)
+            "turn" => {
+                self.turn = a(0).as_i64().unwrap_or(0).rem_euclid(4);
+                self.turn_asked = None;
+                if self.loaded {
+                    self.turn_step(h);
+                }
+            }
             "finish" => self.finish(h, a(0).as_i64().unwrap_or(0)),
             other => eprintln!("tessera-ui: displays: no call {other}"),
         }
@@ -1382,6 +1638,7 @@ impl Service for Displays {
                     "configreloaded" | "monitoraddedv2" => {
                         if e.name == "configreloaded" {
                             self.lid_away = None; // (a reload turns it on again: asked for anew)
+                            self.turn_reloaded = true;
                         }
                         self.restore_pending = true;
                         self.restore_gen += 1;
@@ -1411,6 +1668,10 @@ impl Service for Displays {
                     }
                     let first = !self.loaded;
                     self.loaded = true;
+                    if first {
+                        self.turned = turned_from(&std::fs::read_to_string(turned_note()).unwrap_or_default(), &session(), &self.monitors);
+                    }
+                    self.turn_seen();
                     self.migrate();
                     // (only a laptop has a lid; logind answers on any computer)
                     if first && !Self::sandbox() && self.outs.iter().any(|o| o.built_in) {
@@ -1426,6 +1687,7 @@ impl Service for Displays {
                         self.eval_all(h, &[]);
                     }
                     self.lid_step(h);
+                    self.turn_step(h);
                     self.publish();
                 }
                 if self.read_again {
@@ -1664,6 +1926,28 @@ mod tests {
     }
 
     #[test]
+    fn scales_are_ones_hyprland_takes() {
+        let pc = |s: f64| (s * 100.0).round() as i64;
+        let offered = |w, h, now| offered_scales(w, h, now).into_iter().map(pc).collect::<Vec<_>>();
+        // whole pixels for every scale offered, on the sizes there are
+        for (w, h) in [(1366, 768), (1920, 1080), (1920, 1200), (2256, 1504), (2560, 1440), (2560, 1600), (2880, 1800), (3440, 1440), (3840, 2160), (5120, 1440), (5120, 2880), (800, 1280), (1080, 1920)] {
+            for s in offered_scales(w, h, 1.0) {
+                assert!((w as f64 / s).fract() == 0.0 && (h as f64 / s).fract() == 0.0, "{w}x{h} at {s}");
+                assert_eq!(clean_scale(w, h, s), s, "{w}x{h} at {s}: stays as it is");
+            }
+        }
+        // 1.75 on 1080p isn't one (Hyprland's own answer, then its notice)
+        assert!((clean_scale(1920, 1080, 1.75) - 200.0 / 120.0).abs() < 1e-9);
+        assert!((clean_scale(2256, 1504, 1.25) - 141.0 / 120.0).abs() < 1e-9);
+        assert_eq!(offered(1366, 768, 1.0), [100]); // (nothing larger leaves room)
+        assert!(offered(3840, 2160, 1.0).contains(&300), "a sharp 4K laptop");
+        assert!(!offered(1920, 1080, 1.0).contains(&300));
+        // the one it's at is always there
+        assert!(offered(1280, 720, 2.0).contains(&200));
+        assert_eq!(clean_scale(0, 0, 1.5), 1.0); // (no mode yet)
+    }
+
+    #[test]
     fn another_monitor_on_the_same_port_keeps_its_own_settings() {
         let home = mon("DP-1", "Dell U2720Q AAA");
         let work = mon("DP-1", "LG 27UK BBB");
@@ -1742,6 +2026,71 @@ mod tests {
         let d = Displays { monitors: vec![m.clone()], lid_away: Some(("eDP-1".into(), plain(true))), ..Displays::default() };
         assert_eq!(d.now_of(&m), plain(true));
         assert!(!Displays::default().now_of(&m).enabled);
+    }
+
+    #[test]
+    fn a_built_in_screen_thats_off_is_never_turned() {
+        // beside only a virtual display, the list has the laptop's as on
+        let list = [json!({"name": "eDP-1", "disabled": true, "width": 1920, "height": 1080}), json!({"name": "HEADLESS-1", "disabled": false, "width": 1920, "height": 1080, "focused": true})];
+        assert!(parse(&list)[0].enabled);
+        assert!(!is_lit(&outs_of(&list), "eDP-1"));
+        let list = [json!({"name": "eDP-1", "disabled": false, "width": 1920, "height": 1080, "focused": true})];
+        assert!(is_lit(&outs_of(&list), "eDP-1"));
+    }
+
+    #[test]
+    fn turned_on_the_edge_it_shares() {
+        let own = Place { x: 0, y: 0, transform: 0 };
+        let size = (1536, 960);
+        let at = |turn, others: &[(i64, i64, i64, i64)]| turned_place(own, size, turn, others).map(|p| (p.x, p.y, p.transform));
+        assert_eq!(at(1, &[]), Some((0, 0, 1)));
+        assert_eq!(at(3, &[]), Some((0, 0, 3)));
+        assert_eq!(at(2, &[(1536, 0, 1920, 1080)]), Some((0, 0, 2)));
+        // a display on the right, left, above and below: still beside it
+        assert_eq!(at(1, &[(1536, 0, 1920, 1080)]), Some((576, 0, 1)));
+        assert_eq!(at(1, &[(-1920, 0, 1920, 1080)]), Some((0, 0, 1)));
+        assert_eq!(at(1, &[(0, -1080, 1920, 1080)]), Some((0, 0, 1)));
+        assert_eq!(at(1, &[(0, 960, 1920, 1080)]), Some((0, -576, 1)));
+        // one on each side: no place that reaches both
+        assert_eq!(at(1, &[(-1920, 0, 1920, 1080), (1536, 0, 1920, 1080)]), None);
+        // a panel built in sideways, and a flipped one
+        assert_eq!(turned_transform(3, 1), 0);
+        assert_eq!(turned_transform(1, 3), 0);
+        assert_eq!(turned_transform(5, 1), 6);
+        assert_eq!(turned_transform(7, 1), 4);
+    }
+
+    #[test]
+    fn a_turned_display_is_saved_as_it_stands_upright() {
+        let mut m = mon("eDP-1", "BOE 0x0 1");
+        (m.x, m.y, m.transform) = (0, 0, 1);
+        let t = Turned { name: "eDP-1".into(), turn: 1, own: Place { x: 0, y: 0, transform: 0 }, sent: Place { x: 0, y: 0, transform: 1 } };
+        let mut d = Displays { monitors: vec![m.clone()], turned: Some(t.clone()), turn: 1, ..Displays::default() };
+        assert_eq!(d.now_of(&m).transform, 0, "saved and compared upright");
+        // whatever Hyprland is told about it is turned, by its own rotation too
+        let rule = |d: &Displays, transform| d.rules(&[("eDP-1".into(), St { transform, ..d.state_of(&m) })])[0].1.transform;
+        assert_eq!(rule(&d, 0), 1);
+        assert_eq!(rule(&d, 2), 3);
+        // a reload put it upright: that's how it stands
+        d.turn_reloaded = true;
+        d.turn_seen();
+        assert_eq!(d.turned.as_ref().unwrap(), &t, "read before the reload was done: nothing learned");
+        d.monitors[0].transform = 3;
+        d.turn_seen();
+        assert_eq!((d.turned.as_ref().unwrap().own.transform, d.turned.as_ref().unwrap().turn), (3, 0));
+    }
+
+    #[test]
+    fn a_turned_display_is_known_to_a_shell_started_again() {
+        let mut m = mon("eDP-1", "");
+        let t = Turned { name: "eDP-1".into(), turn: 1, own: place_of(&m), sent: Place { x: 5, y: 6, transform: 1 } };
+        (m.x, m.y, m.transform) = (5, 6, 1);
+        let text = turned_text(&t, "abc");
+        assert_eq!(turned_from(&text, "abc", &[m.clone()]), Some(t));
+        assert_eq!(turned_from(&text, "other", &[m.clone()]), None, "another login");
+        m.transform = 0;
+        assert_eq!(turned_from(&text, "abc", &[m]), None, "upright since");
+        assert_eq!(turned_from("", "abc", &[]), None);
     }
 
     #[test]

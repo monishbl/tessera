@@ -1,0 +1,295 @@
+// Pinned apps and saved spaces, with their apps' icons (core wm/pins.rs):
+// in Search while its field is empty (PinsPanel), and in one line under the
+// Overview's field (PinsRow). search.rs fills PinsState.
+
+import { Theme } from "@tessera/theme.slint";
+
+export struct SPinApp {
+    name: string,
+    icon: image,
+    has-icon: bool,
+}
+
+export struct SPinSpace {
+    name: string,
+    sub: string,
+    icons: [image],
+    more: int, // apps past the icons shown
+    setup: bool, // a usual setup, not saved yet
+}
+
+export global PinsState {
+    in property <[SPinApp]> apps;
+    in property <[SPinSpace]> spaces;
+    in property <bool> shown; // Search's panel: the field is empty
+    in property <int> sel: -1; // the arrow keys' (the apps, then the spaces)
+    callback open(int);
+    callback remove(int);
+    callback save(int);
+    // (Search's panel: 8 apps, 3 spaces a line; pins.rs's step counts so too)
+    out property <int> app-lines: ceil(apps.length / 8);
+    out property <int> space-lines: ceil(spaces.length / 3);
+    out property <length> app-h: 84px;
+    out property <length> space-h: 56px;
+    out property <length> head-h: 26px;
+    out property <length> panel-h: (apps.length > 0 ? head-h + app-lines * app-h : 0) + (spaces.length > 0 ? head-h + space-lines * (space-h + 6px) : 0);
+}
+
+// The × that takes a pin off
+component Off inherits Rectangle {
+    callback clicked();
+    out property <bool> hot: ta.has-hover;
+    in property <string> label;
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    background: Theme.material ? Theme.m3-surface-container-highest : Theme.dark ? #4a4a50 : #ffffff;
+    border-width: 0.5px;
+    border-color: Theme.separator;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    for a in [45deg, -45deg]: Rectangle {
+        width: 8px;
+        height: 1.5px;
+        border-radius: 0.75px;
+        background: Theme.label;
+        transform-rotation: a;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component AppTile inherits Rectangle {
+    in property <SPinApp> app;
+    in property <bool> selected;
+    in property <bool> named: true;
+    in property <length> icon: 44px;
+    in property <bool> enabled: true;
+    callback open();
+    callback remove();
+    property <bool> hot: ta.has-hover || off.hot;
+    border-radius: Theme.material ? 20px : 14px;
+    background: selected ? (Theme.material ? Theme.m3-secondary-container : Theme.accent) : ta.pressed ? Theme.fill-pressed : hot ? Theme.fill : transparent;
+    animate background { duration: Theme.hover; }
+    accessible-role: button;
+    accessible-label: "Open " + app.name;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.open(); }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+    pic := Image {
+        x: (parent.width - self.width) / 2;
+        y: named ? 8px : (parent.height - self.height) / 2;
+        width: root.icon;
+        height: root.icon;
+        source: app.icon;
+        visible: app.has-icon;
+        transform-scale: ta.pressed ? 0.94 : 1;
+        animate transform-scale { duration: Theme.motion(120ms); }
+        accessible-role: none;
+    }
+    if named: Text {
+        x: 4px;
+        y: 8px + root.icon + 5px;
+        width: parent.width - 8px;
+        text: app.name;
+        color: selected ? (Theme.material ? Theme.m3-on-secondary-container : Theme.on-accent) : Theme.label;
+        font-size: Theme.caption;
+        horizontal-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    off := Off {
+        x: pic.x + pic.width - 11px;
+        y: pic.y - 6px;
+        visible: root.enabled && hot;
+        label: "Unpin " + app.name;
+        clicked => { root.remove(); }
+    }
+}
+
+// A space: its apps' icons over one another, its name
+component SpaceTile inherits Rectangle {
+    in property <SPinSpace> space;
+    in property <bool> selected;
+    in property <bool> lined: true; // the second line ("3 apps")
+    in property <length> icon: 26px;
+    in property <bool> enabled: true;
+    callback open();
+    callback save();
+    property <int> faces: space.icons.length;
+    property <length> step: icon * 0.68;
+    property <length> stack: faces > 0 ? icon + (faces - 1) * step : 0px;
+    property <color> ink: selected ? (Theme.material ? Theme.m3-on-secondary-container : Theme.on-accent) : Theme.label;
+    // (its width with everything shown: the Overview's row)
+    out property <length> natural: 12px + stack + (space.more > 0 ? 24px : 0px) + 8px + min(180px, name.preferred-width) + 14px + (space.setup ? keep.width + 6px : 0px);
+    border-radius: Theme.material ? min(20px, self.height / 2) : min(14px, self.height / 2);
+    background: selected ? (Theme.material ? Theme.m3-secondary-container : Theme.accent) : ta.pressed ? Theme.fill-pressed : ta.has-hover ? Theme.fill-hover : Theme.fill;
+    animate background { duration: Theme.hover; }
+    accessible-role: button;
+    accessible-label: (space.setup ? "Open your usual setup: " : "Open the saved space ") + space.name;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.open(); }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+    for pic[i] in space.icons: Image {
+        x: 12px + i * step;
+        y: (parent.height - self.height) / 2;
+        width: root.icon;
+        height: root.icon;
+        source: pic;
+        accessible-role: none;
+    }
+    if space.more > 0: Text {
+        x: 12px + stack + 3px;
+        height: 100%;
+        text: "+" + space.more;
+        color: ink.with-alpha(0.7);
+        font-size: Theme.caption;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    VerticalLayout {
+        x: 12px + stack + (space.more > 0 ? 24px : 0px) + 8px;
+        width: parent.width - self.x - 12px - (space.setup ? keep.width : 0px);
+        alignment: center;
+        name := Text {
+            text: space.name;
+            color: ink;
+            font-size: Theme.body;
+            font-weight: 500;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if lined: Text {
+            text: space.sub;
+            color: ink.with-alpha(0.65);
+            font-size: Theme.caption;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+    keep := Rectangle {
+        visible: space.setup;
+        x: parent.width - self.width - 6px;
+        y: (parent.height - self.height) / 2;
+        width: k-t.preferred-width + 16px;
+        height: 24px;
+        border-radius: 12px;
+        background: k-ta.pressed ? Theme.fill-pressed : k-ta.has-hover ? Theme.fill-hover : transparent;
+        accessible-role: button;
+        accessible-label: "Keep " + space.name + " as a saved space";
+        accessible-enabled: root.enabled;
+        accessible-action-default => { root.save(); }
+        k-t := Text {
+            text: "Save";
+            color: ink.with-alpha(0.75);
+            font-size: Theme.caption;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        k-ta := TouchArea {
+            enabled: root.enabled && space.setup;
+            mouse-cursor: pointer;
+            clicked => { root.save(); }
+        }
+    }
+}
+
+component Head inherits Text {
+    height: PinsState.head-h;
+    color: Theme.material ? Theme.m3-primary : Theme.secondary;
+    font-size: Theme.material ? 14px : Theme.caption;
+    font-weight: Theme.material ? 500 : 600;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+// Search's: the apps in lines of eight, the spaces in lines of three
+export component PinsPanel inherits Rectangle {
+    property <length> app-w: self.width / 8;
+    property <length> space-w: (self.width - 12px) / 3;
+    property <length> spaces-y: PinsState.apps.length > 0 ? PinsState.head-h + PinsState.app-lines * PinsState.app-h : 0px;
+    height: PinsState.panel-h;
+    if PinsState.apps.length > 0: Head {
+        x: 10px;
+        y: 0px;
+        text: "Pinned";
+    }
+    for a[i] in PinsState.apps: AppTile {
+        x: mod(i, 8) * app-w;
+        y: PinsState.head-h + floor(i / 8) * PinsState.app-h;
+        width: app-w;
+        height: PinsState.app-h - 4px;
+        app: a;
+        selected: PinsState.sel == i;
+        open => { PinsState.open(i); }
+        remove => { PinsState.remove(i); }
+    }
+    if PinsState.spaces.length > 0: Head {
+        x: 10px;
+        y: spaces-y;
+        text: "Spaces";
+    }
+    for s[i] in PinsState.spaces: SpaceTile {
+        x: mod(i, 3) * (space-w + 6px);
+        y: spaces-y + PinsState.head-h + floor(i / 3) * (PinsState.space-h + 6px);
+        width: space-w;
+        height: PinsState.space-h;
+        space: s;
+        selected: PinsState.sel == PinsState.apps.length + i;
+        open => { PinsState.open(PinsState.apps.length + i); }
+        save => { PinsState.save(PinsState.apps.length + i); }
+    }
+}
+
+// The Overview's: one line under the field, the apps, then the spaces. As
+// many as fit the screen (the spaces give way first)
+export component PinsRow inherits Rectangle {
+    in property <bool> enabled: true;
+    height: 40px;
+    property <int> n-apps: min(PinsState.apps.length, max(0, floor((self.width - 80px) / 44px)));
+    property <int> n-spaces: min(PinsState.spaces.length, max(0, floor((self.width - 80px - n-apps * 44px - 20px) / 200px)));
+    HorizontalLayout {
+        alignment: center;
+        spacing: 4px;
+        for a[i] in PinsState.apps: AppTile {
+            visible: i < n-apps;
+            width: i < n-apps ? 40px : 0px;
+            app: a;
+            named: false;
+            icon: 32px;
+            enabled: root.enabled && i < n-apps;
+            open => { PinsState.open(i); }
+            remove => { PinsState.remove(i); }
+        }
+        if n-apps > 0 && n-spaces > 0: Rectangle {
+            width: 17px;
+            Rectangle {
+                width: 1px;
+                height: 22px;
+                background: Theme.separator;
+            }
+        }
+        for s[i] in PinsState.spaces: SpaceTile {
+            visible: i < n-spaces;
+            width: i < n-spaces ? min(196px, self.natural) : 0px;
+            space: s;
+            lined: false;
+            icon: 22px;
+            enabled: root.enabled && i < n-spaces;
+            open => { PinsState.open(PinsState.apps.length + i); }
+            save => { PinsState.save(PinsState.apps.length + i); }
+        }
+    }
+}

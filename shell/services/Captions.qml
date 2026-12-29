@@ -18,7 +18,7 @@ Singleton {
     readonly property string script: Quickshell.shellDir + "/assets/scripts/captions.py"
 
     // What it needs: whisper.cpp and the Tiny model (Dictation's)
-    readonly property bool hasBinary: Dictation.hasBinary
+    readonly property bool hasBinary: !!Dictation.info.binary // (whisper-cli: captions here use the Tiny model)
     readonly property bool hasModel: Dictation.info.models?.tiny ?? false
     readonly property bool ready: hasBinary && hasModel
     readonly property bool running: helper.running

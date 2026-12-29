@@ -128,6 +128,68 @@ class DiscreteGpu(unittest.TestCase):
         shutil.rmtree(self.sys / "class/drm/card1")
         self.assertEqual(self.run_lua(), "")  # (NVIDIA alone: gpu.lua's case, nothing to choose)
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_mode_setting_only_root_may_read(self):
+        # (NVIDIA's drivers up to 590 at least: 0400)
+        self.hybrid()
+        self.want()
+        p = self.sys / "module/nvidia_drm/parameters/modeset"
+        p.chmod(0)
+        self.assertIn("AQ_DRM_DEVICES", self.run_lua())
+        # its card without outputs: mode setting is off (or it has none)
+        self.state.unlink()
+        for o in ("card0-DP-1", "card0-HDMI-A-1"):
+            shutil.rmtree(self.sys / "class/drm" / o)
+        self.assertEqual(self.run_lua(), "")
+        self.assertEqual(self.state_text(), "")
+
+    def test_nouveau_is_not_nvidias_driver(self):
+        self.hybrid()
+        self.want()
+        shutil.rmtree(self.sys / "module/nvidia_drm")
+        self.assertEqual(self.run_lua(), "")
+
+    def test_a_usb_display_adapter_is_not_a_second_gpu(self):
+        self.want()
+        self.card(0, "0x10de", [("DP-1", "connected")])
+        self.card(1, "0x1002", [("DVI-I-1", "connected")])
+        (self.sys / "class/drm/card1/device/vendor").unlink()  # (DisplayLink's evdi)
+        self.assertEqual(self.run_lua(), "")
+        # beside two GPUs it stays in the list, so its screens stay on
+        self.card(2, "0x8086", [("eDP-1", "connected")])
+        self.assertIn(f"AQ_DRM_DEVICES={self.dev}/dri/card0:{self.dev}/dri/card1:{self.dev}/dri/card2", self.run_lua())
+
+
+# hyprland.lua's part that loads gpu.lua, and what the installer writes in it
+GPU = r'''
+hl = { env = function(k, v) print(k .. "=" .. v) end, config = function() end }
+dir = arg[1]
+local t = io.open(arg[2]):read("a")
+local a = t:find("local nvidia = io.open", 1, true)
+local _, b = t:find("/tessera/gpu.lua\")\nend", a, true)
+assert(load(t:sub(a, b)))()
+'''
+
+
+@unittest.skipUnless(shutil.which("lua"), "requires Lua")
+class GpuFile(unittest.TestCase):
+    def test_only_while_nvidias_driver_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "tessera").mkdir()
+            (d / "tessera/gpu.lua").write_text('hl.env("LIBVA_DRIVER_NAME", "nvidia")\n')
+            (d / "t.lua").write_text(GPU)
+
+            def loaded():
+                r = subprocess.run(["lua", str(d / "t.lua"), str(d), str(ROOT / "hypr/hyprland.lua")], capture_output=True, text=True, timeout=20,
+                                   env={"PATH": os.environ["PATH"], "TESSERA_SYSFS": str(d / "sys")})
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return r.stdout.strip()
+            self.assertEqual(loaded(), "")  # (nouveau, or the card is gone)
+            (d / "sys/module/nvidia").mkdir(parents=True)
+            (d / "sys/module/nvidia/version").write_text("580.105.08\n")
+            self.assertEqual(loaded(), "LIBVA_DRIVER_NAME=nvidia")
+
 
 if __name__ == "__main__":
     unittest.main()

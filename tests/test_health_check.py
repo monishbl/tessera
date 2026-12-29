@@ -272,6 +272,11 @@ class HealthCheck(unittest.TestCase):
         self.assertEqual(nm["detail"], "Network managed by iwd; Tessera's Wi-Fi menus need NetworkManager")
         self.assertFalse(nm["canFix"])
         self.assertEqual(rows["profiles"]["status"], "fail")  # nothing else manages power: broken
+        # (ConnMan, or dhcpcd for one card: Fix would have started NetworkManager on their connection)
+        for unit, name in (("connman", "connman"), ("dhcpcd@*", "dhcpcd"), ("netctl@*", "netctl")):
+            nm = self.rows(FAKE_DOWN="nmcli", FAKE_UNITS=unit)["networkmanager"]
+            self.assertEqual((nm["status"], nm["canFix"]), ("off", False), unit)
+            self.assertIn(f"managed by {name};", nm["detail"])
         # NetworkManager turned on (over iwd) but not running: still broken, with its fix
         rows = self.rows(FAKE_DOWN="nmcli", FAKE_UNITS="iwd,NetworkManager")
         self.assertEqual(rows["networkmanager"]["status"], "fail")
@@ -288,6 +293,26 @@ class HealthCheck(unittest.TestCase):
     def test_notifications_owned_by_another_program_is_a_warning(self):
         rows = self.rows(FAKE_SHELL_PID=str(os.getpid()))  # this test runner, not a Quickshell
         self.assertEqual(rows["notifications"]["status"], "warn")
+
+    def test_a_console_in_another_layout_than_the_desktop(self):
+        (self.sysroot / "etc").mkdir(parents=True)
+        maps = self.sysroot / "usr/share/systemd"
+        maps.mkdir(parents=True)
+        (maps / "kbd-model-map").write_text("de-latin1\t\tde\tpc105\t-\t-\t-\nus\t\tus\tpc105\t-\t-\t-\n")
+        conf = self.sysroot / "etc/vconsole.conf"
+        cfg = self.home / ".config"
+        for keymap, want in (("de-latin1", "warn"), ("us", "ok"), ("no-such", "ok")):
+            conf.write_text(f"KEYMAP={keymap}\n")
+            r = self.rows(XDG_CONFIG_HOME=str(cfg))["keyboard"]
+            self.assertEqual(r["status"], want, keymap)
+        # chosen once, by the system or here: nothing to say
+        conf.write_text("KEYMAP=de-latin1\nXKBLAYOUT=us\n")
+        self.assertEqual(self.rows(XDG_CONFIG_HOME=str(cfg))["keyboard"]["status"], "ok")
+        conf.write_text("KEYMAP=de-latin1\n")
+        (cfg / "hypr/tessera").mkdir(parents=True)
+        (cfg / "tessera").mkdir(exist_ok=True)
+        (cfg / "tessera/keyboard-layouts.lua").write_text("\n")
+        self.assertEqual(self.rows(XDG_CONFIG_HOME=str(cfg))["keyboard"]["status"], "ok")
 
     def test_no_passkeys_row(self):
         # (Passkeys were removed, Nov 2026)

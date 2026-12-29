@@ -1,7 +1,10 @@
 """captions.py: how the sound is split into sentences (when to look at the
 one being heard, when it's finished, and silence costing nothing)."""
 import importlib.util
+import os
 import struct
+import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -50,6 +53,33 @@ class Splitting(unittest.TestCase):
         seg = cap.Segmenter()
         said = self.feed(seg, LOUD, 80)
         self.assertEqual(said[-1], "final")  # (at 8 s)
+
+
+class Kept(unittest.TestCase):
+    """TinyASR stays open between sentences, and is started again if it ends."""
+
+    def test_one_process_and_one_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d, "ui")
+            # (answers twice, then ends: the third sentence starts it again)
+            exe.write_text("""#!/usr/bin/env python3
+import json, os, sys
+for n in range(2):
+    ask = json.loads(sys.stdin.readline())
+    assert os.path.getsize(ask["wav"]) > 44
+    print(json.dumps({"ok": True, "text": f" {os.getpid()}  {n} "}), flush=True)
+""")
+            exe.chmod(0o755)
+            fake = types.SimpleNamespace(engine=lambda: str(exe), speech_dir=lambda: d, listen_request=lambda wav, lang: {"wav": wav, "langs": {lang: "p"}})
+            t = cap.Tiny(fake, "en", d)
+            try:
+                said = [t.hear(LOUD).split() for _ in range(3)]
+            finally:
+                t.stop()
+            self.assertEqual([s[1] for s in said], ["0", "1", "0"])
+            self.assertEqual(said[0][0], said[1][0])
+            self.assertNotEqual(said[1][0], said[2][0])
+            self.assertEqual(os.listdir(d), ["ui"])  # (no recordings left)
 
 
 if __name__ == "__main__":

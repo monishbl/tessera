@@ -11,6 +11,7 @@
 import { Theme, Ease } from "@tessera/theme.slint";
 import { Busy, ScrollIndicator, IconButton, PillButton } from "@tessera/widgets.slint";
 import { AsstCard } from "@tessera/assistant.slint";
+import { PinsState, PinsPanel } from "pins.slint";
 
 // Material's see-through containers (Theme.qml's controlAlpha: Settings'
 // transparency; the shared Theme has the panel's, 1 - 0.55 t)
@@ -126,6 +127,7 @@ export struct SRow {
     has-path: bool,
     loading: bool,
     store: bool, // "Get" (an app from the App Store)
+    pin: int, // an app: 1 it can be pinned (pins.slint), 2 it is
     // Glass's answer card: the tile's colour
     tone: color,
     // Material's hero: 0 the top hit, 1 a thing to do, 2 an answer
@@ -239,9 +241,14 @@ component GRow inherits Rectangle {
     in property <SGlyph> eye;
     callback activate();
     callback look();
+    callback pin();
+    // (the top hit: a little larger, its line under its name; layout.rs GLASS_TOP)
+    property <bool> big: self.height > 48px;
+    property <length> pic: big ? 38px : 26px;
+    property <length> text-x: 10px + pic + (big ? 12px : 10px);
     // (the panel's corner, 24, less the 8 the rows sit in)
     border-radius: 16px;
-    background: selected ? Theme.accent : touch.has-hover ? Theme.fill : transparent;
+    background: selected ? Theme.accent : touch.has-hover || pin-btn.hovered ? Theme.fill : transparent;
     accessible-role: list-item;
     accessible-label: r.title + (r.sub != "" ? ", " + r.sub : "");
     accessible-item-selectable: true;
@@ -253,29 +260,29 @@ component GRow inherits Rectangle {
     }
     if r.has-icon: Image {
         x: 10px;
-        y: (parent.height - 26px) / 2;
-        width: 26px;
-        height: 26px;
+        y: (parent.height - pic) / 2;
+        width: pic;
+        height: pic;
         source: r.icon;
         accessible-role: none;
     }
     if r.emoji != "": Text {
         x: 10px;
-        width: 26px;
+        width: pic;
         height: 100%;
         text: r.emoji;
         font-family: emoji-font;
-        font-size: 20px;
+        font-size: big ? 30px : 20px;
         horizontal-alignment: center;
         vertical-alignment: center;
         accessible-role: none;
     }
     if r.has-picture: Rectangle {
         x: 10px;
-        y: (parent.height - 26px) / 2;
-        width: 26px;
-        height: 26px;
-        border-radius: 6px;
+        y: (parent.height - pic) / 2;
+        width: pic;
+        height: pic;
+        border-radius: big ? 9px : 6px;
         background: Theme.fill;
         clip: true;
         Image {
@@ -288,18 +295,39 @@ component GRow inherits Rectangle {
     }
     if !r.has-icon && r.emoji == "" && !r.has-picture: SIcon {
         x: 10px;
-        width: 26px;
+        width: pic;
         glyph: r.glyph;
-        size: 18px;
+        size: big ? 26px : 18px;
         tint: selected ? Theme.on-accent : Theme.secondary;
         // (a row still loading: its glyph turns, steadily)
         property <duration> t: r.loading ? animation-tick() : 0ms;
         transform-rotation: r.loading ? mod(t / 900ms, 1) * 360deg : 0deg;
     }
-    HorizontalLayout {
+    if big: VerticalLayout {
+        x: text-x;
+        width: parent.width - text-x - 12px - (r.has-path || r.pin > 0 ? 36px : 0px);
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: r.title;
+            color: selected ? Theme.on-accent : Theme.label;
+            font-size: Theme.title + 2px;
+            font-weight: 600;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if r.sub != "": Text {
+            text: r.sub;
+            color: selected ? Theme.on-accent.with-alpha(0.75) : Theme.secondary;
+            font-size: Theme.body;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+    if !big: HorizontalLayout {
         x: 46px;
         // (a file's row leaves room for the Quick Preview button, as MRow does)
-        width: parent.width - 46px - 12px - (r.has-path ? 34px : 0px);
+        width: parent.width - 46px - 12px - (r.has-path || r.pin > 0 ? 34px : 0px);
         spacing: 8px;
         title := Text {
             horizontal-stretch: 0;
@@ -341,6 +369,25 @@ component GRow inherits Rectangle {
         inked: selected;
         label: "Quick Preview";
         clicked => { look(); }
+    }
+    // Apps: pinned, or not (also Ctrl+P)
+    pin-btn := IconButton {
+        visible: r.pin > 0 && (touch.has-hover || self.hovered || selected);
+        x: parent.width - self.width - 6px;
+        y: (parent.height - self.height) / 2;
+        width: 28px;
+        height: 28px;
+        property <SGlyph> gl: r.pin == 2 ? SearchState.g-pinned : SearchState.g-pin;
+        icon: gl.text;
+        symbol: SGl.sym(gl);
+        fill: SGl.filled(gl);
+        bold: SGl.bold(gl);
+        focusable: false;
+        icon-size: 16px;
+        icon-color: selected ? Theme.on-accent : Theme.secondary;
+        inked: selected;
+        label: r.pin == 2 ? "Unpin" : "Pin";
+        clicked => { pin(); }
     }
 }
 
@@ -417,13 +464,14 @@ component MRow inherits Rectangle {
     in property <SGlyph> eye;
     callback activate();
     callback look();
+    callback pin();
     property <float> round: selected ? 1 : 0;
     animate round { duration: Theme.move-spatial; easing: spring(0.4); } // (springFast)
     property <color> ink: selected ? Theme.m3-on-secondary-container : Theme.m3-on-surface;
     property <length> full: self.height / 2;
     property <length> top-r: max(0, min(full, (r.first ? 20px : 4px) + (full - (r.first ? 20px : 4px)) * round));
     property <length> bottom-r: max(0, min(full, (r.last ? 20px : 4px) + (full - (r.last ? 20px : 4px)) * round));
-    property <bool> hot: touch.has-hover || (r.has-path && m-eye.hovered) || (r.store && get.hovered);
+    property <bool> hot: touch.has-hover || (r.has-path && m-eye.hovered) || (r.pin > 0 && m-pin.hovered) || (r.store && get.hovered);
     border-top-left-radius: top-r;
     border-top-right-radius: top-r;
     border-bottom-left-radius: bottom-r;
@@ -532,7 +580,7 @@ component MRow inherits Rectangle {
     }
     // Trailing: "Get" for an app from the App Store, Quick Look for a file
     // (a file keeps the button's room, so its title doesn't jump)
-    property <length> trail-w: r.store ? get.width : r.has-path ? 40px : 0;
+    property <length> trail-w: r.store ? get.width : r.has-path || r.pin > 0 ? 40px : 0;
     get := PillButton {
         visible: r.store;
         x: parent.width - 12px - self.width;
@@ -560,6 +608,23 @@ component MRow inherits Rectangle {
 
         clicked => { look(); }
     }
+    m-pin := IconButton {
+        visible: r.pin > 0 && (touch.has-hover || self.hovered || selected);
+        x: parent.width - 12px - 40px;
+        y: (parent.height - 40px) / 2;
+        width: 40px;
+        height: 40px;
+        property <SGlyph> gl: r.pin == 2 ? SearchState.g-pinned : SearchState.g-pin;
+        icon: gl.text;
+        symbol: SGl.sym(gl);
+        fill: SGl.filled(gl);
+        bold: SGl.bold(gl);
+        focusable: false;
+        icon-size: 20px;
+        icon-color: selected ? Theme.m3-on-secondary-container : Theme.m3-on-surface-variant;
+        label: r.pin == 2 ? "Unpin" : "Pin";
+        clicked => { pin(); }
+    }
 }
 
 // The first result when it's the top hit, an answer or a thing to do: a
@@ -573,6 +638,7 @@ component MHero inherits Rectangle {
     in property <color> surface-bright;
     in property <color> on-tertiary;
     callback activate();
+    callback pin();
     property <bool> answer: r.hero-kind == 2;
     property <color> container: (answer ? Theme.m3-tertiary-container : Theme.m3-primary-container).with-alpha(SLook.ca);
     property <color> content: answer ? Theme.m3-on-tertiary-container : Theme.m3-on-primary-container;
@@ -628,7 +694,7 @@ component MHero inherits Rectangle {
     }
     VerticalLayout {
         x: lead.x + lead.width + 16px;
-        width: key.x - 16px - self.x;
+        width: key.x - 16px - self.x - (r.pin > 0 ? 44px : 0px);
         alignment: center;
         spacing: 2px;
         if r.hero-kind != 1: Text {
@@ -655,6 +721,22 @@ component MHero inherits Rectangle {
             overflow: elide;
             accessible-role: none;
         }
+    }
+    if r.pin > 0: IconButton {
+        x: key.x - 48px;
+        y: (parent.height - 40px) / 2;
+        width: 40px;
+        height: 40px;
+        property <SGlyph> gl: r.pin == 2 ? SearchState.g-pinned : SearchState.g-pin;
+        icon: gl.text;
+        symbol: SGl.sym(gl);
+        fill: SGl.filled(gl);
+        bold: SGl.bold(gl);
+        focusable: false;
+        icon-size: 20px;
+        icon-color: content;
+        label: r.pin == 2 ? "Unpin" : "Pin";
+        clicked => { pin(); }
     }
     // The key action: open, do, copy, or get
     key := Rectangle {
@@ -1396,6 +1478,8 @@ export global SearchState {
     in property <SGlyph> g-eye;
     in property <SGlyph> g-spark;
     in property <SGlyph> g-globe;
+    in property <SGlyph> g-pin;
+    in property <SGlyph> g-pinned;
     // Material shapes (outlines from Rust) and roles the shared Theme lacks
     in property <string> cookie9;
     in property <string> cookie12;
@@ -1436,6 +1520,7 @@ export global SearchState {
     callback edited(string);
     callback activate(int);
     callback quick-look(int);
+    callback pin(int);
     callback cleared();
     callback ask();
     callback back();
@@ -1590,7 +1675,7 @@ export component SearchView inherits Rectangle {
     out property <length> g-x: col-x;
     out property <length> g-top: col-y;
     out property <length> g-w: col-w;
-    out property <length> g-body-h: !Theme.material && answering ? g-answer.height : !Theme.material && rows.length > 0 ? g-results.height : 0;
+    out property <length> g-body-h: !Theme.material && answering ? g-answer.height : !Theme.material && (rows.length > 0 || pins-on) ? g-results.height : 0;
     // (the web results' glass panel, under the results; 0 high when hidden)
     out property <length> g-web-y: g-web.y;
     out property <length> g-web-h: !Theme.material && web-on ? g-web.height : 0;
@@ -1600,7 +1685,10 @@ export component SearchView inherits Rectangle {
     out property <length> web-pw: Theme.material ? col-w - 40px : col-w;
     out property <length> web-ph: !web-on ? 0 : Theme.material ? web-block : g-web.height;
 
-    property <bool> m-open: answering || rows.length > 0;
+    // The pins (pins.slint) over the rows, while nothing is typed
+    property <bool> pins-on: PinsState.shown && !answering && PinsState.panel-h > 0;
+    property <length> pins-h: pins-on ? PinsState.panel-h + (rows.length > 0 ? 6px : 0px) : 0px;
+    property <bool> m-open: answering || rows.length > 0 || pins-on;
     // The lists' most, kept on a short screen (#1078): 440 / 480 px, or what
     // is left below the field and 24 px from the bottom edge; Rust's
     // keyboard scrolling reads it (list-max)
@@ -1653,12 +1741,12 @@ export component SearchView inherits Rectangle {
     out property <int> web-fit: max(1, floor((web-w - 20px + 14px) / (web-card-w + 14px)));
     property <length> web-block: (web-mode == 0 ? 40px + web-pic-h : web-mode == 3 ? 40px + web-rows-h : 36px) + (web-notice ? 30px : 0) + 6px;
     property <length> web-room: web-on ? web-block + (Theme.material ? 12px : 28px) : 0;
-    property <length> g-list-max: max(120px, min(440px, root.height - round(root.height * 0.2 / 1px) * 1px - 64px - 16px - 24px - web-room));
-    property <length> m-list-max: max(120px, min(480px, root.height - m-top - 56px - 20px - 24px - web-room));
+    property <length> g-list-max: max(120px, min(440px, root.height - round(root.height * 0.2 / 1px) * 1px - 64px - 16px - 24px - web-room - pins-h));
+    property <length> m-list-max: max(120px, min(480px, root.height - m-top - 56px - 20px - 24px - web-room - pins-h));
     out property <length> list-max: Theme.material ? m-list-max : g-list-max;
     // (an inline answer's text: 360 px at most, less on a short screen)
     property <length> answer-max: max(100px, min(360px, list-max - 80px));
-    property <length> m-body: answering ? m-answer-h + 28px : min(content-h, m-list-max) + 20px + web-room;
+    property <length> m-body: answering ? m-answer-h + 28px : pins-h + min(content-h, m-list-max) + 20px + web-room;
     property <length> m-answer-h;
     property <length> m-view-h: 56px + (m-open ? m-body * reveal : 0);
     // (springDefault 6.08 / 0.5: ω 19.5, ζ 0.80; while the results grow in
@@ -1667,7 +1755,7 @@ export component SearchView inherits Rectangle {
     // Glass: the first results after it opens come in one after another, off
     // this one clock; the ones each letter brings after them are just there,
     // until it has closed (24 Dec)
-    property <bool> has-rows: rows.length > 0;
+    property <bool> has-rows: rows.length > 0 || pins-on;
     property <bool> rows-came;
     property <float> row-clock: rows-came ? 1 : 0;
     animate row-clock { duration: rows-came ? Theme.time-cascade : 0ms; }
@@ -1746,9 +1834,9 @@ export component SearchView inherits Rectangle {
 
         // ── Glass: the results, and the inline answer, in a panel below ──
         g-results := Rectangle {
-            visible: !Theme.material && rows.length > 0 && !answering && reveal > 0.001;
+            visible: !Theme.material && (rows.length > 0 || pins-on) && !answering && reveal > 0.001;
             y: 64px;
-            height: (min(content-h, g-list-max) + 16px) * reveal;
+            height: (pins-h + min(content-h, g-list-max) + 16px) * reveal;
             opacity: body-o;
             border-radius: 24px;
             background: glass-fill;
@@ -1756,11 +1844,17 @@ export component SearchView inherits Rectangle {
             border-width: Theme.plugin ? 0 : 0.5px;
             border-color: Theme.separator;
             TouchArea { }
-            if !Theme.material: sb-list766 := Flickable {
+            if !Theme.material && pins-on: PinsPanel {
                 x: 8px;
                 y: 8px;
                 width: parent.width - 16px;
-                height: max(0px, parent.height - 16px);
+                opacity: Theme.cascade(row-clock, 0);
+            }
+            if !Theme.material: sb-list766 := Flickable {
+                x: 8px;
+                y: 8px + pins-h;
+                width: parent.width - 16px;
+                height: max(0px, parent.height - 16px - pins-h);
                 content-height: max(content-h, self.height);
                 content-y <=> root.list-y;
                 accessible-role: list;
@@ -1790,6 +1884,7 @@ export component SearchView inherits Rectangle {
                         eye: g-eye;
                         activate => { root.activate(r.index); }
                         look => { root.quick-look(r.index); }
+                        pin => { SearchState.pin(r.index); }
                     }
                     if r.card: GCard {
                         y: r.row-y;
@@ -1942,9 +2037,14 @@ export component SearchView inherits Rectangle {
                 clip: true;
                 visible: self.height > 1px;
                 opacity: body-o;
-                if !answering: sb-list895 := Flickable {
+                if pins-on: PinsPanel {
                     x: 12px;
                     y: 8px;
+                    width: parent.width - 24px;
+                }
+                if !answering: sb-list895 := Flickable {
+                    x: 12px;
+                    y: 8px + pins-h;
                     width: parent.width - 24px;
                     height: min(content-h, m-list-max);
                     content-height: max(content-h, self.height);
@@ -1984,6 +2084,7 @@ export component SearchView inherits Rectangle {
                                 surface-bright: surface-bright;
                                 activate => { root.activate(r.index); }
                                 look => { root.quick-look(r.index); }
+                                pin => { SearchState.pin(r.index); }
                             }
                             if r.card: MHero {
                                 y: r.row-y;
@@ -1996,6 +2097,7 @@ export component SearchView inherits Rectangle {
                                 surface-bright: surface-bright;
                                 on-tertiary: on-tertiary;
                                 activate => { root.activate(r.index); }
+                                pin => { SearchState.pin(r.index); }
                             }
                         }
                     }

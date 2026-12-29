@@ -125,8 +125,19 @@ impl Sharing {
 
     /// Said once per connection
     fn phone_arrived(&mut self, h: &mut Host, d: &Value) {
+        // (on a cable, its files open too: host-system's device_alerts.rs,
+        // whose card this one replaces)
+        let files = files_path(h.state("phonefiles"), d);
+        let open = |mut e: Value, one: bool| {
+            if let Some(p) = &files {
+                let (t, a) = if one { ("action", "onAction") } else { ("action2", "onAction2") };
+                e[t] = json!("Open files");
+                e[a] = crate::act("devicealerts.openPhone", json!([p]));
+            }
+            e
+        };
         if d["state"] == "unauthorized" {
-            self.island(h, json!({"kind": "custom", "key": "phone", "icon": "device-mobile", "title": "Allow this computer on your phone", "subtitle": "Tap Allow on the phone's USB debugging prompt"}), 8000);
+            self.island(h, open(json!({"kind": "custom", "key": "phone", "icon": "device-mobile", "title": "Allow this computer on your phone", "subtitle": "Tap Allow on the phone's USB debugging prompt"}), true), 8000);
         } else if d["state"] == "device" {
             let model = js(&d["model"]);
             let sub = match d["battery"].as_f64() {
@@ -136,8 +147,8 @@ impl Sharing {
             let scrcpy = self.has_scrcpy();
             self.island(
                 h,
-                json!({"kind": "custom", "key": "phone", "icon": "device-mobile", "title": if model.is_empty() { "Phone connected".to_string() } else { model }, "subtitle": sub,
-                    "action": if scrcpy {"Show screen"} else {""}, "onAction": crate::act("share.phoneMirror", json!([js(&d["serial"])]))}),
+                open(json!({"kind": "custom", "key": "phone", "icon": "device-mobile", "title": if model.is_empty() { "Phone connected".to_string() } else { model }, "subtitle": sub,
+                    "action": if scrcpy {"Show screen"} else {""}, "onAction": crate::act("share.phoneMirror", json!([js(&d["serial"])]))}), !scrcpy),
                 6000,
             );
         }
@@ -341,9 +352,27 @@ impl Sharing {
     }
 }
 
+/// The udev path of a phone whose files can be opened now (host-system's state
+/// "phonefiles"), for one adb has on a cable: adb's serial is the USB one
+fn files_path(open: &Value, d: &Value) -> Option<String> {
+    if d["wireless"] == true || js(&d["serial"]).is_empty() {
+        return None;
+    }
+    open.as_array()?.iter().find(|p| p["serial"] == d["serial"]).and_then(|p| p["path"].as_str()).map(String::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wired_phone_whose_files_open() {
+        let open = json!([{"serial": "A1", "path": "/devices/usb1/1-3"}]);
+        assert_eq!(files_path(&open, &json!({"serial": "A1"})).as_deref(), Some("/devices/usb1/1-3"));
+        assert_eq!(files_path(&open, &json!({"serial": "B2"})), None);
+        assert_eq!(files_path(&open, &json!({"serial": "A1", "wireless": true})), None);
+        assert_eq!(files_path(&Value::Null, &json!({"serial": "A1"})), None);
+    }
 
     #[test]
     fn the_camera_by_its_name() {

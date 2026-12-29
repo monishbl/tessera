@@ -5241,6 +5241,7 @@ dependencies = [
  "slint",
  "tessera-core",
  "tessera-host-system",
+ "tinyasr",
  "zbus",
 ]
 
@@ -5843,6 +5844,10 @@ dependencies = [
  "bytemuck",
  "strict-num",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "tinystr"

@@ -22,6 +22,7 @@ pub fn kind_of(t: &str) -> &'static str {
         "802-11-wireless" => "wifi",
         "vpn" | "wireguard" => "vpn",
         "802-3-ethernet" => "ethernet",
+        "gsm" | "cdma" => "mobile",
         _ => "",
     }
 }
@@ -74,6 +75,7 @@ pub fn parse_links(text: &str) -> Conns {
             // (iw writes non-ASCII names as \xNN)
             "wifi" => if ssid.is_empty() { "Wi-Fi".to_string() } else { super::speed_test::iw_unescape(ssid) },
             "vpn" => vpn_name(iface),
+            "mobile" => "Mobile broadband".to_string(),
             _ => format!("Ethernet {iface}"),
         };
         now.insert(name, (kind.to_string(), ap == "1"));
@@ -116,12 +118,14 @@ pub fn announce(name: &str, kind: &str, hotspot: bool, up: bool) -> Option<(Valu
         "wifi" => Some((ev(if up { "wifi-high" } else { "wifi-slash" }, name, if up { "Wi-Fi connected".into() } else { "Wi-Fi disconnected".into() }, if up { accent::BLUE } else { accent::GREY }, None), if up { 3000 } else { 2500 })),
         "vpn" => Some((ev(if up { "shield-check" } else { "shield-slash" }, name, if up { "VPN connected".into() } else { "VPN disconnected".into() }, if up { accent::GREEN } else { accent::ORANGE }, Some(up)), 3000)),
         "ethernet" => Some((ev(if up { "plugs-connected" } else { "network-slash" }, "Ethernet", if up { "Connected".into() } else { "Unplugged".into() }, if up { accent::BLUE } else { accent::GREY }, Some(up)), 2500)),
+        // (a SIM card's connection; it read "Ethernet · Unplugged", or nothing: 29 Dec)
+        "mobile" => Some((ev(if up { "broadcast" } else { "network-slash" }, "Mobile broadband", if up { "Connected".into() } else { "Disconnected".into() }, if up { accent::BLUE } else { accent::GREY }, Some(up)), 2500)),
         _ => None,
     }
 }
 
 const NM_LIST: &str = "nmcli -t -f NAME,TYPE,DEVICE connection show --active | while IFS= read -r l; do t=$(printf '%s' \"$l\" | awk -F: '{print $(NF-1)}'); m=; [ \"$t\" = 802-11-wireless ] && m=$(nmcli -g 802-11-wireless.mode connection show \"${l%:*:*}\" 2>/dev/null); printf '%s:%s\\n' \"$l\" \"$m\"; done";
-const IP_LINKS: &str = "for d in /sys/class/net/*; do n=${d##*/}; [ \"$n\" = lo ] && continue; s=$(cat \"$d/operstate\" 2>/dev/null); [ \"$s\" = down ] || [ \"$s\" = lowerlayerdown ] && continue; [ -n \"$(ip -o addr show dev \"$n\" scope global 2>/dev/null)\" ] || continue; ssid=; ap=; if [ -d \"$d/wireless\" ] || [ -e \"$d/phy80211\" ]; then k=wifi; if command -v iw >/dev/null; then i=$(iw dev \"$n\" info 2>/dev/null); ssid=$(printf '%s\\n' \"$i\" | sed -n 's/^[[:space:]]*ssid //p' | head -n 1); printf '%s' \"$i\" | grep -q 'type AP' && ap=1; fi; else case \"$n\" in wg*|tailscale*|tun*|tap*|ppp*|nordlynx*|proton*|mullvad*|zt*|ipsec*|vti*) k=vpn ;; *) if [ -e \"$d/device\" ]; then k=ethernet; else continue; fi ;; esac; fi; printf '%s\\t%s\\t%s\\t%s\\n' \"$k\" \"$n\" \"$ssid\" \"$ap\"; done";
+const IP_LINKS: &str = "for d in /sys/class/net/*; do n=${d##*/}; [ \"$n\" = lo ] && continue; s=$(cat \"$d/operstate\" 2>/dev/null); [ \"$s\" = down ] || [ \"$s\" = lowerlayerdown ] && continue; [ -n \"$(ip -o addr show dev \"$n\" scope global 2>/dev/null)\" ] || continue; ssid=; ap=; if [ -d \"$d/wireless\" ] || [ -e \"$d/phy80211\" ]; then k=wifi; if command -v iw >/dev/null; then i=$(iw dev \"$n\" info 2>/dev/null); ssid=$(printf '%s\\n' \"$i\" | sed -n 's/^[[:space:]]*ssid //p' | head -n 1); printf '%s' \"$i\" | grep -q 'type AP' && ap=1; fi; else case \"$n\" in wg*|tailscale*|tun*|tap*|ppp*|nordlynx*|proton*|mullvad*|zt*|ipsec*|vti*) k=vpn ;; *) if [ -e \"$d/device\" ]; then k=ethernet; grep -qs '^DEVTYPE=wwan' \"$d/uevent\" && k=mobile; else continue; fi ;; esac; fi; printf '%s\\t%s\\t%s\\t%s\\n' \"$k\" \"$n\" \"$ssid\" \"$ap\"; done";
 
 enum M {
     /// the watched process said something (restart the settle timer)
@@ -321,6 +325,11 @@ mod tests {
         assert!(ch.contains(&("Cafe".into(), "wifi".into(), false, false)));
         let (ev, ms) = announce("Cafe", "wifi", false, false).unwrap();
         assert_eq!((ev["subtitle"].as_str(), ms), (Some("Wi-Fi disconnected"), 2500));
+        // (a modem isn't a cable)
+        let m = parse_links("mobile\twwan0\t\t\n");
+        assert_eq!(m["Mobile broadband"], ("mobile".to_string(), false));
+        assert_eq!(parse_nm("My SIM:gsm:cdc-wdm0:\n")["My SIM"].0, "mobile");
+        assert_eq!(announce("My SIM", "mobile", false, false).unwrap().0["subtitle"], "Disconnected");
         assert_eq!(announce("Hot", "wifi", true, true).unwrap().0["subtitle"], "On · Hot");
     }
 }

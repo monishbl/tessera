@@ -25,6 +25,8 @@ pub struct Supply {
     /// energy (µWh) or charge (µAh) now and when full, whichever it reports
     pub now: Option<f64>,
     pub full: Option<f64>,
+    /// an empty battery bay (`present` 0): some drivers keep its folder
+    pub absent: bool,
     /// a battery's charge limit, charge_control_end_threshold (percent)
     pub end_threshold: Option<f64>,
 }
@@ -32,7 +34,7 @@ pub struct Supply {
 impl Supply {
     /// One of the computer's own batteries
     pub fn system_battery(&self) -> bool {
-        self.kind == "Battery" && !self.peripheral
+        self.kind == "Battery" && !self.peripheral && !self.absent
     }
     /// An adapter that can power the computer (not a UPS: that one feeds it
     /// mains through its own Mains supply, when it says anything)
@@ -65,6 +67,7 @@ pub fn read(root: &Path) -> Vec<Supply> {
                 capacity: num(&p.join("capacity")),
                 now: num(&p.join("energy_now")).or_else(|| num(&p.join("charge_now"))),
                 full: num(&p.join("energy_full")).or_else(|| num(&p.join("charge_full"))),
+                absent: num(&p.join("present")) == Some(0.0),
                 end_threshold: num(&p.join("charge_control_end_threshold")),
                 path: p,
             }
@@ -102,6 +105,24 @@ pub fn summary(supplies: &[Supply]) -> Summary {
         (!caps.is_empty()).then(|| caps.iter().sum::<f64>() / caps.len() as f64)
     };
     Summary { has_battery: true, on_battery, percent: percent.map_or(-1, |p| p.round().clamp(0.0, 100.0) as i32) }
+}
+
+/// UPower's number for what the computer's batteries do: 1 charging, 2
+/// discharging, 4 full, 5 plugged in and held, 0 not said
+pub fn state(supplies: &[Supply]) -> u32 {
+    let bats: Vec<&Supply> = supplies.iter().filter(|s| s.system_battery()).collect();
+    let any = |w: &str| bats.iter().any(|b| b.status == w);
+    if any("Charging") {
+        1
+    } else if any("Discharging") {
+        2
+    } else if !bats.is_empty() && bats.iter().all(|b| b.status == "Full") {
+        4
+    } else if any("Not charging") || any("Full") {
+        5
+    } else {
+        0
+    }
 }
 
 /// Whether the computer is on mains, and the charge limit it's set to
@@ -167,6 +188,27 @@ mod tests {
         let r = class("ups", &[("ups0", &[("type", "UPS"), ("status", "Discharging"), ("capacity", "90")]), ("hidpp_battery_0", &[("type", "Battery"), ("scope", "Device"), ("status", "Discharging"), ("capacity", "40")])]);
         assert_eq!(summary(&read(&r)), Summary { has_battery: false, on_battery: false, percent: -1 });
         clean(&r);
+    }
+
+    #[test]
+    fn empty_bays_and_states() {
+        let bat = |st: &'static str| -> Vec<(&'static str, &'static str)> { vec![("type", "Battery"), ("status", st), ("capacity", "40"), ("present", "1")] };
+        let of = |tag: &str, l: &[(&str, &[(&str, &str)])]| {
+            let r = class(tag, l);
+            let s = read(&r);
+            clean(&r);
+            s
+        };
+        // the second bay is empty: not half of an average
+        let s = of("bay", &[("BAT0", &bat("Discharging")), ("BAT1", &[("type", "Battery"), ("present", "0"), ("capacity", "0"), ("status", "Unknown")])]);
+        assert_eq!(summary(&s), Summary { has_battery: true, on_battery: true, percent: 40 });
+        assert_eq!(state(&s), 2);
+        // charge_* (µAh), no rate at all, a name of its own (Apple silicon, ARM laptops)
+        let s = of("charge", &[("macsmc-battery", &[("type", "Battery"), ("status", "Charging"), ("charge_now", "3000000"), ("charge_full", "4000000"), ("capacity", "74")])]);
+        assert_eq!((summary(&s).percent, state(&s)), (75, 1));
+        assert_eq!(state(&of("st4", &[("BAT0", &bat("Full"))])), 4);
+        assert_eq!(state(&of("st5", &[("BAT0", &bat("Not charging")), ("BAT1", &bat("Full"))])), 5);
+        assert_eq!((state(&of("st0", &[("BAT0", &bat("Unknown"))])), state(&[])), (0, 0));
     }
 
     #[test]

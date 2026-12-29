@@ -315,7 +315,7 @@ class Conflicts(unittest.TestCase):
             {"namespace": "waybar", "pid": 0}, {"namespace": "tessera:bar", "pid": 0}, {"namespace": "tessera-dock", "pid": 0},
             {"namespace": "waybar", "pid": 0}, {"namespace": "hyprpaper", "pid": 0}]}}}))
         units = {"waybar": "enabled", "mako": "enabled"}
-        self.fake("systemctl", "\n".join(units.get(u, "disabled") for u in ("hypridle", "waybar", "cliphist", "swaync", "mako", "dunst", "ags", "hyprpanel")))
+        self.fake("systemctl", "\n".join(units.get(u, "disabled") for u in load("conflicts", "conflicts.py").UNITS))
         got = self.run_it()
         self.assertIn("notifications:sleep", got)
         self.assertEqual(got["bar:waybar"]["short"], "Draws a second bar or shell")

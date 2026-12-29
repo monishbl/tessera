@@ -211,6 +211,10 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--pam-helper") {
         std::process::exit(tessera_lock::auth::helper_main(&args));
     }
+    // (speech to text, a program of its own: dictate.py and captions.py run it)
+    if args.get(1).map(String::as_str) == Some("--listen") {
+        std::process::exit(tessera_host_desktop::screen::listen::main(args.get(2)));
+    }
     // (whether a GPU other than the desktop's can draw for it: core/src/gpu.rs probe)
     if args.get(1).map(String::as_str) == Some("--gpu-probe") {
         std::process::exit(tessera_core::gpu::probe_main(args.get(2)));
@@ -250,6 +254,10 @@ fn main() {
     // 12/24-hour default, the week's first day), before any thread starts:
     // tessera_core::locale
     tessera_core::locale::init();
+    // (which tessera-ui dictate.py and captions.py run for speech to text)
+    if let Ok(me) = std::env::current_exe() {
+        std::env::set_var("TESSERA_UI_EXE", me.to_string_lossy().trim_end_matches(" (deleted)"));
+    }
     // --standalone: no QML shell; every surface, and the host in its place
     let standalone = args.iter().any(|a| a == "--standalone");
     let args: Vec<String> = args.into_iter().filter(|a| a != "--standalone").collect();

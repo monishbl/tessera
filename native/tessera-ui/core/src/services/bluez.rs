@@ -90,6 +90,13 @@ pub fn from_objects(objs: &Objects) -> Bluetooth {
         };
         out.devices.push(Device { path: path.to_string(), address, name, icon: s(d, "Icon"), paired: b(d, "Paired"), connected: b(d, "Connected"), battery, rssi });
     }
+    // (two adapters each know the same earbuds: one entry, the connected one,
+    // else the paired one, else the one whose adapter is on. Listed twice,
+    // one connected and one not, they came and went on every reading; 29 Dec)
+    let on: Vec<String> = objs.iter().filter(|(_, ifs)| ifs.get("org.bluez.Adapter1").is_some_and(|a| b(a, "Powered"))).map(|(p, _)| format!("{p}/")).collect();
+    out.devices.sort_by_key(|d| (!d.connected, !d.paired, !on.iter().any(|a| d.path.starts_with(a.as_str())), d.path.clone()));
+    let mut known = std::collections::HashSet::new();
+    out.devices.retain(|d| d.address.is_empty() || known.insert(d.address.clone()));
     // connected, then paired, then nearby ones with a name (strongest signal
     // first), and nameless ones last: a scan in a busy place finds dozens of
     // unnamed beacons, and sorted by name their addresses (digits) came first
@@ -267,6 +274,20 @@ mod tests {
         let headphones = u(&["00001108-0000-1000-8000-00805f9b34fb", "0000110B-0000-1000-8000-00805F9B34FB", "0000110e-0000-1000-8000-00805f9b34fb", "0000111e-0000-1000-8000-00805f9b34fb"]);
         assert_eq!(audio_profiles(&headphones), AUDIO_UUIDS.to_vec());
         assert!(audio_profiles(&u(&["00001124-0000-1000-8000-00805f9b34fb"])).is_empty());
+    }
+
+    #[test]
+    fn a_device_two_adapters_know_is_one() {
+        let mut o = objects();
+        let path = |p: &str| OwnedObjectPath::try_from(p.to_string()).unwrap();
+        o.insert(path("/org/bluez/hci1"), [("org.bluez.Adapter1".to_string(), props(&[("Powered", Value::from(false))]))].into());
+        for (dev, addr, paired) in [("dev_AA", "AA", true), ("dev_BB", "BB", true), ("dev_CC", "CC", true)] {
+            o.insert(path(&format!("/org/bluez/hci1/{dev}")), [("org.bluez.Device1".to_string(), props(&[("Address", Value::from(addr)), ("Paired", Value::from(paired))]))].into());
+        }
+        let bt = from_objects(&o);
+        let mut got: Vec<(&str, &str, bool)> = bt.devices.iter().map(|d| (d.address.as_str(), d.path.as_str(), d.connected)).collect();
+        got.sort();
+        assert_eq!(got, [("AA", "/org/bluez/hci0/dev_AA", true), ("BB", "/org/bluez/hci0/dev_BB", false), ("CC", "/org/bluez/hci1/dev_CC", false)]);
     }
 
     #[test]

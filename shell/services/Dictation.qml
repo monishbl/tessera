@@ -18,8 +18,8 @@ Singleton {
 
     // ── What's installed (dictate.py status) ────────────────────────────
     property var info: ({})
-    readonly property bool hasBinary: !!info.binary
-    readonly property string model: cfg.model in (info.models ?? {}) ? cfg.model : "base"
+    readonly property bool hasBinary: !!info.binary || (model === "tinyasr" && !!info.engine)
+    readonly property string model: cfg.model in (info.models ?? {}) ? cfg.model : "tinyasr"
     readonly property bool hasModel: info.models?.[model] ?? false
     readonly property bool ready: hasBinary && hasModel
     function refresh() {
@@ -292,7 +292,7 @@ Singleton {
         downloadProgress = 0;
         downloadError = "";
         downloadOk = false;
-        downloader.command = ["python3", "-I", script, "download", name];
+        downloader.command = ["python3", "-I", script, "download", name, ...(name === "tinyasr" ? [language] : [])];
         downloader.running = true;
     }
     function cancelDownload() {
@@ -358,6 +358,7 @@ Singleton {
 
     // name: label, size in MB (dictate.py MODELS)
     readonly property var models: [
+        { value: "tinyasr", label: "TinyASR", mb: 40, detail: "Fast and accurate, recommended" },
         { value: "tiny", label: "Tiny", mb: 75, detail: "Fastest, makes more mistakes" },
         { value: "base", label: "Base", mb: 142, detail: "Quick, good for most dictation" },
         { value: "small", label: "Small", mb: 466, detail: "More accurate, a little slower" },

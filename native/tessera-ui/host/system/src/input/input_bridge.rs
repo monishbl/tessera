@@ -133,7 +133,7 @@ pub struct Input {
     ie_gestures: Ie,
     mtimes: [Option<std::time::SystemTime>; 3],
     last_feed: String,
-    binds_rev: Option<(u64, usize, String, String)>,
+    binds_rev: Option<(u64, usize, String, String, tessera_core::mainkey::MainKey)>,
     /// counts the bind lists' rebuilds (push_feed: sent again when it moves)
     binds_gen: u64,
     binds_cache: (Vec<Value>, Vec<Value>),
@@ -274,7 +274,7 @@ impl Input {
 
     fn feed(&mut self, h: &Host) -> Value {
         self.sync_apps(h);
-        let key = (self.km.revision, self.km.apps.len(), self.km.style.clone(), self.km.mod_key.clone());
+        let key = (self.km.revision, self.km.apps.len(), self.km.style.clone(), self.km.mod_key.clone(), tessera_core::mainkey::now());
         if self.binds_rev.as_ref() != Some(&key) {
             let binds: Vec<Value> = self
                 .km
@@ -301,6 +301,8 @@ impl Input {
         let dialog = self.tools.0 || self.tools.1;
         let gdefs: Vec<Value> = self.km.gesture_defaults.iter().map(|d| json!({"id": d["id"], "fingers": d["fingers"], "direction": d["direction"], "action": d["action"], "label": d["label"].as_str().unwrap_or(d["id"].as_str().unwrap_or(""))})).collect();
         json!({
+            "tablets": mouse["tablets"],
+            "displays": crate::bus::field("displays", "monitors").as_array().into_iter().flatten().filter(|m| m["enabled"] == true).map(|m| json!({"description": m["description"], "label": m["label"]})).collect::<Vec<_>>(),
             "mice": mouse["mice"], "touchpads": mouse["touchpads"], "boundaryAvailable": mouse["boundaryAvailable"].as_bool().unwrap_or(false),
             "keymap": {
                 "ready": self.km.ready(), "defaultsError": self.km.defaults_error, "userError": self.km.user_error, "saveError": self.km.save_error,
@@ -309,7 +311,7 @@ impl Input {
                 "binds": Value::Null, "gestures": Value::Null, "gestureDefaults": gdefs
             },
             "dictation": {
-                "hasBinary": dict["hasBinary"].as_bool().unwrap_or(false), "ready": dict["ready"].as_bool().unwrap_or(false), "installing": dict["installing"].as_bool().unwrap_or(false),
+                "tiny": dict["tiny"], "hasBinary": dict["hasBinary"].as_bool().unwrap_or(false), "ready": dict["ready"].as_bool().unwrap_or(false), "installing": dict["installing"].as_bool().unwrap_or(false),
                 "installError": dict["installError"].as_str().unwrap_or(""), "models": if dict["info"]["models"].is_object() { dict["info"]["models"].clone() } else { json!({}) },
                 "downloading": dict["downloading"].as_str().unwrap_or(""), "downloadProgress": dict["downloadProgress"].as_f64().unwrap_or(0.0),
                 "downloadError": dict["downloadError"].as_str().unwrap_or(""), "lastDownload": dict["lastDownload"].as_str().unwrap_or("")
@@ -317,6 +319,7 @@ impl Input {
             "tools": {"ready": true, "swappy": has_tool("swappy"), "wtype": has_tool("wtype")},
             "ocr": {"hasTesseract": st["hasTesseract"].as_bool().unwrap_or(false), "installing": if st["installing"].is_array() { st["installing"].clone() } else { json!([]) }, "error": st["error"].as_str().unwrap_or(""), "languages": if st["languages"].is_array() { st["languages"].clone() } else { json!([]) }},
             "layouts": crate::bus::get("keyboardlayout"),
+            "mainKey": crate::bus::get("mainkey"),
             "updatesRunning": crate::bus::get("updates")["running"].as_bool().unwrap_or(false),
             "ie": {"keys": self.ie_keys.state(dialog), "gestures": self.ie_gestures.state(dialog)}
         })
@@ -405,6 +408,10 @@ impl Input {
             "layouts" => h.ask("keyboardlayout.set", json!([args.first().cloned().unwrap_or(Value::Null)])),
             "layoutsKeep" => h.ask("keyboardlayout.keep", json!([])),
             "layoutsUndo" => h.ask("keyboardlayout.undo", json!([])),
+            // ── The main key (main_key.rs) ──
+            "mainKey" => h.ask("mainkey.try", Value::Array(args.to_vec())),
+            "mainKeep" => h.ask("mainkey.keep", json!([])),
+            "mainUndo" => h.ask("mainkey.undo", json!([])),
             // ── Gestures ──
             "gSet" => self.km.set_gesture(&arg_str(args, 0), &args.get(1).cloned().filter(|v| v.is_object()).unwrap_or(json!({}))),
             "gDisable" => {
@@ -727,6 +734,11 @@ impl Service for Input {
                     self.push_feed(h, true);
                     after(h.sender("Input"), 300, M::Feed);
                 }
+            }
+            // (another main key, main_key.rs: every shortcut's names are new)
+            "names" => {
+                self.publish();
+                self.push_feed(h, false);
             }
             what => self.act(h, what, &list),
         }

@@ -294,10 +294,12 @@ class Watcher:
         return out
 
     def find_adapter(self):
-        for path, ifaces in self.objects().items():
-            if "org.bluez.Adapter1" in ifaces:
-                return path, ifaces["org.bluez.Adapter1"]
-        return None, None
+        """The one in use while it's on, else one that's on (a USB adapter
+        beside a built-in one that's off), else any"""
+        found = [(path, ifaces["org.bluez.Adapter1"]) for path, ifaces in self.objects().items() if "org.bluez.Adapter1" in ifaces]
+        if not found:
+            return None, None
+        return max(found, key=lambda a: (bool(a[1].get("Powered")), a[0] == self.adapter))
 
     def seen(self, path, props):
         sd = props.get("ServiceData") or {}
@@ -482,7 +484,14 @@ class Watcher:
 
     def duty(self):
         """Every 30 s: the monitor (else a 4 s scan), only while powered."""
+        before = self.adapter
         self.adapter, props = self.find_adapter()
+        if self.adapter != before:
+            # (another adapter: what the last one could do says nothing about it)
+            now, self.adapter = self.adapter, before
+            self.scan(False)
+            self.adapter = now
+            self.monitoring = self.monitor_failed = self.scanning = False
         if not self.adapter or not props.get("Powered"):
             self.scan(False)
             return True

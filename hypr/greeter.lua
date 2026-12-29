@@ -19,6 +19,10 @@ hl.config({
 hl.config({ input = { numlock_by_default = true } })
 pcall(dofile, "/usr/share/tessera/keyboard.lua")
 
+-- (a projector or a display without a size came up twice as large, 1024x768 as
+-- 512x384: a scale that leaves room for the password field)
+pcall(dofile, "/usr/share/tessera/shell/assets/scripts/display-scale.lua")
+
 hl.layer_rule({ match = { namespace = "tessera:.*" }, blur = true })
 hl.layer_rule({ match = { namespace = "tessera:.*" }, ignore_alpha = 0.4 })
 hl.layer_rule({ match = { namespace = "tessera:wallpaper" }, blur = false })

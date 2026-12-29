@@ -6,7 +6,7 @@
 # quick-look browser, a program of its own on WebKitGTK (not a surface).
 [workspace]
 members = ["core", "surfaces/*", "host/*", "web"]
-exclude = ["host/tools"]
+exclude = ["host/tools", "vendor"]
 resolver = "2"
 
 [workspace.package]
@@ -33,6 +33,8 @@ smithay-client-toolkit = { version = "0.20", default-features = false, features 
 wayland-egl = "0.32"
 khronos-egl = { version = "6", features = ["dynamic"] }
 serde = { version = "1", features = ["derive"] }
+# (speech to text, vendored: vendor/tinyasr/README.md; only `tessera-ui --listen` runs it)
+tinyasr = { path = "vendor/tinyasr" }
 serde_json = { version = "1", features = ["preserve_order"] } # (settings written back keep their order)
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 material-colors = "0.5"
@@ -157,6 +159,10 @@ codegen-units = 1
 # stripped: the symbol names stay, so crash reports' backtraces name their
 # functions (core/src/crash.rs).
 strip = "debuginfo"
+
+# (speech in a debug build at full speed: unoptimised, a sentence takes a minute)
+[profile.dev.package.tinyasr]
+opt-level = 3
 
 # For testing builds (sandboxes, the build machine): built in a minute or
 # two, not 10-15 (thin LTO across all cores, only what changed rebuilt).

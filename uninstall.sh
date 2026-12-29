@@ -382,6 +382,12 @@ BT_RESTART=0
 if [[ -f "$S/etc/bluetooth/main.conf.pre-tessera" ]]; then
     undo_edit bluetooth "$S/etc/bluetooth/main.conf" "$S/etc/bluetooth/main.conf.pre-tessera" && BT_RESTART=1
 fi
+# (printers: the .local names Tessera put on nsswitch.conf's hosts line; CUPS
+# and your printers stay)
+if [[ -f "$S/etc/nsswitch.conf.pre-tessera" ]]; then
+    opt sudo sed -i '/^[[:space:]]*hosts:/s/mdns_minimal \[NOTFOUND=return\] //' "$S/etc/nsswitch.conf"
+    opt sudo rm -f "$S/etc/nsswitch.conf.pre-tessera"
+fi
 if [[ $RELOAD == 1 ]]; then
     opt sudo systemctl daemon-reload
 fi
@@ -431,10 +437,13 @@ while IFS= read -r p; do
     [[ $p == "$DATA/$OLD_NAME" ]] && continue
     [[ -e "$p" || -L "$p" ]] && run rm -rf "$p"
 done < <(old_names_user_paths "$CONFIG" "$DATA")
-for f in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "${ZDOTDIR:-$HOME}/.zprofile"; do
+# (--follow-symlinks: a file kept in a dotfiles folder is changed there; sed
+# made the link a plain file, and the line stayed in the dotfiles)
+zdir=${ZDOTDIR:-$(zsh -c 'print -r -- "$ZDOTDIR"' 2>/dev/null </dev/null | tail -1 || true)}
+for f in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "${zdir:-$HOME}/.zprofile" "$CONFIG/nushell/login.nu"; do
     for mark in tessera "$OLD_LINE_MARK"; do
         if grep -q "$mark: start Hyprland" "$f" 2>/dev/null; then
-            run sed -i "/# $mark: start Hyprland/,+1d" "$f"
+            run sed -i --follow-symlinks "/# $mark: start Hyprland/,+1d" "$f"
         fi
     done
 done
@@ -442,7 +451,7 @@ done
 for f in "$HOME/.bashrc" "$HOME/.zshrc"; do
     for mark in tessera "$OLD_LINE_MARK"; do
         if grep -q "# $mark: local bin\$" "$f" 2>/dev/null; then
-            run sed -i "/# $mark: local bin\$/d" "$f"
+            run sed -i --follow-symlinks "/# $mark: local bin\$/d" "$f"
         fi
     done
 done

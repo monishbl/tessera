@@ -39,5 +39,16 @@ class Clipboard(unittest.TestCase):
         self.assertEqual(found_for({1: TESSERAS, 2: TESSERAS}), ["cliphist"])
 
 
+class Units(unittest.TestCase):
+    def test_a_polkit_agent_and_a_notifier_that_start_with_the_session(self):
+        # (another setup's under uwsm: enabled for graphical-session.target)
+        on = ("swaync", "hyprpolkitagent", "dms")
+        out = []
+        with mock.patch.object(C, "run", lambda cmd, **k: "".join(("enabled" if u in on else "not-found") + "\n" for u in C.UNITS)):
+            C.units(out)
+        self.assertEqual({f["name"] for f in out}, set(on))
+        self.assertIn("systemctl --user disable --now hyprpolkitagent", [f["fix"] for f in out])
+
+
 if __name__ == "__main__":
     unittest.main()

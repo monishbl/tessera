@@ -140,7 +140,9 @@ pub fn with_style(look: &str, style: &str) -> String {
 /// The switch probe's script: one `key:value` (or a bare flag) per line
 fn switch_probe_script() -> String {
     [
-        "echo \"dm:$(basename \"$(readlink /etc/systemd/system/display-manager.service 2>/dev/null)\" .service 2>/dev/null)\"".to_string(),
+        // (ly has no display-manager.service: ly@tty2.service, turned on for a console)
+        "d=$(readlink /etc/systemd/system/display-manager.service 2>/dev/null); [ -n \"$d\" ] || for f in /etc/systemd/system/*.wants/ly@*.service; do [ -L \"$f\" ] && d=$f && break; done; \
+         echo \"dm:$(basename \"$d\" .service 2>/dev/null)\"".to_string(),
         "grep -q /usr/share/tessera/ /etc/greetd/config.toml 2>/dev/null && [ -d /usr/share/tessera/shell ] && echo tessera".into(),
         "echo \"record:$(head -c 4096 /etc/tessera/login-switch.json 2>/dev/null | tr -d '\\n')\"".into(),
         "echo \"boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)\"".into(),
@@ -158,7 +160,7 @@ pub fn read_switch_probe(text: &str, hint: &str) -> Value {
     let record: Value = serde_json::from_str(&value("record")).ok().filter(Value::is_object).unwrap_or(Value::Null);
     let dm = value("dm");
     // (a unit's name only: anything else isn't one)
-    let ok = |s: &str| s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
+    let ok = |s: &str| s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-@".contains(c));
     json!({
         "checked": true,
         "dm": if ok(&dm) { dm } else { String::new() },
@@ -179,6 +181,7 @@ pub fn dm_name(unit: &str) -> String {
         "lightdm" => "LightDM".into(),
         "lxdm" => "LXDM".into(),
         "xdm" => "XDM".into(),
+        o if o.starts_with("ly@") => "ly".into(),
         o => o.into(),
     }
 }
@@ -498,6 +501,9 @@ mod tests {
         // (not a unit's name: nothing)
         assert_eq!(read_switch_probe("dm:a b;c\n", "x y")["dm"], "");
         assert_eq!(read_switch_probe("", "x y")["hint"], "");
+        // (ly, turned on for a console)
+        assert_eq!(read_switch_probe("dm:ly@tty2\n", "ly@tty2\n")["dm"], "ly@tty2");
+        assert_eq!(dm_name("ly@tty2"), "ly");
     }
 
     #[test]

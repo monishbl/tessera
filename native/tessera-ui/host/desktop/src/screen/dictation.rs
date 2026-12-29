@@ -1,7 +1,7 @@
 //! Dictation (shell/services/Dictation.qml): speak, and the words are typed
 //! into the app you're in. All on this computer: the microphone is recorded
-//! (pw-record, 16 kHz mono), whisper.cpp turns it into text (the same
-//! assets/scripts/dictate.py) and it's pasted where the cursor is (copied,
+//! (pw-record, 16 kHz mono), TinyASR turns it into text (listen.rs, or the
+//! whisper.cpp model chosen; both through assets/scripts/dictate.py) and it's pasted where the cursor is (copied,
 //! then Hyprland's Ctrl+V; terminals Ctrl+Shift+V, as the emoji picker and
 //! the clipboard history: wtype typed it until 22 Nov, and its own keymap
 //! gave Electron apps boxes for anything past ASCII and Firefox ones stray
@@ -63,6 +63,64 @@ struct InstallDone(bool);
 /// the typed words' moment is over (for that dictation)
 struct DoneEnd(u64);
 
+/// TinyASR, the usual speech model (dictate.py's TINY)
+pub const TINY: &str = "tinyasr";
+
+/// `lang` as TinyASR's packs are looked up: "pt-br" → "pt"
+fn plain(lang: &str) -> &str {
+    lang.split(['-', '_']).next().unwrap_or("")
+}
+
+/// The pack with this language ("auto": English's, what's downloaded for it),
+/// None when TinyASR doesn't have the language. `info`: dictate.py's status
+pub fn pack_for<'a>(info: &'a Value, lang: &str) -> Option<&'a str> {
+    let l = plain(lang);
+    info["langs"][if l.is_empty() || l == "auto" { "en" } else { l }].as_str()
+}
+
+/// Can TinyASR hear this language now? ("auto": any pack will do)
+pub fn tiny_ready(info: &Value, lang: &str) -> bool {
+    let Some(here) = info["packs"].as_array() else { return false };
+    if !info["engine"].as_bool().unwrap_or(false) || here.is_empty() {
+        return false;
+    }
+    let l = plain(lang);
+    l.is_empty() || l == "auto" || pack_for(info, lang).is_some_and(|p| here.iter().any(|x| x == p))
+}
+
+fn whisper_ready(info: &Value, model: &str) -> bool {
+    info["binary"].as_str().is_some_and(|s| !s.is_empty()) && model != TINY && info["models"][model].as_bool().unwrap_or(false)
+}
+
+/// The model to use, of the one chosen (`want`) and what's here: TinyASR not
+/// downloaded yet, or without the language, leaves it to the best Whisper
+/// model there is
+pub fn model_for(info: &Value, want: &str, lang: &str) -> String {
+    let want = if want.is_empty() || info["models"].get(want).is_none() { TINY } else { want };
+    if want == TINY && !tiny_ready(info, lang) {
+        if let Some(w) = ["large-v3-turbo", "small", "medium", "base", "tiny"].iter().find(|m| whisper_ready(info, m)) {
+            return w.to_string();
+        }
+    }
+    want.into()
+}
+
+/// Is that model ready for the language?
+pub fn model_ready(info: &Value, model: &str, lang: &str) -> bool {
+    if model == TINY { tiny_ready(info, lang) } else { whisper_ready(info, model) }
+}
+
+/// The model kept in the settings, once (29 Dec): Whisper's Tiny and Base
+/// were the usual ones, and TinyASR is quicker and right more often than
+/// both; the larger ones were chosen for being right, and stay
+fn moved_on(cfg: &Value) -> Option<bool> {
+    let d = &cfg["dictation"];
+    if d["moved"].as_bool() == Some(true) {
+        return None;
+    }
+    Some(matches!(d["model"].as_str(), Some("tiny" | "base")))
+}
+
 /// The first few words of what was typed, for the island ("Send the report…")
 pub fn first_words(text: &str, n: usize) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -113,6 +171,13 @@ pub struct DictationSvc {
     tap: Option<Tap>,
     /// once typed, the first words of it (the island shows them)
     typed: String,
+    /// the model and language the state last said (settled)
+    shown_for: (String, String),
+    /// TinyASR's pack was fetched by itself once since the start (not again
+    /// after a failure: Settings says why, and has the button)
+    pack_tried: bool,
+    /// the download was asked for from the island: it says when it's ready
+    announce: bool,
     /// a language picked in the island, until the settings file says it too
     lang_now: Option<String>,
 }
@@ -143,6 +208,9 @@ impl DictationSvc {
             session: 0,
             tap: None,
             typed: String::new(),
+            shown_for: Default::default(),
+            pack_tried: false,
+            announce: false,
             lang_now: None,
         }
     }
@@ -151,21 +219,24 @@ impl DictationSvc {
         self.info["binary"].as_str().is_some_and(|s| !s.is_empty()) || self.info["binary"].as_bool() == Some(true)
     }
     fn model(&self, h: &Host) -> String {
-        let want = h.cfg()["dictation"]["model"].as_str().unwrap_or("base");
-        if self.info["models"].get(want).is_some() {
-            want.into()
-        } else {
-            "base".into()
-        }
+        model_for(&self.info, &self.wanted(h), &self.language(h))
     }
-    fn has_model(&self, h: &Host) -> bool {
-        self.info["models"][self.model(h)].as_bool().unwrap_or(false)
+    /// The model chosen (`dictation.model`), whether or not it's here
+    fn wanted(&self, h: &Host) -> String {
+        h.cfg()["dictation"]["model"].as_str().unwrap_or("tinyasr").to_string()
     }
     fn ready(&self, h: &Host) -> bool {
-        self.has_binary() && self.has_model(h)
+        model_ready(&self.info, &self.model(h), &self.language(h))
+    }
+    /// TinyASR is chosen, has the language, and its pack isn't here
+    fn wants_pack(&self, h: &Host) -> bool {
+        let want = self.wanted(h);
+        let tiny = want == TINY || self.info["models"].get(&want).is_none();
+        let lang = self.language(h);
+        tiny && self.info["engine"].as_bool().unwrap_or(false) && pack_for(&self.info, &lang).is_some() && !tiny_ready(&self.info, &lang)
     }
 
-    /// The language whisper listens for: the setting, or the system's
+    /// The language listened for: the setting, or the system's
     fn language(&self, h: &Host) -> String {
         let set = self.language_set(h);
         let set = set.as_str();
@@ -212,6 +283,9 @@ impl DictationSvc {
                 "typed": self.typed,
                 "language": self.language(h), "languageSet": self.language_set(h),
                 "info": self.info, "ready": ready, "hasBinary": self.has_binary(), "model": self.model(h),
+                // (TinyASR for the language set: is it here, does it have it, how large)
+                "tiny": {"ready": tiny_ready(&self.info, &self.language(h)), "has": pack_for(&self.info, &self.language(h)).is_some(),
+                    "mb": pack_for(&self.info, &self.language(h)).map(|p| self.info["sizes"][p].clone()).unwrap_or_default()},
                 "error": self.error, "downloading": self.downloading, "downloadProgress": self.progress,
                 "downloadError": self.download_error, "installing": self.install_asked,
                 "installError": self.install_error, "lastDownload": self.last_download,
@@ -264,13 +338,20 @@ impl DictationSvc {
         }
         if !self.ready(h) {
             self.refresh(h);
-            util::island_post(
-                h,
+            let card = if self.downloading == TINY {
+                json!({"kind": "custom", "icon": "microphone", "title": "Dictation is almost ready",
+                    "subtitle": format!("Downloading its speech model: {}%", (self.progress * 100.0).round()), "color": "secondary"})
+            } else if self.wants_pack(h) {
+                let mb = pack_for(&self.info, &self.language(h)).and_then(|p| self.info["sizes"][p].as_i64()).unwrap_or(35);
+                json!({"kind": "custom", "icon": "microphone", "title": "Set up dictation?",
+                    "subtitle": format!("A {mb} MB speech model, downloaded once"),
+                    "color": "accent", "action": "Download", "onAction": {"call": "dictation.setUp", "args": []}})
+            } else {
                 json!({"kind": "custom", "icon": "microphone-slash", "title": "Dictation isn't set up",
-                    "subtitle": if !self.has_binary() { "Install speech recognition in Settings" } else { "Download a speech model in Settings" },
-                    "color": "secondary", "action": "Open settings", "onAction": {"call": "panels.openSettings", "args": ["shortcuts", "Dictation"]}}),
-                6000,
-            );
+                    "subtitle": "Choose a speech model in Settings",
+                    "color": "secondary", "action": "Open settings", "onAction": {"call": "panels.openSettings", "args": ["shortcuts", "Dictation"]}})
+            };
+            util::island_post(h, card, 6000);
             self.pressed_at = 0;
             return;
         }
@@ -388,6 +469,11 @@ impl DictationSvc {
             return;
         }
         let r: Value = serde_json::from_str(&out).unwrap_or_default();
+        // (a Whisper model stood in for TinyASR: its pack, for the next time)
+        if self.wants_pack(h) && !self.pack_tried {
+            self.pack_tried = true;
+            self.download(h, TINY, false, None);
+        }
         if r["ok"].as_bool().unwrap_or(false) {
             self.finish(h, r["text"].as_str().unwrap_or("").to_string());
         } else {
@@ -454,7 +540,7 @@ impl DictationSvc {
         self.publish(h);
     }
 
-    fn download(&mut self, h: &mut Host, name: &str, use_it: bool) {
+    fn download(&mut self, h: &mut Host, name: &str, use_it: bool, lang: Option<String>) {
         if self.dl_pid.is_some() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
             return;
         }
@@ -464,7 +550,7 @@ impl DictationSvc {
         self.progress = 0.0;
         self.download_error.clear();
         self.download_ok = false;
-        let child = Command::new("python3").args(["-I", &util::script("dictate.py"), "download", name]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+        let child = Command::new("python3").args(["-I", &util::script("dictate.py"), "download", name]).args((name == TINY).then(|| lang.unwrap_or_else(|| self.language(h)))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
         let Ok(mut child) = child else {
             self.downloading.clear();
             return;
@@ -543,6 +629,12 @@ impl Service for DictationSvc {
                 self.cancel(h);
             }
         }
+        // (the model or the language changed: which is ready changes with it)
+        let set = (self.wanted(h), self.language(h));
+        if set != self.shown_for {
+            self.shown_for = set;
+            self.publish(h);
+        }
     }
     fn calls(&self) -> &'static [&'static str] {
         &["dictation"]
@@ -561,6 +653,12 @@ impl Service for DictationSvc {
         self.ipc(h, "dictation", f, &a);
     }
     fn start(&mut self, h: &mut Host) {
+        if let Some(change) = moved_on(h.cfg()) {
+            if change {
+                util::cfg_set("dictation.model", json!(TINY));
+            }
+            util::cfg_set("dictation.moved", json!(true));
+        }
         self.refresh(h);
     }
     fn ipc(&mut self, h: &mut Host, _target: &str, func: &str, args: &[String]) -> Option<String> {
@@ -612,9 +710,15 @@ impl Service for DictationSvc {
             }
             "download" => {
                 let name = args.first().cloned().unwrap_or_default();
-                self.download(h, &name, args.get(1).map(|a| a != "false").unwrap_or(true));
+                self.download(h, &name, args.get(1).map(|a| a != "false").unwrap_or(true), args.get(2).filter(|l| language_ok(l)).cloned());
+            }
+            // (the island's Download)
+            "setUp" => {
+                self.announce = true;
+                self.download(h, TINY, true, None);
             }
             "cancelDownload" => {
+                self.announce = false;
                 if let Some(p) = self.dl_pid {
                     unsafe { libc::kill(p, libc::SIGTERM) };
                 }
@@ -702,7 +806,16 @@ impl Service for DictationSvc {
                     util::cfg_set("dictation.model", json!(self.downloading));
                 }
                 self.downloading.clear();
+                if std::mem::take(&mut self.announce) {
+                    let card = if self.download_ok {
+                        json!({"kind": "custom", "icon": "microphone", "title": "Dictation is ready", "subtitle": "Press the shortcut again and speak", "color": "accent"})
+                    } else {
+                        json!({"kind": "custom", "icon": "microphone-slash", "title": "Dictation isn't set up yet", "subtitle": self.download_error, "color": "danger"})
+                    };
+                    util::island_post(h, card, 6000);
+                }
                 self.refresh(h);
+                h.ask("captions", json!(["refresh"])); // (they may use it too)
                 return self.publish(h);
             }
             Err(m) => m,
@@ -730,6 +843,43 @@ mod tests {
         assert_eq!(done_ms(1), 1600 + 220);
         assert_eq!(done_ms(16), 1600 + 220 + 15 * 50);
         assert_eq!(done_ms(0), 1600 + 220);
+    }
+
+    fn info(packs: &[&str], whisper: &[&str]) -> Value {
+        let m = |n: &str| whisper.contains(&n);
+        json!({"engine": true, "binary": "/usr/bin/whisper-cli", "packs": packs, "langs": {"en": "en-ru-uk", "ru": "en-ru-uk", "hi": "hi-mr-ur"},
+            "models": {"tinyasr": !packs.is_empty(), "tiny": m("tiny"), "base": m("base"), "small": m("small"), "medium": m("medium"), "large-v3-turbo": m("large-v3-turbo")}})
+    }
+
+    #[test]
+    fn tinyasr_is_ready_with_the_languages_pack() {
+        let i = info(&["en-ru-uk"], &[]);
+        assert!(tiny_ready(&i, "en") && tiny_ready(&i, "en-gb") && tiny_ready(&i, "ru") && tiny_ready(&i, "auto"));
+        assert!(!tiny_ready(&i, "hi") && !tiny_ready(&i, "sw"));
+        assert!(!tiny_ready(&info(&[], &[]), "auto") && !tiny_ready(&json!({}), "en"));
+        assert_eq!((pack_for(&i, "hi"), pack_for(&i, "sw")), (Some("hi-mr-ur"), None));
+    }
+
+    #[test]
+    fn a_whisper_model_stands_in_until_the_pack_is_here() {
+        assert_eq!(model_for(&info(&[], &["tiny", "base"]), "tinyasr", "en"), "base");
+        assert_eq!(model_for(&info(&["en-ru-uk"], &["tiny", "base"]), "tinyasr", "en"), TINY);
+        // (a language TinyASR doesn't have, nothing else here: still TinyASR, not ready)
+        let none = info(&["en-ru-uk"], &[]);
+        assert_eq!(model_for(&none, "tinyasr", "sw"), TINY);
+        assert!(!model_ready(&none, TINY, "sw"));
+        // (a Whisper model chosen stays the one used)
+        assert_eq!(model_for(&info(&["en-ru-uk"], &["small"]), "small", "en"), "small");
+        assert_eq!(model_for(&info(&["en-ru-uk"], &[]), "unheard-of", "en"), TINY);
+    }
+
+    #[test]
+    fn the_small_whisper_models_move_on_once() {
+        assert_eq!(moved_on(&json!({"dictation": {"model": "base"}})), Some(true));
+        assert_eq!(moved_on(&json!({"dictation": {"model": "small"}})), Some(false));
+        assert_eq!(moved_on(&json!({})), Some(false));
+        // (picked again afterwards: that's what's wanted)
+        assert_eq!(moved_on(&json!({"dictation": {"model": "base", "moved": true}})), None);
     }
 
     #[test]

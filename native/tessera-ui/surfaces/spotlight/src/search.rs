@@ -36,6 +36,8 @@ use tessera_core::services::apps::Apps;
 use tessera_core::services::icons::Icons;
 use tessera_core::theme::{self, GlassShape, Look};
 use tessera_core::wayland::State;
+use tessera_core::wm::pins::{self, At, Dir, Pins};
+use tessera_core::wm::AppIcons;
 
 /// A picture made off the UI thread (an icon, a web results page)
 pub type Px = SharedPixelBuffer<slint::Rgba8Pixel>;
@@ -87,6 +89,8 @@ pub struct RowView {
     pub has_path: bool,
     pub loading: bool,
     pub store: bool,
+    /// an app: 1 it can be pinned, 2 it is (core wm/pins.rs)
+    pub pin: i32,
     pub tone: Color,
     pub hero_kind: i32,
     pub key: Glyph,
@@ -125,6 +129,8 @@ pub struct LookView {
     pub g_eye: Glyph,
     pub g_spark: Glyph,
     pub g_globe: Glyph,
+    pub g_pin: Glyph,
+    pub g_pinned: Glyph,
     pub cookie9: SharedString,
     pub cookie12: SharedString,
     pub sunny: SharedString,
@@ -214,6 +220,10 @@ pub trait View {
     /// An icon or picture that arrived, into row `i` if it has none yet
     fn update_row(&self, i: usize, icon: Option<&Image>, picture: Option<&Image>);
     fn push(&self, p: Pushed);
+    /// Pinned apps and saved spaces, as drawn (core wm/pins.rs)
+    fn set_pins(&self, _apps: Vec<pins::AppView>, _spaces: Vec<pins::SpaceView>) {}
+    /// Whether Search's panel shows them, and the one the arrow keys are on (-1 none)
+    fn push_pins(&self, _shown: bool, _sel: i32) {}
     fn list_y(&self) -> f32;
     fn set_list_y(&self, y: f32);
     fn list_max(&self) -> f32;
@@ -279,6 +289,8 @@ macro_rules! search_view {
                 rows: $crate::__core::rows::Rows<$ui::SRow>,
                 web_cards: $crate::__core::rows::Rows<$ui::SWebCard>,
                 web_chips: $crate::__core::rows::Rows<$crate::__slint::SharedString>,
+                pin_apps: $crate::__core::rows::Rows<$ui::SPinApp>,
+                pin_spaces: $crate::__core::rows::Rows<$ui::SPinSpace>,
             }
 
             impl SearchUi {
@@ -289,7 +301,10 @@ macro_rules! search_view {
                     c.global::<$ui::SearchState>().set_web_cards(web_cards.model());
                     let web_chips = $crate::__core::rows::Rows::new();
                     c.global::<$ui::SearchState>().set_web_chips(web_chips.model());
-                    Self { comp: c.as_weak(), rows, web_cards, web_chips }
+                    let (pin_apps, pin_spaces) = ($crate::__core::rows::Rows::new(), $crate::__core::rows::Rows::new());
+                    c.global::<$ui::PinsState>().set_apps(pin_apps.model());
+                    c.global::<$ui::PinsState>().set_spaces(pin_spaces.model());
+                    Self { comp: c.as_weak(), rows, web_cards, web_chips, pin_apps, pin_spaces }
                 }
             }
 
@@ -298,6 +313,21 @@ macro_rules! search_view {
             }
 
             impl $crate::search::View for SearchUi {
+                fn set_pins(&self, apps: Vec<$crate::__core::wm::pins::AppView>, spaces: Vec<$crate::__core::wm::pins::SpaceView>) {
+                    self.pin_apps.set(apps.into_iter().map(|a| $ui::SPinApp { name: a.name.into(), has_icon: a.icon.is_some(), icon: a.icon.unwrap_or_default() }).collect());
+                    self.pin_spaces.set(
+                        spaces
+                            .into_iter()
+                            .map(|s| $ui::SPinSpace { name: s.name.into(), sub: s.sub.into(), icons: $crate::__slint::ModelRc::new($crate::__slint::VecModel::from(s.icons)), more: s.more, setup: s.setup })
+                            .collect(),
+                    );
+                }
+                fn push_pins(&self, shown: bool, sel: i32) {
+                    if let Some(c) = self.comp.upgrade() {
+                        c.global::<$ui::PinsState>().set_shown(shown);
+                        c.global::<$ui::PinsState>().set_sel(sel);
+                    }
+                }
                 fn set_speaking(&self, on: bool) {
                     if let Some(c) = self.comp.upgrade() {
                         c.global::<$ui::SearchState>().set_quick_speaking(on);
@@ -327,6 +357,23 @@ macro_rules! search_view {
                     {
                         let to = to.clone();
                         s.on_quick_look(move |i| to(Box::new(Msg::Look(i))));
+                    }
+                    {
+                        let to = to.clone();
+                        s.on_pin(move |i| to(Box::new(Msg::Pin(i))));
+                    }
+                    let p = c.global::<$ui::PinsState>();
+                    {
+                        let to = to.clone();
+                        p.on_open(move |i| to(Box::new(Msg::PinOpen(i))));
+                    }
+                    {
+                        let to = to.clone();
+                        p.on_remove(move |i| to(Box::new(Msg::PinOff(i))));
+                    }
+                    {
+                        let to = to.clone();
+                        p.on_save(move |i| to(Box::new(Msg::PinSave(i))));
                     }
                     {
                         let to = to.clone();
@@ -407,6 +454,8 @@ macro_rules! search_view {
                     s.set_g_eye(g(&l.g_eye));
                     s.set_g_spark(g(&l.g_spark));
                     s.set_g_globe(g(&l.g_globe));
+                    s.set_g_pin(g(&l.g_pin));
+                    s.set_g_pinned(g(&l.g_pinned));
                     s.set_cookie9(l.cookie9);
                     s.set_cookie12(l.cookie12);
                     s.set_sunny(l.sunny);
@@ -463,6 +512,7 @@ macro_rules! search_view {
                             has_path: r.has_path,
                             loading: r.loading,
                             store: r.store,
+                            pin: r.pin,
                             tone: r.tone,
                             hero_kind: r.hero_kind,
                             key: g(&r.key),
@@ -627,6 +677,13 @@ pub enum Msg {
     Edited(String),
     Activate(i32),
     Look(i32),
+    /// a result's app pinned, or taken off
+    Pin(i32),
+    /// a pin clicked (the apps, then the spaces), taken off, a usual setup saved
+    PinOpen(i32),
+    PinOff(i32),
+    PinSave(i32),
+    PinIcons(tessera_core::wm::IconsDone),
     Cleared,
     Ask,
     Back,
@@ -845,6 +902,10 @@ pub struct KeyCtx {
     pub web_side: bool,
     /// the selected row's text can be copied (local.rs: Ctrl+Shift+C)
     pub copies: bool,
+    /// the arrow keys are on a pin (Left and Right go along them)
+    pub on_pin: bool,
+    /// the selected row or pin is an app (Ctrl+P)
+    pub app: bool,
 }
 
 /// The keys Search takes from the field (the field gets the rest)
@@ -865,7 +926,10 @@ pub fn handles(c: KeyCtx, text: &str, shift: bool, ctrl: bool) -> bool {
     if c.copies && ctrl && shift && text.eq_ignore_ascii_case("c") {
         return true;
     }
-    if c.web_side && (is(Key::LeftArrow) || is(Key::RightArrow)) {
+    if c.app && ctrl && text.eq_ignore_ascii_case("p") {
+        return true;
+    }
+    if (c.web_side || c.on_pin) && (is(Key::LeftArrow) || is(Key::RightArrow)) {
         return true;
     }
     c.has_path && ((text == " " && shift) || (ctrl && text.eq_ignore_ascii_case("y")))
@@ -1101,6 +1165,26 @@ pub struct Search {
     web: Web,
     /// the output its window is on (Expand's window grows from its panel there)
     screen: String,
+    /// pinned apps and saved spaces (core wm/pins.rs): what they were read
+    /// from, their icons, the ids pinned (before the settings say so too)
+    pins: Pins,
+    pins_from: Option<PinsFrom>,
+    pin_icons: AppIcons,
+    pin_ids: Vec<String>,
+    /// Search's own window, nothing typed: they show, and where the arrows are
+    pins_on: bool,
+    pin_at: At,
+    /// the host draws them again (take_pins)
+    pins_new: bool,
+}
+
+/// What the pins were read from: read again when one of these changes
+#[derive(PartialEq)]
+struct PinsFrom {
+    cfg: [serde_json::Value; 3],
+    offer: serde_json::Value,
+    layouts: Option<std::time::SystemTime>,
+    apps: usize,
 }
 
 impl Search {
@@ -1163,6 +1247,13 @@ impl Search {
             remote: HashMap::new(),
             web: Web::default(),
             screen: String::new(),
+            pins: Pins::default(),
+            pins_from: None,
+            pin_icons: AppIcons::default(),
+            pin_ids: Vec::new(),
+            pins_on: false,
+            pin_at: At::Field,
+            pins_new: false,
         }
     }
 
@@ -1231,6 +1322,8 @@ impl Search {
     pub fn look(&mut self, st: &State) {
         if let Some(v) = &self.view {
             Self::look_view(st, &**v);
+            let t = v.theme();
+            self.restyle_pins(st, &t);
         }
         // (the icons stay: each is kept under its file, size and style, so a
         // new look asks for its own; let go of here, every row's icon went
@@ -1262,6 +1355,8 @@ impl Search {
             g_eye: glyph("eye", m, false, false),
             g_spark: glyph("sparkle", false, true, false),
             g_globe: glyph("globe", m, false, false),
+            g_pin: glyph("push-pin", m, false, false),
+            g_pinned: glyph("push-pin", m, true, false),
             cookie9: tessera_core::surfaces::shapes::outline("cookie9").into(),
             cookie12: tessera_core::surfaces::shapes::outline("cookie12").into(),
             sunny: tessera_core::surfaces::shapes::outline("sunny").into(),
@@ -1274,6 +1369,180 @@ impl Search {
             glass_fill: glass_fill(st.shell.plugin, look.dark),
             placeholder: if m { "Search apps, files and the web" } else { "Search" }.into(),
         });
+    }
+
+    // ── Pinned apps and saved spaces ──
+
+    /// Read them if anything they come from changed
+    pub fn load_pins(&mut self, st: &State) {
+        let c = &st.shell.cfg;
+        let from = PinsFrom {
+            cfg: [c["search"]["pins"].clone(), c["search"]["pinned"].clone(), c["dock"]["pinned"].clone()],
+            offer: st.shell.get::<tessera_core::services::bridge::ShellState>().map(|s| s.get("setups.offer").clone()).unwrap_or_default(),
+            layouts: std::fs::metadata(tessera_core::wm::layouts::path()).and_then(|m| m.modified()).ok(),
+            apps: st.shell.get::<Apps>().map_or(0, |a| a.entries.len()),
+        };
+        if self.pins_from.as_ref() == Some(&from) {
+            return;
+        }
+        self.pins_from = Some(from);
+        self.pin_ids = pins::app_ids(c);
+        let now = Pins::load(st);
+        if now != self.pins {
+            self.pins = now;
+            self.pins_new = true;
+        }
+    }
+
+    /// The pins' icons in the look now (the Overview shows them before its
+    /// Search has a view)
+    pub fn restyle_pins(&mut self, st: &State, t: &ThemeColors) {
+        self.pin_icons.restyle(st, t.accent, t.m3_primary_container, t.m3_on_primary_container);
+        self.pins_new = true;
+    }
+
+    /// They changed since last asked: draw them again (`show_pins`)
+    pub fn take_pins(&mut self) -> bool {
+        std::mem::take(&mut self.pins_new)
+    }
+
+    /// Into a window (the Overview's displays each have one)
+    pub fn show_pins(&mut self, st: &State, v: &dyn View) {
+        let to = self.send(st);
+        let (apps, spaces) = self.pins.views(st, &mut self.pin_icons, v.scale().max(1.0), move |d| {
+            if let Ok(d) = d.downcast::<tessera_core::wm::IconsDone>() {
+                to(Box::new(Msg::PinIcons(*d)));
+            }
+        });
+        v.set_pins(apps, spaces);
+    }
+
+    /// Search's own window: read, drawn when new
+    fn follow_pins(&mut self, st: &State) {
+        if self.part != "spotlight" {
+            return;
+        }
+        self.load_pins(st);
+        if self.take_pins() {
+            if let Some(v) = self.view.clone() {
+                self.show_pins(st, &*v);
+            }
+        }
+    }
+
+    /// The panel shows them while nothing is typed
+    fn pins_follow_text(&mut self) {
+        let on = self.part == "spotlight" && self.text.trim().is_empty() && !self.pins.is_empty();
+        if on != self.pins_on {
+            self.pins_on = on;
+            self.pin_at = At::Field;
+        }
+    }
+
+    /// The arrows are on the rows (not on a pin, nor in the field over them)
+    fn in_rows(&self) -> bool {
+        !self.pins_on || self.pin_at == At::Rows
+    }
+
+    /// Pin an app, or take it off
+    fn pin_toggle(&mut self, st: &State, id: &str) {
+        self.pin_ids = pins::toggled(&self.pin_ids, id);
+        tessera_core::cfgfile::set_config("search.pinned", serde_json::json!(self.pin_ids));
+        if self.pins.apps.iter().any(|a| a.0.eq_ignore_ascii_case(id)) {
+            self.pins.apps.retain(|a| !a.0.eq_ignore_ascii_case(id));
+            self.pins_new = true;
+        }
+        if let At::Pin(i) = self.pin_at {
+            self.pin_at = if self.pins.count() == 0 { At::Field } else { At::Pin(i.min(self.pins.count() - 1)) };
+        }
+        self.follow_pins(st);
+        self.rebuild(st);
+    }
+
+    fn pin_row(&mut self, st: &State, i: usize) {
+        if let Some(Run::App(id)) = self.rows.get(i).map(|r| r.run.clone()) {
+            self.pin_toggle(st, &id);
+        }
+    }
+
+    fn pin_off(&mut self, st: &State, i: usize) {
+        if let Some((id, _)) = self.pins.apps.get(i).cloned() {
+            self.pin_toggle(st, &id);
+        }
+    }
+
+    fn pin_open(&mut self, st: &State, i: usize) {
+        self.close_self();
+        self.pins.open(st, i);
+    }
+
+    /// The keys while the pins show (true: taken)
+    fn pin_key(&mut self, st: &State, text: &str, shift: bool, ctrl: bool) -> bool {
+        let is = |k: Key| text == SharedString::from(k).as_str();
+        if !self.pins_on || self.focus != 0 || self.answering {
+            return false;
+        }
+        let (apps, spaces, rows) = (self.pins.apps.len(), self.pins.spaces.len(), self.rows.len());
+        let dir = if is(Key::UpArrow) {
+            Dir::Up
+        } else if is(Key::DownArrow) {
+            Dir::Down
+        } else if is(Key::LeftArrow) {
+            Dir::Left
+        } else if is(Key::RightArrow) {
+            Dir::Right
+        } else if is(Key::Return) {
+            return match self.pin_at {
+                At::Pin(i) => {
+                    self.pin_open(st, i);
+                    true
+                }
+                // (nothing picked: nothing opens by itself)
+                At::Field => true,
+                At::Rows => false,
+            };
+        } else if ctrl && text.eq_ignore_ascii_case("p") {
+            if let At::Pin(i) = self.pin_at {
+                self.pin_off(st, i);
+                return true;
+            }
+            return false;
+        } else if is(Key::Tab) || is(Key::Backtab) {
+            let back = is(Key::Backtab) || shift;
+            let to = match (self.pin_at, back) {
+                (At::Field, false) => At::Pin(0),
+                (At::Pin(0), true) => At::Field,
+                (At::Pin(i), true) => At::Pin(i - 1),
+                (At::Pin(i), false) if i + 1 < apps + spaces => At::Pin(i + 1),
+                (At::Pin(_), false) if rows > 0 => {
+                    self.sel = 0;
+                    At::Rows
+                }
+                // (past the last: on to the field's buttons)
+                (At::Pin(_), false) => {
+                    self.pin_at = At::Field;
+                    self.focus = if Self::material(st) { 0 } else { 2 };
+                    self.push(st);
+                    return true;
+                }
+                (At::Rows, true) if self.sel == 0 => At::Pin(apps + spaces - 1),
+                _ => return false,
+            };
+            self.pin_at = to;
+            self.push(st);
+            return true;
+        } else {
+            return false;
+        };
+        if self.pin_at == At::Rows && !(dir == Dir::Up && self.sel == 0) {
+            return false;
+        }
+        self.pin_at = pins::step(self.pin_at, dir, apps, spaces, rows);
+        if self.pin_at == At::Rows {
+            self.sel = 0;
+        }
+        self.push(st);
+        true
     }
 
     /// The host started: what's on the system
@@ -1333,6 +1602,9 @@ impl Search {
         if !self.reading.is_empty() {
             self.refresh(st, false);
         }
+        self.follow_pins(st);
+        self.pins_on = false;
+        self.pins_follow_text();
         tessera_core::shell::ask("clipboard.refresh", serde_json::json!([]));
         // (the AI's name and the Chromecasts, before anything's typed)
         self.ask_extras(String::new(), false);
@@ -1565,6 +1837,7 @@ impl Search {
             return;
         }
         self.hold_until = None;
+        self.pins_follow_text();
         let fresh = std::mem::take(&mut self.fresh);
         self.sel = if fresh { 0 } else { rank::keep_selection(&self.rows, self.sel, &rows) };
         self.rows = rows;
@@ -1627,7 +1900,7 @@ impl Search {
             .enumerate()
             .map(|(i, (r, e))| {
                 // the icon: looked up in the theme, drawn as the look draws it
-                let size = if m && e.card { 40.0 } else { 26.0 };
+                let size = if m && e.card { 40.0 } else if e.row_h > layout::GLASS_ROW && !m && !e.card { 38.0 } else { 26.0 };
                 let styled = !m && (r.section == "Applications" || (r.section == "Top Hit" && matches!(r.run, Run::App(_))));
                 let mut icon = None;
                 let mut has_icon = false;
@@ -1691,6 +1964,10 @@ impl Search {
                     has_path: !r.path.is_empty(),
                     loading: r.loading,
                     store: if e.card { r.section == "Top Hit" && r.subtitle.starts_with("Get · ") } else { m && r.section == "Software" && !r.loading },
+                    pin: match &r.run {
+                        Run::App(id) => 1 + pins::is_pinned(&self.pin_ids, id) as i32,
+                        _ => 0,
+                    },
                     tone: tone(r, dark, accent),
                     hero_kind,
                     key: glyph(key, m, false, false),
@@ -1764,13 +2041,23 @@ impl Search {
     /// Selection, the answer and the field's state into the window
     fn push(&mut self, st: &State) {
         let m = Self::material(st);
-        let in_web = self.web.sel.is_some() || self.web.chip.is_some();
+        // (nor in the rows: on a pin, or in the field over them)
+        let in_web = self.web.sel.is_some() || self.web.chip.is_some() || !self.in_rows();
         let has_path = !in_web && self.rows.get(self.sel).is_some_and(|r| !r.path.is_empty());
         let reading = !in_web && self.rows.get(self.sel).is_some_and(|r| reading::url_of(r).is_some());
-        let web_side = in_web && !self.web.hits.is_empty();
+        let web_side = in_web && self.in_rows() && !self.web.hits.is_empty();
         let copies = !in_web && self.rows.get(self.sel).is_some_and(|r| r.kind.starts_with("index-"));
-        self.key_ctx.set(KeyCtx { material: m, has_path, focus: if m { 0 } else { self.focus }, reading, web_side, copies });
+        let on_pin = self.pins_on && matches!(self.pin_at, At::Pin(_));
+        let app = match self.pin_at {
+            At::Pin(i) if self.pins_on => i < self.pins.apps.len(),
+            _ => !in_web && self.rows.get(self.sel).is_some_and(|r| matches!(r.run, Run::App(_))),
+        };
+        self.key_ctx.set(KeyCtx { material: m, has_path, focus: if m { 0 } else { self.focus }, reading, web_side, copies, on_pin, app });
         let Some(v) = &self.view else { return };
+        v.push_pins(self.pins_on, match self.pin_at {
+            At::Pin(i) if self.pins_on => i as i32,
+            _ => -1,
+        });
         let shown = !self.quick.answer.is_empty() || !self.quick.error.is_empty();
         let short = rank::ai_row("", Some(&self.ai)).title;
         // The live web results
@@ -2225,7 +2512,12 @@ impl Search {
         let is = |k: Key| text == SharedString::from(k).as_str();
         let m = Self::material(st);
         let has_text = !self.text.is_empty();
-        if is(Key::Escape) {
+        if self.pin_key(st, text, shift, ctrl) {
+            return;
+        }
+        if ctrl && text.eq_ignore_ascii_case("p") {
+            self.pin_row(st, self.sel);
+        } else if is(Key::Escape) {
             self.close_self();
         } else if is(Key::Return) && ctrl && self.key_ctx.get().has_path && self.focus == 0 {
             // (the file in its folder)
@@ -2426,6 +2718,7 @@ impl Search {
     /// Settings or the look changed
     pub fn config_changed(&mut self, st: &mut State) {
         self.look(st);
+        self.follow_pins(st);
         if self.active {
             self.rebuild(st);
         }
@@ -2446,14 +2739,23 @@ impl Search {
             if let Some(v) = &self.view {
                 v.set_speaking(on);
             }
+            // (the usual setups offered: with the pins)
+            if self.active {
+                self.follow_pins(st);
+            }
         }
         if what == std::any::TypeId::of::<Apps>() {
             self.apps_changed(st);
+            self.follow_pins(st);
             if self.active {
                 self.refresh(st, false);
             }
-        } else if what == std::any::TypeId::of::<Icons>() && self.active {
-            self.rebuild(st);
+        } else if what == std::any::TypeId::of::<Icons>() {
+            self.pins_new = true;
+            self.follow_pins(st);
+            if self.active {
+                self.rebuild(st);
+            }
         }
     }
 
@@ -2494,6 +2796,15 @@ impl Search {
             Msg::Edited(t) => self.edited(st, t),
             Msg::Activate(i) => self.run(st, i.max(0) as usize),
             Msg::Look(i) => self.quick_look(i.max(0) as usize),
+            Msg::Pin(i) => self.pin_row(st, i.max(0) as usize),
+            Msg::PinOpen(i) => self.pin_open(st, i.max(0) as usize),
+            Msg::PinOff(i) => self.pin_off(st, i.max(0) as usize),
+            Msg::PinSave(i) => self.pins.save(i.max(0) as usize),
+            Msg::PinIcons(d) => {
+                self.pin_icons.done(d);
+                self.pins_new = true;
+                self.follow_pins(st);
+            }
             Msg::Cleared => self.edited(st, String::new()),
             Msg::Ask => self.ask_button(st),
             Msg::Back => self.back(st),
@@ -2834,6 +3145,13 @@ mod tests {
         let mine = KeyCtx { copies: true, ..Default::default() };
         assert!(handles(mine, "C", true, true) && !handles(mine, "c", false, true) && !handles(glass, "C", true, true));
         // a focused button takes Space
+        // the pins: Left and Right only along them, Ctrl+P only on an app
+        let left = SharedString::from(Key::LeftArrow);
+        assert!(!handles(KeyCtx::default(), &left, false, false));
+        assert!(handles(KeyCtx { on_pin: true, ..Default::default() }, &left, false, false));
+        assert!(handles(KeyCtx { app: true, ..Default::default() }, "p", false, true));
+        assert!(!handles(KeyCtx { app: true, ..Default::default() }, "p", false, false));
+        assert!(!handles(KeyCtx::default(), "p", false, true));
         assert!(handles(KeyCtx { focus: 2, ..Default::default() }, " ", false, false));
     }
 

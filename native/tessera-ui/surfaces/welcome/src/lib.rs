@@ -177,7 +177,7 @@ impl Welcome {
             ui.set_offer(f.offer as i32);
             let o = f.offer_now();
             ui.set_offer_title(o.name.into());
-            ui.set_offer_text(o.text.into());
+            ui.set_offer_text(tessera_core::mainkey::worded(o.text).into());
             let (at, n) = f.place();
             ui.set_step_at(at as i32);
             ui.set_intro_update(f.update);

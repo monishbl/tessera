@@ -70,6 +70,11 @@ pub fn merge_numbered(binds: Vec<Row>) -> Vec<Row> {
     out
 }
 
+/// "Tap Super (Overview…)" by the main key's name
+fn said(what: &str) -> String {
+    if what.starts_with("Tap Super") { tessera_core::mainkey::worded(what) } else { what.to_string() }
+}
+
 /// `hyprctl -j binds` into groups, in the order they first appear
 pub fn groups(json: &str) -> Option<Vec<Group>> {
     let binds: Vec<Bind> = serde_json::from_str(json).ok()?;
@@ -79,7 +84,7 @@ pub fn groups(json: &str) -> Option<Vec<Group>> {
             continue;
         }
         let (group, what) = match b.description.find(": ") {
-            Some(i) if i > 0 => (b.description[..i].to_string(), b.description[i + 2..].to_string()),
+            Some(i) if i > 0 => (b.description[..i].to_string(), said(&b.description[i + 2..])),
             _ => ("General".to_string(), b.description.clone()),
         };
         let keys = tessera_core::keynames::bind_keys(b.modmask, &b.key, b.keycode, b.release);
@@ -107,6 +112,7 @@ fn names(style: &str, key: &str) -> Option<&'static str> {
     let win = style == "windows";
     Some(match key {
         "SUPER" => if mac { "⌘" } else if win { "Win" } else { "Super" },
+        "CAPS" => if mac { "⇪" } else { "Caps Lock" },
         "CTRL" => if mac { "⌃" } else { "Ctrl" },
         "ALT" => if mac { "⌥" } else { "Alt" },
         "SHIFT" => if mac { "⇧" } else { "Shift" },
@@ -131,7 +137,8 @@ pub fn name(style: &str, k: &str) -> String {
         "META" | "MOD4" | "WIN" => "SUPER".to_string(),
         _ => up,
     };
-    if let Some(n) = names(style, &up) {
+    // (Alt and Super swapped, or Caps Lock for Super: what's on the key)
+    if let Some(n) = names(style, tessera_core::mainkey::now().marked(&up)) {
         return n.to_string();
     }
     if k.chars().count() == 1 { k.to_uppercase() } else { k.to_string() }

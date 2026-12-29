@@ -631,7 +631,7 @@ pub fn trigger_text(t: &Trigger, h24: bool) -> String {
         Trigger::Bluetooth { device } => format!("When {} connects", quoted(device)),
         Trigger::App { opened, app } => format!("When {app} {}", if *opened { "opens" } else { "closes" }),
         Trigger::Login => "When I log in".into(),
-        Trigger::Manual { keys, .. } if !keys.is_empty() => format!("When I run it or press {}", keys.replace("$MOD", "Super").replace("SUPER", "Super").replace("ALT", "Alt").replace("CTRL", "Ctrl").replace("SHIFT", "Shift")),
+        Trigger::Manual { keys, .. } if !keys.is_empty() => format!("When I run it or press {}", crate::mainkey::said(&keys.replace('+', " ").replace("$MOD", "SUPER"))),
         Trigger::Manual { .. } => "When I run it".into(),
     }
 }
@@ -1294,7 +1294,7 @@ mod tests {
         assert_eq!(days_text(&[0, 6]), "at weekends");
         assert_eq!(days_text(&[1, 3]), "on Mon and Wed");
         let m = rule(base(json!({"kind": "manual", "phrase": "work", "keys": "SUPER + ALT + W"}), json!([{"kind": "dnd"}])));
-        assert_eq!(trigger_text(&m.trigger, true), "When I run it or press Super + Alt + W");
+        assert_eq!(trigger_text(&m.trigger, true), "When I run it or press Super+Alt+W");
     }
 
     #[test]

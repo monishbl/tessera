@@ -19,6 +19,7 @@ on_ac() {
     local seen=0 usb=0 battery=0 discharging=0 f type
     for f in "$root"/*; do
         type=$(cat "$f/type" 2>/dev/null)
+        [[ $(cat "$f/scope" 2>/dev/null) == Device ]] && continue  # (a mouse's or headset's)
         case "$type" in
             Mains)
                 seen=1
@@ -26,13 +27,15 @@ on_ac() {
             USB*)
                 [[ $(cat "$f/online" 2>/dev/null) == 1 ]] && usb=1 ;;
             Battery)
-                [[ $(cat "$f/scope" 2>/dev/null) == Device ]] && continue  # (a mouse's or headset's)
                 battery=1
                 [[ $(cat "$f/status" 2>/dev/null) == Discharging ]] && discharging=1 ;;
         esac
     done
-    [[ $seen == 1 ]] && return 1
+    # (USB first: with a barrel plug and USB-C both, the plug's own supply
+    # stays offline while it charges over USB-C, and the battery's shorter
+    # timers ran on the charger; as power_supply.rs has it. 29 Dec)
     [[ $usb == 1 ]] && return 0
+    [[ $seen == 1 ]] && return 1
     [[ $battery == 0 || $discharging == 0 ]]
 }
 # The lock, through the shell. When no shell answers (crashed, restarting
@@ -179,6 +182,22 @@ lid_shut() {
 own_screen_dark() {
     timeout 2 hyprctl monitors 2>/dev/null | awk '/^Monitor /{n=$2} /dpmsStatus: 0/ && n ~ /^(eDP|LVDS|DSI)/ {print n}'
 }
+# The built-in screen's backlight, as the shell picks it (core's
+# brightness.rs find_in): not one whose connector is off, and the finest of
+# the rest. brightnessctl's own pick is the first it finds: the panel's dark
+# twin on a laptop with two graphics cards, or, without a backlight, a
+# keyboard's light. Nothing: this computer has none
+own_backlight() {
+    local d max off best="" most=0 best_off=1
+    for d in "${TESSERA_SYSFS:-/sys}"/class/backlight/*; do
+        max=$(cat "$d/max_brightness" 2>/dev/null)
+        [[ $max =~ ^[0-9]+$ ]] && (( max > 0 )) || continue
+        off=0
+        [[ "$(cat "$d/device/enabled" 2>/dev/null)" == disabled ]] && off=1
+        if (( off < best_off || (off == best_off && max >= most) )); then best=${d##*/} most=$max best_off=$off; fi
+    done
+    [[ -n $best ]] && printf '%s\n' "$best"
+}
 screens_on() {
     local keep="" name lit=0 note="${dir:+$dir/lid-dark}"
     if lid_shut; then
@@ -239,9 +258,10 @@ case "$action" in
     dim)
         other_screens dim &
         # Down to a tenth (never brighter), remembered so undim puts it back
-        if [[ -n $dimmed ]] && command -v brightnessctl >/dev/null; then
-            cur=$(brightnessctl get 2>/dev/null) max=$(brightnessctl max 2>/dev/null)
-            if [[ $cur =~ ^[0-9]+$ && $max =~ ^[0-9]+$ ]] && (( cur > max / 10 )) && brightnessctl -q -s set "$((max / 10))"; then
+        light=$(own_backlight)
+        if [[ -n $dimmed && -n $light ]] && command -v brightnessctl >/dev/null; then
+            cur=$(brightnessctl -d "$light" get 2>/dev/null) max=$(brightnessctl -d "$light" max 2>/dev/null)
+            if [[ $cur =~ ^[0-9]+$ && $max =~ ^[0-9]+$ ]] && (( cur > max / 10 )) && brightnessctl -d "$light" -q -s set "$((max / 10))"; then
                 [[ -n $dimmed ]] && echo "$((max / 10))" >"$dimmed" 2>/dev/null
             fi
         fi ;;
@@ -252,8 +272,9 @@ case "$action" in
         if [[ -n $dimmed && -f $dimmed ]]; then
             was=$(cat "$dimmed" 2>/dev/null)
             rm -f "$dimmed"
-            if command -v brightnessctl >/dev/null && [[ "$(brightnessctl get 2>/dev/null)" == "$was" ]]; then
-                brightnessctl -q -r
+            light=$(own_backlight)
+            if [[ -n $light ]] && command -v brightnessctl >/dev/null && [[ "$(brightnessctl -d "$light" get 2>/dev/null)" == "$was" ]]; then
+                brightnessctl -d "$light" -q -r
             fi
         fi ;;
     lock) lock ;;

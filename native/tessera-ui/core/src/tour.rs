@@ -683,14 +683,29 @@ fn norm(k: &str) -> String {
 
 /// Keys as key caps: "$MOD + ALT + C" -> Super, Alt, C
 pub fn caps_of(keys: &str) -> Vec<String> {
-    keys.split('+')
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
+    let (mut mods, mut rest) = (Vec::new(), Vec::new());
+    for k in keys.split('+').map(str::trim).filter(|k| !k.is_empty()) {
+        match k.to_uppercase().as_str() {
+            "$MOD" | "SUPER" | "MOD4" | "WIN" => mods.push("SUPER".to_string()),
+            "SHIFT" => mods.push("SHIFT".into()),
+            "CTRL" | "CONTROL" => mods.push("CTRL".into()),
+            "ALT" | "MOD1" => mods.push("ALT".into()),
+            _ => rest.push(k),
+        }
+    }
+    // (another main key: as it's pressed, by what's on the keys)
+    let now = crate::mainkey::now();
+    now.turn(&mut mods, &rest.join(" + "));
+    let mods = mods.iter().map(|m| match now.marked(m) {
+        "SUPER" => "Super",
+        "CAPS" => "Caps Lock",
+        "CTRL" => "Ctrl",
+        "ALT" => "Alt",
+        _ => "Shift",
+    });
+    let rest = rest
+        .into_iter()
         .map(|k| match k.to_uppercase().as_str() {
-            "$MOD" | "SUPER" | "MOD4" | "WIN" => "Super".to_string(),
-            "SHIFT" => "Shift".into(),
-            "CTRL" | "CONTROL" => "Ctrl".into(),
-            "ALT" | "MOD1" => "Alt".into(),
             "RETURN" | "ENTER" => "Enter".into(),
             "SPACE" => "Space".into(),
             "TAB" => "Tab".into(),
@@ -700,8 +715,8 @@ pub fn caps_of(keys: &str) -> Vec<String> {
                 let mut c = k.chars();
                 c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
             }
-        })
-        .collect()
+        });
+    mods.map(String::from).chain(rest).collect()
 }
 
 /// The default keys (keymap.json's, for the tests and the view without settings)
