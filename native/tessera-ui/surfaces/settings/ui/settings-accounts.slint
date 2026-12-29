@@ -20,8 +20,21 @@ import { SIc, SOpt, SetRow, SBlock, SBus, SG, SM, SIcon, SFocusRing, SKeyStop, S
 component SyncField {
     in property <SetRow> r;
     property <string> want: r.text;
+    // (not over what's being typed: SField in settings-kit.slint says why)
+    property <bool> typing;
+    property <bool> late;
     changed want => {
-        if input.text != want { input.text = want; }
+        if root.typing { root.late = true; } else if input.text != want { input.text = want; }
+    }
+    pause := Timer {
+        interval: 500ms;
+        running: false;
+        triggered => {
+            self.stop();
+            root.typing = false;
+            if root.late && input.text != root.want { input.text = root.want; }
+            root.late = false;
+        }
     }
     preferred-width: r.width > 0 ? r.width : 220px;
     height: Theme.material ? 40px : 28px;
@@ -37,36 +50,49 @@ component SyncField {
         mouse-cursor: MouseCursor.text;
         clicked => { input.focus(); }
     }
-    Rectangle {
-        x: Theme.material ? 16px : 10px;
-        width: parent.width - 2 * self.x;
-        clip: true;
-        input := TextInput {
-            width: 100%;
-            height: 100%;
-            init => { self.text = root.r.text; }
-            vertical-alignment: center;
-            single-line: true;
-            input-type: root.r.secret ? InputType.password : InputType.text;
-            color: Theme.label;
-            selection-background-color: Theme.material ? Theme.m3-primary.with-alpha(0.3) : Theme.accent.with-alpha(0.4);
-            font-size: 13px;
-            accessible-label: root.r.label != "" ? root.r.label : root.r.placeholder;
-            edited => { SBus.act(root.r.id, 0, 0, self.text); }
-            accepted => { SBus.act(root.r.id, 1, 0, self.text); }
-            changed has-focus => {
-                if !self.has-focus && root.r.on { SBus.act(root.r.id, 1, 0, self.text); }
+    // (Esc leaves the field instead of closing the whole window, as SField's)
+    esc := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape && input.has-focus {
+                self.focus();
+                self.clear-focus();
+                return accept;
             }
+            reject
         }
-        if input.text == "" && !input.has-focus: Text {
-            width: 100%;
-            height: 100%;
-            text: root.r.placeholder;
-            color: Theme.tertiary;
-            font-size: 13px;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: AccessibleRole.none;
+        Rectangle {
+            x: Theme.material ? 16px : 10px;
+            width: parent.width - 2 * self.x;
+            clip: true;
+            input := TextInput {
+                width: 100%;
+                height: 100%;
+                init => { self.text = root.r.text; }
+                vertical-alignment: center;
+                single-line: true;
+                input-type: root.r.secret ? InputType.password : InputType.text;
+                color: Theme.label;
+                selection-background-color: Theme.material ? Theme.m3-primary.with-alpha(0.3) : Theme.accent.with-alpha(0.4);
+                font-size: 13px;
+                accessible-label: root.r.label != "" ? root.r.label : root.r.placeholder;
+                edited => { root.typing = true; pause.restart(); SBus.act(root.r.id, 0, 0, self.text); }
+                accepted => { root.typing = false; root.late = false; pause.stop(); SBus.act(root.r.id, 1, 0, self.text); }
+                changed has-focus => {
+                    if !self.has-focus && root.r.on { SBus.act(root.r.id, 1, 0, self.text); }
+                }
+            }
+            if input.text == "" && !input.has-focus: Text {
+                width: 100%;
+                height: 100%;
+                text: root.r.placeholder;
+                color: Theme.tertiary;
+                font-size: 13px;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: AccessibleRole.none;
+            }
         }
     }
 }
@@ -255,7 +281,7 @@ export component AccountsCtl inherits VerticalLayout {
                     selection-background-color: Theme.material ? Theme.m3-primary.with-alpha(0.3) : Theme.accent.with-alpha(0.4);
                     font-size: 13px;
                     accessible-label: "Your note to the assistant";
-                    edited => { SBus.act(root.r.id, 0, 0, self.text); }
+                    edited => { typing = true; pause.restart(); SBus.act(root.r.id, 0, 0, self.text); }
                     changed has-focus => {
                         if !self.has-focus { SBus.act(root.r.id, 1, 0, self.text); }
                     }
@@ -271,8 +297,20 @@ export component AccountsCtl inherits VerticalLayout {
                 }
             }
             property <string> want: root.r.text;
+            property <bool> typing; // (as SyncField's)
+            property <bool> late;
             changed want => {
-                if note.text != want { note.text = want; }
+                if typing { late = true; } else if note.text != want { note.text = want; }
+            }
+            pause := Timer {
+                interval: 500ms;
+                running: false;
+                triggered => {
+                    self.stop();
+                    typing = false;
+                    if late && note.text != want { note.text = want; }
+                    late = false;
+                }
             }
         }
     }

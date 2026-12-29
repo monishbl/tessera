@@ -19,7 +19,8 @@ Most of this is tested on imitations of the hardware, not on the hardware itself
 - **SD cards** in a built-in reader get the same alert as USB drives, with Open.
 - **The installer** checks first whether Tessera can run here and changes nothing if it can't. It finds the ly login manager and suggests settings from an old Lua config too. Hyprland files that are links into your dotfiles are no longer written through.
 - **Logging out** of a session started by uwsm closes your apps properly.
-- **The login screen on computers that build Tessera themselves** stayed at an old version, because the program had grown past a size limit. It's updated again.
+- **Fixed:** typing fast in some boxes in Settings could mix up the letters.
+- **The login screen on computers that build Tessera themselves** could stay at an old version, because the program had grown past a size limit. It's updated again.
 
 ## Pinned apps, faster dictation · 2026-12-29
 

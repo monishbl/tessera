@@ -205,9 +205,10 @@ pub fn printers(cx: &mut Ctx, p: &mut Page) {
     if on {
         let adding = busy.starts_with("address:");
         // (Enter alone adds it: leaving the field, Esc too, tried half an address)
-        let enter = action(|cx, a| {
+        let can = admin && idle;
+        let enter = action(move |cx, a| {
             let at = a.s.trim().to_string();
-            if !at.is_empty() {
+            if can && !at.is_empty() {
                 cx.local_set("printerAddress", String::new());
                 act(cx, "address", vec![json!(at)]);
             }

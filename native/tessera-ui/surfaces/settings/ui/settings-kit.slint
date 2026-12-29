@@ -933,7 +933,26 @@ export component SField {
     callback committed(string);
     // (typed in, the field keeps its own text; a new one from the page
     // replaces it: a value read again, a field cleared after saving)
-    changed text => { tf.set-text(root.text); }
+    // While someone types, theirs stays: the page's copy of it comes back a
+    // moment late, and put in then it mixed up the letters ("192.0" became
+    // "19.02", 30 Dec). One that came meanwhile goes in at a pause.
+    property <bool> typing;
+    property <bool> late;
+    changed text => {
+        if root.typing { root.late = true; } else { tf.set-text(root.text); }
+    }
+    pause := Timer {
+        interval: 500ms;
+        running: false;
+        triggered => {
+            self.stop();
+            root.typing = false;
+            if root.late {
+                root.late = false;
+                if tf.text != root.text { tf.set-text(root.text); }
+            }
+        }
+    }
     preferred-width: 220px;
     height: Theme.material ? 40px : 28px;
     forward-focus: tf;
@@ -958,8 +977,8 @@ export component SField {
             label: root.label;
             enabled: root.enabled;
             input-type: root.secret ? InputType.password : InputType.text;
-            edited(t) => { root.edited(t); }
-            accepted(t) => { root.committed(t); }
+            edited(t) => { root.typing = true; pause.restart(); root.edited(t); }
+            accepted(t) => { root.typing = false; root.late = false; root.committed(t); }
             left(t) => { root.committed(t); }
         }
     }
