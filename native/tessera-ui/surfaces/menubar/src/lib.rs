@@ -2015,7 +2015,12 @@ impl Menubar {
                 let class = snapshot.class.clone();
                 let name = self.app_name(&class);
                 let entry = desktop_entry(&class).and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
-                menus::app(&name, &entry, &class)
+                let mut rows = menus::app(&name, &entry, &class);
+                let pids: Vec<i64> = snapshot.clients.iter().filter(|w| !class.is_empty() && w.class == class).map(|w| w.pid).collect();
+                if tessera_core::services::quit::waiting(&pids) {
+                    rows.push(menus::force_quit(&name, &class));
+                }
+                rows
             }
             MenuKind::Window => {
                 let rows = menus::window(&snapshot.window, style);
@@ -2278,7 +2283,10 @@ impl Menubar {
             Action::Dispatch(d) => hypr::dispatch(d),
             Action::Tray(id) => {
                 if let Some(MenuKind::Tray(key, path)) = self.menu.as_ref().map(|m| m.kind.clone()) {
-                    tray::menu_event(&key, &path, id);
+                    // (its own Quit: one that doesn't is seen to, as the dock's)
+                    let ends = self.menu.as_ref().is_some_and(|m| m.rows.iter().any(|r| r.action == Action::Tray(id) && tessera_core::services::quit::ends_it(&r.text)));
+                    let name = st.shell.get::<Tray>().and_then(|t| t.items.iter().find(|i| i.key == key)).map(|i| i.label().to_string()).unwrap_or_default();
+                    tray::menu_event(&key, &path, id, ends.then_some(name));
                 }
             }
             Action::TraySub(id) => {

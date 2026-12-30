@@ -248,6 +248,8 @@ pub enum Action {
     Pin,
     Unpin,
     Quit,
+    /// Quit was pressed, and a window of it is still up
+    ForceQuit,
     /// a heading: does nothing (shown dimmed)
     Heading,
     /// a recently closed window back where it was, by its id (host-desktop wm/reopen.rs)
@@ -299,6 +301,18 @@ pub fn menu(it: &Item, trash: usize) -> Vec<Row> {
             v
         }
     }
+}
+
+/// Beside Quit while the app's window is still up after it (it may be asking
+/// something): pressed twice, as Empty Trash is
+pub fn force_quit() -> Row {
+    Row { danger: true, confirm: "Unsaved work is lost".into(), ..row("Force quit", Action::ForceQuit) }
+}
+
+/// Whether a minimized window is the only one its process has
+pub fn only_window(all: &[tessera_core::services::clients::Client], it: &Item) -> bool {
+    let pids: Vec<i64> = all.iter().filter(|c| it.windows.contains(&c.address)).map(|c| c.pid).collect();
+    !pids.is_empty() && !all.iter().any(|c| pids.contains(&c.pid) && !it.windows.contains(&c.address))
 }
 
 /// A recently closed window, as the shell's state lists it (`recentlyClosed`)
@@ -377,6 +391,17 @@ mod tests {
     }
     fn kinds(v: &[Item]) -> Vec<String> {
         v.iter().map(|i| i.key()).collect()
+    }
+
+    #[test]
+    fn closing_an_apps_last_window_is_told_apart() {
+        let c = |a: &str, pid| tessera_core::services::clients::Client { address: a.into(), pid, ..Default::default() };
+        let mut it = Item::new(Kind::Minimized, "0x1", "Webex");
+        it.windows = vec!["0x1".into()];
+        assert!(only_window(&[c("0x1", 40), c("0x2", 41)], &it));
+        assert!(!only_window(&[c("0x1", 40), c("0x2", 40)], &it));
+        // (closed meanwhile)
+        assert!(!only_window(&[c("0x2", 41)], &it));
     }
 
     #[test]

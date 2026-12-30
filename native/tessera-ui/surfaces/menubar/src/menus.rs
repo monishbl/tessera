@@ -133,6 +133,11 @@ pub fn app(name: &str, entry: &str, class: &str) -> Vec<Row> {
     ]
 }
 
+/// Beside Quit while the app's window is still up after it (it may be asking something)
+pub fn force_quit(name: &str, class: &str) -> Row {
+    item(format!("Force quit {name} (unsaved work is lost)"), Action::Act("forceQuit", class.into()))
+}
+
 /// Tiling.layouts' fractions, by name
 pub fn layout(name: &str) -> ([f32; 4], &'static str) {
     match name {

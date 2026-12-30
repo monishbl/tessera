@@ -1,7 +1,7 @@
 //! Apps.qml: what the QML shell does with desktop entries joined to open
 //! windows. Entries and icons are core's (services::apps, icons); this is the
 //! rest: Keep in Dock (dock.pinned), the recent apps (state.json recentApps),
-//! quit (close the windows, then assets/scripts/quit-app.sh ends what's left),
+//! quit (core services::quit: close the windows, then end what's left),
 //! minimize and restore (the hidden special workspace the dock lists), showing
 //! a window that's put out of sight, activate-or-launch, merge into tabs, and
 //! window actions on the focused window.
@@ -74,25 +74,16 @@ impl AppsSvc {
         w.clients.iter().filter(|c| id_of(h, &c.class) == entry_id || c.class == entry_id).collect()
     }
 
-    /// Quit, not just close: apps that hide to the tray when their windows
-    /// close would keep running
-    pub fn quit(&mut self, h: &Host, app_id: &str) {
+    /// Quit, not just close: apps that hide when their windows close would
+    /// keep running (core services::quit). One with no window left is found
+    /// by its entry. `force`: you pressed Force quit
+    pub fn quit(&mut self, h: &Host, app_id: &str, force: bool) {
         let Some(w) = h.st.shell.get::<Windows>() else { return };
         let entry = id_of(h, app_id);
         let wins = Self::windows_of(h, w, &entry);
-        let mut pids: Vec<i64> = wins.iter().map(|c| c.pid).filter(|p| *p > 1).collect();
-        pids.sort();
-        pids.dedup();
-        for c in &wins {
-            hx::window_action(&c.address, "close", &[]);
-        }
-        if !pids.is_empty() {
-            if let Some(s) = hx::script("quit-app.sh") {
-                let mut argv = vec!["setsid".to_string(), "-f".into(), s.to_string_lossy().into_owned()];
-                argv.extend(pids.iter().map(|p| p.to_string()));
-                hx::spawn(argv);
-            }
-        }
+        let apps = h.st.shell.get::<Entries>();
+        let name = apps.and_then(|a| a.by_id(&entry)).map(|e| e.name.clone()).unwrap_or_else(|| entry.clone());
+        tessera_core::services::quit::app(&entry, &name, &wins, &w.clients, apps, force);
     }
 
     /// Minimize: Hyprland has none, so windows park on a hidden special workspace

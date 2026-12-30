@@ -957,6 +957,11 @@ impl Dock {
         // (the Trash's count is the watcher's, counted on its thread: a
         // read_dir of a big Trash here held up the menu)
         let mut rows = model::menu(&it, self.trash);
+        let wins = st.shell.get::<Windows>().cloned().unwrap_or_default();
+        let pids: Vec<i64> = wins.clients.iter().filter(|c| it.windows.contains(&c.address)).map(|c| c.pid).collect();
+        if it.kind != model::Kind::Launcher && tessera_core::services::quit::waiting(&pids) {
+            rows.push(model::force_quit());
+        }
         // (the recently closed windows: the host's list, in the shell's state)
         let closed = st.shell.get::<ShellState>().map(|s| model::closed_of(s.get("recentlyClosed"))).unwrap_or_default();
         model::with_closed(&mut rows, &it, &closed);
@@ -1069,7 +1074,12 @@ impl Dock {
                     clients::restore(a, windows.focused_monitor().map_or(1, |m| m.active.id));
                 }
             }
-            Action::CloseWindow => it.windows.iter().for_each(|a| clients::close(a)),
+            // (an app's last window, minimized: closing it closes the app. Webex
+            // only minimizes itself again, so it never went away)
+            Action::CloseWindow => match model::only_window(&windows.clients, &it) {
+                true => quit(st, &it, &windows, false),
+                false => it.windows.iter().for_each(|a| clients::close(a)),
+            },
             Action::OpenDownloads => open_folder(&cfg, &downloads_dir()),
             Action::ShowDownloads => {
                 if let Some(i) = self.items.iter().position(|x| x.id == it.id) {
@@ -1091,21 +1101,8 @@ impl Dock {
             Action::Reopen(id) => tessera_core::wm::ask("reopen.open", serde_json::json!([id])),
             Action::Pin => settings::write("pinned", serde_json::json!(settings::pinned_with(&s.pinned, &it.id, true))),
             Action::Unpin => settings::write("pinned", serde_json::json!(settings::pinned_with(&s.pinned, &it.id, false))),
-            Action::Quit => {
-                // close its windows, then quit-app.sh ends what's left (apps that hide to the tray)
-                let mut pids: Vec<String> = windows.clients.iter().filter(|c| it.windows.contains(&c.address) && c.pid > 1).map(|c| c.pid.to_string()).collect();
-                pids.dedup();
-                it.windows.iter().for_each(|a| clients::close(a));
-                if let Some(q) = apps::shell_file("shell/assets/scripts/quit-app.sh") {
-                    if !pids.is_empty() {
-                        let mut argv = vec![q.to_string_lossy().into_owned()];
-                        argv.extend(pids);
-                        std::thread::spawn(move || {
-                            let _ = std::process::Command::new("setsid").arg("-f").args(argv).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-                        });
-                    }
-                }
-            }
+            Action::Quit => quit(st, &it, &windows, false),
+            Action::ForceQuit => quit(st, &it, &windows, true),
         }
     }
 
@@ -1138,6 +1135,15 @@ impl Dock {
         // first file is trashed there's no folder: looked for every 5 s)
         tessera_core::util::watch_dir(trash_dir(), Duration::from_secs(5), move || to(Box::new(M::Trash(count_trash()))));
     }
+}
+
+/// Quit an item's app (a minimized window's: the app it belongs to)
+fn quit(st: &State, it: &model::Item, windows: &Windows, force: bool) {
+    let wins: Vec<&clients::Client> = windows.clients.iter().filter(|c| it.windows.contains(&c.address)).collect();
+    let all = st.shell.get::<Apps>();
+    let entry = wins.first().and_then(|c| all.and_then(|a| a.entry_for(&c.class)));
+    let (id, name) = entry.map_or((it.id.as_str(), it.name.as_str()), |e| (e.id.as_str(), e.name.as_str()));
+    tessera_core::services::quit::app(id, name, &wins, &windows.clients, all, force);
 }
 
 impl Part for Dock {

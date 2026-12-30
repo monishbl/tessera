@@ -51,6 +51,7 @@ use tessera_core::*;
 pub mod layout;
 pub mod local;
 pub mod providers;
+pub mod quitting;
 pub mod web;
 pub mod reading;
 pub mod search;

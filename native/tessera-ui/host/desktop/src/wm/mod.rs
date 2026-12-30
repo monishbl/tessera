@@ -613,7 +613,8 @@ impl Wm {
             }
             "apps.pin" => self.apps.pin(h, &s(0)),
             "apps.unpin" => self.apps.unpin(h, &s(0)),
-            "apps.quit" => self.apps.quit(h, &s(0)),
+            "apps.quit" => self.apps.quit(h, &s(0), false),
+            "apps.forceQuit" => self.apps.quit(h, &s(0), true),
             "apps.minimize" => self.apps.minimize(h, Some(s(0)).filter(|x| !x.is_empty()).as_deref()),
             "apps.restore" => self.apps.restore(h, &s(0)),
             "apps.activateOrLaunch" => self.apps.activate_or_launch(h, &mut self.desk, &mut self.stage, &s(0)),

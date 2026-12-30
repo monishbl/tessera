@@ -47,6 +47,7 @@ pub mod icons;
 pub mod mimeapps;
 pub mod mpris;
 pub mod pulse;
+pub mod quit;
 pub mod radio;
 pub mod notify;
 pub mod status;

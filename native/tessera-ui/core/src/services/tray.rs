@@ -723,17 +723,29 @@ fn start_follower() {
     });
 }
 
-/// A menu entry was clicked
-pub fn menu_event(key: &str, menu_path: &str, id: i32) {
+/// A menu entry was clicked. `ends`: it's the app's own Quit (its name):
+/// an app that doesn't is ended as the dock's Quit ends one (services::quit)
+pub fn menu_event(key: &str, menu_path: &str, id: i32, ends: Option<String>) {
     let (key, menu_path) = (key.to_string(), menu_path.to_string());
     std::thread::spawn(move || {
         let Some(c) = conn() else { return };
         let (svc, _) = parse_address(&key, "");
+        // (whose it is, asked before it goes)
+        let pid = ends.as_ref().and_then(|_| pid_of(&c, &svc));
         if let Ok(p) = proxy(&c, &svc, &menu_path, MENU) {
             let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(0);
             let _: zbus::Result<()> = p.call("Event", &(id, "clicked", Value::from(0i32), t));
         };
+        if let (Some(name), Some(pid)) = (ends, pid) {
+            super::quit::told(&name, &super::quit::behind(pid));
+        }
     });
+}
+
+/// The process that owns a bus name
+fn pid_of(c: &Connection, svc: &str) -> Option<i64> {
+    let m = c.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "GetConnectionUnixProcessID", &(svc,)).ok()?;
+    m.body().deserialize::<u32>().ok().map(i64::from).filter(|p| *p > 1)
 }
 
 #[cfg(test)]

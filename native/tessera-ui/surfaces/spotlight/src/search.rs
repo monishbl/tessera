@@ -19,7 +19,7 @@
 //! that crate's `ui` module.
 
 use crate::layout::{self, Entry};
-use crate::{local, providers, reading, web};
+use crate::{local, providers, quitting, reading, web};
 use slint::platform::Key;
 use slint::{Color, Image, SharedPixelBuffer, SharedString};
 use std::any::Any;
@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use tessera_core::appicon::{self, Style};
 use tessera_core::rank::{self, AiMeta, Answer, Definition, Extras, Known, Row, Run};
 use tessera_core::services::apps::Apps;
+use tessera_core::services::clients::Windows;
 use tessera_core::services::icons::Icons;
 use tessera_core::theme::{self, GlassShape, Look};
 use tessera_core::wayland::State;
@@ -821,6 +822,8 @@ pub(crate) struct Inputs {
     pub(crate) extensions: Vec<Row>,
     /// your files', screenshots' and copies' rows for this very text (local.rs)
     pub(crate) local: Vec<Row>,
+    /// the apps that run (quitting.rs)
+    pub(crate) running: Vec<quitting::Running>,
 }
 
 /// The rows for one ranking, laid out
@@ -856,6 +859,7 @@ impl Inputs {
         reading::merge(&self.text, &self.reading, &mut rows, tessera_core::util::now_ms());
         local::merge(&self.text, &self.local, &mut rows);
         providers::merge_extensions(&self.extensions, &mut rows);
+        quitting::merge(&self.text, &self.running, &mut rows);
         let (entries, content_h) = if self.material { layout::material(&rows) } else { layout::glass(&rows) };
         Ranked { rows, wants, have_extras: self.extras.is_some(), entries, content_h, material: self.material }
     }
@@ -1548,6 +1552,7 @@ impl Search {
     /// The host started: what's on the system
     pub fn start(&mut self, st: &mut State) {
         st.shell.want("apps");
+        st.shell.want("clients");
         st.shell.want("icons");
         self.qalc = tessera_core::util::on_path("qalc");
         self.plocate = tessera_core::util::on_path("plocate");
@@ -1572,6 +1577,7 @@ impl Search {
         // (your programs in spotlight.d, when it's on: none, nothing runs)
         self.ext_programs = if tessera_core::search_ext::enabled(&st.shell.cfg) { tessera_core::search_ext::programs() } else { Vec::new() };
         st.shell.want("apps");
+        st.shell.want("clients");
         st.shell.want("icons");
         self.active = true;
         self.done = false;
@@ -1723,7 +1729,14 @@ impl Search {
             reading: self.reading.clone(),
             extensions: if tessera_core::search_ext::query_for(&self.text).is_some_and(|q| q == self.ext_query) { self.ext.clone() } else { Vec::new() },
             local: if local::question(&self.text).is_some_and(|q| q == self.local_query) { self.local.clone() } else { Vec::new() },
+            running: if quitting::wanted(&self.text) { Self::running(st) } else { Vec::new() },
         }
+    }
+
+    fn running(st: &State) -> Vec<quitting::Running> {
+        let (Some(apps), Some(w)) = (st.shell.get::<Apps>(), st.shell.get::<Windows>()) else { return Vec::new() };
+        let run = tessera_core::services::quit::running(apps, &w.clients);
+        run.into_iter().filter_map(|(id, hidden)| apps.by_id(&id).map(|e| quitting::Running { id, name: e.name.clone(), icon: e.icon.clone(), hidden })).collect()
     }
 
     /// The rows again, for the field's text and what's known: ranked and
@@ -2457,6 +2470,7 @@ impl Search {
             }
             // (a web result: where Settings says, tessera-web or your browser)
             Run::Url(u) => tessera_core::shell::ask("launch.openLink", json!([u])),
+            Run::Quit(id) => tessera_core::shell::ask("apps.quit", json!([id])),
             Run::Terminal(c) => tessera_core::shell::ask("search.command", json!([c])),
             Run::File(p) => tessera_core::shell::ask("files.open", json!([p])),
             Run::Action(t) => tessera_core::shell::ask("search.action", json!([t])),
@@ -3100,6 +3114,7 @@ mod tests {
             reading: Vec::new(),
             extensions: Vec::new(),
             local: Vec::new(),
+            running: Vec::new(),
         };
         let r = std::thread::spawn(move || inputs.rank()).join().unwrap();
         let k = Known { apps: &apps, actions: &actions, ai: Some(&AiMeta::default()), home: "/home/x", ..Default::default() };

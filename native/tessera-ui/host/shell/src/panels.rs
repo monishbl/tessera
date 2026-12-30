@@ -717,6 +717,7 @@ impl Panels {
             "powerProfile" => h.ask("system.cyclePowerProfile", json!([])),
             "launch" => h.ask("apps.launch", json!([a[0]])),
             "quit" => h.ask("apps.quit", json!([a[0]])),
+            "forceQuit" => h.ask("apps.forceQuit", json!([a[0]])),
             "mergeTabs" => h.ask("apps.mergeTabs", json!([])),
             "moveSpace" => h.ask("spaces.moveSpace", json!([a[0].parse::<i64>().unwrap_or(0), a.get(1).copied().unwrap_or("")])),
             "go" => h.ask("spaces.go", json!([a[0].parse::<i64>().unwrap_or(0)])),

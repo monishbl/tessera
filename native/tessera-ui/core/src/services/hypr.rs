@@ -78,6 +78,8 @@ pub struct Client {
     #[serde(default)]
     pub address: String,
     #[serde(default)]
+    pub pid: i64,
+    #[serde(default)]
     pub class: String,
     #[serde(default)]
     pub title: String,

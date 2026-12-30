@@ -39,6 +39,8 @@ pub enum Run {
     Read(String),
     /// Quick Look at this file, these words marked (search_index's screenshots)
     Preview(String, String),
+    /// quit the app with this desktop id
+    Quit(String),
     /// paste a clipboard entry by its number ("": this text, a pin's)
     Paste(String, String),
 }

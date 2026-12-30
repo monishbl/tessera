@@ -2,6 +2,10 @@
 
 ## Next
 
+- **Quit really quits.** In the Dock, the menu bar and Search, an app that only hides or minimizes itself when you close it (Webex, chat apps) is now ended. "Close window" on a minimized app's last window does the same, and so does Quit in an app's own menu bar menu when the app ignores it.
+- **Force quit:** if an app's window is still open a few seconds after Quit, it may be asking about unsaved work. An alert says so and has a Force quit button, and the Dock's and the menu bar's menus have one too.
+- **Search can quit apps:** type "quit" and the app's name. An app running with no window has a Quit row under its own name.
+- Quitting an app leaves alone other apps that were opened from it.
 - **Fixed:** if another Settings page was opened for you while you typed your note to the assistant, the note was lost and a button on the new page could be pressed.
 - **Fixed:** Esc in that note leaves the box and keeps the text. It used to close Settings and lose it, and closing the window lost it too.
 
