@@ -119,7 +119,11 @@ class QuitApp(unittest.TestCase):
                 a = d.app()
                 d.windows([("0x1", a.pid, "editor", "1")])
                 p = d.quit(*args, a.pid, wait=False)
-                time.sleep(5)
+                if args:  # (a busy computer takes longer to ask)
+                    self.assertTrue(until(lambda: d.read("alerts") and d.marks()))
+                    time.sleep(1)
+                else:
+                    p.wait(timeout=12)
                 self.assertIsNone(a.poll())
                 # (as the QML shell calls it: no alert, and it's done)
                 self.assertEqual(p.poll() is None, bool(args))
@@ -168,6 +172,20 @@ class QuitApp(unittest.TestCase):
                 self.assertIn('workspace = 3, follow = true, window = "address:0x1"', d.read("evals"))
                 self.assertEqual("special:minimized" in d.read("clients"), stuck)
 
+    def test_a_question_among_minimized_windows_comes_back_too(self):
+        with Desk() as d:
+            a = d.app()
+            d.windows([("0x1", a.pid, "editor", "special:minimized"), ("0x2", a.pid, "editor", "special:minimized")])
+            d.quit("--name", "Editor", "--was", "", a.pid, wait=False)
+            self.assertTrue(until(d.marks))
+            self.assertIsNone(a.poll())
+            ev = d.read("evals")
+            for w in ("0x1", "0x2"):
+                self.assertIn(f'follow = true, window = "address:{w}"', ev)
+            # (closing the question would answer it)
+            self.assertEqual(ev.count("window.close"), 1)
+            self.assertIn('window.close({ window = "address:0x1"', ev)
+
     def test_one_that_minimized_itself_before_is_ended(self):
         with Desk() as d:
             open(d.dir.name + "/shy", "w").close()
@@ -205,11 +223,14 @@ class QuitApp(unittest.TestCase):
     def test_another_apps_process_is_kept(self):
         # (a browser a link opened, still under the app that opened it)
         with Desk() as d:
-            a = d.app("import subprocess,time\nc=subprocess.Popen(['sleep','60'])\nprint(c.pid, flush=True)\ntime.sleep(60)", line=True)
-            child = int(a.line)
+            # (with a helper of its own: a browser's, an editor's)
+            other = "import subprocess,time\\nh=subprocess.Popen(['sleep','60'])\\nprint(h.pid, flush=True)\\ntime.sleep(60)"
+            a = d.app(f"import subprocess,sys,time\nc=subprocess.Popen([sys.executable,'-c',\"{other}\"],stdout=subprocess.PIPE)\nprint(c.pid, int(c.stdout.readline()), flush=True)\ntime.sleep(60)", line=True)
+            child, helper = map(int, a.line.split())
             d.quit("--name", "App", "--keep", f"5,{child}", a.pid)
             self.assertEqual(a.wait(1), -signal.SIGTERM)
             os.kill(child, 0)
+            os.kill(helper, 0)
 
     def test_odd_arguments_end_nothing(self):
         with Desk() as d:

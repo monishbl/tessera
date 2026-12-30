@@ -168,19 +168,24 @@ end_hidden() {
 
 # Its windows are all minimized, from before Quit: a question in one is out
 # of your sight, and one that minimizes itself on close can't be told from it.
-# So the first comes back onto the space you're on and is closed once more:
-# it puts itself away again (then it's ended), or you see what it asks
+# So they come back onto the space you're on (all: the question may be any of
+# them) and the first, the app's oldest, is closed once more: it puts itself
+# away again (then it's ended), or you see what it asks
 bring_back() {
-    local out pids here a
+    local out pids here a w all
     [[ -n "$name" && -z "$back" ]] || return 1
     back=1
     out=$(timeout 3 hyprctl -j clients 2>/dev/null) || return 1
     pids=$(IFS=,; echo "${safe[*]}")
-    a=$(jq -r --arg p "$pids" '($p | split(",") | map(tonumber)) as $ps | [.[] | select(.pid as $x | $ps | index($x))]
-        | if length > 0 and all(.[]; .workspace.name == "special:minimized") then .[0].address else empty end' 2>/dev/null <<<"$out")
+    all=$(jq -r --arg p "$pids" '($p | split(",") | map(tonumber)) as $ps | [.[] | select(.pid as $x | $ps | index($x))]
+        | if length > 0 and all(.[]; .workspace.name == "special:minimized") then .[].address else empty end' 2>/dev/null <<<"$out")
+    a=$(head -n1 <<<"$all")
     here=$(timeout 3 hyprctl -j activeworkspace 2>/dev/null | jq -r '.id' 2>/dev/null)
     [[ "$a" =~ ^0x[0-9a-f]+$ && "$here" =~ ^-?[0-9]+$ ]] || return 1
-    timeout 3 hyprctl eval "hl.dispatch(hl.dsp.window.move({ workspace = $here, follow = true, window = \"address:$a\" }))" >/dev/null 2>&1
+    for w in $all; do
+        [[ "$w" =~ ^0x[0-9a-f]+$ ]] || continue
+        timeout 3 hyprctl eval "hl.dispatch(hl.dsp.window.move({ workspace = $here, follow = true, window = \"address:$w\" }))" >/dev/null 2>&1
+    done
     sleep 0.4
     # (only once it's really back: else one that never moved looks put away)
     timeout 3 hyprctl -j clients 2>/dev/null | jq -e --arg a "$a" 'any(.[]; .address == $a and .workspace.name != "special:minimized")' >/dev/null 2>&1 || return 1
