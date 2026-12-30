@@ -257,43 +257,56 @@ export component AccountsCtl inherits VerticalLayout {
                 mouse-cursor: MouseCursor.text;
                 clicked => { note.focus(); }
             }
-            note-scroll := Flickable {
-                x: Theme.material ? 16px : 10px;
-                y: Theme.material ? 12px : 8px;
-                width: parent.width - 2 * self.x;
-                height: parent.height - 2 * self.y;
-                content-height: max(self.height, note.preferred-height);
-                note := TextInput {
-                    width: parent.width;
-                    init => { self.text = root.r.text; }
-                    // (longer than the box: it scrolls, following the caret,
-                    // as the bug report's boxes)
-                    cursor-position-changed(p) => {
-                        if p.y + 22px > -note-scroll.content-y + note-scroll.height {
-                            note-scroll.content-y = -(p.y + 22px - note-scroll.height);
-                        } else if p.y < -note-scroll.content-y {
-                            note-scroll.content-y = -p.y;
+            // (Esc leaves the box, as SyncField's)
+            esc := FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                key-pressed(e) => {
+                    if e.text == Key.Escape && note.has-focus {
+                        self.focus();
+                        self.clear-focus();
+                        return accept;
+                    }
+                    reject
+                }
+                note-scroll := Flickable {
+                    x: Theme.material ? 16px : 10px;
+                    y: Theme.material ? 12px : 8px;
+                    width: parent.width - 2 * self.x;
+                    height: parent.height - 2 * self.y;
+                    content-height: max(self.height, note.preferred-height);
+                    note := TextInput {
+                        width: parent.width;
+                        init => { self.text = root.r.text; }
+                        // (longer than the box: it scrolls, following the caret,
+                        // as the bug report's boxes)
+                        cursor-position-changed(p) => {
+                            if p.y + 22px > -note-scroll.content-y + note-scroll.height {
+                                note-scroll.content-y = -(p.y + 22px - note-scroll.height);
+                            } else if p.y < -note-scroll.content-y {
+                                note-scroll.content-y = -p.y;
+                            }
+                        }
+                        single-line: false;
+                        wrap: word-wrap;
+                        color: Theme.label;
+                        selection-background-color: Theme.material ? Theme.m3-primary.with-alpha(0.3) : Theme.accent.with-alpha(0.4);
+                        font-size: 13px;
+                        accessible-label: "Your note to the assistant";
+                        edited => { typing = true; pause.restart(); SBus.act(root.r.id, 0, 0, self.text); }
+                        changed has-focus => {
+                            if !self.has-focus { SBus.act(root.r.id, 1, 0, self.text); }
                         }
                     }
-                    single-line: false;
-                    wrap: word-wrap;
-                    color: Theme.label;
-                    selection-background-color: Theme.material ? Theme.m3-primary.with-alpha(0.3) : Theme.accent.with-alpha(0.4);
-                    font-size: 13px;
-                    accessible-label: "Your note to the assistant";
-                    edited => { typing = true; pause.restart(); SBus.act(root.r.id, 0, 0, self.text); }
-                    changed has-focus => {
-                        if !self.has-focus { SBus.act(root.r.id, 1, 0, self.text); }
+                    if note.text == "" && !note.has-focus: Text {
+                        y: 0; // (where the first line is typed)
+                        width: parent.width;
+                        text: root.r.placeholder;
+                        wrap: word-wrap;
+                        color: Theme.tertiary;
+                        font-size: 13px;
+                        accessible-role: AccessibleRole.none;
                     }
-                }
-                if note.text == "" && !note.has-focus: Text {
-                    y: 0; // (where the first line is typed)
-                    width: parent.width;
-                    text: root.r.placeholder;
-                    wrap: word-wrap;
-                    color: Theme.tertiary;
-                    font-size: 13px;
-                    accessible-role: AccessibleRole.none;
                 }
             }
             property <string> want: root.r.text;

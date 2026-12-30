@@ -183,10 +183,12 @@ impl<'a> Ctx<'a> {
         self.cfg.set(path, config::number_for(path, n));
     }
 
-    /// What a control does: an id for its row
+    /// What a control does: an id for its row (its place, and the page it's
+    /// on: a field left as another page opens can say its text after that one
+    /// is shown, lib.rs `action_of`)
     pub fn on(&mut self, f: impl Fn(&mut Ctx, &Arg) + 'static) -> String {
         self.out.actions.push(Rc::new(f));
-        format!("a{}", self.out.actions.len() - 1)
+        format!("a{}@{}", self.out.actions.len() - 1, self.page)
     }
     /// A switch for a boolean setting
     pub fn toggle(&mut self, path: &str) -> String {

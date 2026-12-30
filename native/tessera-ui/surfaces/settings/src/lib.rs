@@ -801,6 +801,11 @@ impl Settings {
             return;
         }
         self.open = false;
+        // (the note being typed is kept as leaving its box keeps it: the window
+        // goes before the box can say so)
+        if let Some(Value::String(t)) = self.local.remove("ai.note") {
+            self.cfg.set("ai.customInstructions", pages::accounts::ai::clean(&t).into());
+        }
         // (secrets typed but not sent don't stay in memory until next time)
         self.forget_page_state();
         self.past.clear();
@@ -1141,7 +1146,7 @@ impl Settings {
     }
 
     fn act(&mut self, st: &mut State, id: &str, arg: Arg, no: u64) {
-        let Some((f, left)) = action_of(no, (self.built_since, self.build_no.get()), &self.actions, &self.past, id) else { return };
+        let Some((f, left)) = action_of(no, (self.built_since, self.build_no.get()), &self.built, &self.actions, &self.past, id) else { return };
         let left = left.is_some_and(|p| p != self.page);
         let typing = types(id, &arg, &self.typed);
         self.typed = if typing { id.to_string() } else { String::new() };
@@ -1608,16 +1613,25 @@ impl Part for Settings {
     }
 }
 
-/// A control's action by its id ("a17": its place in the last build)
+/// A control's action by its id ("a17@about": its place in the last build,
+/// and its page)
 fn action_for(actions: &[model::Action], id: &str) -> Option<model::Action> {
+    let id = id.split_once('@').map_or(id, |(place, _)| place);
     actions.get(id.strip_prefix('a')?.parse::<usize>().ok()?).cloned()
 }
 
 /// The action control `id` had in build `no` of the page (`since`, `now`: the
 /// shown page's first build and its latest), and its page when that build
 /// isn't the latest. A build too old to be kept: the latest's if the page is
-/// the same (a slider dragged faster than the page is built), else None
-fn action_of<'a>(no: u64, (since, now): (u64, u64), actions: &[model::Action], past: &'a std::collections::VecDeque<Past>, id: &str) -> Option<(model::Action, Option<&'a str>)> {
+/// the same (a slider dragged faster than the page is built), else None.
+/// `built`: the page shown. A control of another page that speaks only now
+/// (a field losing the keyboard as this page came in, 30 Dec: the note to the
+/// assistant pressed "Open CUPS"): its own page's latest build, never this one's
+fn action_of<'a>(no: u64, (since, now): (u64, u64), built: &str, actions: &[model::Action], past: &'a std::collections::VecDeque<Past>, id: &str) -> Option<(model::Action, Option<&'a str>)> {
+    if let Some((_, on)) = id.split_once('@').filter(|(_, on)| *on != built) {
+        let own = past.iter().find(|p| p.0 == no && p.1 == on).or_else(|| past.iter().find(|p| p.1 == on));
+        return own.and_then(|(_, page, then)| action_for(then, id).map(|f| (f, Some(page.as_str()))));
+    }
     if no == now {
         return action_for(actions, id).map(|f| (f, None));
     }
@@ -1658,13 +1672,28 @@ mod menu_tests {
         let (at, style) = (row(), row());
         let shown = vec![style.clone()];
         let past = std::collections::VecDeque::from([(6u64, "notifications/digest".to_string(), vec![at.clone()])]);
-        let (f, page) = action_of(6, (7, 7), &shown, &past, "a0").unwrap();
+        let (f, page) = action_of(6, (7, 7), "notifications", &shown, &past, "a0").unwrap();
         assert!(Rc::ptr_eq(&f, &at) && page == Some("notifications/digest"));
-        let (f, page) = action_of(7, (7, 7), &shown, &past, "a0").unwrap();
+        let (f, page) = action_of(7, (7, 7), "notifications", &shown, &past, "a0").unwrap();
         assert!(Rc::ptr_eq(&f, &style) && page.is_none());
-        assert!(action_of(5, (7, 7), &shown, &past, "a0").is_none());
+        assert!(action_of(5, (7, 7), "notifications", &shown, &past, "a0").is_none());
         // (the same page all along: the latest build's)
-        assert!(Rc::ptr_eq(&action_of(5, (3, 7), &shown, &past, "a0").unwrap().0, &style));
+        assert!(Rc::ptr_eq(&action_of(5, (3, 7), "notifications", &shown, &past, "a0").unwrap().0, &style));
+    }
+
+    #[test]
+    fn a_field_that_speaks_after_the_next_page_is_shown_runs_its_own_action() {
+        // (30 Dec: Settings opened at Printers while the note to the assistant
+        // was typed in; its text came as the new build's, and pressed a button)
+        let row = || -> model::Action { Rc::new(|_: &mut model::Ctx, _: &model::Arg| {}) };
+        let (note, older, cups) = (row(), row(), row());
+        let shown = vec![cups.clone()];
+        let past = std::collections::VecDeque::from([(6u64, "ai/sidebar".to_string(), vec![note.clone()]), (5, "ai/sidebar".to_string(), vec![older])]);
+        let (f, page) = action_of(7, (7, 7), "printers", &shown, &past, "a0@ai/sidebar").unwrap();
+        assert!(Rc::ptr_eq(&f, &note) && page == Some("ai/sidebar"));
+        assert!(Rc::ptr_eq(&action_of(7, (7, 7), "printers", &shown, &past, "a0@printers").unwrap().0, &cups));
+        // (a page whose builds are gone: nothing, never this page's)
+        assert!(action_of(7, (7, 7), "printers", &shown, &past, "a0@wifi").is_none());
     }
 }
 

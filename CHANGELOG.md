@@ -1,5 +1,10 @@
 # Tessera changelog
 
+## Next
+
+- **Fixed:** if another Settings page was opened for you while you typed your note to the assistant, the note was lost and a button on the new page could be pressed.
+- **Fixed:** Esc in that note leaves the box and keeps the text. It used to close Settings and lose it, and closing the window lost it too.
+
 ## More computers and setups · 2026-12-30
 
 Most of this is tested on imitations of the hardware, not on the hardware itself. [docs/HARDWARE.md](docs/HARDWARE.md) says which is which.
