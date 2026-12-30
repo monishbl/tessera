@@ -66,6 +66,9 @@ FROZEN_QML = {
     # (1 Dec, GitHub #3: the bar's brightness scroll steps the display you're
     # on, through the Rust host; the frozen QML keeps its own)
     "brightness.step",
+    # (30 Dec: Search's Quit rows and Force quit; the frozen QML has the
+    # Dock's and the menu bar's Quit as before)
+    "apps.quit", "forceQuit",
     "assistant.ask",
     "assistant.close",
     "assistant.confirm",
@@ -552,7 +555,11 @@ class Bridge(unittest.TestCase):
         self.assertGreater(len(asked), 15, asked)
         qml = (ROOT / "shell/modules/menubar/RustBridge.qml").read_text()
         answered = set(re.findall(r'case "([A-Za-z]+)":', qml))
-        self.assertEqual(sorted(asked - answered), [], "the Rust bar asks for these, RustBridge.qml has no case")
+        self.assertEqual(sorted(asked - answered - FROZEN_QML), [], "the Rust bar asks for these, RustBridge.qml has no case")
+        # (one the frozen shell doesn't know, the Rust host does)
+        host = (CRATE / "host/shell/src/panels.rs").read_text()
+        for act in (asked - answered) & FROZEN_QML:
+            self.assertIn(f'"{act}" =>', host)
         self.assertIn('target: "rustui"', qml)
         # (the bridge is made by the shell, and steps in only while Rust draws the bar)
         self.assertIn("RustBridge {}", (ROOT / "shell/TesseraShell.qml").read_text())
